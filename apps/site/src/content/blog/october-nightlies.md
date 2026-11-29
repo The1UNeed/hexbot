@@ -76,7 +76,7 @@ A **plugin package** installs an MCP server together with the skills that explai
 
 ## Passwords your bots never see
 
-When a bot needs to sign in to a website, it shows a **Sign in** card in its chat. What you type goes straight to the daemon and is saved in Settings, **Passwords**. Hexbot types it into the page on the bots' computer, and the bot never reads it. Passwords live in one KeePass file per person, so KeePassXC can open it. See [Passwords](/docs/passwords/).
+When a bot needs to sign in to a website, it shows a **Sign in** card in its chat. What you type goes straight to the daemon and is saved in Settings, **Passwords**. Hexbot types it into the page on the bots' computer, and the bot never reads it. Passwords live in one KeePass file per person, so KeePassXC can open it. See [Passwords](/docs/vault/).
 
 ## One chat per bot, and Recall
 

@@ -15,7 +15,8 @@ export type {
   Provider,
   ModelOption,
   Connector,
-  PasswordLogin,
+  VaultItem,
+  VaultSecretForm,
   Plugin,
   PluginsList,
   SignInForm,
@@ -134,6 +135,7 @@ export interface PendingApproval {
     | import('../../../web/src/lib/types').EmailDraftForm
     | import('../../../web/src/lib/types').PluginForm
     | import('../../../web/src/lib/types').SignInForm
+    | import('../../../web/src/lib/types').VaultSecretForm
 }
 export interface PendingQuestion {
   requestId: string

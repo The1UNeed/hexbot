@@ -44,6 +44,7 @@ const ICONS: Record<string, LucideIcon> = {
   codemode: Code,
   execute_code: Code,
   hexbot_passwords: KeyRound,
+  hexbot_vault: KeyRound,
   hexbot_plugins: Puzzle,
   hexbot_share_file: FileText,
   hexbot_show_html: ChartColumn,

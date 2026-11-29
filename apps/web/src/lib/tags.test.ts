@@ -34,7 +34,9 @@ describe('tagOf', () => {
     expect(tagOf('hexbot:room/Study%20group')).toEqual({ kind: 'room', room: 'Study group' })
     expect(tagOf('hexbot:jobs')).toEqual({ bot: null, kind: 'jobs' })
     expect(tagOf('hexbot:jobs/biology')).toEqual({ bot: 'biology', kind: 'jobs' })
-    expect(tagOf('hexbot:settings/passwords')).toEqual({ kind: 'settings', page: 'passwords' })
+    expect(tagOf('hexbot:settings/vault')).toEqual({ kind: 'settings', page: 'vault' })
+    // Passwords is the Vault now; older messages still open it.
+    expect(tagOf('hexbot:settings/passwords')).toEqual({ kind: 'settings', page: 'vault' })
     expect(tagOf('hexbot:plugin/Notion')).toEqual({ kind: 'plugin', name: 'Notion' })
     expect(tagOf('hexbot:skill/weekly-review')).toEqual({ kind: 'skill', name: 'weekly-review' })
   })

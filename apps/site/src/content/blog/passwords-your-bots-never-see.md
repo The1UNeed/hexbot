@@ -4,6 +4,8 @@ description: When a bot needs to sign in to a website, it shows a card in its ch
 date: 2026-10-31
 ---
 
+*Passwords is now the [Vault](/docs/vault/), in Settings, Vault, and keeps API keys, SSH keys and identities too.*
+
 Some jobs start with a sign-in: a supplier's portal, a market's booking site, a school's homework page. Until today, the only way to get a password to a bot was to paste it into the chat, where it stayed in the history and went to the model provider.
 
 Starting with today's nightly, there's a better way.
@@ -18,7 +20,7 @@ When the bot needs it, it asks Hexbot to type the password into the page. In the
 
 Every saved sign-in is listed in Settings, Passwords, in the app, the browser, and on your phone. Add one, show or copy it, edit it, delete it, and choose which bots may use it. A password saved from a card goes to every bot until you change that. Your primary bot can manage them from its own chat, without seeing a password, and deleting always asks you.
 
-Passwords are kept in one [KeePass](https://keepass.info) file per person on the daemon's computer, so you can open it with KeePassXC. Its key is in the macOS Keychain or the Linux keyring, or a file only you can read. Bots' commands can't read either in Auto or Manual. See [Passwords](/docs/passwords/).
+Passwords are kept in one [KeePass](https://keepass.info) file per person on the daemon's computer, so you can open it with KeePassXC. Its key is in the macOS Keychain or the Linux keyring, or a file only you can read. Bots' commands can't read either in Auto or Manual. See [Vault](/docs/vault/).
 
 ## Also in recent nightlies
 

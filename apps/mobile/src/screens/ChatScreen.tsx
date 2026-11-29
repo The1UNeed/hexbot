@@ -66,6 +66,7 @@ import { EmailDraftCard } from './EmailDraftCard'
 import { PluginCard } from './PluginCard'
 import { SelectTextSheet } from './SelectTextSheet'
 import { SignInCard } from './SignInCard'
+import { VaultSecretCard } from './VaultSecretCard'
 import type {
   ApprovalChoice,
   ApprovalRequestView,
@@ -766,6 +767,13 @@ const TranscriptEntry = memo(function TranscriptEntry({
           onAnswer={onApprove!}
           request={entry.request}
           rpc={rpc}
+        />
+      ) : entry.request.form?.kind === 'vault_secret' ? (
+        <VaultSecretCard
+          form={entry.request.form}
+          joined={continued}
+          onAnswer={onApprove!}
+          request={entry.request}
         />
       ) : entry.request.form ? (
         <SignInCard

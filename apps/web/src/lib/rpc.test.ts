@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { HexbotRpcClient } from './rpc'
+import { approvalRespond, vaultList, vaultSave } from './api'
+import { HexbotRpcClient, NotConnectedError, setActiveRpc } from './rpc'
 
 class FakeWebSocket extends EventTarget {
   readonly sent: string[] = []
@@ -52,5 +53,27 @@ describe('HexbotRpcClient', () => {
     })
 
     rpc.close()
+  })
+})
+
+describe('calls between connections', () => {
+  it('never hold a secret for the next daemon', async () => {
+    setActiveRpc(null)
+    const call = vi.fn().mockResolvedValue({})
+    const save = vaultSave({ key: 'sk-12345678', title: 'OpenAI', type: 'api_key' })
+    const answer = approvalRespond('s1', 'r1', 'once', { secret: 'sk-12345678' })
+    const signIn = approvalRespond('s1', 'r2', 'once', { password: 'pw', username: 'alex' })
+    const list = vaultList()
+
+    const failed = Promise.all(
+      [save, answer, signIn].map(sent => expect(sent).rejects.toBeInstanceOf(NotConnectedError))
+    )
+
+    // Another daemon connects: only the call without a secret goes to it.
+    setActiveRpc({ call } as unknown as HexbotRpcClient)
+    await failed
+    await list
+    expect(call.mock.calls.map(([method]) => method as string)).toEqual(['hexbot.vault.list'])
+    setActiveRpc(null)
   })
 })

@@ -1,0 +1,1014 @@
+//! `hexbot_vault`: a bot uses the user's vault without ever reading a
+//! secret. It lists the items it may use, asks the user for a new login or
+//! key through a card, has the daemon type a login's or an identity's
+//! fields into a page on the bots' computer, makes SSH keys, and gives API
+//! keys and SSH keys to a command through the bash tool's `vault` (the
+//! extension leases them here with `hexbot_vault_lease`). The daemon can't
+//! see which site the bots' computer shows, so filling asks the user unless
+//! the bot runs in Bypass. The primary bot, in its own chat, also chooses
+//! which bots get each item, renames and deletes them.
+use super::*;
+use crate::vault::{self, CommandSecret};
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::OnceLock;
+use zeroize::Zeroizing;
+
+pub(super) const NAME: &str = "hexbot_vault";
+/// The extension's requests for a command's keys; never offered to models.
+pub(super) const LEASE: &str = "hexbot_vault_lease";
+pub(super) const RELEASE: &str = "hexbot_vault_release";
+/// How long a command's SSH agent may outlive a release that never came.
+const LEASE_MAX: Duration = Duration::from_secs(4 * 3600);
+
+pub(super) fn descriptor() -> Value {
+    let identity = vault::IDENTITY
+        .iter()
+        .map(|(key, _, _)| *key)
+        .collect::<Vec<_>>();
+    let mut fields = vec!["username", "password", "code"];
+    fields.extend(identity.iter().copied());
+    json!({
+        "name": NAME,
+        "label": "Vault",
+        "description": format!("The user's vault: logins, API keys, SSH keys and identities, kept for their bots. You never see a password, key or identity field: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never reaches you. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. It asks the user first, except in Bypass. After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["list", "ask", "fill", "generate", "share", "update", "delete"] },
+                "id": { "type": "string", "description": "The item's id from list" },
+                "type": { "type": "string", "enum": ["login", "api_key", "ssh_key"], "description": "With ask: what to ask the user for. login by default" },
+                "title": { "type": "string", "description": "With ask, generate or update: the name people know it by, such as Schoology or OpenAI" },
+                "url": { "type": "string", "description": "With ask or update: a login's sign-in page, or an API key's service" },
+                "username": { "type": "string", "description": "With ask: a username to suggest; with update: the new username" },
+                "variable": { "type": "string", "description": "With ask or update for an API key: the environment variable a command reads it from, such as OPENAI_API_KEY" },
+                "host": { "type": "string", "description": "With ask, generate or update for an SSH key: where it signs in, such as git@github.com" },
+                "fields": {
+                    "type": "array",
+                    "description": "With fill: the fields to type into, in order",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field": { "type": "string", "enum": fields },
+                            "coordinate": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "The field's point in the latest screenshot of the bots' computer" }
+                        },
+                        "required": ["field", "coordinate"]
+                    }
+                },
+                "bots": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string" },
+                    "description": "With share: the bots that may use the item, or null for every bot"
+                }
+            },
+            "required": ["action"]
+        }
+    })
+}
+
+/// A bot with Computer Use or a terminal may use the vault, in
+/// its own chat and its scheduled jobs; rooms and threads between bots
+/// never see it.
+pub(super) fn offered(
+    tools: &[Value],
+    toolsets: &[String],
+    own: bool,
+    overrides: Option<&Value>,
+) -> bool {
+    let job = overrides.is_some_and(|o| o["job"].is_string());
+    let uses = tools
+        .iter()
+        .any(|t| t["name"].as_str().is_some_and(|n| n == "computer_use"))
+        || toolsets.iter().any(|t| t == "terminal");
+    uses && ((own && overrides.is_none()) || job)
+}
+
+/// What a bot sees of an item.
+fn listed(item: &Value, primary: bool) -> Value {
+    let mut row = json!({"id": item["id"], "type": item["type"], "title": item["title"]});
+    match item["type"].as_str().unwrap_or("login") {
+        "login" => {
+            row["site"] = item["site"].clone();
+            row["username"] = item["username"].clone();
+            row["has_code"] = item["has_code"].clone();
+        }
+        "api_key" => {
+            row["site"] = item["site"].clone();
+            row["variable"] = item["variable"].clone();
+        }
+        "ssh_key" => {
+            row["host"] = item["host"].clone();
+            row["public_key"] = item["public_key"].clone();
+        }
+        _ => row["fields"] = item["fields"].clone(),
+    }
+    if primary {
+        row["bots"] = item["bots"].clone();
+    }
+    row
+}
+
+/// A command's keys while it runs: the SSH agent ends when the lease goes.
+struct Lease {
+    home: PathBuf,
+    owner: String,
+    /// The conversation the command runs in: Stop or closing it ends the lease.
+    stored: String,
+    _agent: Option<Agent>,
+}
+
+/// Ends every lease of a daemon home, and so every agent, as it stops.
+pub(super) fn release_all(home: &Path) {
+    leases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, lease| lease.home != home);
+}
+
+/// Ends every lease of a conversation, on Stop or when it closes: Stop
+/// cancels the extension's own release, so the daemon must not wait for it.
+pub(super) fn release_conversation(stored: &str) {
+    leases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, lease| lease.stored != stored);
+}
+fn leases() -> &'static Mutex<HashMap<String, Lease>> {
+    static LEASES: OnceLock<Mutex<HashMap<String, Lease>>> = OnceLock::new();
+    LEASES.get_or_init(Default::default)
+}
+
+/// A command's SSH agent. The daemon holds the write end of its
+/// supervisor's stdin: when it closes, as this is dropped or the daemon
+/// ends in any way, a crash included, the supervisor kills the agent.
+pub(super) struct Agent {
+    // First, so it closes first.
+    _pipe: tokio::process::ChildStdin,
+    _supervisor: tokio::process::Child,
+    _dir: tempfile::TempDir,
+}
+
+/// Holds ssh-agent until its stdin closes, then ends it. A plain shell, so
+/// it works where ssh-agent is setgid and drops a parent-death signal.
+const SUPERVISOR: &str = r#"command -v ssh-agent >/dev/null 2>&1 || exit 127
+ssh-agent -D -t "$2" -a "$1" </dev/null >/dev/null 2>&1 &
+agent=$!
+read -r _ || true
+kill "$agent" 2>/dev/null
+wait "$agent" 2>/dev/null"#;
+
+/// Starts an ssh-agent for one command, with the keys added from stdin so
+/// they never touch a disk. OpenSSH's agent signs for the command and never
+/// gives a key back; its keys also expire by themselves.
+async fn agent(keys: &[Zeroizing<String>]) -> Result<(String, Agent)> {
+    use tokio::io::AsyncWriteExt;
+    let missing = |what: &str| {
+        Error::new(
+            5300,
+            format!("OpenSSH's {what} isn't on this computer, so SSH keys can't be used here."),
+        )
+    };
+    let dir = tempfile::Builder::new().prefix("hexbot-agent-").tempdir()?;
+    // Owner only, whatever the umask.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    let socket = dir.path().join("agent.sock");
+    let socket_text = socket.to_string_lossy().to_string();
+    let mut supervisor = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            SUPERVISOR,
+            "hexbot-ssh-agent",
+            &socket_text,
+            &LEASE_MAX.as_secs().to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| missing("ssh-agent"))?;
+    let pipe = supervisor
+        .stdin
+        .take()
+        .ok_or_else(|| Error::new(5300, "Hexbot couldn't start an SSH agent."))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if let Some(status) = supervisor.try_wait()? {
+            return Err(if status.code() == Some(127) {
+                missing("ssh-agent")
+            } else {
+                Error::new(5300, "Hexbot couldn't start an SSH agent.")
+            });
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err(Error::new(5300, "Hexbot couldn't start an SSH agent."));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // From here, dropping this ends the agent.
+    let agent = Agent {
+        _pipe: pipe,
+        _supervisor: supervisor,
+        _dir: dir,
+    };
+    for key in keys {
+        let mut add = tokio::process::Command::new("ssh-add")
+            .args(["-q", "-"])
+            .env("SSH_AUTH_SOCK", &socket)
+            .env_remove("SSH_ASKPASS")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| missing("ssh-add"))?;
+        if let Some(mut stdin) = add.stdin.take() {
+            stdin.write_all(key.as_bytes()).await?;
+        }
+        let status = tokio::time::timeout(Duration::from_secs(10), add.wait())
+            .await
+            .map_err(|_| Error::new(5300, "Adding the SSH key took too long."))??;
+        if !status.success() {
+            return Err(Error::new(5300, "The SSH agent didn't take the key."));
+        }
+    }
+    Ok((socket_text, agent))
+}
+
+impl Runtime {
+    pub(super) async fn vault_tool(&self, s: &Arc<Live>, args: &Value) -> Result<Value> {
+        if !s.tools.iter().any(|t| t["name"] == NAME) {
+            return Err(Error::new(4210, "This tool is disabled for this section."));
+        }
+        let owner = s.owner.as_str();
+        let settings = self.session_settings(s)?;
+        let job = settings["job"].is_string();
+        let primary = self.vault_primary(s, job)?;
+        let usable = |id: &str| -> Result<Value> {
+            let item = vault::find(&self.home, owner, id)?;
+            if !primary && !vault::allowed(&item, &s.bot) {
+                return Err(Error::new(
+                    4302,
+                    "That item isn't shared with you. Use one from list, or ask the user.",
+                ));
+            }
+            Ok(item)
+        };
+        match required(args, "action")? {
+            "list" => {
+                let items = vault::list(&self.home, owner, (!primary).then_some(s.bot.as_str()))?
+                    .iter()
+                    .map(|item| listed(item, primary))
+                    .collect::<Vec<_>>();
+                let empty = items.is_empty();
+                let mut out = json!({"items": items});
+                if empty {
+                    out["note"] = json!(
+                        "Nothing saved yet. To sign in or use a key, call ask with its type now: the user types it into a secure card. Don't ask for it in the chat."
+                    );
+                }
+                Ok(out)
+            }
+            "ask" => {
+                if settings["canAsk"] == false || job {
+                    return Err(Error::new(
+                        4302,
+                        "Nobody can answer a card here. Tell the user to add it in Settings, Vault.",
+                    ));
+                }
+                let existing = match args["id"].as_str().filter(|id| !id.is_empty()) {
+                    Some(id) => Some(usable(id)?),
+                    None => None,
+                };
+                let kind = match (&existing, args["type"].as_str()) {
+                    (Some(item), _) => item["type"].as_str().unwrap_or("login").to_owned(),
+                    (None, Some(kind)) => kind.to_owned(),
+                    (None, None) => "login".to_owned(),
+                };
+                match kind.as_str() {
+                    "login" => self.vault_ask_login(s, args, existing, primary).await,
+                    "api_key" | "ssh_key" => {
+                        self.vault_ask_key(s, args, &kind, existing, primary).await
+                    }
+                    "identity" => Err(Error::new(
+                        4202,
+                        "Identities are added by the user in Settings, Vault. Tell them what you need.",
+                    )),
+                    other => Err(Error::new(4202, format!("unknown type: {other}"))),
+                }
+            }
+            "fill" => {
+                {
+                    // Using an item takes its grant, the primary bot's too:
+                    // managing items is not using them.
+                    let item = vault::find(&self.home, owner, required(args, "id")?)?;
+                    if !vault::allowed(&item, &s.bot) {
+                        return Err(Error::new(
+                            4302,
+                            "That item isn't shared with you. Use one from list, or ask the user.",
+                        ));
+                    }
+                    self.vault_fill(s, args, item, Some(s.bot.as_str())).await
+                }
+            }
+            "generate" => {
+                // A key nobody asked for, in a job nobody watches, would sit
+                // in the vault for every bot.
+                if settings["canAsk"] == false || job {
+                    return Err(Error::new(
+                        4302,
+                        "A scheduled job can't make keys. Tell the user what you need.",
+                    ));
+                }
+                let title = args["title"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| Error::new(4200, "missing parameter: title"))?;
+                let private_key = vault::new_private_key(title)?;
+                let item = vault::save(
+                    &self.home,
+                    owner,
+                    &json!({
+                        "type": "ssh_key",
+                        "title": title,
+                        "host": args["host"].as_str().unwrap_or(""),
+                        "private_key": private_key.as_str(),
+                    }),
+                )?;
+                self.vault_changed(owner);
+                Ok(json!({
+                    "id": item["id"],
+                    "title": item["title"],
+                    "public_key": item["public_key"],
+                    "fingerprint": item["fingerprint"],
+                    "note": "Saved for all the user's bots. Add the public key where it signs in, then run commands with the bash tool's vault set to this id.",
+                }))
+            }
+            "share" | "update" | "delete" => {
+                if !primary {
+                    return Err(Error::new(
+                        4210,
+                        "Only the primary bot manages the vault, from its own chat. The user can in Settings, Vault.",
+                    ));
+                }
+                let id = required(args, "id")?;
+                let item = vault::find(&self.home, owner, id)?;
+                let title = item["title"].as_str().unwrap_or("this item").to_owned();
+                let result = match required(args, "action")? {
+                    "share" => {
+                        if args.get("bots").is_none() {
+                            return Err(Error::new(4200, "missing parameter: bots"));
+                        }
+                        vault::save(&self.home, owner, &json!({"id": id, "bots": args["bots"]}))?
+                    }
+                    "update" => {
+                        let mut patch = json!({"id": id});
+                        for key in ["title", "url", "username", "variable", "host"] {
+                            if let Some(value) = args[key].as_str() {
+                                patch[key] = json!(value);
+                            }
+                        }
+                        vault::save(&self.home, owner, &patch)?
+                    }
+                    _ => {
+                        let request = json!({
+                            "tool": NAME,
+                            "toolCall": {"title": format!("Delete {title} from your vault")},
+                            "reason": "Deleting always asks.",
+                        });
+                        if !self.ask_approval(s, request, true).await? {
+                            return Err(Error::new(
+                                4302,
+                                "The user said no. Leave it, and ask what they would like instead.",
+                            ));
+                        }
+                        vault::delete(&self.home, owner, id)?;
+                        self.vault_changed(owner);
+                        return Ok(json!({"deleted": id}));
+                    }
+                };
+                self.vault_changed(owner);
+                Ok(listed(&result, true))
+            }
+            other => Err(Error::new(
+                4202,
+                format!("unknown action for {NAME}: {other}"),
+            )),
+        }
+    }
+
+    fn vault_primary(&self, s: &Live, job: bool) -> Result<bool> {
+        Ok(
+            crate::catalog::primary_bot(&self.home, &s.owner)?.as_deref() == Some(s.bot.as_str())
+                && !job
+                && shows_visuals(&self.home, &s.stored)?,
+        )
+    }
+
+    /// A replacement saves only onto the item the card showed, its secret
+    /// included, and, for a bot asking with its own grant, only while it
+    /// still has it. Read before the card shows, and the card is made from
+    /// this read: a bot other than the primary one must have the item in it.
+    fn as_seen(&self, owner: &str, item: &Value, bot: &str, primary: bool) -> Result<Value> {
+        let id = item["id"].as_str().unwrap_or("");
+        let seen = vault::as_card_saw(&self.home, owner, id)?;
+        let allowed = vault::allowed(&seen, bot);
+        if !primary && !allowed {
+            return Err(Error::new(
+                4302,
+                "That item isn't shared with you. Use one from list, or ask the user.",
+            ));
+        }
+        let mut out = json!({"seen": seen});
+        if !primary || allowed {
+            out["for_bot"] = json!(bot);
+        }
+        Ok(out)
+    }
+
+    async fn vault_ask_login(
+        &self,
+        s: &Live,
+        args: &Value,
+        existing: Option<Value>,
+        primary: bool,
+    ) -> Result<Value> {
+        let owner = s.owner.as_str();
+        // The card is made from the same read it saves against.
+        let seen = existing
+            .as_ref()
+            .map(|item| self.as_seen(owner, item, &s.bot, primary))
+            .transpose()?;
+        let existing = seen.as_ref().map(|seen| seen["seen"].clone()).or(existing);
+        let url = text_or(args, "url", existing.as_ref()).unwrap_or_default();
+        let site = vault::host(&url).ok_or_else(|| {
+            Error::new(4202, "url must be the sign-in page's http or https address")
+        })?;
+        let title = text_or(args, "title", existing.as_ref()).unwrap_or_else(|| site.clone());
+        let username = text_or(args, "username", existing.as_ref()).unwrap_or_default();
+        let request = json!({
+            "tool": NAME,
+            "toolCall": {"title": format!("Sign in to {title}")},
+            "reason": "What you type is saved in your vault. The bot never sees it.",
+            "form": {
+                "kind": "sign_in",
+                "title": title,
+                "site": site,
+                "url": url,
+                "username": username,
+                "update": existing.is_some(),
+            },
+        });
+        // The apps show the closed card again from these first words (settled-cards.ts in apps/web).
+        let Some(answer) = self.ask_native(s, request, true).await? else {
+            return Err(Error::new(
+                4302,
+                "The user closed the sign-in card. Ask what they would like to do instead.",
+            ));
+        };
+        let typed: Value = serde_json::from_str(&answer)
+            .map_err(|_| after_agreeing(Error::new(5201, "The sign-in card sent no login.")))?;
+        let mut fields = json!({
+            "type": "login",
+            "title": title,
+            "url": url,
+            "username": typed["username"].as_str().unwrap_or(""),
+            "password": typed["password"].as_str().unwrap_or(""),
+        });
+        if let Some(login) = &existing {
+            fields["id"] = login["id"].clone();
+            if let Some(Value::Object(seen)) = &seen {
+                fields.as_object_mut().unwrap().extend(seen.clone());
+            }
+        }
+        let login = vault::save(&self.home, owner, &fields).map_err(after_agreeing)?;
+        self.vault_changed(owner);
+        Ok(json!({
+            "type": "login",
+            "id": login["id"],
+            "title": login["title"],
+            "site": login["site"],
+            "username": login["username"],
+            "note": if existing.is_some() {
+                "Saved; the bots that had it keep it. Now fill it into the sign-in form with fill."
+            } else {
+                "Saved for all the user's bots. Now fill it into the sign-in form with fill."
+            },
+        }))
+    }
+
+    /// The key card: the user pastes an API key or an SSH private key.
+    async fn vault_ask_key(
+        &self,
+        s: &Live,
+        args: &Value,
+        kind: &str,
+        existing: Option<Value>,
+        primary: bool,
+    ) -> Result<Value> {
+        let owner = s.owner.as_str();
+        // The card is made from the same read it saves against.
+        let seen = existing
+            .as_ref()
+            .map(|item| self.as_seen(owner, item, &s.bot, primary))
+            .transpose()?;
+        let existing = seen.as_ref().map(|seen| seen["seen"].clone()).or(existing);
+        let api = kind == "api_key";
+        let url = text_or(args, "url", existing.as_ref()).unwrap_or_default();
+        if api && !url.is_empty() && vault::host(&url).is_none() {
+            return Err(Error::new(
+                4202,
+                "url must be the service's http or https address",
+            ));
+        }
+        let site = vault::host(&url).unwrap_or_default();
+        let title = text_or(args, "title", existing.as_ref())
+            .or_else(|| (!site.is_empty()).then(|| site.clone()))
+            .ok_or_else(|| Error::new(4200, "missing parameter: title"))?;
+        let variable = if api {
+            // Checked before the card, so the user never types a key for nothing.
+            vault::variable(
+                &text_or(args, "variable", existing.as_ref())
+                    .unwrap_or_else(|| vault::default_variable(&title)),
+            )?
+        } else {
+            String::new()
+        };
+        let host = text_or(args, "host", existing.as_ref()).unwrap_or_default();
+        // So is an SSH key KeePassXC keeps where it can't be replaced here.
+        if let Some(id) = existing.as_ref().and_then(|item| item["id"].as_str())
+            && !api
+        {
+            vault::replaceable(&self.home, owner, id)?;
+        }
+        let noun = if api { "API key" } else { "SSH key" };
+        let request = json!({
+            "tool": NAME,
+            "toolCall": {"title": format!("Add your {title} {noun}")},
+            "reason": "What you paste is saved in your vault. The bot never sees it.",
+            "form": {
+                "kind": "vault_secret",
+                "type": kind,
+                "title": title,
+                "site": site,
+                "url": url,
+                "variable": variable,
+                "host": host,
+                "update": existing.is_some(),
+            },
+        });
+        // The apps show the closed card again from these first words (settled-cards.ts in apps/web).
+        let Some(answer) = self.ask_native(s, request, true).await? else {
+            return Err(Error::new(
+                4302,
+                if api {
+                    "The user closed the API key card. Ask what they would like to do instead."
+                } else {
+                    "The user closed the SSH key card. Ask what they would like to do instead."
+                },
+            ));
+        };
+        let typed: Value = serde_json::from_str(&answer)
+            .map_err(|_| after_agreeing(Error::new(5201, format!("The card sent no {noun}."))))?;
+        // Checked trimmed on the card, saved trimmed here: the same value.
+        let secret = typed["secret"].as_str().unwrap_or("").trim();
+        let mut fields = if api {
+            json!({"type": "api_key", "title": title, "url": url, "variable": variable, "key": secret})
+        } else {
+            json!({
+                "type": "ssh_key",
+                "title": title,
+                "host": host,
+                "private_key": secret,
+                "passphrase": typed["passphrase"].as_str().unwrap_or(""),
+            })
+        };
+        if let Some(item) = &existing {
+            fields["id"] = item["id"].clone();
+            fields.as_object_mut().unwrap().remove("type");
+            if let Some(Value::Object(seen)) = &seen {
+                fields.as_object_mut().unwrap().extend(seen.clone());
+            }
+        }
+        // The failure names the key, so the apps bring back this card, not a sign-in card.
+        let item = vault::save(&self.home, owner, &fields).map_err(|mut error| {
+            error.message = format!("{noun}: {}", error.message);
+            after_agreeing(error)
+        })?;
+        self.vault_changed(owner);
+        let mut out = listed(&item, false);
+        out["note"] = json!(if existing.is_some() {
+            "Saved; the bots that had it keep it. Run your command with the bash tool's vault set to this id."
+        } else {
+            "Saved for all the user's bots. Run your command with the bash tool's vault set to this id."
+        });
+        Ok(out)
+    }
+
+    async fn vault_fill(
+        &self,
+        s: &Arc<Live>,
+        args: &Value,
+        item: Value,
+        bot: Option<&str>,
+    ) -> Result<Value> {
+        let owner = s.owner.as_str();
+        let id = item["id"].as_str().unwrap_or("");
+        // Typing runs on past this call when Stop drops it, so what Stop
+        // changes is noted now and checked before each action, as a lease is.
+        let epoch = s.state.lock().unwrap().stop_epoch;
+        let dialog = TOOL_CALL.try_with(|call| call.dialog.clone()).ok();
+        let identity = item["type"] == "identity";
+        if !identity && item["type"] != "login" {
+            return Err(Error::new(
+                4202,
+                "Only logins and identities are typed into pages. Give API keys and SSH keys to a command with the bash tool's vault.",
+            ));
+        }
+        let fields = args["fields"]
+            .as_array()
+            .filter(|f| !f.is_empty() && f.len() <= 12)
+            .ok_or_else(|| Error::new(4202, "fields must list one to twelve fields"))?;
+        // Typed on the bots' computer only: its browser was retired.
+        // [x, y] in whole pixels, checked before anyone is asked.
+        let point = |f: &Value| {
+            f["coordinate"].as_array().is_some_and(|c| {
+                c.len() == 2 && c.iter().all(|n| n.as_i64().is_some_and(|n| n >= 0))
+            })
+        };
+        if !fields.iter().all(point) {
+            return Err(Error::new(
+                4202,
+                "Give each field's coordinate from the latest screenshot of the bots' computer.",
+            ));
+        }
+        // Read when typed: a one-time code read before a wait expires.
+        // Each read checks again, in the same read, that the item is still
+        // this bot's: the user may take it away while the card waits.
+        let names = fields
+            .iter()
+            .map(|f| required(f, "field").map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        let read = |names: &[String]| {
+            let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+            vault::fill_values(&self.home, owner, id, bot, &names)
+        };
+        // A field the item lacks fails before anyone is asked. The card is
+        // made from this read, and the item must be the same when typed.
+        let shown = read(&names)?;
+        let (asked_about, title) = (shown.revision, shown.title);
+        let typed = fields
+            .iter()
+            .filter_map(|f| f["field"].as_str())
+            .map(|f| f.replace('_', " "))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        // Only on a bots' computer this conversation started with, as
+        // computer_use (a grant given mid-turn waits), and one the bot still
+        // has now, before anyone is asked.
+        let frozen = self.frozen_desktops(s)?;
+        if !frozen.as_array().is_some_and(|list| {
+            list.iter()
+                .any(|c| c["id"] == crate::machines::VM && c[crate::machines::DESKTOP] == true)
+        }) || !crate::machines::has(
+            &self.home,
+            &s.bot,
+            crate::machines::VM,
+            crate::machines::DESKTOP,
+        )? {
+            return Err(Error::new(
+                4302,
+                "You can't use the bots' computer's desktop in this conversation. Your Computers list says what you may use.",
+            ));
+        }
+        // The daemon can't see which site the computer shows.
+        let request = if identity {
+            json!({
+                "tool": NAME,
+                "toolCall": {"title": format!("Type your {typed} from {title}")},
+                // The field shows what was typed, so a later screenshot can.
+                "reason": "Hexbot can't check which site the computer shows. Look at it before you allow this. What is typed stays visible there, so the bot can see it in a later screenshot.",
+            })
+        } else {
+            json!({
+                "tool": NAME,
+                "toolCall": {"title": format!("Type your {title} {typed} on the bots' computer")},
+                "reason": "Hexbot can't check which site the computer shows. Look at it before you allow this.",
+            })
+        };
+        // One read decides: in Bypass no card, and Bypass is checked again
+        // before each field is typed; otherwise the card always shows.
+        let bypassed = self.session_settings(s)?["approvalMode"] == "off";
+        if !bypassed && !self.ask_approval(s, request, true).await? {
+            return Err(Error::new(
+                4302,
+                "The user said no. Ask what they would like instead.",
+            ));
+        }
+        // Read again once the computer is free to type: the grant is checked
+        // then, and a one-time code is current.
+        let points = fields
+            .iter()
+            .map(|f| f["coordinate"].clone())
+            .collect::<Vec<_>>();
+        // Checked once the computer is free and again, with its connection
+        // held, right before each field is sent: still in Bypass when it was
+        // allowed that way, and the item unchanged and still the bot's.
+        let still_allowed: crate::computers::Check = {
+            let (home, owner, stored) = (self.home.clone(), s.owner.clone(), s.stored.clone());
+            let (id, bot, asked_about) =
+                (id.to_owned(), bot.map(str::to_owned), asked_about.clone());
+            let live = s.clone();
+            Arc::new(move || {
+                let now = vault::fill_values(&home, &owner, &id, bot.as_deref(), &[])?;
+                if now.revision != asked_about {
+                    return Err(Error::new(
+                        4209,
+                        "The item changed after the user allowed this. Call fill again so they can see it.",
+                    ));
+                }
+                // Last, right before the text goes: the slower vault read
+                // above can't outlast a Bypass switched off meanwhile.
+                if bypassed && crate::runtime::approval_mode_at(&home, &owner, &stored)? != "off" {
+                    return Err(Error::new(
+                        4302,
+                        "The user turned Bypass off before this was typed. Call fill again so they can allow it.",
+                    ));
+                }
+                let state = live.state.lock().unwrap();
+                if state.stop_epoch != epoch
+                    || state.dialogs_cancelled()
+                    || dialog
+                        .as_ref()
+                        .is_some_and(|dialog| !state.tool_dialogs.contains(dialog))
+                {
+                    return Err(Error::new(5201, "The fill was stopped."));
+                }
+                Ok(())
+            })
+        };
+        let fresh = || {
+            let now = read(&names)?;
+            if now.revision != asked_about {
+                return Err(Error::new(
+                    4209,
+                    "The item changed after the user allowed this. Call fill again so they can see it.",
+                ));
+            }
+            if bypassed && self.session_policy(s)?.0["approvalMode"] != "off" {
+                return Err(Error::new(
+                    4302,
+                    "The user turned Bypass off before this was typed. Call fill again so they can allow it.",
+                ));
+            }
+            Ok(now.values)
+        };
+        crate::native_tools::computer_fill(
+            &self.home,
+            &s.bot,
+            &points,
+            fresh,
+            still_allowed.clone(),
+        )
+        .await?;
+        Ok(json!({"filled": typed, "item": title}))
+    }
+
+    /// The keys a command the bot runs on this computer gets. With `check`,
+    /// only whether it may, the items as the approval names them, and their
+    /// revisions; without, the keys, only if nothing changed since.
+    pub(super) async fn vault_lease(&self, s: &Arc<Live>, args: &Value) -> Result<Value> {
+        if !s.tools.iter().any(|t| t["name"] == NAME) {
+            return Err(Error::new(
+                4302,
+                "You can't use the vault in this conversation.",
+            ));
+        }
+        let computer = args["computer"].as_str().unwrap_or(crate::machines::HOST);
+        if computer != crate::machines::HOST {
+            return Err(Error::new(
+                4302,
+                "Saved keys can be given only to commands on this computer (host) for now. Run the command there.",
+            ));
+        }
+        let ids = args["ids"]
+            .as_array()
+            .filter(|ids| !ids.is_empty() && ids.len() <= 8)
+            .ok_or_else(|| Error::new(4202, "vault must list one to eight item ids"))?
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .ok_or_else(|| Error::new(4202, "vault must list item ids"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Using a key takes its grant, the primary bot's too: managing the
+        // vault is not using what is in it.
+        let bot = Some(s.bot.as_str());
+        let check = args["check"] == true;
+        // Stop or close from here on ends what this would hand over.
+        let epoch = s.state.lock().unwrap().stop_epoch;
+        // Opening an SSH key can take a moment: off the async workers.
+        let read = |secrets: bool| {
+            let (home, owner) = (self.home.clone(), s.owner.clone());
+            let (ids, bot) = (
+                ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+                bot.map(str::to_owned),
+            );
+            tokio::task::spawn_blocking(move || {
+                let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+                vault::command_items(&home, &owner, &ids, bot.as_deref(), secrets)
+            })
+        };
+        let items = read(!check)
+            .await
+            .map_err(|e| Error::new(5200, e.to_string()))??;
+        if check {
+            return Ok(json!({
+                "titles": items.iter().map(|i| i.label.clone()).collect::<Vec<_>>(),
+                "revisions": ids
+                    .iter()
+                    .zip(&items)
+                    .map(|(id, i)| ((*id).to_owned(), json!(i.revision)))
+                    .collect::<serde_json::Map<_, _>>(),
+            }));
+        }
+        let mut env = serde_json::Map::new();
+        let mut blank = vec![];
+        let mut keys = vec![];
+        for (id, item) in ids.iter().zip(items) {
+            // A key replaced since the approval is not the one that was allowed.
+            if args["revisions"].get(*id).and_then(Value::as_str) != Some(item.revision.as_str()) {
+                return Err(Error::new(
+                    4302,
+                    format!(
+                        "{} changed after the command was allowed. Run it again.",
+                        item.title
+                    ),
+                ));
+            }
+            match item.secret {
+                Some(CommandSecret::Env { variable, value }) => {
+                    blank.push(json!(value.as_str()));
+                    env.insert(variable, json!(value.as_str()));
+                }
+                Some(CommandSecret::Ssh { private_key }) => keys.push(private_key),
+                None => {}
+            }
+        }
+        let agent = if keys.is_empty() {
+            None
+        } else {
+            let (socket, agent) = agent(&keys).await?;
+            // Starting the agent takes a moment: a key taken away or
+            // replaced meanwhile is not handed over.
+            let now = read(false)
+                .await
+                .map_err(|e| Error::new(5200, e.to_string()))??;
+            if ids.iter().zip(&now).any(|(id, item)| {
+                args["revisions"].get(*id).and_then(Value::as_str) != Some(item.revision.as_str())
+            }) {
+                return Err(Error::new(
+                    4302,
+                    "A key changed after the command was allowed. Run it again.",
+                ));
+            }
+            env.insert("SSH_AUTH_SOCK".into(), json!(socket));
+            Some(agent)
+        };
+        let lease = common::id();
+        {
+            // Registered under the conversation's state, so a Stop or close
+            // that came while the agent started finds nothing to miss: the
+            // agent is dropped, and killed, here instead.
+            // So does a request the extension no longer waits for: Stop
+            // cancels it, even one admitted before this read the epoch.
+            let dialog = TOOL_CALL.try_with(|call| call.dialog.clone()).ok();
+            let state = s.state.lock().unwrap();
+            if state.stop_epoch != epoch
+                || state.dialogs_cancelled()
+                || dialog.is_some_and(|dialog| !state.tool_dialogs.contains(&dialog))
+                || self.stopping.load(Ordering::Acquire)
+            {
+                return Err(Error::new(5201, "The command was stopped."));
+            }
+            leases().lock().unwrap().insert(
+                lease.clone(),
+                Lease {
+                    home: self.home.clone(),
+                    owner: s.owner.clone(),
+                    stored: s.stored.clone(),
+                    _agent: agent,
+                },
+            );
+        }
+        // However the conversation ends (Stop, close, its process exiting or
+        // the daemon stopping), the lease goes with it, and after four hours
+        // whatever happens.
+        let watched = Arc::downgrade(s);
+        let held = lease.clone();
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + LEASE_MAX;
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let ended = match watched.upgrade() {
+                    Some(s) => {
+                        let state = s.state.lock().unwrap();
+                        state.closed || state.stop_epoch != epoch
+                    }
+                    None => true,
+                };
+                let mut leases = leases().lock().unwrap();
+                if !leases.contains_key(&held) {
+                    break;
+                }
+                if ended || tokio::time::Instant::now() >= deadline {
+                    leases.remove(&held);
+                    break;
+                }
+            }
+        });
+        Ok(json!({"lease": lease, "env": env, "blank": blank}))
+    }
+
+    pub(super) fn vault_release(&self, s: &Live, args: &Value) -> Result<Value> {
+        let lease = required(args, "lease")?;
+        let mut leases = leases().lock().unwrap();
+        if leases.get(lease).is_some_and(|l| l.owner == s.owner) {
+            leases.remove(lease);
+        }
+        Ok(json!({"released": true}))
+    }
+
+    fn vault_changed(&self, owner: &str) {
+        vault::changed(&self.events, owner);
+        let (events, who) = (self.events.clone(), owner.to_owned());
+        crate::vault_icons::look_for(
+            &self.home,
+            owner,
+            Arc::new(move || vault::changed(&events, &who)),
+        );
+    }
+}
+
+/// A trimmed text argument, or the saved item's.
+fn text_or(args: &Value, key: &str, existing: Option<&Value>) -> Option<String> {
+    args[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            existing
+                .and_then(|l| l[key].as_str())
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+#[cfg(test)]
+pub(super) fn lease_held(lease: &str) -> bool {
+    leases().lock().unwrap().contains_key(lease)
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_agent_ends_when_the_daemon_side_of_its_pipe_closes() {
+        if std::process::Command::new("ssh-agent")
+            .arg("-h")
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("skipped: no ssh-agent here");
+            return;
+        }
+        let key = vault::new_private_key("crash").unwrap();
+        let (socket, agent) = agent(&[key]).await.unwrap();
+        let Agent {
+            _pipe,
+            mut _supervisor,
+            _dir,
+        } = agent;
+        // As when the daemon dies without running any of its own cleanup.
+        drop(_pipe);
+        let status = tokio::time::timeout(Duration::from_secs(10), _supervisor.wait())
+            .await
+            .expect("the supervisor ends")
+            .unwrap();
+        assert!(status.success() || status.code().is_some());
+        let listed = std::process::Command::new("ssh-add")
+            .arg("-L")
+            .env("SSH_AUTH_SOCK", &socket)
+            .output()
+            .unwrap();
+        assert!(!listed.status.success(), "nothing answers on the socket");
+    }
+}

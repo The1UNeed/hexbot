@@ -4,12 +4,12 @@ import { botCacheRead, selectBotList, useBots } from '../stores/bots'
 import { useComputer } from '../stores/computer'
 import { useComputers } from '../stores/computers'
 import { useMe } from '../stores/me'
-import { usePasswords } from '../stores/passwords'
 import { usePlugins } from '../stores/plugins'
 import { useReactions } from '../stores/reactions'
 import { applyLog, LOG_PAGE, recentRooms, roomCacheRead, useRooms } from '../stores/rooms'
 import { sectionCacheRead, useSections } from '../stores/sections'
 import { useTranscripts } from '../stores/transcripts'
+import { useVault } from '../stores/vault'
 
 import {
   boundedHistory,
@@ -59,7 +59,7 @@ export function clearPersonalState(): void {
     older: false
   })
   usePlugins.getState().reset()
-  usePasswords.getState().reset()
+  useVault.getState().reset()
   useApprovalRules.getState().reset()
   useReactions.getState().reset()
 }

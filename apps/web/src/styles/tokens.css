@@ -1742,3 +1742,36 @@ html {
     display: var(--hex-brand-button-dark);
   }
 }
+
+/*
+ * A vault item's letter tile, for one without a site icon: a soft
+ * background and a darker letter of one hue (`tileHue` in lib/vault.ts).
+ */
+:root {
+  --hex-tile-bg-l: 89%;
+  --hex-tile-bg-s: 60%;
+  --hex-tile-fg-l: 32%;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hex-tile-bg-l: 27%;
+    --hex-tile-bg-s: 32%;
+    --hex-tile-fg-l: 84%;
+  }
+}
+[data-theme='light'] {
+  --hex-tile-bg-l: 89%;
+  --hex-tile-bg-s: 60%;
+  --hex-tile-fg-l: 32%;
+}
+[data-theme='dark'] {
+  --hex-tile-bg-l: 27%;
+  --hex-tile-bg-s: 32%;
+  --hex-tile-fg-l: 84%;
+}
+@layer components {
+  .hex-tile {
+    background: hsl(var(--hex-tile-hue, 210) var(--hex-tile-bg-s) var(--hex-tile-bg-l));
+    color: hsl(var(--hex-tile-hue, 210) 48% var(--hex-tile-fg-l));
+  }
+}

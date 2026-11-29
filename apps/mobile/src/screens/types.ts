@@ -104,6 +104,7 @@ export interface ApprovalRequestView {
     | import('../../../web/src/lib/types').EmailDraftForm
     | import('../../../web/src/lib/types').PluginForm
     | import('../../../web/src/lib/types').SignInForm
+    | import('../../../web/src/lib/types').VaultSecretForm
 }
 
 /** What the user typed into a sign-in card. */
@@ -112,11 +113,18 @@ export interface SignInAnswer {
   password: string
 }
 
-/** What a card answers with: a login, or a plugin's keys. */
+/** What the user pasted into a key card: an API key, or an SSH key and its passphrase. */
+export interface VaultSecretAnswer {
+  passphrase: string
+  secret: string
+}
+
+/** What a card answers with: a login, a key, or a plugin's keys. */
 export type CardAnswer =
   | import('../../../web/src/lib/types').EmailDraftAnswer
   | import('../../../web/src/lib/types').PluginAnswer
   | SignInAnswer
+  | VaultSecretAnswer
 
 export interface AttachmentView {
   id: string

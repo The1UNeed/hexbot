@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync, lstatSync, readlinkSync, statSync, existsSync } from 'node:fs';
 import { resolve, dirname, basename, relative, sep, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { createBashTool, createReadTool, createWriteTool, createEditTool, createGrepTool, createFindTool, createLsTool } from '@earendil-works/pi-coding-agent';
+import { createBashTool, createReadTool, createWriteTool, createEditTool, createGrepTool, createFindTool, createLsTool, createLocalBashOperations } from '@earendil-works/pi-coding-agent';
 import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, lockedGit, scanFailureReason} from './isolation.ts';
 import { registerAcp } from './acp.ts';
 import { lazyStream } from '@earendil-works/pi-ai';
@@ -72,7 +72,7 @@ function showsCard(tool: string, input: any): boolean {
   const action = input?.action;
   return tool === 'clarify'
     || (tool === 'hexbot_mail' && action === 'draft')
-    || (tool === 'hexbot_passwords' && action === 'ask')
+    || ((tool === 'hexbot_vault' || tool === 'hexbot_passwords') && action === 'ask')
     || (tool === 'hexbot_plugins' && ['install', 'enable', 'setup'].includes(action));
 }
 
@@ -212,7 +212,7 @@ export default function hexbot(pi: any) {
     return workspaceRoots().some(root => under(target, canonicalPath(root, process.cwd())));
   };
   type Level = 'none' | 'base' | 'confined';
-  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string};
+  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>};
   const levelFor = (input: any): Level => live.approvalMode === 'off' ? 'none' : input?.full_access === true ? 'base' : 'confined';
   // What the gate allowed for each call: the mode it decided under, how bash
   // runs, and the file it checked. Pi may gate several calls before running
@@ -221,6 +221,8 @@ export default function hexbot(pi: any) {
   const wrapped = new Set<string>();
   const sessionAllowed = new Set<string>();
   const computerOf = (input: any) => terminalComputer(input, config.computers);
+  // The vault's tool is frozen with the conversation's tools, like every daemon tool.
+  const vaultOffered = Array.isArray(config.tools) && config.tools.some((tool: any) => tool?.name === 'hexbot_vault');
   const gate = async (event: any, ctx: any) => {
     // A card the user answers in the chat comes from the bot's own call, never
     // from code: only its own call keeps the answered card in the chat's history.
@@ -234,7 +236,7 @@ export default function hexbot(pi: any) {
     return denial;
   };
   const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}) => {
-    const askUser = async (event: any, ctx: any, ask: {key: string, command: string, reason: string, once?: boolean}) => {
+    const askUser = async (event: any, ctx: any, ask: {key: string, command: string, reason: string, once?: boolean, input?: any}) => {
       const mcp = event.toolName.startsWith('mcp__');
       const cwd = live.cwd ?? config.cwd;
       if (live.canAsk === false) return {block: true, reason: 'This action needs approval. Run it in a visible section.'};
@@ -252,7 +254,8 @@ export default function hexbot(pi: any) {
       // A command on another computer is reviewed where it runs: that
       // computer, from its home folder, not the daemon's workspace.
       const elsewhere = event.toolName === 'bash' ? computerOf(event.input) : 'host';
-      const reviewInput = elsewhere === 'host' ? event.input : {...event.input, computer: elsewhere};
+      const input = ask.input ?? event.input;
+      const reviewInput = elsewhere === 'host' ? input : {...input, computer: elsewhere};
       const reviewCwd = elsewhere === 'host' ? cwd : `${live.computersNow?.find((item: any) => item?.id === elsewhere)?.name ?? elsewhere} (computer ${elsewhere}), from its home folder`;
       const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
       const choice = await ctx.ui.select('__HEXBOT_APPROVAL__' + JSON.stringify({tool: event.toolName, command: ask.command, reason: ask.reason, ...reviewed}),
@@ -284,6 +287,7 @@ export default function hexbot(pi: any) {
     try {
       await refresh(ctx);
       // Retain what this check saw, even if another gate refreshes live settings.
+      const modeChecked = live.approvalMode;
       checked({mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input)});
       if (script) {
         // A revoked server's tools are gone once the next prompt unregisters it,
@@ -315,6 +319,29 @@ export default function hexbot(pi: any) {
         return {block: true, reason: none
           ? "No computer with a terminal is available in this conversation (the bots' computer is off or can't run here). Tell the user; they change it in Settings, Computers."
           : `You can't use the terminal of ${computer}. Your Computers list says what you may use; the user changes it in Settings, Computers.`};
+      }
+      // Saved keys a command asks for: checked even in Bypass, asked or
+      // reviewed every time otherwise, and never covered by Allow for now.
+      const vault = event.toolName === 'bash' ? vaultIds(event.input) : [];
+      let vaultAsk: {key: string, command: string, reason: string, once?: boolean, input?: any} | undefined;
+      if (vault.length) {
+        if (!vaultOffered) return {block: true, reason: "You can't use the vault in this conversation."};
+        if (computer !== 'host') return {block: true, reason: VAULT_HOST_ONLY};
+        let checkedVault: any;
+        try { checkedVault = await bridge(ctx, 'hexbot_vault_lease', {ids: vault, computer, check: true}); }
+        catch (error: any) { return {block: true, reason: error.message}; }
+        const titles: string[] = checkedVault?.titles ?? [];
+        // The mode this check recorded is the one it decides with: a change
+        // while the vault answered (another tool may refresh the settings)
+        // stops it rather than skipping the card.
+        const recorded = live.approvalMode;
+        await refresh(ctx);
+        if (live.approvalMode !== recorded || recorded !== modeChecked) return {block: true, reason: 'The approval mode changed before this ran. Try again.'};
+        // What was approved is what runs: a key changed meanwhile is refused.
+        checked({vault: checkedVault?.revisions ?? {}});
+        // The reviewer and the card both see which keys go to the command.
+        vaultAsk = {key: 'vault:review', command: event.input.command, reason: `This command gets your ${listed(titles)} from your vault. It never shows in the output, but the command itself can use it.`,
+          input: {...event.input, vault: titles}, ...(live.approvalMode === 'manual' ? {once: true} : {})};
       }
       const remote = computer !== undefined && computer !== 'host';
       if (live.approvalMode === 'off') return;
@@ -391,6 +418,12 @@ export default function hexbot(pi: any) {
           ask = {key: 'shell:full-access', command: event.input.command, reason: 'Run outside the sandbox, with internet access and writes outside the workspace. ' + why};
         }
       }
+      if (vaultAsk) {
+        // One card for both: a command without a sandbox still asks the user.
+        ask = !ask ? vaultAsk : ask.key === 'shell:unsandboxed'
+          ? {...ask, reason: `${vaultAsk.reason} ${ask.reason}`, once: true}
+          : {...vaultAsk, reason: `${vaultAsk.reason} ${ask.reason}`};
+      }
       if (process.platform === 'linux' && event.toolName === 'bash' && levelFor(event.input) === 'confined' && isolationAvailable()) {
         try {
           const scan = workspaceProtected([cwd, ...live.outputDirs ?? []]);
@@ -428,7 +461,10 @@ export default function hexbot(pi: any) {
     if (!enabled(name)) continue;
     wrapped.add(name);
     const bypass = () => live.approvalMode === 'off';
-    const options = (level: Level = 'confined') => name === 'bash' ? {spawnHook: (c: any) => level === 'none' ? c : {...c, command: spawnFor(level, c.command), env: shellEnvironment(c.env)}} : {};
+    // A command's saved keys join its environment after the inherited list.
+    const options = (level: Level = 'confined', extra?: Record<string, string>) => name === 'bash' ? {spawnHook: (c: any) => level === 'none'
+      ? (extra ? {...c, env: {...c.env, ...extra}} : c)
+      : {...c, command: spawnFor(level, c.command), env: {...shellEnvironment(c.env), ...extra}}} : {};
     const tool = factory(config.cwd, options());
     const definition = name === 'bash' ? {
       description: tool.description + (process.platform === 'win32'
@@ -440,7 +476,9 @@ export default function hexbot(pi: any) {
         timeout: {type: 'number', description: 'Timeout in seconds. On this computer there is no default; on other computers it is 120 by default and at most 1800, so start longer jobs in the background.'},
         computer: {type: 'string', description: 'Which computer to run on, by its id in your Computers list. Leave it out for the first one listed with a terminal.'},
         full_access: {type: 'boolean', description: "On this computer (host): run outside the sandbox, with internet access and writes outside the workspace. The user may be asked first."},
-        reason: {type: 'string', description: 'With full_access: one short sentence, shown to the user, saying why the command needs it.'}
+        reason: {type: 'string', description: 'With full_access: one short sentence, shown to the user, saying why the command needs it.'},
+        // Only where the vault is offered, so rooms, threads and delegates keep the schema they started with.
+        ...(vaultOffered ? {vault: {type: 'array', items: {type: 'string'}, description: "On this computer (host): ids of API keys and SSH keys from hexbot_vault list that the command needs. Each API key is set as its environment variable and each SSH key is loaded into an ssh-agent for this command only; you never see them, and they are hidden from the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. The user may be asked first."}} : {})
       }, required: ['command']}
     } : {};
     pi.registerTool({...tool, ...definition, async execute(id: string, args: any, signal: any, update: any, ctx: any) {
@@ -461,7 +499,7 @@ export default function hexbot(pi: any) {
           // The daemon runs it on the bots' computer or the user's computer.
           // The mode the gate decided under goes with it: the daemon refuses
           // the command if the mode changed before it could run.
-          const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {})});
+          const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {}), ...(vaultIds(args).length ? {vault: vaultIds(args)} : {})});
           const text = String(result?.output ?? '') || '(no output)';
           if (result?.exit_code !== 0) throw new Error(text);
           return {content: [{type: 'text', text}], details: {computer}};
@@ -471,13 +509,36 @@ export default function hexbot(pi: any) {
       if (!bypass()) requireSupportedExecution();
       if (name === 'bash') {
         const level = allowed.level;
+        // The daemon hands over the command's keys only now, and takes the
+        // SSH agent back when it ends.
+        const ids = vaultIds(args);
+        const lease = ids.length ? await bridge(ctx, 'hexbot_vault_lease', {ids, computer: 'host', revisions: allowed.vault ?? {}}) : undefined;
+        const hide = hider(lease?.blank ?? []);
+        // Keys leave the output as it streams, before Pi buffers, truncates,
+        // shows or spools any of it; `hide` checks the result again.
+        // stderr joins stdout in the command itself, so the redactor reads one
+        // stream and a diagnostic can't split a key it would otherwise find.
+        const operations = lease?.blank?.length ? {operations: redactingOperations(lease.blank), commandPrefix: 'exec 2>&1'} : {};
         try {
-          const result = await factory(cwd, options(level)).execute(id, {command: args.command, timeout: args.timeout}, signal, update);
+          if (lease) {
+            // Starting an agent takes a moment: what was allowed must still
+            // hold when the keys go to the command.
+            await refresh(ctx);
+            const host = !Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === 'host' && item?.terminal === true);
+            if (allowed.mode !== live.approvalMode || allowed.cwd !== (live.cwd ?? config.cwd) || !frozenTerminal('host', config.computers) || !host)
+              throw new Error("The approval mode, working directory or this computer's terminal changed before this ran. Try again.");
+          }
+          const raw = await factory(cwd, {...options(level, lease?.env), ...operations}).execute(id, {command: args.command, timeout: args.timeout}, signal,
+            update && lease ? (partial: any) => update(hide(partial)) : update);
+          const result = hide(raw);
           if (level === 'confined' && result.isError) result.content.push({type: 'text', text: sandboxNote()});
           return result;
         } catch (error: any) {
-          if (level !== 'confined' || !/Command exited with code/.test(error?.message ?? '')) throw error;
-          throw new Error(error.message + '\n\n' + sandboxNote());
+          const message = hide(String(error?.message ?? error));
+          if (level !== 'confined' || !/Command exited with code/.test(message)) throw lease ? new Error(message) : error;
+          throw new Error(message + '\n\n' + sandboxNote());
+        } finally {
+          if (lease) await bridge(ctx, 'hexbot_vault_release', {lease: lease.lease}).catch(() => {});
         }
       }
       if (bypass()) return factory(cwd, options()).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
@@ -757,6 +818,99 @@ function credentialName(path: string, home: string, denied: string[]): boolean {
 }
 // Steps outside the sandbox that Auto's reviewer may let through; connected tools and connector changes too.
 const REVIEWED = ['shell:full-access', 'file:outside', 'browser_console'];
+
+export const VAULT_HOST_ONLY = 'Saved keys can be given only to commands on this computer (host) for now. Run the command there.';
+
+/** The vault items a bash call asks for: ids from hexbot_vault list. */
+export function vaultIds(input: any): string[] {
+  const ids = Array.isArray(input?.vault) ? input.vault : typeof input?.vault === 'string' ? [input.vault] : [];
+  return [...new Set(ids.filter((id: any) => typeof id === 'string' && id.trim()).map((id: string) => id.trim()))] as string[];
+}
+
+/** Item titles as a sentence names them: "A", "A and B", "A, B and C". */
+export function listed(titles: string[]): string {
+  return titles.length <= 1 ? titles.join('') : `${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}`;
+}
+
+export const HIDDEN = '[hidden]';
+
+/** A command's output with saved keys replaced as it streams, in bytes.
+ * Every byte any occurrence of any key covers, overlapping or not, is
+ * covered; each run of covered bytes becomes one `[hidden]`. Only the last
+ * (longest key - 1) bytes wait for the next chunk: an occurrence reaching
+ * past them would be longer than any key, so nothing already sent can turn
+ * out to be part of one, and memory stays bounded. */
+export function redactor(secrets: string[], emit: (chunk: Buffer) => void) {
+  const needles = [...new Set(secrets.filter(secret => typeof secret === 'string' && secret.length >= 4))].map(secret => Buffer.from(secret));
+  const marker = Buffer.from(HIDDEN);
+  const keep = needles.length ? Math.max(...needles.map(needle => needle.length)) - 1 : 0;
+  let carry = Buffer.alloc(0);
+  let carried: Uint8Array = new Uint8Array(0);
+  // Whether the last byte sent was hidden, so a run that goes on stays one.
+  let hiding = false;
+  const scan = (data: Buffer, settled: number) => {
+    const covered = new Uint8Array(data.length);
+    covered.set(carried);
+    for (const needle of needles) {
+      for (let at = data.indexOf(needle); at !== -1; at = data.indexOf(needle, at + 1)) covered.fill(1, at, at + needle.length);
+    }
+    const out: Buffer[] = [];
+    let plain = 0;
+    for (let i = 0; i < settled; i++) {
+      if (covered[i]) {
+        if (plain < i) out.push(data.subarray(plain, i));
+        if (!hiding) out.push(marker);
+        hiding = true;
+        plain = i + 1;
+      } else {
+        hiding = false;
+      }
+    }
+    if (plain < settled) out.push(data.subarray(plain, settled));
+    carry = Buffer.from(data.subarray(settled));
+    carried = covered.slice(settled);
+    return Buffer.concat(out);
+  };
+  return {
+    write(chunk: Buffer | string) {
+      if (!needles.length) return emit(Buffer.from(chunk));
+      const data = Buffer.concat([carry, Buffer.from(chunk)]);
+      const out = scan(data, Math.max(0, data.length - keep));
+      if (out.length) emit(out);
+    },
+    flush() {
+      if (!carry.length) return;
+      const out = scan(carry, carry.length);
+      if (out.length) emit(out);
+    },
+  };
+}
+
+/** Pi's own way of running a command, with its output passed through `redactor`. */
+export function redactingOperations(secrets: string[], local: any = createLocalBashOperations()) {
+  return {exec: async (command: string, cwd: string, options: any) => {
+    const stream = redactor(secrets, chunk => options.onData?.(chunk));
+    try { return await local.exec(command, cwd, {...options, onData: (chunk: Buffer) => stream.write(chunk)}); }
+    finally { stream.flush(); }
+  }};
+}
+
+/** Replaces saved keys in a command's output, its streamed updates and its
+ * errors: every string anywhere in the result (its content, details and
+ * structured output), longest key first so a key inside another goes too.
+ * Images stay whole. The daemon refuses keys shorter than eight characters. */
+export function hider(secrets: string[]) {
+  const keys = [...new Set(secrets.filter(secret => typeof secret === 'string' && secret.length >= 4))].sort((a, b) => b.length - a.length);
+  const text = (value: string) => keys.reduce((out, key) => out.split(key).join(HIDDEN), value);
+  const walk = (value: any, depth: number): any => {
+    if (typeof value === 'string') return text(value);
+    if (depth > 32 || !value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(item => walk(item, depth + 1));
+    if (value.type === 'image') return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [text(key), walk(item, depth + 1)]));
+  };
+  return <T>(value: T): T => (keys.length ? walk(value, 0) : value);
+}
 
 /** Whether a section's frozen computers let it use a computer's terminal. A
  * section frozen before computers had this computer's terminal only. */

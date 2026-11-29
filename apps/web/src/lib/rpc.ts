@@ -106,13 +106,17 @@ function waitForActive(timeoutMs: number): Promise<HexbotRpcClient> {
   })
 }
 
-/** Call a method on the active connection. Rejects when there is none. */
+/**
+ * Call a method on the active connection, waiting up to `waitMs` for one.
+ * With 0 it never waits: a call that carries a secret goes out on the
+ * connection there is now or not at all, never to a daemon switched to since.
+ */
 export async function rpcCall<T>(
   method: string,
   params: Record<string, unknown> = {},
   waitMs = CONNECT_WAIT_MS
 ): Promise<T> {
-  const client = active ?? (await waitForActive(waitMs).catch(() => null))
+  const client = active ?? (waitMs > 0 ? await waitForActive(waitMs).catch(() => null) : null)
 
   if (!client) {
     throw new NotConnectedError(method)

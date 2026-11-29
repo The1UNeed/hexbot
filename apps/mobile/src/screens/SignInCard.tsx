@@ -9,10 +9,10 @@ import { CardField, CardStatus, ConnectCard, cardStyles } from './ConnectCard'
 import type { ApprovalChoice, ApprovalRequestView, CardAnswer } from './types'
 
 /**
- * The secure sign-in card a bot shows with `hexbot_passwords`. The form
- * folds behind Sign in; what the user types goes to the daemon with the
- * answer, which saves it in Passwords for every bot and types it into the
- * page. The bot never sees it.
+ * The secure sign-in card a bot shows with `hexbot_vault`. The form folds
+ * behind Sign in; what the user types goes to the daemon with the answer,
+ * which saves it in the vault for every bot; the bot then fills it in. The
+ * bot never sees it.
  */
 export function SignInCard({
   form,
@@ -79,7 +79,11 @@ export function SignInCard({
           />
         ) : null
       }
-      subtitle={form.update ? `The saved password for ${form.site} didn't work` : form.site}
+      subtitle={
+        form.update
+          ? `The saved password for ${form.site} didn't work. The bots that had it keep it.`
+          : form.site
+      }
       testID={`sign-in-${id}`}
       title={form.title}
     >

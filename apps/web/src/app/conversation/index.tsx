@@ -121,6 +121,7 @@ import { asks, liveMood, liveMoodsOf } from './steps'
 import { TagScope } from './tags'
 import { ThreadView } from './thread-view'
 import { DeliveryMark, NotSent, useLate } from './unsent'
+import { VaultSecretCard } from './vault-secret-card'
 import { visualsOf } from './visual'
 import { Visuals } from './visual-frame'
 import { isWorking, LiveStatus } from './work-status'
@@ -1006,6 +1007,10 @@ export function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
 
   if (approval.form?.kind === 'email_draft') {
     return <EmailDraftCard approval={approval} form={approval.form} />
+  }
+
+  if (approval.form?.kind === 'vault_secret') {
+    return <VaultSecretCard approval={approval} form={approval.form} />
   }
 
   if (approval.form) {
