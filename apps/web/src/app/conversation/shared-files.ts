@@ -1,4 +1,5 @@
 import { baseName, mimeOf } from '../../lib/media'
+import { SHARE_FILE_TOOL } from '../../lib/recent-files'
 import type { Message } from '../../lib/types'
 
 /** A file to open beside the chat: the daemon's path for it, or an object URL this page holds. */
@@ -11,8 +12,7 @@ export interface FileTarget {
 
 export { mimeOf }
 
-/** The tool a bot calls to hand the user a file; its `path` argument names it. */
-export const SHARE_FILE_TOOL = 'hexbot_share_file'
+export { SHARE_FILE_TOOL } from '../../lib/recent-files'
 
 /**
  * The files the bot shared in a message, once each, in the order it shared

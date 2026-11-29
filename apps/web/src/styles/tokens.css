@@ -357,6 +357,47 @@ body {
       opacity: 0.5;
     }
   }
+  /*
+   * The name pill above a chat opens the bot's details. Hovering it, or
+   * focusing it from the keyboard, slides a chevron in after the name and
+   * lights the glass a little more; open, the chevron points back. A screen
+   * without hover always shows it.
+   */
+  .hex-pill-cue {
+    width: 0;
+    margin-left: -8px;
+    opacity: 0;
+    transition:
+      width var(--hex-motion-fast) var(--hex-ease-out),
+      margin var(--hex-motion-fast) var(--hex-ease-out),
+      opacity var(--hex-motion-fast) var(--hex-ease-out),
+      rotate var(--hex-motion-fast) var(--hex-ease-out);
+  }
+  .hex-pill-cue-open {
+    rotate: 180deg;
+  }
+  .hex-pill:focus-visible .hex-pill-cue {
+    width: 14px;
+    margin-left: -4px;
+    opacity: 1;
+  }
+  @media (hover: hover) {
+    .hex-pill:hover .hex-pill-cue {
+      width: 14px;
+      margin-left: -4px;
+      opacity: 1;
+    }
+    .hex-glass.hex-pill:hover::after {
+      opacity: 0.8;
+    }
+  }
+  @media (hover: none) {
+    .hex-pill-cue {
+      width: 14px;
+      margin-left: -4px;
+      opacity: 1;
+    }
+  }
   .hex-glass.hex-glass-press:active::after {
     opacity: 1;
     transition-duration: var(--hex-motion-fast);

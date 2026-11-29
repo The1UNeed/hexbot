@@ -124,6 +124,10 @@ Close a Stopped card with its **×** once you have read it. If the bot shows Sto
 
 Everything a chat wants you to know that is not a message, such as a stopped turn, "Waiting on you", tools that did not connect or the offer to turn on notifications, shows as a card above the message box. When there are several, the most urgent is in front and the others peek out behind it; choose **N more** to see them all.
 
+## Files beside the chat
+
+In the web and desktop apps, choose the panel button at the top right of a bot's chat to open its files beside it. With none open yet, it shows **Recent**: the files you attached, the ones the bot shared or edited, and the ones you opened beside this chat before on this device, newest first. Choose one to open it in that tab. Choose **+** beside the tabs to see Recent again; a file already open says **Open**. Choose the bot's name above the chat to see its details instead; your open files stay open, and the panel button brings them back. A Markdown file with a table or picture reads formatted, as the chat shows it; choose **Markdown** to edit it. On the phone, the files button at the top of a bot's chat shows the same list, and a file opens on its own card.
+
 ## Search a chat
 
 In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (show earlier ones to search further back on the phone).

@@ -306,8 +306,21 @@ with Viewport Segments place both poses on the exact halves.
   PDF preview), and on iPhone Share saves or sends it. A visual's card there
   takes its bot's colour, like the bot's bubbles.
 - Files beside the chat open as tabs in the side panel, next to any
-  visuals, each shown and edited the way its kind wants. Text opens in the
-  editor (Markdown and plain text formatted, code and data as plain text);
+  visuals, each shown and edited the way its kind wants. The panel button at
+  the chat's top right (`PanelRight`, "Show files") opens them: the open tabs
+  if there are any, otherwise the Recent page, a browser's new tab. + beside
+  the tabs opens it again. It lists the chat's files newest first, once each:
+  the ones you opened beside it on this device, the ones you attached, and
+  the ones the bot shared or wrote ("You attached", "Scout edited"), with the
+  time, or Open for a file in a tab. A file chosen there takes the page's
+  tab. The name pill puts the bot's details on top instead; the tabs stay
+  open, hidden, beneath them, and the panel button brings them back. The
+  phone has the same list behind a Files button in the chat's bar, and a
+  file there opens on its card. Text opens in the
+  editor (Markdown and plain text formatted, code and data as plain text;
+  Markdown with a table, image or HTML the editor would drop reads as the
+  chat draws it, with Formatted and Markdown to switch, and is edited as
+  Markdown);
   CSV and TSV as a table (Table or Text), with cells edited in place, rows
   and columns added or removed, copy and paste as tab-separated text; HTML
   and SVG rendered in a frame that runs no scripts (Preview or Source).
@@ -430,7 +443,9 @@ notice. Working and idle draw the plain pill.
 
 ### Right: side panel
 
-- A glass card opened from the name pill above the chat. At the top, the
+- A glass card opened from the name pill above the chat. Hovering the pill,
+  or focusing it, lights its glass and slides a chevron in after the name
+  (always shown without hover); open, the chevron points back. At the top, the
   bot's large face (click it for the Bot / Upload picker), its name and
   label as bare fields saved on blur ("Add a label" when empty), and while
   the bot works, a blue status chip saying what it is doing in plain words

@@ -1,4 +1,13 @@
-import { ChartColumn, ChevronsRight, ExternalLink, FileText, Maximize2, X } from 'lucide-react'
+import {
+  ChartColumn,
+  ChevronsRight,
+  Clock,
+  ExternalLink,
+  FileText,
+  Maximize2,
+  Plus,
+  X
+} from 'lucide-react'
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -14,7 +23,8 @@ import { ScrollArea } from '../../components/ui/scroll-area'
 import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { useUi } from '../../stores/ui'
-import { isFileTab, useVisuals, visualsActions } from '../../stores/visuals'
+import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
+import { RecentPage } from '../panel/files/recent-page'
 
 import { closeTabs, FileTabView } from './file-tab'
 import {
@@ -381,8 +391,9 @@ function VisualTab({ shown, visual }: { shown: boolean; visual: Visual }) {
 }
 
 /**
- * The side panel's view of the visuals opened beside the chat: one tab each,
- * like a browser's. Closing the last tab, or the panel, closes them all.
+ * The side panel's view of the files and visuals opened beside the chat: one
+ * tab each, like a browser's, and + for the Recent page, the chat's files to
+ * open. Closing the last tab, or the panel, closes them all.
  */
 export function VisualPanel() {
   const tabs = useVisuals(state => state.tabs)
@@ -445,6 +456,8 @@ export function VisualPanel() {
                   >
                     {isFileTab(tab) ? (
                       <FileText className="shrink-0" size={13} />
+                    ) : isRecentTab(tab) ? (
+                      <Clock className="shrink-0" size={13} />
                     ) : (
                       <ChartColumn className="shrink-0" size={13} />
                     )}
@@ -462,6 +475,15 @@ export function VisualPanel() {
               )
             })}
           </div>
+          <button
+            aria-label="New tab"
+            className="hex-glass hex-glass-press hex-focus grid size-9 shrink-0 place-items-center rounded-full text-foreground/70 hover:text-foreground"
+            onClick={() => visualsActions().openRecent()}
+            title="Recent files"
+            type="button"
+          >
+            <Plus size={16} />
+          </button>
           <button
             aria-label="Close the side panel"
             className="hex-glass hex-glass-press hex-focus ml-auto grid size-9 shrink-0 place-items-center rounded-full text-foreground/70 hover:text-foreground"
@@ -491,8 +513,9 @@ export function VisualPanel() {
         ) : null
       )}
       <div className={cn(fileShown && 'hidden')}>
+        {active === RECENT_TAB ? <RecentPage /> : null}
         {tabs.map(tab =>
-          isFileTab(tab) ? null : (
+          isFileTab(tab) || isRecentTab(tab) ? null : (
             <VisualTab key={tab.toolId} shown={tab.toolId === active} visual={tab} />
           )
         )}

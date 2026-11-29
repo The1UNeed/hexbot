@@ -57,6 +57,8 @@ vi.mock('./storage', () => ({
   saveDaemon: async () => {},
   clearConnectSession: async () => {},
   loadConnectSession: async () => null,
+  loadOpenedFiles: async () => ({}),
+  saveOpenedFiles: async () => {},
   saveConnectSession: async () => {}
 }))
 vi.mock('./session', () => ({
@@ -126,7 +128,7 @@ vi.mock('../screens', async () => {
     ChatChooser: () => null, ConnectionScreen: () => null,
     DaemonSwitcher: () => null, FileSheet: () => null, LibraryScreen: () => null,
     ModelSummary: () => null, ProviderGoneCard: () => null, providerGone: () => false,
-    SearchSheet: () => null, SettingsScreen: () => null
+    RecentFilesSheet: () => null, SearchSheet: () => null, SettingsScreen: () => null
   }
 })
 

@@ -1,10 +1,11 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Bot, Message, ToolCall } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useFileComments } from '../../stores/file-comments'
+import { useRecentFiles } from '../../stores/recent-files'
 import { useSections } from '../../stores/sections'
 import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
@@ -145,6 +146,107 @@ describe('file tabs', () => {
   })
 })
 
+describe('the Recent page', () => {
+  beforeEach(() => {
+    useBots.setState({ byName: { scout: bot } })
+    useUi.setState({ lastSection: { bot: 'scout', section: 'daily' } })
+    useSections.setState({ liveSessionId: { daily: 's' } })
+    useRecentFiles.setState({ bySection: {} })
+    api.filesRead.mockResolvedValue({
+      mime: 'text/markdown',
+      modified: 1,
+      version: 'v1',
+      name: 'plan.md',
+      path: '/work/plan.md',
+      size: 20,
+      text: 'Ship the board Friday'
+    })
+  })
+
+  afterEach(() => {
+    visualsActions().closeAll()
+    vi.clearAllMocks()
+  })
+
+  it("lists the chat's files newest first, and opens one in the page's place", async () => {
+    transcript([
+      call({ args: { path: '/work/plan.md' }, name: 'write', toolId: 'a' }),
+      call({ args: { path: '/work/pins.csv' }, name: 'hexbot_share_file', toolId: 'b' })
+    ])
+    act(() => visualsActions().openRecent())
+    render(<VisualPanel />)
+
+    const page = await screen.findByTestId('recent-page')
+    const rows = within(page).getAllByRole('button')
+    expect(rows.map(row => row.textContent)).toEqual([
+      expect.stringContaining('pins.csvScout shared'),
+      expect.stringContaining('plan.mdScout edited')
+    ])
+
+    fireEvent.click(within(page).getByText('plan.md'))
+    expect(await screen.findByText('Ship the board Friday')).toBeInTheDocument()
+    // The file took the page's tab, as a browser's new tab does.
+    expect(useVisuals.getState().tabs.map(tab => tab.toolId)).toEqual(['file:/work/plan.md'])
+    // And the chat remembers it was opened here.
+    expect(useRecentFiles.getState().bySection.daily?.[0]?.path).toBe('/work/plan.md')
+  })
+
+  it('opens again from + beside the tabs, and says which files are open', async () => {
+    transcript([call({ args: { path: '/work/plan.md' }, name: 'write' })])
+    act(() => openFile('s', { mime: 'text/markdown', name: 'plan.md', path: '/work/plan.md' }))
+    render(<VisualPanel />)
+    await screen.findByText('Ship the board Friday')
+
+    fireEvent.click(screen.getByRole('button', { name: 'New tab' }))
+    const page = await screen.findByTestId('recent-page')
+    expect(within(page).getByRole('button', { name: /plan\.md/ })).toHaveTextContent('Open')
+    expect(screen.getByRole('tab', { name: 'Recent' })).toHaveAttribute('aria-selected', 'true')
+
+    // Choosing an open file shows its tab and closes the page.
+    fireEvent.click(within(page).getByText('plan.md'))
+    expect(useVisuals.getState().tabs.map(tab => tab.toolId)).toEqual(['file:/work/plan.md'])
+  })
+
+  it('says what will show up when the chat has no files yet', async () => {
+    transcript([])
+    act(() => visualsActions().openRecent())
+    render(<VisualPanel />)
+
+    expect(
+      await screen.findByText(
+        'Files you and Scout share in this chat, and the ones you open beside it, show up here.'
+      )
+    ).toBeInTheDocument()
+  })
+})
+
+describe('the side panel on top', () => {
+  afterEach(() => visualsActions().closeAll())
+
+  it('keeps open files beneath the details, and shows them again', () => {
+    openFile('s', { mime: 'text/markdown', name: 'plan.md', path: '/work/plan.md' })
+    expect(useVisuals.getState().shown).toBe(true)
+
+    visualsActions().hide()
+    expect(useVisuals.getState()).toMatchObject({ shown: false, active: 'file:/work/plan.md' })
+    expect(useVisuals.getState().tabs).toHaveLength(1)
+
+    visualsActions().show()
+    expect(useVisuals.getState().shown).toBe(true)
+
+    // Showing a tab by name, as a comment chip does, puts the tabs back on top.
+    visualsActions().hide()
+    visualsActions().activate('file:/work/plan.md')
+    expect(useVisuals.getState().shown).toBe(true)
+
+    // Closing the last tab leaves nothing on top.
+    visualsActions().close('file:/work/plan.md')
+    expect(useVisuals.getState().shown).toBe(false)
+    visualsActions().show()
+    expect(useVisuals.getState().shown).toBe(false)
+  })
+})
+
 describe('a file beside the chat', () => {
   beforeEach(() => {
     useBots.setState({ byName: { scout: bot } })
@@ -250,7 +352,7 @@ describe('a file beside the chat', () => {
     expect(screen.getByText('Updated by Scout')).toBeInTheDocument()
   })
 
-  it('switches to source when the bot adds what the formatted view would drop', async () => {
+  it('reads formatted, edited as Markdown, when the bot adds what the formatting tools would drop', async () => {
     act(() =>
       visualsActions().open(
         fileTab('plan.md', { mime: 'text/markdown', path: '/work/plan.md', sessionId: 's' })
@@ -271,7 +373,16 @@ describe('a file beside the chat', () => {
     })
     act(() => transcript([call({ args: { path: '/work/plan.md' }, name: 'edit' })]))
 
-    expect(await screen.findByLabelText('plan.md source')).toHaveValue(table)
+    // The table is drawn as a table, not left as pipes.
+    expect(await screen.findByRole('columnheader', { name: 'Pin' })).toBeInTheDocument()
+    expect(screen.getByRole('cell', { name: 'GPIO15' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Bold' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Markdown' }))
+    expect(screen.getByLabelText('plan.md source')).toHaveValue(table)
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Formatted' }))
+    expect(screen.getByRole('cell', { name: 'JTAG' })).toBeInTheDocument()
   })
 
   it("shows the bot's change in the formatted view after it landed in source view", async () => {

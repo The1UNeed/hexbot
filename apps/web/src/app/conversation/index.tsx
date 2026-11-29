@@ -1,13 +1,19 @@
-import 'katex/dist/katex.min.css'
-
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { useNavigate, useParams, useRouter } from '@tanstack/react-router'
-import { ArrowDown, Check, ChevronDown, Copy, PanelRight, Pencil, Undo2, X } from 'lucide-react'
+import {
+  ArrowDown,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  PanelRight,
+  Pencil,
+  Undo2,
+  X
+} from 'lucide-react'
 import {
   type CSSProperties,
-  isValidElement,
   memo,
-  type ReactElement,
   startTransition,
   useCallback,
   useEffect,
@@ -17,10 +23,6 @@ import {
   useState,
   useSyncExternalStore
 } from 'react'
-import ReactMarkdown, { type Components, defaultUrlTransform, type Options } from 'react-markdown'
-import rehypeKatex from 'rehype-katex'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
 
 import { Avatar, useFaceColor } from '../../components/ui/avatar'
 import { Button } from '../../components/ui/button'
@@ -40,12 +42,10 @@ import {
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
 import { moodForStatus } from '../../lib/face'
-import { mathDelimiters } from '../../lib/math'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
 import { useTurnCues } from '../../lib/sounds'
-import { tagOf } from '../../lib/tags'
 import { toMillis } from '../../lib/time'
 import type {
   ApprovalChoice,
@@ -90,7 +90,7 @@ import {
   useTranscripts
 } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
-import { visualsActions } from '../../stores/visuals'
+import { useVisuals, visualsActions } from '../../stores/visuals'
 
 import { AskingRow } from './asking-row'
 import { ClarifyCard } from './clarify-card'
@@ -100,6 +100,7 @@ import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './dra
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { filesOf, type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
+import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
 import {
   loadFailureNotice,
@@ -117,12 +118,15 @@ import { RoomConversation } from './room'
 import { useSearchJump } from './search-jump'
 import { SignInCard } from './sign-in-card'
 import { asks, liveMood, liveMoodsOf } from './steps'
-import { MessageLink, remarkMentions, TagScope } from './tags'
+import { TagScope } from './tags'
 import { ThreadView } from './thread-view'
 import { DeliveryMark, NotSent, useLate } from './unsent'
 import { visualsOf } from './visual'
 import { Visuals } from './visual-frame'
 import { isWorking, LiveStatus } from './work-status'
+
+// The chat's Markdown is drawn in markdown.tsx; callers keep importing it from here.
+export { Markdown }
 
 const dayKey = (time: number) => new Date(toMillis(time)).toDateString()
 
@@ -252,129 +256,6 @@ export function LoadEarlierMessages({ onClick }: { onClick: () => void }) {
     </button>
   )
 }
-
-/** Inline code: a small chip in the sentence. Fenced blocks go through `Pre`. */
-function InlineCode({ children }: { children?: React.ReactNode }) {
-  return (
-    <code className="rounded-[5px] bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.9em]">
-      {children}
-    </code>
-  )
-}
-
-/**
- * A fenced block, with or without a language: the `pre` is the signal, so a
- * plain ``` block is a block too and never a row of inline chips.
- */
-function Pre({ children }: { children?: React.ReactNode }) {
-  const code = isValidElement<{ children?: React.ReactNode; className?: string }>(children)
-    ? children.props
-    : { children, className: '' }
-
-  return <CodeBlock className={code.className}>{code.children}</CodeBlock>
-}
-
-function CodeBlock({ children, className }: { children?: React.ReactNode; className?: string }) {
-  const language = /language-([^ ]+)/.exec(className ?? '')?.[1]
-  const text = String(children ?? '').replace(/\n$/, '')
-
-  // The language sits in a quiet header when there is one; a bare block keeps
-  // only the copy button, floating in its corner until hovered.
-  return (
-    <div className="group/code relative my-3 overflow-hidden rounded-[14px] bg-background/70">
-      {language ? (
-        <div className="px-3 pt-2 text-[length:var(--text-meta)] text-muted">{language}</div>
-      ) : null}
-      <button
-        aria-label="Copy code"
-        className="hex-focus absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full text-muted opacity-0 transition-[opacity,background-color,color] duration-[var(--hex-motion-fast)] group-hover/code:opacity-100 hover:bg-surface-2 hover:text-foreground focus-visible:opacity-100 touch:opacity-100"
-        onClick={() => void navigator.clipboard.writeText(text)}
-        type="button"
-      >
-        <Copy size={12} />
-      </button>
-      <pre
-        className={cn(
-          'overflow-auto px-3 pb-2.5 font-mono text-[length:var(--text-secondary)] leading-relaxed',
-          language ? 'pt-1' : 'pt-2.5'
-        )}
-      >
-        <code>{text}</code>
-      </pre>
-    </div>
-  )
-}
-
-const markdownComponents: Components = {
-  // A link that names a page, a bot, a file or a place in Hexbot is a tag (tags.tsx).
-  a: MessageLink,
-  code: InlineCode,
-  pre: Pre,
-  table: props => (
-    <div className="overflow-x-auto">
-      <table className="my-3 w-full border-collapse" {...props} />
-    </div>
-  ),
-  // Tints of the text colour, not surface greys, so a table sits on any bubble:
-  // a bot's wash or your own inverted one.
-  td: props => <td className="border border-current/15 p-2" {...props} />,
-  th: props => <th className="border border-current/15 bg-current/6 p-2 text-left" {...props} />
-}
-
-// A lone $ is too often money, so math needs $$ (or the \( \) and \[ \] mathDelimiters converts).
-const remarkPlugins: Options['remarkPlugins'] = [
-  remarkGfm,
-  [remarkMath, { singleDollarTextMath: false }],
-  remarkMentions
-]
-
-/** Tag targets (`hexbot:room/…`, a file's path) pass; any other link keeps the usual rules. */
-const urlTransform: Options['urlTransform'] = url => (tagOf(url) ? url : defaultUrlTransform(url))
-
-const rehypePlugins: Options['rehypePlugins'] = [rehypeKatex]
-
-/**
- * Parsed messages by text, newest last. Switching back to a chat draws its
- * messages without parsing them again; the elements hold no state of their own.
- */
-const parsed = new Map<string, ReactElement>()
-const PARSED = 400
-
-export const Markdown = memo(function Markdown({
-  streaming = false,
-  text
-}: {
-  /** Text still being written: each revision is drawn once, so none is kept. */
-  streaming?: boolean
-  text: string
-}) {
-  let element = parsed.get(text)
-
-  if (element) {
-    parsed.delete(text)
-  } else {
-    // react-markdown's sync renderer is a plain function of its options.
-    element = ReactMarkdown({
-      children: mathDelimiters(text),
-      components: markdownComponents,
-      rehypePlugins,
-      remarkPlugins,
-      urlTransform
-    })
-
-    if (streaming) {
-      return element
-    }
-
-    if (parsed.size >= PARSED) {
-      parsed.delete(parsed.keys().next().value!)
-    }
-  }
-
-  parsed.set(text, element)
-
-  return element
-})
 
 /**
  * What a message carries, above its bubble: the files you sent, or the ones the
@@ -2300,6 +2181,29 @@ function BotConversation() {
   useSearchJump(viewport, visible)
   const togglePanel = useUi(state => state.toggleRightPanel)
   const panelOpen = useUi(state => state.rightPanelOpen)
+  const filesShown = useVisuals(state => state.shown && state.tabs.length > 0)
+  const hasTabs = useVisuals(state => state.tabs.length > 0)
+  // The side panel holds the bot's details, from the name pill, or the files
+  // beside the chat, from the panel button. Open files stay open beneath the details.
+  const detailsShown = panelOpen && !filesShown
+
+  const toggleDetails = () => {
+    if (filesShown) {
+      visualsActions().hide()
+      togglePanel(true)
+    } else {
+      togglePanel()
+    }
+  }
+
+  const showFiles = () => {
+    if (hasTabs) {
+      visualsActions().show()
+    } else {
+      visualsActions().openRecent()
+    }
+  }
+
   const [composerBox, composerHeight] = useHeight<HTMLDivElement>()
   // The header grows when a notice joins the name pill; the chat clears it.
   const [headerBox, headerHeight] = useHeight<HTMLElement>()
@@ -3479,11 +3383,11 @@ function BotConversation() {
         ref={headerBox}
       >
         <button
-          aria-expanded={panelOpen}
+          aria-expanded={detailsShown}
           aria-label={name}
-          className="hex-glass hex-glass-press hex-focus hex-no-drag pointer-events-auto flex h-9 max-w-[min(100%,30rem)] [--hex-press-scale:1.04] min-w-0 items-center gap-2 rounded-full pr-4 pl-1.5"
-          onClick={() => togglePanel()}
-          title={panelOpen ? 'Hide details' : 'Show details'}
+          className="hex-pill hex-glass hex-glass-press hex-focus hex-no-drag pointer-events-auto flex h-9 max-w-[min(100%,30rem)] [--hex-press-scale:1.04] min-w-0 items-center gap-2 rounded-full pr-4 pl-1.5"
+          onClick={toggleDetails}
+          title={detailsShown ? 'Hide details' : 'Show details'}
           type="button"
         >
           <span className="relative shrink-0">
@@ -3498,14 +3402,22 @@ function BotConversation() {
           <span className="min-w-0 truncate text-[length:var(--text-secondary)] font-semibold">
             {name}
           </span>
+          {/* Hovering says the pill opens something: a chevron slides in after the name. */}
+          <ChevronRight
+            aria-hidden
+            className={cn('hex-pill-cue shrink-0 text-muted', detailsShown && 'hex-pill-cue-open')}
+            size={14}
+            strokeWidth={2.4}
+          />
         </button>
       </header>
       <div className="hex-no-drag absolute top-2.5 right-3 z-30 flex items-center gap-1.5">
-        {panelOpen ? null : (
+        {filesShown ? null : (
           <button
-            aria-label="Toggle profile panel"
+            aria-label="Show files"
             className="hex-glass hex-glass-press hex-focus hex-fade grid size-9 place-items-center rounded-full text-foreground/70 hover:text-foreground"
-            onClick={() => togglePanel()}
+            onClick={showFiles}
+            title="Files"
             type="button"
           >
             <PanelRight size={16} />

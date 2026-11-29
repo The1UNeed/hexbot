@@ -304,7 +304,7 @@ describe('Fingerprint', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('opens a file with a table as Markdown, and saves the table intact', async () => {
+  it('reads a file with a table formatted, edits it as Markdown, and saves the table intact', async () => {
     const update = vi.fn(async () => {})
     const table = '# Soul\n\n| Day | Plan |\n| --- | --- |\n| Mon | Walk |\n'
     useBots.setState({ byName: { muse: { ...bot, persona: table } }, update } as never)
@@ -313,15 +313,23 @@ describe('Fingerprint', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Fingerprint' }))
     fireEvent.click(screen.getByTestId('fingerprint-soul'))
     const editor = await screen.findByTestId('document-editor')
+    expect(within(editor).getByRole('cell', { name: 'Walk' })).toBeInTheDocument()
+    // The formatting tools would drop the table, so the switch stands in for them.
+    expect(within(editor).queryByRole('button', { name: 'Bold' })).toBeNull()
+    fireEvent.click(within(editor).getByRole('radio', { name: 'Markdown' }))
     const source = within(editor).getByRole('textbox', { name: 'Muse · Soul source' })
     expect(source).toHaveValue(table)
-    fireEvent.click(within(editor).getByRole('button', { name: 'More' }))
-    expect((await screen.findByText('View formatted')).closest('[role=menuitem]')).toHaveAttribute(
-      'aria-disabled',
-      'true'
-    )
 
-    fireEvent.change(source, { target: { value: `${table}| Tue | Read |\n` } })
+    // Printed from the Markdown view, the table stays a table, and the view stays put.
+    fireEvent.click(within(editor).getByRole('button', { name: 'More' }))
+    fireEvent.click(await screen.findByText('Download as PDF'))
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden]')
+    expect(frame?.contentDocument?.body.innerHTML).toMatch(/<table[\s\S]*Walk/)
+    // The same field, so its caret and selection stay where they were.
+    const field = within(editor).getByRole('textbox', { name: 'Muse · Soul source' })
+    expect(field).toBe(source)
+
+    fireEvent.change(field, { target: { value: `${table}| Tue | Read |\n` } })
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith('muse', { persona: `${table}| Tue | Read |\n` })
     )
