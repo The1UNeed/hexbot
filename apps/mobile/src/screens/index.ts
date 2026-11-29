@@ -27,6 +27,7 @@ export {
   listConversations
 } from './HomeScreen'
 export { LibraryScreen, type LibraryScreenProps } from './LibraryScreen'
+export { RecentFilesSheet, type RecentFilesSheetProps } from './RecentFilesSheet'
 export { SearchSheet, type SearchSheetProps } from './SearchSheet'
 export { type DaemonArea, SettingsScreen, type SettingsScreenProps } from './SettingsScreen'
 export type * from './types'

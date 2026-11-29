@@ -28,6 +28,8 @@ export interface ModalSheetProps {
   header?: ReactNode
   /** Turn off for bodies that scroll themselves. */
   scroll?: boolean
+  /** iOS: the page sheet has finished sliding away, so another one may present. */
+  onDismiss?: () => void
 }
 
 /**
@@ -35,12 +37,13 @@ export interface ModalSheetProps {
  * page sheet, which picks up Liquid Glass and swipe-to-dismiss from the
  * system; Android gets a full-screen panel with the same header.
  */
-export function ModalSheet({ visible, ...props }: ModalSheetProps) {
+export function ModalSheet({ onDismiss, visible, ...props }: ModalSheetProps) {
   useCover(visible)
 
   return (
     <Modal
       animationType="slide"
+      onDismiss={onDismiss}
       onRequestClose={props.onClose}
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : undefined}
       statusBarTranslucent

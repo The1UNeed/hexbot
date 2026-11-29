@@ -587,6 +587,17 @@ try {
   await expect
     .poll(async () => (await rpc('session.status', { session_id: live })).status)
     .toBe('idle')
+  // Files in the bar lists the chat's files; one opens on its card.
+  await page.getByTestId('chat-files').click()
+  await expect(page.getByTestId('recent-file-brief.txt')).toBeVisible()
+  await expect(page.getByTestId('recent-file-brief.txt')).toContainText('You attached')
+  await page.screenshot({ path: path.join(artifacts, 'recent-files.png') })
+  await page.getByTestId('recent-file-brief.txt').click()
+  await expect(page.getByTestId('recent-files-sheet')).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'File text' })).toHaveValue('A brief from the phone.')
+  await page.screenshot({ path: path.join(artifacts, 'recent-file-open.png') })
+  await page.getByTestId('file-sheet-close').click()
+  await expect(page.getByTestId('file-sheet')).toHaveCount(0)
   const otherSubmit = {
     session_id: live,
     text: 'Read the other app attachment',

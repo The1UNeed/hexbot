@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store'
 import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
 import { bytesToHex } from '@noble/hashes/utils'
+import type { ChatFile } from '../../../web/src/lib/recent-files'
 import type { ComputerQuality, SavedDaemon } from './types'
 const memory = new Map<string, string>()
 // The browser preview never writes credentials to localStorage.
@@ -77,3 +78,28 @@ export const loadPluginsTable = async () =>
   (await AsyncStorage.getItem('hexbot.plugins-table')) === 'on'
 export const savePluginsTable = (on: boolean) =>
   AsyncStorage.setItem('hexbot.plugins-table', on ? 'on' : 'off')
+
+/** The files opened from each chat on this phone, newest first, for its Recent files. */
+export async function loadOpenedFiles(): Promise<Record<string, ChatFile[]>> {
+  try {
+    const parsed: unknown = JSON.parse((await AsyncStorage.getItem('hexbot.recent-files')) ?? '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).map(([section, list]) => [
+        section,
+        Array.isArray(list)
+          ? list.filter(
+              (file): file is ChatFile =>
+                typeof file?.path === 'string' &&
+                typeof file?.name === 'string' &&
+                typeof file?.at === 'number'
+            )
+          : []
+      ])
+    )
+  } catch {
+    return {}
+  }
+}
+export const saveOpenedFiles = (bySection: Record<string, ChatFile[]>) =>
+  AsyncStorage.setItem('hexbot.recent-files', JSON.stringify(bySection))

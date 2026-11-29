@@ -182,6 +182,8 @@ export interface ChatScreenProps {
   onOpenFile?: (file: AttachmentView) => void
   /** Opens search in this conversation; the button shows only with this. */
   onOpenSearch?: () => void
+  /** Opens a bot's chat's Recent files; the button shows only with this. */
+  onOpenFiles?: () => void
   /** A message search found: the transcript scrolls to it and marks it. A new nonce shows it again. */
   focus?: { id: string; nonce: number } | null
   /** Under the empty state of a new chat, such as the model it will use. */
@@ -204,6 +206,7 @@ export interface BarAction {
   systemImage:
     | 'desktopcomputer'
     | 'desktopcomputer.and.arrow.down'
+    | 'doc.on.doc'
     | 'gearshape'
     | 'magnifyingglass'
     | 'person.crop.circle'
@@ -214,7 +217,7 @@ export interface BarAction {
 
 /**
  * The buttons a chat puts in the system's bar, in reading order: Search, the
- * bots' computer, and the profile or room settings. iOS moves them into the
+ * chat's files, the bots' computer, and the profile or room settings. iOS moves them into the
  * side rail on the closed iPhone Duo, top to bottom in the same order. Each
  * shows only when the screen offers it.
  */
@@ -229,6 +232,16 @@ export function chatActions(props: ChatScreenProps): BarAction[] {
       label: 'Search',
       onPress: props.onOpenSearch,
       systemImage: 'magnifyingglass'
+    })
+  }
+
+  if (props.onOpenFiles) {
+    actions.push({
+      accessibilityLabel: 'Recent files',
+      key: 'files',
+      label: 'Files',
+      onPress: props.onOpenFiles,
+      systemImage: 'doc.on.doc'
     })
   }
 
