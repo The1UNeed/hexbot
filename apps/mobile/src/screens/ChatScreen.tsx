@@ -889,7 +889,17 @@ function MessageBubble({
               />
             )
             return file.kind === 'image' || file.kind === 'video' || file.kind === 'audio' ? (
-              <MediaAttachment card={card} file={file} key={file.id} load={loadMedia} />
+              <MediaAttachment
+                card={card}
+                file={file}
+                key={file.id}
+                load={loadMedia}
+                onOpen={
+                  file.kind === 'image' && file.path && onOpenFile
+                    ? () => onOpenFile(file)
+                    : undefined
+                }
+              />
             ) : (
               card
             )

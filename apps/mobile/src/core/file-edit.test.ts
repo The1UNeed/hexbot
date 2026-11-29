@@ -8,9 +8,9 @@ import {
   asSaved,
   cropWithin,
   editorOf,
+  exportedName,
   freshSteps,
   markSizes,
-  pictureName,
   rangeQuote,
   redo,
   rowsOf,
@@ -46,11 +46,16 @@ describe('the editor a file opens in', () => {
     ).toBeNull()
   })
 
-  it('saves PNG, JPEG and WebP back, and names any other picture as the PNG it sends', () => {
+  it('saves PNG, JPEG and WebP back, and no other picture', () => {
     expect(savesPicture('image/jpeg')).toBe(true)
     expect(savesPicture('image/gif')).toBe(false)
-    expect(pictureName('shot.jpg', 'image/jpeg')).toBe('shot.jpg')
-    expect(pictureName('loop.gif', 'image/gif')).toBe('loop.png')
+  })
+
+  it('names an export by the format it was written in', () => {
+    expect(exportedName('shot.webp', 'image/webp', 'data:image/webp;base64,AA')).toBe('shot.webp')
+    // WebKit writes no WebP: the PNG it gives goes by a PNG name.
+    expect(exportedName('shot.webp', 'image/webp', 'data:image/png;base64,AA')).toBe('shot.png')
+    expect(exportedName('loop.gif', 'image/gif', 'data:image/png;base64,AA')).toBe('loop.png')
   })
 })
 

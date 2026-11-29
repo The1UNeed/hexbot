@@ -9,7 +9,7 @@ import {
   freshSteps,
   markSizes,
   pictureMime,
-  pictureName,
+  exportedName,
   redo,
   step,
   undo
@@ -100,8 +100,11 @@ export function ImageMarkup({
   latest.current = steps
   const sizes = markSizes(natural?.w ?? 800, natural?.h ?? 800, size)
   const mime = pictureMime(file.mime)
+  const [encodes, setEncodes] = useState(true)
 
-  useEffect(() => onDirty(steps.now !== saved.current), [onDirty, steps.now])
+  // Saved over its file only in its own format; one this phone can't write goes with Add to message.
+  const saves = !!write && encodes
+  useEffect(() => onDirty(saves && steps.now !== saved.current), [onDirty, saves, steps.now])
 
   // The comment's note was added or let go: its area no longer waits.
   useEffect(() => {
@@ -122,7 +125,7 @@ export function ImageMarkup({
   handle.current = {
     save: async () => {
       const now = latest.current.now
-      if (now === saved.current) return true
+      if (now === saved.current || !saves) return true
       if (!write || !(await write({ data_url: await exportNow() }))) return false
       saved.current = now
       onDirty(latest.current.now !== now)
@@ -218,7 +221,10 @@ export function ImageMarkup({
                 marks: current.marks.map(mark => (mark.id === id ? moved(mark, dx, dy) : mark))
               })
             }}
-            onReady={(w, h) => setNatural({ h, w })}
+            onReady={(w, h, writes) => {
+              setNatural({ h, w })
+              setEncodes(writes)
+            }}
             onSelect={setSelected}
             onTap={(x, y) => {
               setTyping({ x, y })
@@ -398,7 +404,7 @@ export function ImageMarkup({
             label="Add to message"
             onPress={() =>
               void exportNow().then(url => {
-                onAdd(url, pictureName(file.name, file.mime))
+                onAdd(url, exportedName(file.name, file.mime, url))
                 setAdded(true)
                 setTimeout(() => setAdded(false), 1600)
               })

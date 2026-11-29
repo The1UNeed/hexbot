@@ -47,7 +47,8 @@ export interface MarkupCanvasProps {
   /** Asks for the picture as marked up, by a new number each time. */
   exportId: number
   exportMime: string
-  onReady: (width: number, height: number) => Promise<void> | void
+  /** `encodes`: the web view can write `exportMime`; WebKit writes no WebP, only PNG. */
+  onReady: (width: number, height: number, encodes: boolean) => Promise<void> | void
   onMark: (mark: Mark) => Promise<void> | void
   onMove: (id: string, dx: number, dy: number) => Promise<void> | void
   onSelect: (id: string | null) => Promise<void> | void
@@ -114,7 +115,11 @@ export default function MarkupCanvas(props: MarkupCanvasProps) {
         next.onload = () => {
           if (!live) return
           setImage(next)
-          void latest.current.onReady(next.naturalWidth, next.naturalHeight)
+          const probe = document.createElement('canvas')
+          probe.width = probe.height = 1
+          const type = latest.current.exportMime
+          const encodes = probe.toDataURL(type).startsWith(`data:${type}`)
+          void latest.current.onReady(next.naturalWidth, next.naturalHeight, encodes)
         }
         next.onerror = () => live && void latest.current.onFailed()
         next.src = src

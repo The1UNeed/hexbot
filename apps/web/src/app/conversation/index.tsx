@@ -100,7 +100,7 @@ import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './dra
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { filesOf, type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
-import { type ImageOpener, MediaView } from './media'
+import { type ImageOpener, markupSource, MediaView } from './media'
 import {
   loadFailureNotice,
   stoppedNotice,
@@ -2209,6 +2209,8 @@ function BotConversation() {
     name?: string
     src: string
     whole?: () => Promise<string | undefined>
+    /** Mark up could not read the picture whole; it says so and stays. */
+    failed?: boolean
   }>(null)
 
   const showImage = useCallback<ImageOpener>(
@@ -3563,9 +3565,14 @@ function BotConversation() {
                     // streamed picture is read whole first: the editor draws its bytes.
                     const shown = lightbox
 
-                    const src = /^(data|blob):/.test(shown.src)
-                      ? shown.src
-                      : ((await shown.whole?.().catch(() => undefined)) ?? shown.src)
+                    const src = await markupSource(shown.src, shown.whole)
+
+                    // The stream link alone can't be exported from the editor: say so, and stay.
+                    if (!src) {
+                      setLightbox(current => (current === shown ? { ...shown, failed: true } : current))
+
+                      return
+                    }
 
                     const named = shown.name ? mimeOf(shown.name) : ''
 
@@ -3584,8 +3591,16 @@ function BotConversation() {
                 type="button"
               >
                 <Pencil size={14} />
-                Mark up
+                {lightbox.failed ? 'Try Mark up again' : 'Mark up'}
               </button>
+            ) : null}
+            {lightbox?.failed ? (
+              <span
+                className="hex-glass flex h-9 items-center rounded-full px-3.5 text-[length:var(--text-secondary)] text-foreground"
+                role="alert"
+              >
+                Couldn't read the picture.
+              </span>
             ) : null}
             <button
               aria-label="Close image"

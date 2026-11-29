@@ -755,7 +755,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const item = attachments.find(file => file.id === id)
     const asset = attachmentData.current.get(id)
     if (item?.status !== 'ready' || !asset) return
-    if (item.path && item.kind !== 'pdf' && !asset.kept) return setFile(item)
+    if (item.path && item.kind !== 'pdf' && !asset.kept) return setFile({ ...item, staged: true })
     const base64 =
       typeof asset.params.content_base64 === 'string'
         ? asset.params.content_base64
@@ -1406,6 +1406,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   )
   const send = (text: string) => {
     const pending = mobile.chat.questions[0]
+    // Comments alone don't answer the bot's question; they wait for the next message.
+    if (pending?.questions[0] && !text.trim() && !attachmentData.current.size) return
     if (pending?.questions[0]) {
       if (attachmentData.current.size) {
         const q = pending.questions[0]

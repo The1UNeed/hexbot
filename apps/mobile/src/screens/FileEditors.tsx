@@ -372,6 +372,7 @@ export function TableEditor({
                 onBlur={commitCell}
                 onChangeText={typeCell}
                 onSubmitEditing={commitCell}
+                multiline
                 returnKeyType="done"
                 selectionColor={theme.accent}
                 style={[styles.cellField, { backgroundColor: theme.fill, color: theme.text }]}
@@ -479,7 +480,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 8
   },
-  cellField: { borderRadius: 10, flex: 1, fontSize: 16, minHeight: 40, paddingHorizontal: 12 },
+  cellField: {
+    borderRadius: 10,
+    flex: 1,
+    fontSize: 16,
+    maxHeight: 120,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 9
+  },
   cellName: { minWidth: 44 },
   cellRow: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   code: { fontFamily: mono, fontSize: 13, lineHeight: 19 },

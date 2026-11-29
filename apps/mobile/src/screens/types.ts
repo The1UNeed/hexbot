@@ -128,6 +128,12 @@ export interface AttachmentView {
   path?: string
   /** The file itself, for one only this phone holds whole, such as a PDF in the composer. */
   local?: import('../core/files').OpenedFile
+  /**
+   * Waiting in the composer: Send gives the bot the copy taken when it
+   * uploaded, so a picture marked up on its card goes with Add to message,
+   * never saved over that copy.
+   */
+  staged?: boolean
 }
 
 /** A file in the composer. It uploads as soon as it is picked; Send waits for it. */

@@ -341,7 +341,10 @@ with Viewport Segments place both poses on the exact halves.
   Markdown (Formatted or Edit) are edited in a field, CSV and TSV as a table
   whose picked cell the field under it edits (Add row adds one), and
   pictures are marked up with the same tools, colours and sizes, drawn by
-  the desktop's renderer in a web view. Save, or closing the card, writes
+  the desktop's renderer in a web view; a tap on a picture in a message
+  opens it there. A picture waiting in the composer, or one the phone can't
+  write in its own format (a GIF, or WebP on iPhone), is marked up only to
+  add to the message. Save, or closing the card, writes
   the edit back; a save after the bot changed the file is refused with
   "Load {bot}'s version". Selecting words, a cell (a long press picks the
   range up to another) or an area of a picture offers Comment; the note is
