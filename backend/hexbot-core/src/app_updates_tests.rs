@@ -240,3 +240,32 @@ fn one_run_at_a_time_and_the_same_run_may_claim_again() {
     assert!(list(home, "local", 0).unwrap()["run"].is_null());
     claim(&local, "run-c", "begin").unwrap();
 }
+
+#[test]
+fn a_run_with_run_ids_never_takes_a_request_without_one() {
+    let (home, local, laptop) = home();
+    let home = home.path();
+    let _laptop = reporter(home, &laptop, 5001, app("app.hexbot.client", "0.1.5"));
+    run(
+        home,
+        "local",
+        &local,
+        &json!({"run_id":"run-a","action":"begin","protocol":2}),
+    )
+    .unwrap();
+    let mut request =
+        json!({"device":laptop,"app_id":"app.hexbot.client","action":"commit","request_id":"r1"});
+    // From the claiming device, but this run names itself: refused.
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4409
+    );
+    request["run_id"] = json!("");
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4200
+    );
+    request["run_id"] = json!("run-a");
+    update(home, "local", &local, &request).unwrap();
+    detach(home, 5001);
+}

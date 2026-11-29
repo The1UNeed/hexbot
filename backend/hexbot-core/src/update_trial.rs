@@ -69,7 +69,10 @@ fn settle_pending(home: &Path) -> Result<()> {
     let Ok(bytes) = fs::read(pending_path(home)) else {
         return Ok(());
     };
-    if let Ok(pending) = serde_json::from_slice::<Value>(&bytes) {
+    if let Ok(pending) = serde_json::from_slice::<Value>(&bytes)
+        // An outcome already written for this update, a failure, stands.
+        && outcome(home).is_none_or(|outcome| outcome["id"] != pending["id"])
+    {
         let field = |key: &str| pending[key].as_str().unwrap_or_default().to_owned();
         let to = field("to");
         let status = if to == crate::version() {
@@ -311,7 +314,8 @@ pub fn decide(trial: &Trial, version: &str, selected: Option<&Path>) -> Start {
 pub fn on_start(home: &Path) -> Result<Option<TrialGuard>> {
     let Some(mut trial) = read_trial(home)? else {
         // Left by an update that failed before it switched.
-        remove(&snapshots(home))?;
+        // Best effort: a snapshot that won't go must not stop the daemon.
+        let _ = remove(&snapshots(home));
         settle_pending(home)?;
         return Ok(None);
     };
@@ -401,6 +405,7 @@ pub fn abandon(home: &Path, id: &str, to_version: &str, reason: &str) -> Result<
             Some(reason),
         )?;
         remove(&snapshots(home).join(id))?;
+        remove(&pending_path(home))?;
     }
     services::selected_native_executable(home)
 }

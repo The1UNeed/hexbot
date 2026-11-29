@@ -422,3 +422,35 @@ fn a_kept_update_stays_kept_when_its_snapshot_wont_delete() {
     assert!(read_trial(home.path()).unwrap().is_none());
     assert_eq!(outcome(home.path()).unwrap()["status"], "committed");
 }
+
+#[test]
+fn a_failed_switch_without_a_trial_keeps_its_reason() {
+    let home = Home::new("0.0.1");
+    write_pending(home.path(), "u1", "99.0.0").unwrap();
+    // Activation failed after the marker was written.
+    abandon(home.path(), "u1", "99.0.0", "the disk is full").unwrap();
+    assert!(on_start(home.path()).unwrap().is_none());
+    let outcome = outcome(home.path()).unwrap();
+    assert_eq!(outcome["status"], "failed");
+    assert_eq!(outcome["reason"], "the disk is full");
+    // A marker left beside an outcome for the same update never overwrites it.
+    write_pending(home.path(), "u1", "99.0.0").unwrap();
+    assert!(on_start(home.path()).unwrap().is_none());
+    assert_eq!(outcome_of(home.path())["status"], "failed");
+}
+
+fn outcome_of(home: &Path) -> Value {
+    outcome(home).unwrap()
+}
+
+#[test]
+fn a_snapshot_that_wont_go_never_stops_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("0.0.1");
+    let snapshots = home.path().join("runtime/update-snapshots");
+    fs::create_dir_all(snapshots.join("old")).unwrap();
+    fs::set_permissions(&snapshots, fs::Permissions::from_mode(0o500)).unwrap();
+    let started = on_start(home.path());
+    fs::set_permissions(&snapshots, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(started.unwrap().is_none());
+}

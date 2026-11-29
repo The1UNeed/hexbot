@@ -71,7 +71,8 @@ export function daemonSteps(rpc: Rpc): DaemonSteps {
 
   return {
     claim: async runId => {
-      await rpc('hexbot.update.run', { action: 'begin', run_id: runId })
+      // Protocol 2: every prepare and commit names this run.
+      await rpc('hexbot.update.run', { action: 'begin', protocol: 2, run_id: runId })
     },
     release: async runId => {
       await rpc('hexbot.update.run', { action: 'end', run_id: runId })

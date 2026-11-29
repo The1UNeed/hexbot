@@ -282,9 +282,15 @@ pub fn update(home: &Path, owner: &str, caller: &str, p: &Value) -> Result<Value
     // device claimed.
     if action != "cancel" {
         let live = live_run(home)?;
-        let holds = match text(p, "run_id", 64) {
-            Some(run_id) => live.as_ref().and_then(|run| run["run_id"].as_str()) == Some(&run_id),
-            None => live.as_ref().is_some_and(|run| run["device"] == caller),
+        let holds = match p.get("run_id") {
+            Some(Value::String(run_id)) if crate::update_trial::valid_id(run_id) => {
+                live.as_ref().and_then(|run| run["run_id"].as_str()) == Some(run_id.as_str())
+            }
+            Some(_) => return Err(Error::new(4200, "invalid parameter: run_id")),
+            // Only for a claim made by such a client, never one with run ids.
+            None => live
+                .as_ref()
+                .is_some_and(|run| run["device"] == caller && run["protocol"] != 2),
         };
         if !holds {
             return Err(Error::new(4409, "This update run is over"));
@@ -334,8 +340,9 @@ pub fn run(home: &Path, owner: &str, device: &str, p: &Value) -> Result<Value> {
         if current.is_some() && !ours {
             return Err(Error::new(4409, "Another update is running"));
         }
-        let run =
-            json!({"run_id": run_id, "device": device, "expires_at": common::now() + RUN_SECONDS});
+        // Protocol 2: this run names itself on every prepare and commit.
+        let run = json!({"run_id": run_id, "device": device, "protocol": (p["protocol"] == 2).then_some(2),
+            "expires_at": common::now() + RUN_SECONDS});
         common::atomic_write(&home.join(RUN), run.to_string().as_bytes())?;
         Some(run)
     } else {
