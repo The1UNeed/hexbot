@@ -327,6 +327,13 @@ export function parseSentence(input: string, world: SentenceWorld): null | Sente
     return problem('To leave bots out, say "but not" or "except" and then the bots.')
   }
 
+  // "Take Gmail from Owl and give it to Fox" is two changes; read as one, both would go the same way.
+  const other = verb === 'give' ? 'take' : 'give'
+
+  if ([...main.rest, ...(but?.rest ?? [])].some(word => VERBS[word] === other)) {
+    return problem('One change in a sentence: give or take, not both.')
+  }
+
   const on = verb === 'give'
   const waiting = columns.find(column => column.waiting)
 

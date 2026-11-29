@@ -2346,6 +2346,8 @@ export function Management({
           name,
           description: about,
           mcp,
+          // With plugins as a table no bot has it yet: it is ticked there and reviewed.
+          ...(pluginsTable ? { bots: [] } : {}),
           // JSON strings are valid YAML, so any description survives the frontmatter.
           ...(skill
             ? {
@@ -2392,7 +2394,8 @@ export function Management({
                 'Optional. How bots should use this server: which tools to call and what to avoid.'
               )}
               <Text tone="muted" variant="footnote">
-                On for every bot. Add tokens on the server's card once it is added.
+                {pluginsTable ? 'No bot has it until you tick its boxes in Plugins.' : 'On for every bot.'} Add
+                tokens on the server's card once it is added.
               </Text>
             </>
           )}
@@ -2481,16 +2484,11 @@ export function Management({
           onConnect={p => navigate('connector', p.connector as unknown as RowData)}
           onOpenPlugin={p => navigate('plugin', p as unknown as RowData)}
           plugins={plugins}
+          read={async () => pluginRows(await rpc<PluginsList>('hexbot.plugins.list'))}
           reload={() => load()}
-          // Only bots that still exist are sent: one deleted elsewhere
-          // would make the daemon refuse the whole change.
-          setBots={(p, names) =>
-            rpc('hexbot.plugins.set_bots', {
-              kind: p.kind,
-              id: p.id,
-              bots: names.filter(name => bots.some(b => b.name === name))
-            })
-          }
+          // The list comes from the plugins as just read, so it holds no bot
+          // deleted elsewhere and every bot made since this page opened.
+          setBots={(p, names) => rpc('hexbot.plugins.set_bots', { kind: p.kind, id: p.id, bots: names })}
         />
       ) : (
         list
@@ -2621,7 +2619,8 @@ export function Management({
           ) : null}
           {/* Until it is set up, a plugin can be taken away from bots but not given,
               except to a bot whose own settings hold its key. */}
-          {isDiscord(p) ? null : (
+          {/* With plugins as a table, bots are ticked there, where a change is reviewed and undone. */}
+          {isDiscord(p) || (pluginsTable && !bot) ? null : (
             <Group
               title="Bots"
               footer={p.ready ? undefined : `Set up ${p.name} before giving it to a bot.`}
@@ -3016,7 +3015,8 @@ export function Management({
           content: skillContent(str(values.description), str(values.instructions)),
           // Adding never replaces a skill of the same name.
           create: true,
-          ...(bot ? { bot: bot.name } : {})
+          // With plugins as a table no bot has it yet: it is ticked there and reviewed.
+          ...(bot ? { bot: bot.name } : pluginsTable ? { bots_disabled: mobile.bots.map(b => b.name) } : {})
         })
       content = (
         <Group footer="A skill built into Hexbot can't be added again.">

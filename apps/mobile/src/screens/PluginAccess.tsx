@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import {
   type AccessColumn,
@@ -21,15 +21,15 @@ import {
   notUndone,
   offersOf,
   pending,
-  planOf,
   reversed,
+  sendFlips,
   sharedLabels,
   stage,
   type Staged,
   usual
 } from '../../../web/src/lib/plugin-access'
 import { DEFAULT_SERVER_ICON, DEFAULT_SKILL_ICON } from '../../../web/src/lib/plugin-icons'
-import { ACCOUNT_NAMES, withWaiting } from '../../../web/src/lib/plugin-rows'
+import { ACCOUNT_NAMES } from '../../../web/src/lib/plugin-rows'
 import { parseSentence } from '../../../web/src/lib/plugin-sentence'
 import { botPhoto } from '../core/avatar'
 import { setAccess, useAccess } from '../core/plugin-access'
@@ -59,6 +59,8 @@ export interface PluginAccessProps {
   setBots: (plugin: Plugin, bots: string[]) => Promise<unknown>
   /** Reads the plugins again after a change. */
   reload: () => Promise<unknown>
+  /** The plugins as the daemon holds them now, read just before a change is sent. */
+  read: () => Promise<Plugin[]>
   /** Opens a plugin's own page, where it is connected and tested. */
   onOpenPlugin: (plugin: Plugin) => void
   /** Opens a connector's sign-in, or its keys. */
@@ -88,8 +90,6 @@ type Line =
   | { bots: Bot[]; id: string; kind: 'bot' | 'row' | 'sub'; name: string }
   | { id: string; kind: 'more'; left: number; row: string }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
 /**
  * Settings, Plugins as a table (Experimental), on a phone: one account's
  * plugins at a time across, the bots down, folded by label and by what they
@@ -103,6 +103,7 @@ export function PluginAccess({
   onConnect,
   onOpenPlugin,
   plugins,
+  read,
   reload,
   setBots
 }: PluginAccessProps) {
@@ -184,30 +185,26 @@ export function PluginAccess({
       return next
     })
 
-  /** Sends `sent` plugin by plugin. What a plugin refuses is returned with the reason. */
+  // The daemon in view, for a change still being sent when another is chosen.
+  const active = useRef(daemon)
+  active.current = daemon
+
+  /** Sends `sent` to the daemon in view, each plugin from the list as it is read then. */
   const send = async (sent: Flip[]) => {
-    const done: Flip[] = []
-    const failed: string[] = []
-    for (const step of planOf(sent, plugins)) {
-      try {
-        await setBots(step.plugin, step.keepWaiting ? withWaiting(step.plugin, step.bots) : step.bots)
-        done.push(...step.flips)
-      } catch (cause) {
-        failed.push(`${step.plugin.name}: ${errorText(cause)}`)
-      }
-    }
+    const mine = daemon
+    const result = await sendFlips(sent, { current: () => active.current === mine, read, write: setBots })
     // What was sent is recorded whether or not the list can be read again.
     await reload().catch(() => {})
-    return { done, failed }
+    return result
   }
   const apply = async () => {
     if (!flips.length || busy) return
     const before = plugins
     setBusy(true)
     setError(null)
-    const { done, failed } = await send(flips)
+    const { done, failed, needed } = await send(flips)
     // What a plugin refused stays staged, so nothing asked for is lost.
-    const left = flips.filter(flip => !done.includes(flip))
+    const left = needed.filter(flip => !done.includes(flip))
     // Another daemon by now: its table is not this one's to change.
     setAccess(
       current => ({
@@ -226,9 +223,9 @@ export function PluginAccess({
     if (!last || busy) return
     setBusy(true)
     setError(null)
-    const { done, failed } = await send(reversed(last.flips))
+    const { done, failed, needed } = await send(reversed(last.flips))
     // What a plugin refused to put back keeps its Undo, to try again.
-    const left = notUndone(last.flips, done)
+    const left = reversed(notUndone(needed, done))
     setAccess(() => ({ last: left.length ? { ...last, flips: left } : null }), daemon)
     setError(failed.length ? failed.join(' ') : null)
     setBusy(false)

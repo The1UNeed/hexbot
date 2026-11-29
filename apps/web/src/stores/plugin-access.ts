@@ -7,15 +7,13 @@
 
 import { create } from 'zustand'
 
-import { pluginsSetBots } from '../lib/api'
-import { type Flip, grantKey, notUndone, planOf, reversed, type Staged } from '../lib/plugin-access'
-import { withWaiting } from '../lib/plugin-rows'
+import { pluginsList, pluginsSetBots } from '../lib/api'
+import { type Flip, grantKey, notUndone, reversed, sendFlips, type Staged } from '../lib/plugin-access'
+import { pluginRows } from '../lib/plugin-rows'
 import type { AccountProvider, Plugin, PluginKind } from '../lib/types'
 
 import { connectionRead, useConnection } from './connection'
 import { usePlugins } from './plugins'
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** Where the page that adds a plugin stands. */
 export type AddStep =
@@ -27,8 +25,8 @@ export type AddStep =
   | { again: boolean; at: 'sign-in'; provider: AccountProvider; services: string[] }
   | { at: 'server' }
   | { at: 'skill' }
-  /** Choosing the bots that get what was just connected; `everyone` when every bot has it already. */
-  | { at: 'give'; everyone?: boolean; keys: string[]; note?: string }
+  /** Choosing the bots that get what was just connected, or `added` as a server or a skill is. */
+  | { added?: boolean; at: 'give'; keys: string[]; note?: string }
 
 export interface PluginAccessState {
   /** The page that adds a plugin, while it is open. */
@@ -66,26 +64,13 @@ export interface PluginAccessState {
   undo: () => Promise<void>
 }
 
-/** Sends `flips` plugin by plugin; returns the ones the daemon took and why others failed. */
-async function send(flips: Flip[], plugins: Plugin[]): Promise<{ done: Flip[]; failed: string[] }> {
-  const done: Flip[] = []
-  const failed: string[] = []
-
-  for (const step of planOf(flips, plugins)) {
-    try {
-      await pluginsSetBots(
-        step.plugin.kind as PluginKind,
-        step.plugin.id,
-        step.keepWaiting ? withWaiting(step.plugin, step.bots) : step.bots
-      )
-      done.push(...step.flips)
-    } catch (error) {
-      failed.push(`${step.plugin.name}: ${errorText(error)}`)
-    }
-  }
-
-  return { done, failed }
-}
+/** Sends `flips` to the daemon this page is on, each plugin from the list as it is read then. */
+const send = (flips: Flip[], current: () => boolean) =>
+  sendFlips(flips, {
+    current,
+    read: async () => pluginRows(await pluginsList()),
+    write: (plugin, bots) => pluginsSetBots(plugin.kind as PluginKind, plugin.id, bots)
+  })
 
 export const usePluginAccess = create<PluginAccessState>((set, get) => ({
   adding: null,
@@ -101,7 +86,6 @@ export const usePluginAccess = create<PluginAccessState>((set, get) => ({
 
   async apply(text, flips) {
     const current = connectionRead()
-    const plugins = usePlugins.getState().plugins
 
     if (!flips.length || get().busy) {
       return
@@ -109,7 +93,8 @@ export const usePluginAccess = create<PluginAccessState>((set, get) => ({
 
     set({ busy: true, error: null })
 
-    const { done, failed } = await send(flips, plugins)
+    const before = usePlugins.getState().plugins
+    const { done, failed, needed } = await send(flips, current)
 
     await usePlugins.getState().refresh()
 
@@ -120,14 +105,14 @@ export const usePluginAccess = create<PluginAccessState>((set, get) => ({
     }
 
     // What a plugin refused stays staged, so nothing asked for is lost.
-    const left = flips.filter(flip => !done.includes(flip))
+    const left = needed.filter(flip => !done.includes(flip))
 
     set(state => ({
       busy: false,
       error: failed.length ? failed.join(' ') : null,
       // Nothing applied: the Undo of the apply before it stays.
       last: done.length ? { flips: done, text: failed.length ? 'some of the changes' : text } : state.last,
-      pinned: state.pinned ?? plugins,
+      pinned: state.pinned ?? before,
       reviewing: false,
       staged: Object.fromEntries(left.map(flip => [grantKey(flip.bot, flip.key), flip.on]))
     }))
@@ -191,12 +176,13 @@ export const usePluginAccess = create<PluginAccessState>((set, get) => ({
 
     set({ busy: true, error: null })
 
-    const { done, failed } = await send(reversed(last.flips), usePlugins.getState().plugins)
+    // What is already back, as when someone put it back elsewhere, is not sent.
+    const { done, failed, needed } = await send(reversed(last.flips), current)
 
     await usePlugins.getState().refresh()
 
     // What a plugin refused to put back keeps its Undo, to try again.
-    const left = notUndone(last.flips, done)
+    const left = reversed(notUndone(needed, done))
 
     set(
       current()

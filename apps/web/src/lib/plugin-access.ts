@@ -468,12 +468,14 @@ export function changeWho(change: AccessChange): string {
 
 /** One `hexbot.plugins.set_bots` call: the bots a plugin is given to afterwards. */
 export interface AccessStep {
+  /** Every stored grant after the change, the ones still waiting for setup among them. */
   bots: string[]
   flips: Flip[]
-  /** Also keep grants still waiting for setup, which the table does not show. */
-  keepWaiting: boolean
   plugin: Plugin
 }
+
+/** A plugin's stored grants: the bots that have it and the ones waiting for its setup. */
+const storedBots = (plugin: Plugin) => [...plugin.bots, ...(plugin.waiting_bots ?? [])]
 
 /** The calls that make `flips` so, one per plugin they touch. */
 export function planOf(flips: Flip[], plugins: Plugin[]): AccessStep[] {
@@ -486,8 +488,9 @@ export function planOf(flips: Flip[], plugins: Plugin[]): AccessStep[] {
       continue
     }
 
-    const shown = shownBots(plugin)
-    const bots = new Set(shown.bots)
+    // From everything stored, so a grant waiting for setup is kept unless
+    // the change is to take that very one away.
+    const bots = new Set(storedBots(plugin))
 
     for (const flip of mine) {
       if (flip.on) {
@@ -497,7 +500,7 @@ export function planOf(flips: Flip[], plugins: Plugin[]): AccessStep[] {
       }
     }
 
-    steps.push({ bots: [...bots], flips: mine, keepWaiting: !shown.exact, plugin })
+    steps.push({ bots: [...bots], flips: mine, plugin })
   }
 
   return steps
@@ -505,6 +508,91 @@ export function planOf(flips: Flip[], plugins: Plugin[]): AccessStep[] {
 
 /** The same grants the other way round, to put back what an apply did. */
 export const reversed = (flips: Flip[]): Flip[] => flips.map(flip => ({ ...flip, on: !flip.on }))
+
+/**
+ * Of `flips`, the ones that still change something in `plugins`, the list as
+ * read just before they are sent. A change is sent as a plugin's whole list
+ * of bots, so the list has to be the daemon's latest: a grant made elsewhere
+ * since the page was read would be taken away by an older one.
+ */
+export function stillNeeded(flips: Flip[], plugins: Plugin[]): Flip[] {
+  // A grant that waits for setup is stored too: it is there to take away, and not there to give again.
+  const stored = new Map(plugins.map(plugin => [pluginKey(plugin), new Set(storedBots(plugin))]))
+
+  return flips.filter(flip => Boolean(stored.get(flip.key)?.has(flip.bot)) !== flip.on)
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Sends `flips` plugin by plugin, for both apps. A change is a plugin's whole
+ * list of bots, so each one is built from the list as `read` just before it
+ * is written: a grant made elsewhere meanwhile is kept, and nothing is
+ * written from a list that could not be read. It stops once `current` says
+ * the daemon is another one.
+ *
+ * `needed` are the flips that still changed something, `done` the ones the
+ * daemon took, and `failed` why the others were not, to show and try again.
+ */
+export async function sendFlips(
+  flips: Flip[],
+  io: {
+    current: () => boolean
+    read: () => Promise<Plugin[]>
+    write: (plugin: Plugin, bots: string[]) => Promise<unknown>
+  }
+): Promise<{ done: Flip[]; failed: string[]; needed: Flip[] }> {
+  const done: Flip[] = []
+  const failed: string[] = []
+  const needed: Flip[] = []
+  const keys = [...new Set(flips.map(flip => flip.key))]
+
+  for (const [at, key] of keys.entries()) {
+    const rest = () => flips.filter(flip => keys.indexOf(flip.key) >= at)
+
+    if (!io.current()) {
+      break
+    }
+
+    let plugins: Plugin[]
+
+    try {
+      plugins = await io.read()
+    } catch (error) {
+      // Not written from an older list: what is left waits to be tried again.
+      needed.push(...rest())
+      failed.push(`The plugins could not be read again: ${errorText(error)}`)
+
+      break
+    }
+
+    if (!io.current()) {
+      break
+    }
+
+    const mine = stillNeeded(
+      flips.filter(flip => flip.key === key),
+      plugins
+    )
+
+    const [step] = planOf(mine, plugins)
+
+    needed.push(...mine)
+
+    if (!step) {
+      continue
+    }
+
+    try {
+      await io.write(step.plugin, step.bots)
+      done.push(...step.flips)
+    } catch (error) {
+      failed.push(`${step.plugin.name}: ${errorText(error)}`)
+    }
+  }
+
+  return { done, failed, needed }
+}
 
 /** What of `flips` is still to put back, once `done` of their reverse went through. */
 export const notUndone = (flips: Flip[], done: Flip[]): Flip[] =>

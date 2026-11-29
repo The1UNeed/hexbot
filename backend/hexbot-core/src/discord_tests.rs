@@ -228,6 +228,8 @@ async fn discord_is_turned_on_in_plugins_and_servers_follow_the_gateway() {
         .code,
         CONNECTED
     );
+    // A refused batch changes no bot: fox, not connected, keeps Discord too.
+    assert!(enabled(&conn, "fox").unwrap());
 
     let events = EventHub::new();
     let engine = Arc::new(rooms::RoomEngine::with_runner(

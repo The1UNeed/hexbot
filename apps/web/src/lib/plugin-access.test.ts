@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   accessGroups,
@@ -14,7 +14,9 @@ import {
   pending,
   planOf,
   reversed,
+  sendFlips,
   stage,
+  stillNeeded,
   usual
 } from './plugin-access'
 import { parseSentence } from './plugin-sentence'
@@ -197,18 +199,77 @@ describe('rows and changes', () => {
     const [step] = planOf(flips, PLUGINS)
 
     expect(step!.bots.sort()).toEqual(['ada', 'bea', 'hexbot', 'quill'])
-    expect(step!.keepWaiting).toBe(true)
 
     const after = PLUGINS.map(each => (each.id === 'gmail' ? { ...each, bots: step!.bots } : each))
 
     expect(planOf(reversed(flips), after)[0]!.bots.sort()).toEqual(['ada', 'bea', 'hexbot', 'scout'])
+    // Read again before sending: what is already so is not sent, and the rest goes on the latest list.
+    expect(stillNeeded(flips, after)).toEqual([])
+    expect(stillNeeded(flips, PLUGINS)).toEqual(flips)
     // What Undo could not put back is still to undo.
     expect(notUndone(flips, [reversed(flips)[0]!])).toEqual([flips[1]])
     // A sign-in that stopped working: the list holds every grant, so none is added back.
     expect(planOf([{ bot: 'solo', key: 'connector:outlook', on: false }], PLUGINS)[0]).toMatchObject({
-      bots: ['hexbot'],
-      keepWaiting: false
+      bots: ['hexbot']
     })
+  })
+
+  it('keeps a grant that waits for setup, and takes that very one away when asked', () => {
+    // Slack lost its key after Scout and Ada were given it: Ada's grant waits, and the table shows it off.
+    const waiting = [plugin('slack', 'Slack', ['scout'], { waiting_bots: ['ada'] })]
+    const undo = [{ bot: 'ada', key: 'connector:slack', on: false }]
+
+    expect(accessOf(waiting, {}).has('ada', 'connector:slack')).toBe(false)
+    // Undo of Ada's grant is still to do, and its write leaves her out.
+    expect(stillNeeded(undo, waiting)).toEqual(undo)
+    expect(planOf(undo, waiting)[0]!.bots).toEqual(['scout'])
+    // Any other change keeps her waiting grant.
+    expect(planOf([{ bot: 'scout', key: 'connector:slack', on: false }], waiting)[0]!.bots).toEqual(['ada'])
+  })
+
+  it('does not apply, or later undo, a grant someone else made that waits for setup', async () => {
+    // Ada was given Slack elsewhere after it was staged here, and it waits for its key by Apply.
+    const waiting = [plugin('slack', 'Slack', ['scout'], { waiting_bots: ['ada'] })]
+    const give = [{ bot: 'ada', key: 'connector:slack', on: true }]
+    const write = vi.fn().mockResolvedValue({})
+
+    expect(stillNeeded(give, waiting)).toEqual([])
+
+    const sent = await sendFlips(give, { current: () => true, read: async () => waiting, write })
+
+    expect(write).not.toHaveBeenCalled()
+    // Nothing was done here, so there is nothing for Undo to take back.
+    expect(sent).toEqual({ done: [], failed: [], needed: [] })
+  })
+
+  it('sends each plugin from the list as read just before it, and nothing from one it could not read', async () => {
+    const flips = [
+      { bot: 'quill', key: 'connector:gmail', on: true },
+      { bot: 'scout', key: 'connector:notion', on: true }
+    ]
+
+    // Juno gets Gmail elsewhere before the first write; the second read fails.
+    const lists = [PLUGINS.map(each => (each.id === 'gmail' ? { ...each, bots: [...each.bots, 'juno'] } : each))]
+    const write = vi.fn().mockResolvedValue({})
+
+    const read = vi.fn(async () => {
+      const next = lists.shift()
+
+      if (!next) {
+        throw new Error('offline')
+      }
+
+      return next
+    })
+
+    const sent = await sendFlips(flips, { current: () => true, read, write })
+
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0]![1].sort()).toEqual(['ada', 'bea', 'hexbot', 'juno', 'quill', 'scout'])
+    expect(sent.done).toEqual([flips[0]])
+    // The one not sent is still wanted, with the reason to show.
+    expect(sent.needed).toEqual(flips)
+    expect(sent.failed).toEqual(['The plugins could not be read again: offline'])
   })
 
   it('knows what most of a label holds', () => {
@@ -287,6 +348,14 @@ describe('parseSentence', () => {
     })
     expect(parseSentence('grant', { bots: [...BOTS, bot('grant')], groups })).toBeNull()
     expect(said('grant')).toMatchObject({ kind: 'problem' })
+  })
+
+  it('takes one direction a sentence', () => {
+    expect(said('take Gmail from Scout and give Gmail to Quill')).toEqual({
+      kind: 'problem',
+      text: 'One change in a sentence: give or take, not both.'
+    })
+    expect(said('give Quill Notion and remove it from Scout')).toMatchObject({ kind: 'problem' })
   })
 
   it('finds a name with an apostrophe as it is typed', () => {
