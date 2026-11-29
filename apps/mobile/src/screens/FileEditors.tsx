@@ -1,5 +1,5 @@
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 
 import {
   columnName,
@@ -377,6 +377,8 @@ export function TableEditor({
                 selectionColor={theme.accent}
                 style={[styles.cellField, { backgroundColor: theme.fill, color: theme.text }]}
                 submitBehavior="blurAndSubmit"
+                // React Native Web reads the older prop to make Return commit the cell.
+                {...(Platform.OS === 'web' ? { blurOnSubmit: true } : {})}
                 testID="file-cell-input"
                 value={cell}
               />

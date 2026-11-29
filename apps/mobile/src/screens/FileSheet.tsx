@@ -163,11 +163,11 @@ export function FileSheet({
   const path = shown?.local ? undefined : shown?.path
 
   const writeFile: WriteFile | undefined =
-    // A GIF or other picture the daemon won't take back is marked up only to send.
+    // A GIF or other picture the daemon won't take back, or one waiting in the composer
+    // (Send gives the bot the copy taken at upload), is marked up only to send.
     write &&
     path &&
-    !shown?.staged &&
-    (editor !== 'image' || savesPicture(current?.file?.mime ?? ''))
+    (editor !== 'image' || (!shown?.staged && savesPicture(current?.file?.mime ?? '')))
       ? async contents => {
           try {
             const reply = await write(path, contents, version.current)

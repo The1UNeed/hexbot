@@ -1764,8 +1764,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
         id: `comment-${comment.path}`,
         kind: mediaKind(mimeOf(comment.name), comment.name),
         name: comment.name,
-        path: comment.path
+        path: comment.path,
+        // A picture still waiting in the composer is marked up only to send.
+        staged: attachments.some(file => file.path === comment.path)
       }),
+    // Comments alone don't answer a question the bot is waiting on.
+    holdComments: Boolean(mobile.chat.questions[0]?.questions[0]),
     draft,
     onDraftChange: setDraft,
     // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
