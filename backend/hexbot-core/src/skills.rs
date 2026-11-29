@@ -860,6 +860,25 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Result<Value>
                 }
                 None => vec![],
             };
+            // Off for a bot is kept by name, so it would turn off that bot's
+            // own skill of this name too.
+            if !bots_disabled.is_empty() {
+                let shared = discover_shared(home, &bundled_root())?;
+                for b in &bots_disabled {
+                    if resolve_discovered(home, Some(b), shared.clone())?
+                        .iter()
+                        // Off for a bot ignores case, so the names are compared the same way.
+                        .any(|s| s.name.eq_ignore_ascii_case(name) && s.source == "bot")
+                    {
+                        return Err(Error::new(
+                            4208,
+                            format!(
+                                "{b} already has a skill of its own named {name}. Use another name."
+                            ),
+                        ));
+                    }
+                }
+            }
             let skill = save(home, bot, p)?;
             for bot in bots_disabled {
                 set_enabled(home, Some(bot), name, false)?;

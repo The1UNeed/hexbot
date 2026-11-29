@@ -4,6 +4,7 @@ import { beforeEach, vi } from 'vitest'
 import { accountsSignInStart, pluginsList, pluginsSetBots } from '../../../lib/api'
 import type { Bot, PluginsList } from '../../../lib/types'
 import { useBots } from '../../../stores/bots'
+import { useConnection } from '../../../stores/connection'
 import { usePluginAccess } from '../../../stores/plugin-access'
 import { usePlugins } from '../../../stores/plugins'
 import { useUi } from '../../../stores/ui'
@@ -78,8 +79,22 @@ const cell = (name: string) => screen.getByRole('checkbox', { name: new RegExp(`
 
 describe('Settings, Plugins as a table', () => {
   beforeEach(() => {
-    vi.mocked(pluginsSetBots).mockClear()
-    vi.mocked(pluginsList).mockResolvedValue(list(['hexbot']))
+    // A daemon in small: the list holds the bots Gmail was last given to.
+    let gmailBots = ['hexbot']
+
+    vi.mocked(pluginsSetBots)
+      .mockReset()
+      .mockImplementation(async (_kind, id, bots) => {
+        if (id === 'gmail') {
+          gmailBots = bots
+        }
+
+        return {} as never
+      })
+    vi.mocked(pluginsList)
+      .mockReset()
+      .mockImplementation(async () => list(gmailBots))
+    useConnection.getState().setEpoch(null)
     usePlugins.getState().reset()
     usePluginAccess.getState().reset()
     useUi.setState({ accessTable: true })
@@ -211,14 +226,12 @@ describe('Settings, Plugins as a table', () => {
     expect(within(review).getByText('All 2 Sales bots')).toBeInTheDocument()
     expect(within(review).getByText('Their first plugin from me@work.co')).toBeInTheDocument()
 
-    vi.mocked(pluginsList).mockResolvedValue(list(['hexbot', 'ada', 'bea']))
     fireEvent.click(within(review).getByRole('button', { name: 'Apply 1 change' }))
 
     await waitFor(() =>
       expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'gmail', ['hexbot', 'ada', 'bea'])
     )
 
-    vi.mocked(pluginsList).mockResolvedValue(list(['hexbot']))
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
 
     await waitFor(() => expect(pluginsSetBots).toHaveBeenLastCalledWith('connector', 'gmail', ['hexbot']))
@@ -235,11 +248,12 @@ describe('Settings, Plugins as a table', () => {
     render(<PluginsSettings />)
     await screen.findByText('2 Sales bots')
     fireEvent.click(screen.getByRole('button', { name: 'Review 1 change' }))
-    vi.mocked(pluginsList).mockResolvedValue(list(['hexbot', 'ada', 'bea']))
     fireEvent.click(await screen.findByRole('button', { name: 'Apply 1 change' }))
 
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+
     vi.mocked(pluginsSetBots).mockRejectedValueOnce(new Error('The daemon did not answer.'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    fireEvent.click(undo)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Gmail: The daemon did not answer.')
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
@@ -259,7 +273,6 @@ describe('Settings, Plugins as a table', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Review 1 change' }))
-    vi.mocked(pluginsList).mockResolvedValue(list(['hexbot', 'ada', 'bea']))
     fireEvent.click(await screen.findByRole('button', { name: 'Apply 1 change' }))
     await screen.findByRole('button', { name: 'Undo' })
 
@@ -271,6 +284,46 @@ describe('Settings, Plugins as a table', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('sends the daemon\'s latest list, so a grant made elsewhere meanwhile is kept', async () => {
+    render(<PluginsSettings />)
+    await screen.findByText('2 Sales bots')
+    fireEvent.click(cell('Gmail for 2 Sales bots'))
+
+    // Owl gets Gmail from another device after this page read the list.
+    await pluginsSetBots('connector', 'gmail', ['hexbot', 'owl'])
+    vi.mocked(pluginsSetBots).mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review 1 change' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply 1 change' }))
+
+    await waitFor(() =>
+      expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'gmail', ['hexbot', 'owl', 'ada', 'bea'])
+    )
+  })
+
+  it('stops sending when the daemon is another one by then', async () => {
+    vi.mocked(pluginsList).mockImplementation(async () => ({
+      ...list(['hexbot']),
+      connectors: [...list(['hexbot']).connectors, connector('notion', 'Notion', [], { group: 'work' })]
+    }))
+    render(<PluginsSettings />)
+    await screen.findByText('2 Sales bots')
+    fireEvent.click(cell('Gmail for 2 Sales bots'))
+    fireEvent.click(cell('Notion for 2 Sales bots'))
+
+    // The first plugin is on its way when the app connects to another daemon.
+    vi.mocked(pluginsSetBots).mockImplementationOnce(async () => {
+      useConnection.getState().setEpoch('another daemon')
+
+      return {} as never
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review 2 changes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply 2 changes' }))
+
+    await waitFor(() => expect(usePluginAccess.getState().busy).toBe(false))
+    expect(pluginsSetBots).toHaveBeenCalledTimes(1)
   })
 
   it('keeps what a plugin refuses staged and says why', async () => {
