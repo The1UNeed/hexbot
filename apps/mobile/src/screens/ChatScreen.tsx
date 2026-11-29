@@ -115,6 +115,8 @@ export interface ChatScreenProps {
   onRemoveComment?: (id: string) => void
   /** Opens the file a comment is on. */
   onOpenComment?: (comment: FileComment) => void
+  /** The bot waits on a question: comments alone can't send until it is answered. */
+  holdComments?: boolean
   /** Controlled draft; leave both out to let the screen keep it. */
   draft?: string
   onDraftChange?: (text: string) => void
@@ -889,7 +891,17 @@ function MessageBubble({
               />
             )
             return file.kind === 'image' || file.kind === 'video' || file.kind === 'audio' ? (
-              <MediaAttachment card={card} file={file} key={file.id} load={loadMedia} />
+              <MediaAttachment
+                card={card}
+                file={file}
+                key={file.id}
+                load={loadMedia}
+                onOpen={
+                  file.kind === 'image' && file.path && onOpenFile
+                    ? () => onOpenFile(file)
+                    : undefined
+                }
+              />
             ) : (
               card
             )
@@ -1388,6 +1400,7 @@ function Composer({
   busy,
   comments,
   draft,
+  holdComments,
   onAttach,
   onDraftChange,
   onOpenAttachment,
@@ -1409,7 +1422,9 @@ function Composer({
   const text = draft ?? own
   const setText = onDraftChange ?? setOwn
   const canSend =
-    (text.trim() !== '' || !!attachments?.length || !!comments?.length) && !sendDisabledReason
+    (text.trim() !== '' || !!attachments?.length || (!!comments?.length && !holdComments)) &&
+    !sendDisabledReason
+  const commentsWait = !!comments?.length && holdComments && text.trim() === ''
 
   const send = () => {
     if (!canSend) {
@@ -1425,9 +1440,9 @@ function Composer({
 
   return (
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
-      {sendDisabledReason ? (
+      {sendDisabledReason || commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          {sendDisabledReason}
+          {sendDisabledReason ?? 'Answer the question first. Your comments go with your next message.'}
         </Text>
       ) : null}
       {comments?.length ? (

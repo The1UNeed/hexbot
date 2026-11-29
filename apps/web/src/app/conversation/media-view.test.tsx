@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../lib/api'
 
-import { MediaView } from './media'
+import { markupSource, MediaView } from './media'
 
 describe('a picture the daemon streams into the chat', () => {
   it('hands Mark up a way to read it whole, as the editor draws bytes', async () => {
@@ -40,5 +40,17 @@ describe('a picture the daemon streams into the chat', () => {
     await expect(whole()).resolves.toBe('data:image/png;base64,iVBORw0KGgo=')
     expect(read).toHaveBeenLastCalledWith('live-1', '/work/shot.png', false)
     read.mockRestore()
+  })
+})
+
+describe('Mark up on a picture', () => {
+  it('opens bytes as they are, reads a streamed one whole, and opens nothing when that fails', async () => {
+    await expect(markupSource('data:image/png;base64,AA')).resolves.toBe('data:image/png;base64,AA')
+    await expect(
+      markupSource('https://d/api/media/x', async () => 'data:image/png;base64,BB')
+    ).resolves.toBe('data:image/png;base64,BB')
+    await expect(
+      markupSource('https://d/api/media/x', () => Promise.reject(new Error('gone')))
+    ).resolves.toBeUndefined()
   })
 })
