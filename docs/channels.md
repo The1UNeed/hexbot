@@ -232,7 +232,8 @@ is what restarts it.
 1. While the old daemon still serves, it downloads and checks the new build
    into `runtime/native/.staged-*`. It refuses the update, and keeps serving,
    if there isn't room for twice the size of `hexbot.db`, `hexbot-runtime.db`,
-   their write-ahead logs and `config.yaml`.
+   their write-ahead logs and `config.yaml`, checked before the download and
+   again after it.
 2. It stops serving, then copies the databases (`VACUUM INTO`) and
    `config.yaml` into `runtime/update-snapshots/<id>/`. Older
    `profiles/*/state.db` files, skills and other files aren't copied.

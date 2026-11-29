@@ -138,10 +138,24 @@ fn finish(home: &Path, trial: &Trial, status: &str, reason: Option<&str>) -> Res
         reason,
     )?;
     remove(&trial_path(home))?;
-    remove(&snapshots(home).join(&trial.id))?;
+    // The trial is over once its file is gone. A snapshot that won't delete
+    // must not turn a kept update into a rollback; the next start clears it.
+    let _ = remove(&snapshots(home).join(&trial.id));
     // Only empty: a later update's snapshot is never touched.
     let _ = fs::remove_dir(snapshots(home));
     Ok(())
+}
+
+/// Runs `future` on the daemon's runtime from a plain thread, for at most
+/// `limit`. The timer is made inside the runtime: made outside it, it panics.
+fn block_on_within<F: std::future::Future>(
+    handle: &tokio::runtime::Handle,
+    limit: Duration,
+    future: F,
+) {
+    handle.block_on(async {
+        let _ = tokio::time::timeout(limit, future).await;
+    });
 }
 
 /// Space for a snapshot: twice the databases, their write-ahead logs and the
@@ -417,10 +431,7 @@ impl TrialGuard {
                 return;
             }
             if let Some(app) = app.get() {
-                let _ = handle.block_on(tokio::time::timeout(
-                    Duration::from_secs(10),
-                    app.shutdown(),
-                ));
+                block_on_within(&handle, Duration::from_secs(10), app.shutdown());
             }
             fail_trial(&home, &trial, "didn't start within 10 minutes")
         });

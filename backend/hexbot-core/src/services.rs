@@ -2557,6 +2557,13 @@ async fn stage_native(home: &Path, version: &str, service: &Service) -> Result<S
     let staging = native.join(format!(".staged-{version}-{}", common::id()));
     fs::create_dir(&staging)?;
     let staged = place_staged(home, version, &manifest, tmp.path(), &staging).await;
+    drop(tmp);
+    // The download took space the first check counted on: check again while
+    // the daemon still serves, never after it stopped.
+    let staged = staged.and_then(|staged| {
+        crate::update_trial::require_space(home)?;
+        Ok(staged)
+    });
     if staged.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }

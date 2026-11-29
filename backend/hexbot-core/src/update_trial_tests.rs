@@ -378,3 +378,39 @@ fn no_trial_when_setup_selected_another_build_than_the_running_one() {
     assert!(read_trial(home.path()).unwrap().is_none());
     assert!(!home.path().join("runtime/update-snapshots/u1").exists());
 }
+
+#[test]
+fn the_watchdog_can_wait_on_the_runtime_from_its_own_thread() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+    // A shutdown that never finishes is cut off, not a panic.
+    std::thread::spawn(move || {
+        block_on_within(
+            &handle,
+            Duration::from_millis(20),
+            std::future::pending::<()>(),
+        )
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn a_kept_update_stays_kept_when_its_snapshot_wont_delete() {
+    let home = Home::new("0.0.1");
+    home.begin(home.stage(&crate::version(), 200), "u1")
+        .unwrap();
+    let guard = on_start(home.path()).unwrap().expect("on trial");
+    // A snapshot directory that can't be removed: its parent is read-only.
+    let snapshots = home.path().join("runtime/update-snapshots");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&snapshots, fs::Permissions::from_mode(0o500)).unwrap();
+    let committed = guard.commit();
+    fs::set_permissions(&snapshots, fs::Permissions::from_mode(0o700)).unwrap();
+    committed.unwrap();
+    assert!(read_trial(home.path()).unwrap().is_none());
+    assert_eq!(outcome(home.path()).unwrap()["status"], "committed");
+}
