@@ -159,9 +159,16 @@ function NoticeStack({ notices }: { notices: Notices }) {
         >
           Show less
         </button>
-        {notices.map(notice => (
-          <NoticeCard key={notice.id} notice={notice} />
-        ))}
+        {/* Many notices scroll here, under Show less, instead of rising off the screen. */}
+        <div
+          aria-label="All notices"
+          className="flex max-h-[min(50dvh,28rem)] flex-col gap-1.5 overflow-y-auto overscroll-contain"
+          role="group"
+        >
+          {notices.map(notice => (
+            <NoticeCard className="shrink-0" key={notice.id} notice={notice} />
+          ))}
+        </div>
       </div>
     )
   }
