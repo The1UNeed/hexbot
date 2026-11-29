@@ -340,8 +340,9 @@ pub fn run(home: &Path, owner: &str, device: &str, p: &Value) -> Result<Value> {
         if current.is_some() && !ours {
             return Err(Error::new(4409, "Another update is running"));
         }
-        // Protocol 2: this run names itself on every prepare and commit.
-        let run = json!({"run_id": run_id, "device": device, "protocol": (p["protocol"] == 2).then_some(2),
+        // Protocol 2: this run names itself on every prepare and commit; a
+        // renewal never takes that back.
+        let run = json!({"run_id": run_id, "device": device, "protocol": (p["protocol"] == 2 || (ours && current.as_ref().is_some_and(|run| run["protocol"] == 2))).then_some(2),
             "expires_at": common::now() + RUN_SECONDS});
         common::atomic_write(&home.join(RUN), run.to_string().as_bytes())?;
         Some(run)

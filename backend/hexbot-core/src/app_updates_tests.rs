@@ -267,5 +267,18 @@ fn a_run_with_run_ids_never_takes_a_request_without_one() {
     );
     request["run_id"] = json!("run-a");
     update(home, "local", &local, &request).unwrap();
+    // A renewal that leaves protocol out keeps it.
+    run(
+        home,
+        "local",
+        &local,
+        &json!({"run_id":"run-a","action":"begin"}),
+    )
+    .unwrap();
+    request.as_object_mut().unwrap().remove("run_id");
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4409
+    );
     detach(home, 5001);
 }
