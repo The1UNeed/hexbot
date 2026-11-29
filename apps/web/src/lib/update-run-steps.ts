@@ -64,6 +64,7 @@ export function daemonSteps(rpc: Rpc): DaemonSteps {
       app_id: row.appId,
       device: row.device,
       request_id: requestId,
+      run_id: row.runId,
       track: row.track,
       version: row.to === 'newest' ? null : row.to
     })

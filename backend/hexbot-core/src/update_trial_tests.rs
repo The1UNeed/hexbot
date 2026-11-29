@@ -171,13 +171,19 @@ fn a_restore_puts_back_the_data_and_drops_the_new_build_s_log() {
 struct Home {
     dir: tempfile::TempDir,
     native: PathBuf,
+    /// The build that runs, and takes the snapshot.
+    running: PathBuf,
 }
 impl Home {
     fn new(from: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let native = services::native_directory(dir.path()).unwrap();
-        let home = Self { dir, native };
-        let bundle = home.native.join(format!("{from}-a"));
+        let bundle = native.join(format!("{from}-a"));
+        let home = Self {
+            dir,
+            running: bundle.join("hexbot-core"),
+            native,
+        };
         home.bundle(&bundle, from, 100);
         services::activate_native(&home.native, from, &bundle.join("hexbot")).unwrap();
         let conn = Connection::open(home.path().join("hexbot.db")).unwrap();
@@ -187,6 +193,9 @@ impl Home {
     }
     fn path(&self) -> &Path {
         self.dir.path()
+    }
+    fn begin(&self, staged: Staged, id: &str) -> Result<PathBuf> {
+        services::begin_update_from(self.path(), staged, id, &self.running)
     }
     fn bundle(&self, dir: &Path, version: &str, built_at: u64) -> Value {
         fs::create_dir_all(dir).unwrap();
@@ -221,7 +230,7 @@ impl Home {
 fn a_failed_trial_rolls_back_to_the_old_build_and_its_data() {
     let current = crate::version();
     let home = Home::new(&current);
-    let next = services::begin_update(home.path(), home.stage("99.0.0", 200), "u1").unwrap();
+    let next = home.begin(home.stage("99.0.0", 200), "u1").unwrap();
     // The switch happened, with the trial file and the snapshot written first.
     assert_eq!(home.selected(), "99.0.0");
     let trial = read_trial(home.path()).unwrap().unwrap();
@@ -249,7 +258,7 @@ fn a_failed_trial_rolls_back_to_the_old_build_and_its_data() {
     assert_eq!(outcome["status"], "rolled-back");
     assert_eq!(outcome["reason"], "crashed while starting");
     assert_eq!(
-        services::begin_update(home.path(), home.stage("99.0.0", 200), "u2")
+        home.begin(home.stage("99.0.0", 200), "u2")
             .unwrap_err()
             .code,
         4212
@@ -260,7 +269,8 @@ fn a_failed_trial_rolls_back_to_the_old_build_and_its_data() {
 #[test]
 fn a_trial_that_starts_commits_and_cleans_up() {
     let home = Home::new("0.0.1");
-    services::begin_update(home.path(), home.stage(&crate::version(), 200), "u1").unwrap();
+    home.begin(home.stage(&crate::version(), 200), "u1")
+        .unwrap();
     let guard = on_start(home.path()).unwrap().expect("on trial");
     // This start is counted before anything else runs.
     assert_eq!(read_trial(home.path()).unwrap().unwrap().attempts, 1);
@@ -280,7 +290,7 @@ fn a_trial_that_starts_commits_and_cleans_up() {
 fn a_rollback_never_undoes_a_build_setup_selected_meanwhile() {
     let current = crate::version();
     let home = Home::new(&current);
-    services::begin_update(home.path(), home.stage("99.0.0", 200), "u1").unwrap();
+    home.begin(home.stage("99.0.0", 200), "u1").unwrap();
     let trial = read_trial(home.path()).unwrap().unwrap();
     let newer = home.native.join("99.1.0-c");
     home.bundle(&newer, "99.1.0", 300);
@@ -302,7 +312,7 @@ fn an_update_that_fails_before_the_switch_runs_what_is_selected() {
     let newer = home.native.join("99.1.0-c");
     home.bundle(&newer, "99.1.0", 300);
     services::activate_native(&home.native, "99.1.0", &newer.join("hexbot")).unwrap();
-    let error = services::begin_update(home.path(), staged, "u1").unwrap_err();
+    let error = home.begin(staged, "u1").unwrap_err();
     assert_eq!(error.code, 4212);
     assert!(read_trial(home.path()).unwrap().is_none());
     let next = abandon(home.path(), "u1", "99.0.0", &error.message).unwrap();
@@ -312,12 +322,7 @@ fn an_update_that_fails_before_the_switch_runs_what_is_selected() {
     // A staged file that changed is refused too.
     let staged = home.stage("99.2.0", 400);
     fs::write(staged.dir.join("hexbot"), "tampered").unwrap();
-    assert_eq!(
-        services::begin_update(home.path(), staged, "u2")
-            .unwrap_err()
-            .code,
-        5243
-    );
+    assert_eq!(home.begin(staged, "u2").unwrap_err().code, 5243);
     assert_eq!(home.selected(), "99.1.0");
 }
 
@@ -326,7 +331,7 @@ fn a_switch_cut_off_between_record_and_link_is_repaired() {
     let current = crate::version();
     let home = Home::new(&current);
     let before = home.record();
-    services::begin_update(home.path(), home.stage("99.0.0", 200), "u1").unwrap();
+    home.begin(home.stage("99.0.0", 200), "u1").unwrap();
     let trial = read_trial(home.path()).unwrap().unwrap();
     // The record names the new build while the link still selects the old one.
     let link = home.native.with_file_name("native-executable");
@@ -358,4 +363,18 @@ fn an_unreadable_trial_file_never_stops_a_start() {
     assert!(on_start(home.path()).unwrap().is_none());
     assert!(!home.path().join("runtime/update-trial.json").exists());
     assert!(home.path().join("runtime/update-trial.json.bad").is_file());
+}
+
+#[test]
+fn no_trial_when_setup_selected_another_build_than_the_running_one() {
+    let home = Home::new(&crate::version());
+    // Setup selected B while A still runs; A takes the snapshot, so B can't
+    // be trusted to restore it. The update goes ahead without a trial.
+    let selected = home.native.join("99.0.0-b");
+    home.bundle(&selected, "99.0.0", 200);
+    services::activate_native(&home.native, "99.0.0", &selected.join("hexbot")).unwrap();
+    home.begin(home.stage("99.1.0", 300), "u1").unwrap();
+    assert_eq!(home.selected(), "99.1.0");
+    assert!(read_trial(home.path()).unwrap().is_none());
+    assert!(!home.path().join("runtime/update-snapshots/u1").exists());
 }

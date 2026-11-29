@@ -242,10 +242,11 @@ is what restarts it.
    bundle's launcher set (`HEXBOT_WEB_DIST`, `HEXBOT_BUNDLED_SKILLS`, `PATH`)
    are not passed on.
 4. The new build counts its start in the trial file before it opens a
-   database. Once migrations, the port, rooms, Discord and dreaming are up,
-   and before it serves anyone or starts Connect, it commits: it writes
-   `committed` to `runtime/update-outcome.json` and deletes the trial file and
-   the snapshot.
+   database. Once migrations and startup are done and the port is bound, and
+   before room recovery, Discord, the scheduler, Connect or any client starts,
+   it commits: it writes `committed` to `runtime/update-outcome.json` and
+   deletes the trial file and the snapshot. So a trial never runs a scheduled
+   job or answers a room that a rollback would then repeat.
 5. If it fails before that, starts a second time without committing (a crash
    loop), or hasn't committed after 10 minutes, it points the selection back
    at the old build and exits with status 75. The selection record keeps the
@@ -259,7 +260,8 @@ A client reads the result by the update's id in `hexbot.update.status`
 trial, because the old build doesn't write the trial file; a build that
 can't even load is caught by the version check before the switch, not by the
 trial; a daemon the Full package runs is restarted by its app and has no
-trial; the trial is POSIX only; and if pointing the selection back fails
+trial; when setup selected another build than the one running, the update
+goes ahead without a trial, since only the running build took the snapshot; the trial is POSIX only; and if pointing the selection back fails
 (a full disk, say), the failed build is started again and fails again until
 the selection is fixed by hand.
 
@@ -293,8 +295,9 @@ ones (`apps/mobile/src/UpdateEverything.tsx`).
 - **The run** claims the daemon's one run, then prepares everything at once:
   the daemon stages (`stage_only`), each app downloads without installing.
   A service daemon then restarts on trial and the client reads its outcome
-  by update id. If it rolled back, every prepared app is cancelled and keeps
-  its version and track. Otherwise each other app installs after "Restart in
+  by update id. If it couldn't download, or it rolled back, every prepared
+  app is cancelled and keeps its version and track. Only the run holding the
+  claim can prepare or install an app; any client can cancel. Otherwise each other app installs after "Restart in
   10s · Later" on its own screen, the app that runs the daemon last, and this
   app last of all after "Restart in 5s · Later". The run is saved before this
   app relaunches; the relaunched app finishes it and shows one result.

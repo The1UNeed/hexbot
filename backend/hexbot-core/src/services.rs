@@ -2677,6 +2677,17 @@ pub(crate) fn staged_digests(root: &Path) -> Result<std::collections::BTreeMap<S
 /// build again, snapshot, place it, write the trial file and switch.
 #[cfg(unix)]
 pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<PathBuf> {
+    begin_update_from(home, staged, update_id, &std::env::current_exe()?)
+}
+
+/// `begin_update` for the build running at `running`.
+#[cfg(unix)]
+pub(crate) fn begin_update_from(
+    home: &Path,
+    staged: Staged,
+    update_id: &str,
+    running: &Path,
+) -> Result<PathBuf> {
     let native = native_directory(home)?;
     let runtime = native.parent().unwrap();
     let _lock = activation_lock(runtime)?;
@@ -2687,12 +2698,17 @@ pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<Path
     let floor = automatic_native_floor(&native)?;
     require_newer_native_build(&staged.manifest, &json!({"builtAt":floor}))?;
     // Without a selected build and its record there is nothing to go back
-    // to: such a home updates as before, without a trial.
+    // to: such a home updates as before, without a trial. Nor when setup
+    // selected another build than the one running: only the running build
+    // takes the snapshot, so only it can be trusted to restore it.
+    let bundle = |path: &Path| path.parent().and_then(|dir| dir.canonicalize().ok());
     let from = match (
         selected_native_executable(home),
         native_metadata(&runtime.join("native-current.json"))?,
     ) {
-        (Ok(executable), Some(record)) => Some((executable, record)),
+        (Ok(executable), Some(record)) if bundle(&executable) == bundle(running) => {
+            Some((executable, record))
+        }
         _ => None,
     };
     let snapshot = match from {

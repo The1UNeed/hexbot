@@ -12,6 +12,7 @@ const row: RunRow = {
   label: 'Laptop',
   message: null,
   requestId: 'r1',
+  runId: 'run-a',
   skip: null,
   status: 'ready',
   to: '0.1.7',
@@ -55,6 +56,7 @@ describe('daemonSteps', () => {
         app_id: 'app.hexbot.client',
         device: 'laptop',
         request_id: 'r1',
+        run_id: 'run-a',
         track: 'stable',
         version: '0.1.7'
       }

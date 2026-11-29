@@ -256,6 +256,7 @@ pub fn list(home: &Path, owner: &str, connection: u64) -> Result<Value> {
 }
 
 /// `hexbot.apps.update`: pass prepare, commit or cancel on to one app.
+/// Prepare and commit need the `run_id` that holds the claim.
 pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     let device =
         text(p, "device", 120).ok_or_else(|| Error::new(4200, "invalid parameter: device"))?;
@@ -272,6 +273,17 @@ pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     // Only the caller's own devices, the daemon's computer included.
     if label(home, owner, &device)?.is_none() {
         return Err(Error::new(4302, "Unknown device"));
+    }
+    // Only the run that holds the claim prepares or installs; a driver that
+    // lost it (a phone back from the background, say) can still cancel.
+    if action != "cancel" {
+        let run_id = text(p, "run_id", 64);
+        let live = live_run(home)?;
+        if run_id.is_none()
+            || live.as_ref().and_then(|run| run["run_id"].as_str()) != run_id.as_deref()
+        {
+            return Err(Error::new(4409, "This update run is over"));
+        }
     }
     let registry = lock();
     let entry = registry

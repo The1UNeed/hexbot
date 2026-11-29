@@ -106,12 +106,17 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
     let home = home.path();
     let mut own = reporter(home, &local, 3001, app("app.hexbot.desktop", "0.1.5"));
     let mut other = reporter(home, &laptop, 3002, app("app.hexbot.client", "0.1.5"));
-    update(
+    let prepare = json!({"device":laptop,"app_id":"app.hexbot.client","action":"prepare","request_id":"r1","version":"0.1.6","track":"stable","run_id":"run-a"});
+    // No run holds the claim yet: nothing is prepared.
+    assert_eq!(update(home, "local", &prepare).unwrap_err().code, 4409);
+    run(
         home,
         "local",
-        &json!({"device":laptop,"app_id":"app.hexbot.client","action":"prepare","request_id":"r1","version":"0.1.6","track":"stable"}),
+        &local,
+        &json!({"run_id":"run-a","action":"begin"}),
     )
     .unwrap();
+    update(home, "local", &prepare).unwrap();
     let frame = other.try_recv().unwrap();
     assert_eq!(frame["params"]["type"], "hexbot.apps.update_requested");
     assert_eq!(
@@ -119,7 +124,20 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
         json!({"action":"prepare","request_id":"r1","version":"0.1.6","track":"stable"})
     );
     assert!(own.try_recv().is_err());
-    let send = |p: Value| update(home, "local", &p).unwrap_err().code;
+    // Another run, or none named, can't prepare or install; anyone may cancel.
+    let mut stale = prepare.clone();
+    stale["run_id"] = json!("run-b");
+    assert_eq!(update(home, "local", &stale).unwrap_err().code, 4409);
+    stale["action"] = json!("cancel");
+    update(home, "local", &stale).unwrap();
+    assert_eq!(
+        other.try_recv().unwrap()["params"]["payload"]["action"],
+        "cancel"
+    );
+    let send = |mut p: Value| {
+        p["run_id"] = json!("run-a");
+        update(home, "local", &p).unwrap_err().code
+    };
     assert_eq!(
         send(
             json!({"device":laptop,"app_id":"app.hexbot.other","action":"commit","request_id":"r1"})
