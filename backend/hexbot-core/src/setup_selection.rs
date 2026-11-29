@@ -492,7 +492,13 @@ mod tests {
             entrypoint: "hexbot".into(),
             manifest: next_manifest.clone(),
         };
-        services::begin_update(home.path(), staged, "u1").unwrap();
+        services::begin_update_from(
+            home.path(),
+            staged,
+            "u1",
+            &old.with_file_name("hexbot-core"),
+        )
+        .unwrap();
         assert!(matches!(selected(&native), Selected::Verified(_, m) if m["version"] == "0.1.6"));
         let trial = crate::update_trial::read_trial(home.path())
             .unwrap()

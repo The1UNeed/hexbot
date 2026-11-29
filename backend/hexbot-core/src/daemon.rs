@@ -392,6 +392,14 @@ async fn serve(
                 .as_bytes(),
         )?;
         if first {
+            // Migrations, startup and the port are done, and nothing has run
+            // yet that a rollback couldn't undo: keep the new build. Room
+            // recovery, Discord, the scheduler and Connect start after this,
+            // so a trial never runs a job or answers a room twice.
+            if let Some(trial) = trial {
+                trial.commit()?;
+                println!("Update to {} committed", trial.trial().to_version);
+            }
             let phase = Instant::now();
             app.rooms.reconcile().await?;
             diagnostics.launch_phase("Recover room turns", phase);
@@ -401,12 +409,6 @@ async fn serve(
             let phase = Instant::now();
             app.dreaming.start().await?;
             diagnostics.launch_phase("Schedule dreaming", phase);
-            // Everything that can fail has run and nothing serves clients
-            // yet: keep the new build. Connect starts after this.
-            if let Some(trial) = trial {
-                trial.commit()?;
-                println!("Update to {} committed", trial.trial().to_version);
-            }
         }
         let phase = Instant::now();
         if let Err(error) = services::start_daemon(&home, port).await {

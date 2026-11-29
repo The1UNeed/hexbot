@@ -2112,7 +2112,7 @@ async fn handle_request(
     } else if method == "hexbot.apps.list" {
         crate::app_updates::list(&app.home, &owner, computer.1)
     } else if method == "hexbot.apps.update" {
-        crate::app_updates::update(&app.home, &owner, &params)
+        crate::app_updates::update(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.update.run" {
         crate::app_updates::run(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.computers.reply" {

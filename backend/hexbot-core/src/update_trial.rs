@@ -56,6 +56,34 @@ pub struct Trial {
     pub started_at: String,
 }
 
+fn pending_path(home: &Path) -> PathBuf {
+    home.join("runtime/update-pending.json")
+}
+/// An update that switches without a trial: the build that starts next
+/// reports its outcome, so the client reading it by id isn't left waiting.
+pub fn write_pending(home: &Path, id: &str, to_version: &str) -> Result<()> {
+    let pending = json!({"id":id,"from":crate::version(),"to":to_version});
+    common::atomic_write(&pending_path(home), pending.to_string().as_bytes())
+}
+fn settle_pending(home: &Path) -> Result<()> {
+    let Ok(bytes) = fs::read(pending_path(home)) else {
+        return Ok(());
+    };
+    if let Ok(pending) = serde_json::from_slice::<Value>(&bytes)
+        // An outcome already written for this update, a failure, stands.
+        && outcome(home).is_none_or(|outcome| outcome["id"] != pending["id"])
+    {
+        let field = |key: &str| pending[key].as_str().unwrap_or_default().to_owned();
+        let to = field("to");
+        let status = if to == crate::version() {
+            "committed"
+        } else {
+            "superseded"
+        };
+        write_outcome(home, &field("id"), &field("from"), &to, status, None)?;
+    }
+    remove(&pending_path(home))
+}
 fn trial_path(home: &Path) -> PathBuf {
     home.join("runtime/update-trial.json")
 }
@@ -138,10 +166,24 @@ fn finish(home: &Path, trial: &Trial, status: &str, reason: Option<&str>) -> Res
         reason,
     )?;
     remove(&trial_path(home))?;
-    remove(&snapshots(home).join(&trial.id))?;
+    // The trial is over once its file is gone. A snapshot that won't delete
+    // must not turn a kept update into a rollback; the next start clears it.
+    let _ = remove(&snapshots(home).join(&trial.id));
     // Only empty: a later update's snapshot is never touched.
     let _ = fs::remove_dir(snapshots(home));
     Ok(())
+}
+
+/// Runs `future` on the daemon's runtime from a plain thread, for at most
+/// `limit`. The timer is made inside the runtime: made outside it, it panics.
+fn block_on_within<F: std::future::Future>(
+    handle: &tokio::runtime::Handle,
+    limit: Duration,
+    future: F,
+) {
+    handle.block_on(async {
+        let _ = tokio::time::timeout(limit, future).await;
+    });
 }
 
 /// Space for a snapshot: twice the databases, their write-ahead logs and the
@@ -272,7 +314,9 @@ pub fn decide(trial: &Trial, version: &str, selected: Option<&Path>) -> Start {
 pub fn on_start(home: &Path) -> Result<Option<TrialGuard>> {
     let Some(mut trial) = read_trial(home)? else {
         // Left by an update that failed before it switched.
-        remove(&snapshots(home))?;
+        // Best effort: a snapshot that won't go must not stop the daemon.
+        let _ = remove(&snapshots(home));
+        settle_pending(home)?;
         return Ok(None);
     };
     // The snapshot is only ever read and deleted at its own place.
@@ -361,6 +405,7 @@ pub fn abandon(home: &Path, id: &str, to_version: &str, reason: &str) -> Result<
             Some(reason),
         )?;
         remove(&snapshots(home).join(id))?;
+        remove(&pending_path(home))?;
     }
     services::selected_native_executable(home)
 }
@@ -417,10 +462,7 @@ impl TrialGuard {
                 return;
             }
             if let Some(app) = app.get() {
-                let _ = handle.block_on(tokio::time::timeout(
-                    Duration::from_secs(10),
-                    app.shutdown(),
-                ));
+                block_on_within(&handle, Duration::from_secs(10), app.shutdown());
             }
             fail_trial(&home, &trial, "didn't start within 10 minutes")
         });

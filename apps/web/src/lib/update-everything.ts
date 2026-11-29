@@ -375,6 +375,8 @@ export interface RunRow extends PlanRow {
   status: RowStatus
   message: null | string
   requestId: null | string
+  /** The run that holds the daemon's claim; the daemon refuses others. */
+  runId: string
 }
 
 export interface RunState {
@@ -447,7 +449,8 @@ export async function runUpdateEverything(
       ...row,
       status: row.skip ? 'skipped' : 'waiting',
       message: row.skip,
-      requestId: null
+      requestId: null,
+      runId
     }))
   }
 
@@ -497,12 +500,14 @@ export async function runUpdateEverything(
         result.version &&
         result.version !== row.to
       ) {
-        // That app's own feed decides what it installs; it isn't what the run expects.
+        // That app's own feed decides what it installs; it isn't what the run
+        // expects. It downloaded it all the same, so let it go now.
         set(
           row,
           'failed',
           `A different build (${result.version}) is on ${row.label}'s feed · Retry`
         )
+        await steps.cancelApp(row, row.requestId!).catch(() => undefined)
       } else if (result.ok) {
         set(row, 'ready')
       } else {
@@ -532,6 +537,25 @@ export async function runUpdateEverything(
   await Promise.all(preparing)
   const ready = (row: RunRow | undefined): row is RunRow => !!row && row.status === 'ready'
 
+  // Never leave apps on a build or track the daemon didn't reach.
+  const cancelPrepared = async (message: string) => {
+    for (const row of [...apps, ...(thisApp ? [thisApp] : [])].filter(ready)) {
+      await (
+        row.kind === 'this-app'
+          ? steps.cancelThisApp(row.requestId!)
+          : steps.cancelApp(row, row.requestId!)
+      ).catch(() => undefined)
+      set(row, 'skipped', message)
+    }
+  }
+
+  // The run needed the daemon to move and it couldn't even download: stop.
+  if (daemon && plan.daemon === 'service' && daemon.status === 'failed') {
+    await cancelPrepared('Not updated: the daemon could not update')
+
+    return finish(false, `Daemon: ${daemon.message}`)
+  }
+
   // 2. A service daemon restarts on trial; read its outcome by id.
   // Each phase renews the claim, so a long download can't let it lapse mid-run.
   const renew = () => steps.claim(runId).catch(() => undefined)
@@ -560,15 +584,7 @@ export async function runUpdateEverything(
     }
 
     if (daemon.status === 'failed') {
-      // Never leave apps newer than a daemon that went back.
-      for (const row of [...apps, ...(thisApp ? [thisApp] : [])].filter(ready)) {
-        await (
-          row.kind === 'this-app'
-            ? steps.cancelThisApp(row.requestId!)
-            : steps.cancelApp(row, row.requestId!)
-        ).catch(() => undefined)
-        set(row, 'skipped', 'Not updated: the daemon went back')
-      }
+      await cancelPrepared('Not updated: the daemon went back')
 
       return finish(false, `Daemon: ${daemon.message}`)
     }

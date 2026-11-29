@@ -2557,6 +2557,13 @@ async fn stage_native(home: &Path, version: &str, service: &Service) -> Result<S
     let staging = native.join(format!(".staged-{version}-{}", common::id()));
     fs::create_dir(&staging)?;
     let staged = place_staged(home, version, &manifest, tmp.path(), &staging).await;
+    drop(tmp);
+    // The download took space the first check counted on: check again while
+    // the daemon still serves, never after it stopped.
+    let staged = staged.and_then(|staged| {
+        crate::update_trial::require_space(home)?;
+        Ok(staged)
+    });
     if staged.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -2677,6 +2684,17 @@ pub(crate) fn staged_digests(root: &Path) -> Result<std::collections::BTreeMap<S
 /// build again, snapshot, place it, write the trial file and switch.
 #[cfg(unix)]
 pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<PathBuf> {
+    begin_update_from(home, staged, update_id, &std::env::current_exe()?)
+}
+
+/// `begin_update` for the build running at `running`.
+#[cfg(unix)]
+pub(crate) fn begin_update_from(
+    home: &Path,
+    staged: Staged,
+    update_id: &str,
+    running: &Path,
+) -> Result<PathBuf> {
     let native = native_directory(home)?;
     let runtime = native.parent().unwrap();
     let _lock = activation_lock(runtime)?;
@@ -2687,12 +2705,17 @@ pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<Path
     let floor = automatic_native_floor(&native)?;
     require_newer_native_build(&staged.manifest, &json!({"builtAt":floor}))?;
     // Without a selected build and its record there is nothing to go back
-    // to: such a home updates as before, without a trial.
+    // to: such a home updates as before, without a trial. Nor when setup
+    // selected another build than the one running: only the running build
+    // takes the snapshot, so only it can be trusted to restore it.
+    let bundle = |path: &Path| path.parent().and_then(|dir| dir.canonicalize().ok());
     let from = match (
         selected_native_executable(home),
         native_metadata(&runtime.join("native-current.json"))?,
     ) {
-        (Ok(executable), Some(record)) => Some((executable, record)),
+        (Ok(executable), Some(record)) if bundle(&executable) == bundle(running) => {
+            Some((executable, record))
+        }
         _ => None,
     };
     let snapshot = match from {
@@ -2702,7 +2725,19 @@ pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<Path
     let directory = native.join(format!("{}-{}", staged.version, common::id()));
     fs::rename(&staged.dir, &directory)?;
     let to_executable = directory.join(&staged.entrypoint).canonicalize()?;
-    if let (Some((from_executable, from_record)), Some(snapshot)) = (from, snapshot) {
+    let Some((from_executable, from_record)) = from else {
+        // No trial, but the client still reads this update's outcome by id.
+        crate::update_trial::write_pending(home, update_id, &staged.version)?;
+        activate_native_with_update_locked(
+            &native,
+            &staged.version,
+            &to_executable,
+            Some(&staged.manifest),
+            None,
+        )?;
+        return Ok(to_executable);
+    };
+    if let Some(snapshot) = snapshot {
         crate::update_trial::write_trial(
             home,
             &crate::update_trial::Trial {
