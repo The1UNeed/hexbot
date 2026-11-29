@@ -377,6 +377,14 @@ fn no_trial_when_setup_selected_another_build_than_the_running_one() {
     assert_eq!(home.selected(), "99.1.0");
     assert!(read_trial(home.path()).unwrap().is_none());
     assert!(!home.path().join("runtime/update-snapshots/u1").exists());
+    // The build that starts next still reports this update's outcome.
+    assert!(on_start(home.path()).unwrap().is_none());
+    let outcome = outcome(home.path()).unwrap();
+    assert_eq!(outcome["id"], "u1");
+    assert_eq!(outcome["to"], "99.1.0");
+    // This test process isn't 99.1.0: something else started.
+    assert_eq!(outcome["status"], "superseded");
+    assert!(!home.path().join("runtime/update-pending.json").exists());
 }
 
 #[test]

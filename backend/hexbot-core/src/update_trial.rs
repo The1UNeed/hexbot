@@ -56,6 +56,31 @@ pub struct Trial {
     pub started_at: String,
 }
 
+fn pending_path(home: &Path) -> PathBuf {
+    home.join("runtime/update-pending.json")
+}
+/// An update that switches without a trial: the build that starts next
+/// reports its outcome, so the client reading it by id isn't left waiting.
+pub fn write_pending(home: &Path, id: &str, to_version: &str) -> Result<()> {
+    let pending = json!({"id":id,"from":crate::version(),"to":to_version});
+    common::atomic_write(&pending_path(home), pending.to_string().as_bytes())
+}
+fn settle_pending(home: &Path) -> Result<()> {
+    let Ok(bytes) = fs::read(pending_path(home)) else {
+        return Ok(());
+    };
+    if let Ok(pending) = serde_json::from_slice::<Value>(&bytes) {
+        let field = |key: &str| pending[key].as_str().unwrap_or_default().to_owned();
+        let to = field("to");
+        let status = if to == crate::version() {
+            "committed"
+        } else {
+            "superseded"
+        };
+        write_outcome(home, &field("id"), &field("from"), &to, status, None)?;
+    }
+    remove(&pending_path(home))
+}
 fn trial_path(home: &Path) -> PathBuf {
     home.join("runtime/update-trial.json")
 }
@@ -287,6 +312,7 @@ pub fn on_start(home: &Path) -> Result<Option<TrialGuard>> {
     let Some(mut trial) = read_trial(home)? else {
         // Left by an update that failed before it switched.
         remove(&snapshots(home))?;
+        settle_pending(home)?;
         return Ok(None);
     };
     // The snapshot is only ever read and deleted at its own place.

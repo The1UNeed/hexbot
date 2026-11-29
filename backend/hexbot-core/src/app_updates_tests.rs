@@ -108,7 +108,10 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
     let mut other = reporter(home, &laptop, 3002, app("app.hexbot.client", "0.1.5"));
     let prepare = json!({"device":laptop,"app_id":"app.hexbot.client","action":"prepare","request_id":"r1","version":"0.1.6","track":"stable","run_id":"run-a"});
     // No run holds the claim yet: nothing is prepared.
-    assert_eq!(update(home, "local", &prepare).unwrap_err().code, 4409);
+    assert_eq!(
+        update(home, "local", &local, &prepare).unwrap_err().code,
+        4409
+    );
     run(
         home,
         "local",
@@ -116,7 +119,7 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
         &json!({"run_id":"run-a","action":"begin"}),
     )
     .unwrap();
-    update(home, "local", &prepare).unwrap();
+    update(home, "local", &local, &prepare).unwrap();
     let frame = other.try_recv().unwrap();
     assert_eq!(frame["params"]["type"], "hexbot.apps.update_requested");
     assert_eq!(
@@ -127,16 +130,31 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
     // Another run, or none named, can't prepare or install; anyone may cancel.
     let mut stale = prepare.clone();
     stale["run_id"] = json!("run-b");
-    assert_eq!(update(home, "local", &stale).unwrap_err().code, 4409);
+    assert_eq!(
+        update(home, "local", &local, &stale).unwrap_err().code,
+        4409
+    );
+    // A client from before run ids, on the device that claimed, finishes its run.
+    let mut older = prepare.clone();
+    older.as_object_mut().unwrap().remove("run_id");
+    update(home, "local", &local, &older).unwrap();
+    assert_eq!(
+        other.try_recv().unwrap()["params"]["payload"]["action"],
+        "prepare"
+    );
+    assert_eq!(
+        update(home, "local", &laptop, &older).unwrap_err().code,
+        4409
+    );
     stale["action"] = json!("cancel");
-    update(home, "local", &stale).unwrap();
+    update(home, "local", &local, &stale).unwrap();
     assert_eq!(
         other.try_recv().unwrap()["params"]["payload"]["action"],
         "cancel"
     );
     let send = |mut p: Value| {
         p["run_id"] = json!("run-a");
-        update(home, "local", &p).unwrap_err().code
+        update(home, "local", &local, &p).unwrap_err().code
     };
     assert_eq!(
         send(

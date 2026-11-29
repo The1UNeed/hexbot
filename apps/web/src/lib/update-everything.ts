@@ -500,12 +500,14 @@ export async function runUpdateEverything(
         result.version &&
         result.version !== row.to
       ) {
-        // That app's own feed decides what it installs; it isn't what the run expects.
+        // That app's own feed decides what it installs; it isn't what the run
+        // expects. It downloaded it all the same, so let it go now.
         set(
           row,
           'failed',
           `A different build (${result.version}) is on ${row.label}'s feed · Retry`
         )
+        await steps.cancelApp(row, row.requestId!).catch(() => undefined)
       } else if (result.ok) {
         set(row, 'ready')
       } else {
@@ -534,6 +536,7 @@ export async function runUpdateEverything(
 
   await Promise.all(preparing)
   const ready = (row: RunRow | undefined): row is RunRow => !!row && row.status === 'ready'
+
   // Never leave apps on a build or track the daemon didn't reach.
   const cancelPrepared = async (message: string) => {
     for (const row of [...apps, ...(thisApp ? [thisApp] : [])].filter(ready)) {

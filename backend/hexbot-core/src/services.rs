@@ -2725,7 +2725,19 @@ pub(crate) fn begin_update_from(
     let directory = native.join(format!("{}-{}", staged.version, common::id()));
     fs::rename(&staged.dir, &directory)?;
     let to_executable = directory.join(&staged.entrypoint).canonicalize()?;
-    if let (Some((from_executable, from_record)), Some(snapshot)) = (from, snapshot) {
+    let Some((from_executable, from_record)) = from else {
+        // No trial, but the client still reads this update's outcome by id.
+        crate::update_trial::write_pending(home, update_id, &staged.version)?;
+        activate_native_with_update_locked(
+            &native,
+            &staged.version,
+            &to_executable,
+            Some(&staged.manifest),
+            None,
+        )?;
+        return Ok(to_executable);
+    };
+    if let Some(snapshot) = snapshot {
         crate::update_trial::write_trial(
             home,
             &crate::update_trial::Trial {

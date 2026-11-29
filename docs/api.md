@@ -2264,6 +2264,8 @@ these. `hexbot.info` says `app_updates: true` once the daemon has them.
   only. The device must be the caller's own (4302); 4404 when the app isn't
   connected. `prepare` and `commit` need the `run_id` that holds the claim
   (`hexbot.update.run`), else 4409 "This update run is over"; `cancel` doesn't.
+  A client from before run ids sends none and may act for the run its own
+  device claimed.
 
 ### Users and usage
 

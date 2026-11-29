@@ -257,7 +257,7 @@ pub fn list(home: &Path, owner: &str, connection: u64) -> Result<Value> {
 
 /// `hexbot.apps.update`: pass prepare, commit or cancel on to one app.
 /// Prepare and commit need the `run_id` that holds the claim.
-pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
+pub fn update(home: &Path, owner: &str, caller: &str, p: &Value) -> Result<Value> {
     let device =
         text(p, "device", 120).ok_or_else(|| Error::new(4200, "invalid parameter: device"))?;
     let app_id =
@@ -274,18 +274,22 @@ pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     if label(home, owner, &device)?.is_none() {
         return Err(Error::new(4302, "Unknown device"));
     }
+    // Under the lock `run` changes the claim with.
+    let registry = lock();
     // Only the run that holds the claim prepares or installs; a driver that
-    // lost it (a phone back from the background, say) can still cancel.
+    // lost it (a phone back from the background, say) can still cancel. A
+    // client from before run ids names none: it may finish the run its own
+    // device claimed.
     if action != "cancel" {
-        let run_id = text(p, "run_id", 64);
         let live = live_run(home)?;
-        if run_id.is_none()
-            || live.as_ref().and_then(|run| run["run_id"].as_str()) != run_id.as_deref()
-        {
+        let holds = match text(p, "run_id", 64) {
+            Some(run_id) => live.as_ref().and_then(|run| run["run_id"].as_str()) == Some(&run_id),
+            None => live.as_ref().is_some_and(|run| run["device"] == caller),
+        };
+        if !holds {
             return Err(Error::new(4409, "This update run is over"));
         }
     }
-    let registry = lock();
     let entry = registry
         .apps
         .get(&(home.to_owned(), device, app_id))

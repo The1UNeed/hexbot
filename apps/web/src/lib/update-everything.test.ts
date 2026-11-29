@@ -291,9 +291,11 @@ describe('runUpdateEverything', () => {
 
   it('installs nothing when the daemon the run needs could not download', async () => {
     const plan = collectTargets(fleet({ apps: list([app({})]) }))
+
     const { calls, steps: run } = steps({
       stageDaemon: async () => ({ error: 'The daemon needs 120 MB free', ok: false })
     })
+
     const end = await runUpdateEverything(plan, run, () => undefined)
 
     expect(calls).toContain('cancel laptop/app.hexbot.client id2')
@@ -315,6 +317,19 @@ describe('runUpdateEverything', () => {
       status: 'later'
     })
     expect(end.result).toEqual({ message: 'Updated, except Laptop (Later)', ok: true })
+  })
+
+  it('lets go of an app that downloaded a different build than the run expects', async () => {
+    const plan = collectTargets(fleet({ apps: list([app({})]), thisApp: null }))
+
+    const { calls, steps: run } = steps({
+      prepareApp: async () => ({ ok: true, version: '0.1.8' })
+    })
+
+    const end = await runUpdateEverything(plan, run, () => undefined)
+
+    expect(calls).toContain('cancel laptop/app.hexbot.client id2')
+    expect(end.rows.find(r => r.kind === 'app')?.message).toContain('A different build (0.1.8)')
   })
 
   it('skips only the row whose prepare failed', async () => {

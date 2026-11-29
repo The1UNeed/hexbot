@@ -262,7 +262,8 @@ trial, because the old build doesn't write the trial file; a build that
 can't even load is caught by the version check before the switch, not by the
 trial; a daemon the Full package runs is restarted by its app and has no
 trial; when setup selected another build than the one running, the update
-goes ahead without a trial, since only the running build took the snapshot; the trial is POSIX only; and if pointing the selection back fails
+goes ahead without a trial, since only the running build took the snapshot
+(the build that starts next still writes the outcome); the trial is POSIX only; and if pointing the selection back fails
 (a full disk, say), the failed build is started again and fails again until
 the selection is fixed by hand.
 
