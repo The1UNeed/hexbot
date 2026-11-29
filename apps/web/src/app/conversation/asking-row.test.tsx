@@ -294,7 +294,7 @@ describe('AskingRow', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('draws settled history still, reserves prefix width, and fades the live ring via opacity', () => {
+  it('draws settled history still, reserves prefix width, and draws no ring around the face', () => {
     const { rerender } = render(
       <AskingRow fresh={false} message={message([call({})])} sender="scout" />
     )
@@ -303,8 +303,7 @@ describe('AskingRow', () => {
     expect(row).not.toHaveClass('hex-ask-enter')
     expect(row.querySelector('.hex-ask-prefix')).not.toBeNull()
     expect(row.querySelector('.hex-ask-label')).toBeNull()
-    expect(row.querySelector('.hex-ask-ring')).toHaveClass('opacity-0')
-    expect(row.querySelector('.hex-ask-ring')).not.toHaveClass('hex-ask-ring-live')
+    expect(row.querySelector('.hex-ask-ring')).toBeNull()
 
     rerender(
       <AskingRow
@@ -315,11 +314,10 @@ describe('AskingRow', () => {
     )
     expect(row).toHaveClass('hex-ask-enter')
     expect(row.querySelector('.hex-ask-label')).not.toBeNull()
-    expect(row.querySelector('.hex-ask-ring')).toHaveClass('opacity-100', 'hex-ask-ring-live')
+    expect(row.querySelector('.hex-ask-ring')).toBeNull()
 
     // Settling after a live transition keeps the label transition animation cleanly.
     rerender(<AskingRow fresh={false} message={message([call({})])} sender="scout" />)
     expect(row.querySelector('.hex-ask-label')).not.toBeNull()
-    expect(row.querySelector('.hex-ask-ring')).toHaveClass('opacity-0')
   })
 })

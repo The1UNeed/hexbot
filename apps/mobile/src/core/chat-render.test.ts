@@ -19,8 +19,14 @@ const nativeAnim = vi.hoisted(() => ({
 // FlatList's native windowing is irrelevant here; exercise every production row.
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
-  const view = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
-    createElement('div', { 'data-testid': testID }, children)
+  // Only a fill shows in the DOM, so a test can tell a pill from bare text.
+  const fill = (style: unknown): string | undefined =>
+    [style].flat(Infinity).reduce<string | undefined>(
+      (found, part) => (part as { backgroundColor?: string } | null)?.backgroundColor ?? found,
+      undefined
+    )
+  const view = ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) =>
+    createElement('div', { 'data-fill': fill(style), 'data-testid': testID }, children)
   class MockValue {
     value: number
     constructor(initial: number) {
@@ -60,8 +66,8 @@ vi.mock('react-native', async () => {
         )
     },
     // A long press, as a context menu: the one gesture the DOM has for it.
-    Pressable: ({ children, onLongPress, onPress, testID }: { children?: ReactNode; onLongPress?: () => void; onPress?: () => void; testID?: string }) =>
-      createElement('div', { 'data-testid': testID, onClick: onPress, onContextMenu: onLongPress }, children),
+    Pressable: ({ children, onLongPress, onPress, onPressIn, onPressOut, testID }: { children?: ReactNode; onLongPress?: () => void; onPress?: () => void; onPressIn?: () => void; onPressOut?: () => void; testID?: string }) =>
+      createElement('div', { 'data-testid': testID, onClick: onPress, onContextMenu: onLongPress, onMouseDown: onPressIn, onMouseUp: onPressOut }, children),
     // The message menu is a modal; closed, it draws nothing.
     Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
       visible ? createElement('div', null, children) : null,
@@ -122,7 +128,7 @@ vi.mock('../ui', async () => {
     Button: ({ accessibilityLabel, onPress, disabled, busy }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; busy?: boolean }) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress, disabled: disabled || busy }),
     IconButton: () => null, Banner: () => null,
-    useKeyboardVisible: () => false, useTheme: () => ({}),
+    useKeyboardVisible: () => false, useTheme: () => ({ fill: '#eeeeee', hairline: '#dddddd' }),
     bubbleFill: () => 'grey', faceColor: () => null, faceWash: () => 'grey', withAlpha: () => 'grey', radius: {}, mono: 'monospace',
     Field: () => null, HIT: 44, useCover: () => {},
     ModalSheet: ({ children, testID, visible }: { children?: ReactNode; testID?: string; visible: boolean }) =>
@@ -373,6 +379,16 @@ it('says what the bot is doing in two parts, and marks a bot it messaged', () =>
   const sizer = askRow.querySelector('[aria-hidden="true"]')
   expect(sizer?.textContent).toBe('Message from')
   expect(sizer?.getAttribute('data-variant')).toBe('caption')
+  // The name sits bare, with no pill around the face, until it is pressed.
+  const pill = screen.getByTestId('chat-ask-pill-ask-1')
+  expect(pill.getAttribute('data-fill')).toBe('transparent')
+  fireEvent.mouseDown(askRow)
+  expect(pill.getAttribute('data-fill')).toBe('#eeeeee')
+  fireEvent.mouseUp(askRow)
+  expect(pill.getAttribute('data-fill')).toBe('transparent')
+  // A row with nothing to open never shows a pill.
+  fireEvent.mouseDown(screen.getByTestId('chat-ask-ask-2'))
+  expect(screen.getByTestId('chat-ask-pill-ask-2').getAttribute('data-fill')).toBe('transparent')
   fireEvent.click(askRow)
   expect(thread).toHaveBeenCalledWith('biology', 'hexbot')
   // Without the two bots' names there is no conversation to open.

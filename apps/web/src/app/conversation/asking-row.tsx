@@ -1,6 +1,6 @@
-import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { Avatar, useFaceColor } from '../../components/ui/avatar'
+import { Avatar } from '../../components/ui/avatar'
 import { sectionsThread } from '../../lib/api'
 import type { AvatarStyle } from '../../lib/avatar-builder'
 import { botFace } from '../../lib/avatar-builder'
@@ -66,9 +66,9 @@ function useLiveReply(ask: Ask, sender: null | string): Message | undefined {
 }
 
 /**
- * One ask, drawn as a centred inline row: a quiet status word beside a rounded
- * pill holding the target bot's face and name ("Messaging [Biology]" while it
- * runs, settling smoothly in place to "Message from [Biology]" or "Messaged
+ * One ask, drawn as a centred inline row: a quiet status word beside the
+ * target bot's face and name, which gain a rounded pill only on hover
+ * ("Messaging [Biology]" while it runs, settling smoothly in place to "Message from [Biology]" or "Messaged
  * [Biology]"). One persistent DOM structure and avatar span both states so the
  * height never jumps and the face interpolates back to idle without remounting.
  * Clicking opens the private conversation in the main view.
@@ -91,7 +91,6 @@ function AskRow({
   const { before } = askWords(ask, senderName)
   const canOpen = Boolean(ask.target && sender)
   const reply = useLiveReply(ask, sender)
-  const tint = useFaceColor(target, targetName)
   // Settled history draws its prefix still; only live rows or observed status transitions animate.
   const [lastBefore, setLastBefore] = useState(before)
   const [transitioned, setTransitioned] = useState(false)
@@ -131,19 +130,11 @@ function AskRow({
       </span>{' '}
       <span
         className={cn(
-          'relative inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-surface-2 pr-2.5 pl-1.5 text-[length:var(--text-secondary)] font-medium text-foreground/90 ring-1 ring-inset ring-foreground/[0.06] transition-[background-color,box-shadow,color] duration-[var(--hex-motion-panel)] ease-[var(--hex-ease-out)]',
+          'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full pr-2.5 pl-1.5 text-[length:var(--text-secondary)] font-medium text-foreground/90 ring-1 ring-inset ring-transparent transition-[background-color,box-shadow,color] duration-[var(--hex-motion-panel)] ease-[var(--hex-ease-out)]',
           canOpen &&
             'group-hover/ask:bg-surface-3 group-hover/ask:text-foreground group-hover/ask:ring-foreground/[0.1]'
         )}
-        style={tint ? ({ '--hex-ask-tint': tint } as CSSProperties) : undefined}
       >
-        <span
-          aria-hidden
-          className={cn(
-            'hex-ask-ring absolute inset-0 rounded-full transition-opacity duration-[var(--hex-motion-panel)] ease-[var(--hex-ease-out)]',
-            running ? 'hex-ask-ring-live opacity-100' : 'opacity-0'
-          )}
-        />
         <Avatar
           {...botFace(target)}
           className="size-[18px] shrink-0"
