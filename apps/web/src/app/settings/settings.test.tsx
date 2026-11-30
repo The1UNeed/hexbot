@@ -503,7 +503,7 @@ describe('settings', () => {
     } as DaemonInfo)
     const { unmount } = render(<ApprovalsSettings />)
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'No OS sandbox is available, so Manual and Auto ask before every shell command and code run. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'
+      'No OS sandbox is available, so Manual and Auto ask before every shell command and code run on this computer. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'
     )
     unmount()
     vi.mocked(daemonInfo).mockResolvedValueOnce({
@@ -537,7 +537,7 @@ describe('settings', () => {
     render(<ApprovalsSettings />)
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent(
-      'The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access, and scheduled scripts do not run. Bypass has no sandbox or credential protection.'
+      "The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills do not run in any mode. Bypass has no sandbox or credential protection."
     )
     expect(notice).not.toHaveTextContent(/bubblewrap/i)
   })

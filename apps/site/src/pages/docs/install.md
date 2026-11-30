@@ -14,7 +14,7 @@ Full and Client install side by side and update independently. One daemon is eno
 
 Options and tracks are separate choices: Full, Client, and Headless describe what is installed; Stable and Nightly describe which builds you receive. Stable and Nightly share the same `~/.hexbot` data, so back it up before trying a nightly.
 
-Hexbot runs on macOS 12 or later (Apple Silicon or Intel), on x86-64 Linux with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12, and on Windows 10 or later, 64-bit only. If the daemon cannot run on your system, the installer or first launch says so.
+Hexbot runs on macOS 12 or later (Apple Silicon or Intel), on x86-64 Linux with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12, and on Windows 10 or later, 64-bit only. Windows daemons remain unsupported because Windows has no tool sandbox yet; use Client on Windows to connect to a macOS or Linux daemon (see [Approvals](/docs/approvals/)). If the daemon cannot run on your system, the installer or first launch says so.
 
 ## Two ways to install
 
@@ -22,7 +22,7 @@ Both ways offer the same three options and download only the files for the optio
 
 ### Hexbot Installer
 
-The [download page](/download/) offers the Hexbot Installer for your computer: a .dmg for macOS, an AppImage for Linux. Open it, choose Full, Client, or Headless, and install. On Linux, make the AppImage executable first (right-click it, or `chmod +x` it). There is no Hexbot Installer for Windows yet. On Windows, the download page offers the terminal installer below, which covers every option, and the Full and Client packages (.exe) are under "All downloads".
+The [download page](/download/) offers the Hexbot Installer for your computer: a .dmg for macOS, an AppImage for Linux. Open it, choose Full, Client, or Headless, and install. On Linux, make the AppImage executable first (right-click it, or `chmod +x` it). There is no Hexbot Installer for Windows yet. On Windows, install the Client package (.exe) under "All downloads" to connect to a macOS or Linux daemon; the terminal installer below and Full package are also published, though Windows daemons remain unsupported (see [Approvals](/docs/approvals/)).
 
 ### Terminal
 
@@ -41,10 +41,10 @@ curl -fsSL https://hexbot.app/install.sh | sh -s -- --headless
 On Windows, download `hexbot-install-<version>-windows-x86_64.exe` from the [download page](/download/) and run it in PowerShell:
 
 ```powershell
-.\hexbot-install-<version>-windows-x86_64.exe --headless
+.\hexbot-install-<version>-windows-x86_64.exe --client
 ```
 
-The same command installs `--full` or `--client`, and `--repair` fixes an existing install. The installer asks which option to install when you name none.
+The same command accepts `--full` or `--headless` (Windows daemons remain unsupported; see [Approvals](/docs/approvals/)), and `--repair` fixes an existing install. The installer asks which option to install when you name none.
 
 | Flag | What it does |
 | --- | --- |
@@ -187,7 +187,7 @@ Install a deb package with your usual package manager:
 sudo apt install "./Hexbot-<version>-linux-amd64.deb"
 ```
 
-The deb package depends on `bubblewrap`; with the AppImage or Headless, install it yourself (`sudo apt install bubblewrap`). Hexbot uses it to keep shell commands, Python code, and scheduled scripts inside the workspace and away from your credentials. Without it, Manual and Auto ask before every shell command and code run, scheduled scripts refuse to run, and Settings, Approvals shows a notice. Restart the daemon after installing it (`hexbot service restart` on Headless). See [Approvals](/docs/approvals/).
+The deb package depends on `bubblewrap`; with the AppImage or Headless, install it yourself (`sudo apt install bubblewrap`). Hexbot uses it to keep shell commands, Python code, and scheduled scripts inside the workspace and away from your credentials. Without it, Manual and Auto ask before every shell command and code run on the daemon's computer, scheduled scripts refuse to run, and Settings, Approvals shows a notice. Restart the daemon after installing it (`hexbot service restart` on Headless). See [Approvals](/docs/approvals/).
 
 ### Ubuntu 24.04 and later
 

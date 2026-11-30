@@ -275,6 +275,16 @@ impl Runtime {
             })
             .collect::<Vec<_>>();
         let source = s.clone();
+        let origin_room_gen = s.room_fence.get().map(|fence| {
+            let cur = s
+                .room_generation_atomic
+                .load(std::sync::atomic::Ordering::Acquire);
+            if cur != 0 {
+                cur
+            } else {
+                fence.current_generation()
+            }
+        });
         let prune = ids.clone();
         tokio::spawn(async move {
             let results = futures_util::future::join_all(workers)
@@ -299,12 +309,13 @@ impl Runtime {
                 json!({"results":results})
             );
             runtime
-                .return_result(
+                .return_result_with_room_gen(
                     &source.owner,
                     &source.bot,
                     &source.stored,
                     &text,
                     Some(chain),
+                    origin_room_gen,
                 )
                 .await;
         });

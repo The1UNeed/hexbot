@@ -251,8 +251,10 @@ data model. The native transport and event projection live in
   Queued input arriving during Stop waits until Stop finishes and the stopped
   run or command completes, then starts or joins a fresh run. Input already
   accepted into Pi's queue is recovered at that boundary too, before later
-  input is admitted. Pi's steering-before-follow-up order is preserved, with
-  each input's original display intent, images, file references and Chain.
+  input is admitted; in rooms, Room Stop drops queued background replies from
+  the stopped generation instead of replaying them into a newer generation.
+  Pi's steering-before-follow-up order is preserved, with each input's original
+  display intent, images, file references and Chain.
   Queued input is held in memory. A model or tool change hands waiting input
   to the replacement process; it is lost only when the daemon restarts or Pi
   crashes.
@@ -1104,10 +1106,12 @@ comes with the Computer Use connector where it is shared.
   `terminal` and `desktop` are `{available, bots}`: `terminal.bots` are the
   bots it is an environment of, `desktop.bots` those of them with the
   Computer Use connector where its screen is shared; this computer's terminal
-  adds `sandboxed` (false on Windows) and its desktop `on`, `ready` and a
-  `note` when it can't be shared. `apps` is `{bot: [app, ...]}`: what each
-  bot may always use there. A user's computer is listed while it is online
-  or has grants.
+  adds `sandboxed` (false on Windows), its desktop adds `on`, `ready` and a
+  `note` when it can't be shared, and the bots' computer's desktop also sets
+  `available: false` with a `note` when the daemon runs on Windows (where local
+  checked stdio MCP dispatch is unavailable). `apps` is `{bot: [app, ...]}`:
+  what each bot may always use there. A user's computer is listed while it is
+  online or has grants.
 - `hexbot.computers.grant {computer, capability: "terminal", bot, on}` makes
   the computer one of the bot's environments, or takes it. `"desktop"` is
   refused: a desktop comes with the Computer Use connector. A user's
@@ -1115,8 +1119,8 @@ comes with the Computer Use connector where it is shared.
 - `hexbot.computers.set {computer: "vm", on}` uses the bots' computer or
   stops using it (turning it off stops it). `{computer: "host", desktop}`
   shares this computer's desktop, setting Cua up first (`cua host setup
-  --direct 127.0.0.1:3211 --no-provide-spaces`), or stops sharing it.
-  Returns the list.
+  --direct 127.0.0.1:3211 --no-provide-spaces`), or stops sharing it; enabling
+  it on a Windows daemon is refused with `4302`. Returns the list.
 - `hexbot.computers.defaults {host_terminal?, computer_use?}`: whether bots
   made from now on get this computer, and Computer Use, as setup chose. A new bot always gets the
   bots' computer when Cua can run it. When `host_terminal` is unset, it gets
@@ -2181,11 +2185,10 @@ between bots never get it. `list` returns `{id, type, title}` with a login's
 `site, username, has_code`, an API key's `site, variable`, an SSH key's
 `host, public_key`, or an identity's `fields`. `ask {type?: login | api_key |
 ssh_key}` shows the sign-in card or the key card (refused in a job); what it
-saves goes to every bot (a replacement keeps the bots that had it). `fill
-{id, fields: [{field, coordinate}]}` types a login's `username | password |
-code` or an identity's fields into the page on the bots' computer, where the
-daemon can't see the site, so it asks first unless the bot runs in Bypass (a
-scheduled job, which can't ask, can't fill). A `ref` from the retired browser
+saves goes to every bot (a replacement keeps the bots that had it). `fill {id, fields: [{field, coordinate}]}` types a login's `username |
+password | code` or an identity's fields into the page on the bots' computer:
+it runs automatically in Auto and Bypass (including in scheduled jobs) and
+asks first in Manual. A `ref` from the retired browser
 is refused. Listing the vault looks for missing site icons, which writes a
 note of the look into the file, so a KeePass app with it open sees it change. `generate {title, host?}` (refused in a job) makes an SSH key and returns its
 public key. Filling and leasing need the item shared with the bot, the

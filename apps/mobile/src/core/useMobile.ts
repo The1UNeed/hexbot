@@ -525,12 +525,25 @@ export function useMobile() {
             }
           }
           const completingAsks: Record<string, ChatTool[]> = {}
+          const completingAskTurnIds: Record<string, string> = {}
           for (const [bot, asks] of Object.entries(cached.state.completingAsks ?? {})) {
             if (!settledBots.has(bot) && !Object.values(turns).some(t => t.bot === bot)) {
               completingAsks[bot] = asks
+              const turnId = cached.state.completingAskTurnIds?.[bot]
+              if (turnId) completingAskTurnIds[bot] = turnId
             }
           }
-          mergedBase = roomChat({ ...base, turns, completingAsks })
+          const latestRoomTurnIds = {
+            ...(cached.state.latestRoomTurnIds ?? {}),
+            ...(base.latestRoomTurnIds ?? {})
+          }
+          mergedBase = roomChat({
+            ...base,
+            turns,
+            completingAsks,
+            completingAskTurnIds,
+            latestRoomTurnIds
+          })
         }
         setChat(mergedBase)
         routeRef.current = { kind: 'room', room }

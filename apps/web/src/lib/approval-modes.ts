@@ -4,13 +4,13 @@ import type { ApprovalMode } from './types'
 export const APPROVAL_MODES: { description: string; label: string; value: ApprovalMode }[] = [
   {
     description:
-      'Ask before every file change and code run. Commands run read-only, without internet access.',
+      'Ask before every file change and code run. On this computer, commands run read-only, without internet access.',
     label: 'Manual',
     value: 'manual'
   },
   {
     description:
-      'Work freely in the workspace. Steps outside it are checked by a model, and only risky ones ask first.',
+      'Work freely in this computer’s workspace and on the bots’ computer. On this computer, steps outside the workspace sandbox are checked by a model, and only risky ones ask first.',
     label: 'Auto',
     value: 'smart'
   },

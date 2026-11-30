@@ -4,6 +4,8 @@ description: Hexbot now runs on 64-bit Windows as Full, Client, or Headless. Any
 date: 2026-11-11
 ---
 
+*Update: Windows daemons currently have no AppContainer sandbox. In Auto and Manual, local commands, Python code, and file tools refuse to run; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills refuse on Windows daemons in every mode, and Bypass has no sandbox or credential protection. See [Approvals](/docs/approvals/) for the current status.*
+
 Hexbot started on the Mac and Linux. From today it's officially on Windows too, and the iPhone app is open to everyone through TestFlight.
 
 ## Windows
@@ -22,7 +24,7 @@ The [download page](/download/) offers the terminal installer and, under "All do
 
 Use `--client` or `--headless` instead, or run it again with `--repair` or `--uninstall`. Full and Client install for your user only, in `%LOCALAPPDATA%\Hexbot\apps`, with no administrator rights.
 
-Your bots are contained on Windows too. In Auto and Manual, their shell commands and scheduled scripts run in an AppContainer, the app sandbox built into Windows, with no network and no way into your user folder or saved credentials. They use the BusyBox shell that ships with Hexbot. Windows has no full access, so a command that needs the internet or a file outside the workspace runs only in Bypass, which uses Git Bash from Git for Windows. [Approvals](/docs/approvals/) has the details.
+Your bots are contained on Windows too. In Auto and Manual, their shell commands and scheduled scripts run in an AppContainer, the app sandbox built into Windows, with no network and no way into your user folder or saved credentials. They use the BusyBox shell that ships with Hexbot. Windows has no full access, so a command that needs the internet or a file outside the workspace runs only in Bypass, which uses Git Bash from Git for Windows. *(Updated: Windows daemons currently ship without an AppContainer sandbox; Auto and Manual refuse local commands, code runs, and file tools, and scheduled scripts, local Computer Use on this computer and the bots' computer, and Vault fills refuse in every mode.)* [Approvals](/docs/approvals/) has the details.
 
 Not yet on Windows: the windowed Hexbot Installer, and builds for ARM.
 

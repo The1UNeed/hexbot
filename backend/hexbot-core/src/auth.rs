@@ -345,11 +345,18 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                     None => return Err(Error::new(4204, format!("device not found: {id}"))),
                     _ => {}
                 }
+                // Fence queued/in-flight computer sends BEFORE committing
+                // `revoked_at`, without detaching the endpoint or signalling
+                // `4401` yet so a failed/rolled-back commit leaves an idle
+                // still-paired desktop both signed in and attached; then
+                // detach and signal `4401` revocation after commit succeeds.
+                crate::machines::fence_device(home, id);
                 tx.execute(
                     "UPDATE devices SET revoked_at=? WHERE id=?",
                     params![now(), id],
                 )?;
                 tx.commit()?;
+                crate::machines::revoke_device(home, id);
                 // A revoked computer leaves every bot, as Forget does. The
                 // revoke stands either way; a failure here is only logged.
                 if let Err(error) = crate::machines::forget_device(home, caller, id) {

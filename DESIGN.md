@@ -414,12 +414,8 @@ more freedom and more capability than a hosted product can offer.
   threads, jobs and delegates keep theirs. Online or offline shows only in tool results,
   and every call checks the live grant (`computersNow`).
   - The bots' computer: commands run there through `cua sb exec`, without
-    the OS sandbox, since it is easy to reset. Bypass runs them; Manual asks
-    for each (Allow for now covers it); Auto runs routine dev work (package
-    installs, read-only fetches, git clone/pull/fetch) freely and sends only
-    higher-impact commands to the reviewer: root escalation, remote host
-    shells/transfers, `git push`, outbound network uploads/mutations, broad
-    deletes, or piping into a shell (`riskyCommand` in the extension).
+    the OS sandbox, since it is easy to reset. Auto and Bypass run them
+    without prompting; Manual asks for each (Allow for now covers it).
     `full_access` is refused there.
   - This computer: bash in the OS sandbox exactly as before. Its desktop is
     shared through Cua's direct connection on loopback (`cua host setup
