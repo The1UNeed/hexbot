@@ -78,10 +78,98 @@ describe('frameNavigationAllowed', () => {
       false
     )
     expect(
+      frameNavigationAllowed('blob:hexbot-app://user@app/5f1e', 'hexbot-app://app/b/owl')
+    ).toBe(false)
+    expect(
       frameNavigationAllowed(
         'blob:hexbot-app://app/5f1e',
         'hexbot-app://app/b/owl',
         'hexbot-app://app/visual-frame.html'
+      )
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed('blob:hexbot-app://app/5f1e', 'hexbot-app://app/b/owl', '', [
+        'hexbot-app://app/visual-frame.html',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+  })
+
+  it("lets Chromium's built-in PDF viewer render inside an own PDF blob, never elsewhere", () => {
+    const pdfExt = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai'
+    const viewer = `${pdfExt}/index.html`
+    const stream = `${pdfExt}/4683f2e8-9c2e-4e94-8bed-17b39b78e908`
+
+    // Packaged app: PDF content frame inside viewer inside own blob iframe.
+    expect(
+      frameNavigationAllowed(stream, 'hexbot-app://app/b/owl', '', [
+        viewer,
+        'blob:hexbot-app://app/5f1e',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(true)
+    // Dev server with a fragment on the PDF blob URL.
+    expect(
+      frameNavigationAllowed(stream, 'http://localhost:5173/b/owl', '', [
+        viewer,
+        'blob:http://localhost:5173/5f1e#page=2',
+        'http://localhost:5173/b/owl'
+      ])
+    ).toBe(true)
+    // Viewer host frame itself and non-UUID paths are not allowed through will-frame-navigate.
+    expect(
+      frameNavigationAllowed(viewer, 'hexbot-app://app/b/owl', '', [
+        'blob:hexbot-app://app/5f1e',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(`${pdfExt}/other.html`, 'hexbot-app://app/b/owl', '', [
+        viewer,
+        'blob:hexbot-app://app/5f1e',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+
+    // Refused outside an own blob, from a visual, for other extensions, or with credentials/ports.
+    expect(
+      frameNavigationAllowed(stream, 'hexbot-app://app/b/owl', '', ['hexbot-app://app/b/owl'])
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(viewer, 'hexbot-app://app/b/owl', '', [
+        'hexbot-app://app/visual-frame.html',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(stream, 'hexbot-app://app/b/owl', '', [
+        viewer,
+        'blob:hexbot-app://app/5f1e',
+        'hexbot-app://app/visual-frame.html',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(stream, 'hexbot-app://app/b/owl', '', [
+        viewer,
+        'blob:https://evil.example/5f1e',
+        'hexbot-app://app/b/owl'
+      ])
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(
+        'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/4683f2e8-9c2e-4e94-8bed-17b39b78e908',
+        'hexbot-app://app/b/owl',
+        '',
+        [viewer, 'blob:hexbot-app://app/5f1e', 'hexbot-app://app/b/owl']
+      )
+    ).toBe(false)
+    expect(
+      frameNavigationAllowed(
+        `${pdfExt}:80/4683f2e8-9c2e-4e94-8bed-17b39b78e908`,
+        'hexbot-app://app/b/owl',
+        '',
+        [viewer, 'blob:hexbot-app://app/5f1e', 'hexbot-app://app/b/owl']
       )
     ).toBe(false)
   })
