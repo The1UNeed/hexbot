@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '../lib/types'
 
-import { holdCopy, RELEASE_AFTER_MS } from './page-copies'
+import { heldFile, holdCopy, RELEASE_AFTER_MS } from './page-copies'
 import { transcriptActions, useTranscripts } from './transcripts'
 import { fileTab, visualsActions } from './visuals'
 
@@ -48,4 +48,15 @@ it('keeps a sent file while its message or tab shows it, then releases it', () =
   visualsActions().closeAll()
   vi.advanceTimersByTime(RELEASE_AFTER_MS)
   expect(revoked).toEqual([url])
+})
+
+it('gives an untyped PDF file its MIME type without retyping non-PDF files', () => {
+  const url = holdCopy(new File(['%PDF-1.4'], 'spec.pdf', { type: '' }))
+  expect(heldFile(url)?.type).toBe('application/pdf')
+
+  const octet = holdCopy(new File(['%PDF-1.4'], 'spec.pdf', { type: 'application/octet-stream' }))
+  expect(heldFile(octet)?.type).toBe('application/pdf')
+
+  const video = holdCopy(new File(['raw'], 'clip.mp4', { type: 'application/octet-stream' }))
+  expect(heldFile(video)?.type).toBe('application/octet-stream')
 })

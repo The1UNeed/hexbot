@@ -18,6 +18,7 @@ import {
 import { applicationMenuTemplate } from './application-menu'
 import {
   APP_ORIGIN,
+  frameAncestors,
   frameNavigationAllowed,
   installAppProtocol,
   registerAppScheme
@@ -230,11 +231,17 @@ async function buildWindow(): Promise<BrowserWindow> {
   window.on('closed', () => {
     mainWindow = null
   })
-  // Frames may only load the visual frame page or a computer screen; see frameNavigationAllowed.
+  // Frames may only load the visual frame page, an own blob (and Chromium's PDF viewer inside it),
+  // or a computer screen; see frameNavigationAllowed.
   window.webContents.on('will-frame-navigate', event => {
     if (
       !event.isMainFrame &&
-      !frameNavigationAllowed(event.url, window.webContents.getURL(), event.frame?.url ?? '')
+      !frameNavigationAllowed(
+        event.url,
+        window.webContents.getURL(),
+        event.frame?.url ?? '',
+        frameAncestors(event.frame)
+      )
     )
       event.preventDefault()
   })
