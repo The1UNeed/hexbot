@@ -95,6 +95,7 @@ pub fn open(home: &Path) -> Result<Connection> {
       CREATE INDEX IF NOT EXISTS idx_native_pi_journal_session ON native_pi_journal(session_id);
       CREATE INDEX IF NOT EXISTS idx_native_pi_journal_projection ON native_pi_journal(session_id,projection_seq);
       CREATE TABLE IF NOT EXISTS native_prompt_intents(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,text TEXT NOT NULL,display_kind TEXT NOT NULL,created_at REAL NOT NULL,consumed_by TEXT);
+      CREATE TABLE IF NOT EXISTS native_answered_prompts(id TEXT PRIMARY KEY REFERENCES native_prompt_intents(id) ON DELETE CASCADE,row_id TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_native_prompt_intents_session ON native_prompt_intents(session_id,consumed_by);
       CREATE TABLE IF NOT EXISTS native_summaries(session_id TEXT PRIMARY KEY, message_count INTEGER NOT NULL, preview TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS native_deleted(session_id TEXT PRIMARY KEY);
@@ -309,11 +310,16 @@ pub fn history_version(conn: &Connection, stored: &str) -> Result<i64> {
         .optional()?
         .unwrap_or(0))
 }
-pub fn append(home: &Path, stored: &str, mut message: Value) -> Result<()> {
+pub fn append(home: &Path, stored: &str, message: Value) -> Result<()> {
     let _lease = conversation_lease(home, stored)?;
     let mut conn = open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    check_deleted(&tx, stored)?;
+    append_on(&tx, stored, message)?;
+    tx.commit()?;
+    Ok(())
+}
+fn append_on(tx: &Connection, stored: &str, mut message: Value) -> Result<()> {
+    check_deleted(tx, stored)?;
     if message.get("timestamp").is_none() {
         message["timestamp"] = json!(common::now());
     }
@@ -329,8 +335,7 @@ pub fn append(home: &Path, stored: &str, mut message: Value) -> Result<()> {
         "INSERT INTO native_messages(session_id,seq,message_json) VALUES(?1,?2,?3)",
         params![stored, seq, message.to_string()],
     )?;
-    record_message_meta(&tx, stored, seq, &message)?;
-    tx.commit()?;
+    record_message_meta(tx, stored, seq, &message)?;
     Ok(())
 }
 pub fn preview(text: &str) -> String {
@@ -2230,10 +2235,59 @@ pub(crate) fn release_control(home: &Path, stored: &str, input_id: &str, row: &s
     )?;
     Ok(())
 }
+/// The sender is told this prompt was submitted before Pi takes it. Its row
+/// is saved now, so the history has it from here; Pi's message takes it over.
+pub(crate) fn answer_prompt(
+    home: &Path,
+    stored: &str,
+    intent: &str,
+    images: &[Value],
+) -> Result<()> {
+    let mut conn = open(home)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let (body, display, at): (String, String, f64) = tx
+        .query_row(
+            "SELECT text,display_kind,created_at FROM native_prompt_intents WHERE id=? AND session_id=? AND consumed_by IS NULL",
+            params![intent, stored],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| crate::Error::new(5200, "The message is no longer pending"))?;
+    let row = id();
+    let mut content = vec![json!({"type":"text","text":body})];
+    content.extend_from_slice(images);
+    append_on(
+        &tx,
+        stored,
+        json!({"role":"user","text":body,"content":content,"display_kind":display,"timestamp":at,"input_id":intent,"row_id":row}),
+    )?;
+    tx.execute(
+        "INSERT INTO native_answered_prompts(id,row_id) VALUES(?,?)",
+        params![intent, row],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+/// Drops a prompt Pi did not take, unless its sender was told it was submitted.
 pub fn reject_prompt(home: &Path, stored: &str, intent: &str) -> Result<()> {
-    open(home)?.execute(
-        "DELETE FROM native_prompt_intents WHERE id=? AND session_id=? AND consumed_by IS NULL",
-        params![intent, stored],
+    let mut conn = open(home)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    drop_pending(&tx, stored, Some(intent))?;
+    tx.commit()?;
+    Ok(())
+}
+/// Drops prompts Pi never took. One its sender was told about keeps its row,
+/// which from here is the daemon's own and no Pi user can take, like
+/// `/compact`'s.
+fn drop_pending(tx: &Connection, stored: &str, intent: Option<&str>) -> Result<()> {
+    tx.execute(
+        "UPDATE native_prompt_intents SET consumed_by=(SELECT row_id FROM native_answered_prompts a WHERE a.id=native_prompt_intents.id)
+         WHERE session_id=?1 AND (?2 IS NULL OR id=?2) AND consumed_by IS NULL",
+        params![stored, intent],
+    )?;
+    tx.execute(
+        "DELETE FROM native_prompt_intents WHERE session_id=?1 AND (?2 IS NULL OR id=?2) AND consumed_by IS NULL",
+        params![stored, intent],
     )?;
     Ok(())
 }
@@ -2413,6 +2467,7 @@ fn persist_pi_message(
         ));
     }
     let mut bound = None;
+    let mut shown = None;
     if message["role"] == "user" {
         let body = text(&message["content"]);
         let intent: Option<(String, String)> = if let Some(explicit) = explicit {
@@ -2440,13 +2495,24 @@ fn persist_pi_message(
             }
             found
         } else {
-            conn
-            .query_row(
-                "SELECT id,display_kind FROM native_prompt_intents WHERE session_id=? AND text=? AND consumed_by IS NULL ORDER BY created_at,rowid LIMIT 1",
-                params![stored, body],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
+            // Recovery runs once Pi is gone, so this is the message its sender
+            // was told about, unless Pi saved it before that one was sent. Pi
+            // notes what it did to images after the text.
+            conn.query_row(
+                    "SELECT i.id,i.display_kind FROM native_prompt_intents i LEFT JOIN native_answered_prompts a ON a.id=i.id
+                     WHERE i.session_id=?1 AND i.consumed_by IS NULL AND (i.text=?2 OR
+                         (?3 AND a.id IS NOT NULL AND instr(?2,i.text||char(10,10)||'[Image')=1))
+                         AND (NOT ?3 OR a.id IS NULL OR ?4>=CAST(i.created_at*1000 AS INTEGER))
+                     ORDER BY i.created_at,i.rowid LIMIT 1",
+                    params![
+                        stored,
+                        body,
+                        recover,
+                        (message_timestamp(message) * 1000.0).round()
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
         };
         if let Some((intent, kind)) = intent {
             display = Some(kind);
@@ -2454,6 +2520,51 @@ fn persist_pi_message(
                 "UPDATE native_prompt_intents SET consumed_by=? WHERE id=?",
                 params![journal, intent],
             )?;
+            // Pi has it now, and takes over the row its sender was shown. The
+            // words stay as sent: Pi's image notes follow the list of files
+            // that ends them, and apps would no longer find that list. Its
+            // images, unless it left one out: smaller ones make the row less
+            // likely to pass what an Auto review reads.
+            let row: Option<String> = conn
+                .query_row(
+                    "DELETE FROM native_answered_prompts WHERE id=? RETURNING row_id",
+                    [&intent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(row) = row {
+                let sent: Option<(i64, String)> = conn
+                    .query_row(
+                        "SELECT seq,message_json FROM native_messages WHERE session_id=? AND json_extract(message_json,'$.row_id')=?",
+                        params![stored, row],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((seq, sent)) = sent {
+                    let sent: Value = serde_json::from_str(&sent)
+                        .map_err(|e| crate::Error::new(5200, e.to_string()))?;
+                    let images = |content: &Value| {
+                        content
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|block| block["type"] != "text")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    let (saved, taken) = (images(&sent["content"]), images(&message["content"]));
+                    let mut content = vec![json!({"type":"text","text":sent["text"]})];
+                    content.extend(if taken.len() < saved.len() {
+                        saved
+                    } else {
+                        taken
+                    });
+                    shown = Some((
+                        seq,
+                        json!({"row_id":row,"input_id":intent,"text":sent["text"],"content":content}),
+                    ));
+                }
+            }
         }
     }
     let mut projected = projection(message, display.as_deref());
@@ -2488,7 +2599,9 @@ fn persist_pi_message(
     }
     let mut projection_seq = None;
     if let Some(mut projected) = projected {
-        let existing = if recover {
+        let existing = if shown.is_some() {
+            shown
+        } else if recover {
             legacy_projection(conn, stored, &projected)?
         } else {
             None
@@ -2576,7 +2689,8 @@ fn legacy_projection(
     wanted: &Value,
 ) -> Result<Option<(i64, Value)>> {
     // A control reservation consumes its daemon row_id, rather than a Pi
-    // journal_id. That row belongs to the control, never to a recovered user.
+    // journal_id. That row belongs to the control, never to a recovered user,
+    // and an answered prompt's row only to the message its intent finds.
     let rows = common::rows(
         conn,
         "SELECT m.seq,m.message_json FROM native_messages m WHERE m.session_id=?
@@ -2584,6 +2698,7 @@ fn legacy_projection(
          AND NOT EXISTS(SELECT 1 FROM native_prompt_intents i WHERE i.session_id=m.session_id
              AND i.id=json_extract(m.message_json,'$.input_id')
              AND i.consumed_by=json_extract(m.message_json,'$.row_id'))
+         AND NOT EXISTS(SELECT 1 FROM native_answered_prompts a WHERE a.row_id=json_extract(m.message_json,'$.row_id'))
          ORDER BY seq",
         &[&stored],
     )?;
@@ -2754,13 +2869,18 @@ pub fn reconcile(home: &Path, bot: &str, stored: &str, owner: &str) -> Result<()
             order.push(seq);
         }
     }
+    // A message Pi never took came after all it did take.
+    let kept = common::rows(
+        &tx,
+        "SELECT m.seq FROM native_messages m JOIN native_answered_prompts a ON a.row_id=json_extract(m.message_json,'$.row_id')
+         JOIN native_prompt_intents i ON i.id=a.id WHERE m.session_id=?1 AND i.session_id=?1 AND i.consumed_by IS NULL ORDER BY m.seq",
+        &[&stored],
+    )?;
+    order.extend(kept.iter().filter_map(|row| row["seq"].as_i64()));
     reorder_projection(&tx, stored, &order)?;
     // Intents without a durable message belonged to the previous process.
     // Leaving them pending could hide a later, unrelated prompt with equal text.
-    tx.execute(
-        "DELETE FROM native_prompt_intents WHERE session_id=? AND consumed_by IS NULL",
-        [stored],
-    )?;
+    drop_pending(&tx, stored, None)?;
     tx.commit()?;
     Ok(())
 }
@@ -3118,7 +3238,9 @@ pub fn row_input(home: &Path, stored: &str, row_id: &str) -> Result<Option<Strin
             "SELECT i.id FROM native_messages m
              JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq
              JOIN native_prompt_intents i ON i.session_id=p.session_id AND i.consumed_by=p.journal_id
-             WHERE m.session_id=? AND json_extract(m.message_json,'$.row_id')=?",
+             WHERE m.session_id=?1 AND json_extract(m.message_json,'$.row_id')=?2
+             UNION ALL SELECT i.id FROM native_prompt_intents i
+             JOIN native_answered_prompts a ON a.id=i.id WHERE i.session_id=?1 AND a.row_id=?2",
             params![stored, row_id],
             |r| r.get(0),
         )
@@ -3142,6 +3264,25 @@ pub fn latest_user_row(home: &Path, stored: &str) -> Result<Option<Value>> {
          ORDER BY m.seq DESC LIMIT 1",
         params![stored],
     )
+}
+/// The newest message the user sent, if Pi never took it (`drop_pending`).
+pub(crate) fn latest_kept(home: &Path, stored: &str) -> Result<Option<Value>> {
+    let Some(row) = latest_user_row(home, stored)? else {
+        return Ok(None);
+    };
+    let kept: bool = open(home)?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_prompt_intents i JOIN native_answered_prompts a ON a.id=i.id WHERE i.session_id=? AND i.id=? AND i.consumed_by=?)",
+        params![stored, row["input_id"].as_str(), row["row_id"].as_str()],
+        |r| r.get(0),
+    )?;
+    Ok(kept.then_some(row))
+}
+pub(crate) fn remove_kept(home: &Path, stored: &str, row: &Value) -> Result<()> {
+    open(home)?.execute(
+        "DELETE FROM native_messages WHERE session_id=? AND json_extract(message_json,'$.row_id')=?",
+        params![stored, row["row_id"].as_str()],
+    )?;
+    Ok(())
 }
 fn shown(home: &Path, filter: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Option<Value>> {
     let row: Option<String> = open(home)?

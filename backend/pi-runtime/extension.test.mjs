@@ -591,6 +591,20 @@ test('Codex stream uses the current daemon token on every request and stops on a
     assert.equal(result.stopReason, 'error');
     assert.match(result.errorMessage, /Refresh failed/);
     assert.equal(sent.length, 2);
+    // A run stopped before its request is stopped, not failed, and neither
+    // signs in nor connects. Stop can also come while it signs in.
+    const asked = n;
+    error = undefined;
+    for (const provider of ['openai-codex', 'anthropic']) {
+      const stopped = await providers.get(provider).streamSimple({...model, provider}, context, {...options, signal: AbortSignal.abort()}).result();
+      assert.equal(stopped.stopReason, 'aborted', provider);
+    }
+    assert.equal(n, asked);
+    const stop = new AbortController();
+    await handlers.get('session_start')({}, {ui: {input: async () => { stop.abort(); }}});
+    const during = await providers.get('openai-codex').streamSimple(model, context, {...options, signal: stop.signal}).result();
+    assert.equal(during.stopReason, 'aborted');
+    assert.equal(sent.length, 2);
   } finally {
     if (saved === undefined) delete process.env.HEXBOT_SESSION_CONFIG; else process.env.HEXBOT_SESSION_CONFIG = saved;
     rmSync(home, {recursive: true, force: true});

@@ -556,6 +556,7 @@ impl Runtime {
                         stop_epoch,
                         preflight: false,
                         replaying: false,
+                        answered: None,
                         command,
                         display: "normal".into(),
                         chain: chain.clone(),

@@ -396,6 +396,10 @@ struct PendingInput {
     preflight: bool,
     /// This attempt resends an intent accepted before an earlier Stop.
     replaying: bool,
+    /// For a message its sender waits on: set once Pi summarises older
+    /// messages before running it. The sender is then told it was submitted,
+    /// and from then on a failure ends as a failed turn.
+    answered: Option<Arc<AtomicBool>>,
     command: Value,
     display: String,
     chain: Chain,
@@ -2482,7 +2486,7 @@ impl Runtime {
         }
         let mut command = json!({"type":"prompt","message":text});
         let mut chain = chain;
-        let (sent, intent, reply, fresh) = loop {
+        let (sent, intent, reply, fresh, answered) = loop {
             let (current, _open) = self.input_session(&s, true, admission.take()).await?;
             admission = Some(_open.admission());
             s = current;
@@ -2547,6 +2551,7 @@ impl Runtime {
                     )?;
                     let input_chain = chain.clone();
                     let fresh = !state.busy;
+                    let answered = (fresh && !hidden).then(Arc::<AtomicBool>::default);
                     if fresh {
                         state.output.clear();
                         state.error = None;
@@ -2588,6 +2593,7 @@ impl Runtime {
                         stop_epoch: state.stop_epoch,
                         preflight: false,
                         replaying: false,
+                        answered: answered.clone(),
                         command: command.clone(),
                         display: display.into(),
                         chain: input_chain.unwrap_or_else(|| state.chain.clone()),
@@ -2600,7 +2606,7 @@ impl Runtime {
                         }
                         state.submitting += 1;
                     }
-                    Some((sent, intent, reply, fresh))
+                    Some((sent, intent, reply, fresh, answered))
                 }
             };
             if let Some(staged) = staged {
@@ -2626,7 +2632,19 @@ impl Runtime {
         // Serial admission lasts until Pi acknowledges this input, even when
         // the caller is cancelled first.
         let admitted = (_input, _reservation);
-        tokio::spawn(async move {
+        // A summary before the run can outlast an app's wait for this answer,
+        // and the app would offer to send the message again.
+        let waiting = answered.clone();
+        let accepted = {
+            let mut result = json!({"status":"submitted"});
+            if echo {
+                result["input_id"] = json!(intent);
+            }
+            result
+        };
+        let early = accepted.clone();
+        let mut changed = s.run_ended.subscribe();
+        let mut submitted = tokio::spawn(async move {
             let _admitted = admitted;
             let committed = reply.is_ok();
             let response = match reply {
@@ -2654,15 +2672,15 @@ impl Runtime {
             }
             s.run_ended.send_modify(|v| *v += 1);
             match response {
-                Ok(()) => {
-                    let mut result = json!({"status":"submitted"});
-                    if echo {
-                        result["input_id"] = json!(intent);
-                    }
-                    Ok(result)
-                }
+                Ok(()) => Ok(accepted),
                 Err(error) => {
-                    let _ = store::reject_prompt(&runtime.home, &s.stored, &intent);
+                    let answered =
+                        answered.is_some_and(|answered| answered.load(Ordering::Acquire));
+                    // Pi may have saved an answered message before it went away.
+                    // The next open reads its log, then keeps one it never took.
+                    if !(answered && error.code == 5200) {
+                        let _ = store::reject_prompt(&runtime.home, &s.stored, &intent);
+                    }
                     if let Some(index) =
                         state.inputs.iter().position(|input| input.intent == intent)
                     {
@@ -2671,7 +2689,9 @@ impl Runtime {
                             state.display.remove(index);
                         }
                     }
-                    if state.closed {
+                    if answered {
+                        // The kept message names its files.
+                    } else if state.closed {
                         remove_staged(sent);
                     } else {
                         let later = std::mem::replace(&mut state.staged, sent);
@@ -2697,12 +2717,49 @@ impl Runtime {
                     if fresh {
                         s.settled.send_modify(|v| *v += 1);
                     }
-                    Err(error)
+                    if !answered {
+                        return Err(error);
+                    }
+                    // A process exit that came first reported its own failed turn.
+                    let closed = state.closed;
+                    drop(state);
+                    if !closed {
+                        if let Err(stamp) = runtime.mark_done(&s, common::now()) {
+                            eprintln!(
+                                "Failed turn in {} not marked done: {}",
+                                s.stored, stamp.message
+                            );
+                        }
+                        let provider = Self::configured_provider(&s);
+                        let model = Self::configured_model(&s);
+                        runtime.incident(&s, &error.message, provider.as_deref(), model.as_deref());
+                        runtime.emit(
+                            &s,
+                            "message.complete",
+                            json!({"text":"","status":"error","error":error.message}),
+                        );
+                    }
+                    Ok(accepted)
                 }
             }
-        })
-        .await
-        .map_err(|error| Error::new(5201, error.to_string()))?
+        });
+        if let Some(answered) = waiting {
+            while !answered.load(Ordering::Acquire) {
+                tokio::select! {
+                    biased;
+                    result = &mut submitted => {
+                        return result.map_err(|error| Error::new(5201, error.to_string()))?;
+                    }
+                    change = changed.changed() => if change.is_err() { break },
+                }
+            }
+            if answered.load(Ordering::Acquire) {
+                return Ok(early);
+            }
+        }
+        submitted
+            .await
+            .map_err(|error| Error::new(5201, error.to_string()))?
     }
 
     /// Callers share the live ID with room viewers before running, so a section
@@ -4391,6 +4448,18 @@ impl Runtime {
         saved["pendingHeartbeat"] = json!(
             heartbeat::pending_context(&self.home, &s.stored)?
                 || crate::reactions::pending_context(&self.home, &s.stored)?
+        );
+        // Pi is taking the owner's message in the bot's chat, which the
+        // extension may summarise first, as its sender can be answered early.
+        // Only one input is on its way at a time.
+        saved["chatMessage"] = json!(
+            heartbeat::bot_chat(&db, &s.stored)?
+                && s.state
+                    .lock()
+                    .unwrap()
+                    .inputs
+                    .iter()
+                    .any(|input| input.in_pi && !input.preflight && input.answered.is_some())
         );
         saved["canAsk"] = json!(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?) OR EXISTS(SELECT 1 FROM room_sessions WHERE stored_session_id=?)",
@@ -7595,11 +7664,61 @@ impl Runtime {
                 );
             }
             "compaction_start" | "auto_compaction_start" => {
-                self.emit(
-                    s,
-                    "status.update",
-                    json!({"kind":"working","text":"Summarising older messages"}),
-                );
+                // The owner's message in a bot's chat waits for this summary.
+                let waiting = {
+                    let state = s.state.lock().unwrap();
+                    let input = state.inputs.iter().find(|input| {
+                        !input.preflight && state.input_run.as_deref() == Some(&input.intent)
+                    });
+                    input.and_then(|input| {
+                        let images = input.command["images"].as_array().cloned();
+                        Some((
+                            input.intent.clone(),
+                            input.answered.clone()?,
+                            images.unwrap_or_default(),
+                        ))
+                    })
+                };
+                if let Some((intent, answered, images)) = waiting
+                    && !answered.load(Ordering::Acquire)
+                {
+                    // Nothing is answered that would not outlive a restart. A
+                    // failed input waits for the event gate this holds, so its
+                    // end always follows this start.
+                    let told = db::open(&self.home)
+                        .and_then(|db| heartbeat::bot_chat(&db, &s.stored))
+                        .and_then(|chat| {
+                            if chat {
+                                // Its row comes after every earlier message's.
+                                self.retry_messages(s);
+                                if !s.state.lock().unwrap().unsaved.is_empty() {
+                                    return Err(Error::new(5200, "earlier messages are unsaved"));
+                                }
+                                store::answer_prompt(&self.home, &s.stored, &intent, &images)?;
+                            }
+                            Ok(chat)
+                        });
+                    match told {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            answered.store(true, Ordering::Release);
+                            self.emit(s, "message.start", json!({}));
+                            s.run_ended.send_modify(|v| *v += 1);
+                        }
+                        Err(error) => eprintln!(
+                            "Message in {} not answered early: {}",
+                            s.stored, error.message
+                        ),
+                    }
+                }
+                // After an exit has ended the turn, nothing would clear it.
+                if s.state.lock().unwrap().busy {
+                    self.emit(
+                        s,
+                        "status.update",
+                        json!({"kind":"working","text":"Summarising older messages"}),
+                    );
+                }
                 self.emit_usage(s, true);
             }
             // The meter recounts until the next reply measures the compacted context.

@@ -16,6 +16,43 @@ export function fastPayload(api: string | undefined, payload: any): any {
   return payload;
 }
 
+/** A chat this large is summarised before a reply that would reread all of it uncached. */
+export const COLD_CHAT_TOKENS = 100_000;
+/** For models whose cache lifetime Pi does not know, longer than providers keep one by default. */
+const UNKNOWN_CACHE_SECONDS = 24 * 60 * 60;
+
+/**
+ * Whether `model`'s provider cache of this conversation has expired since it
+ * was last used. Each model has its own, so a fallback's reply leaves this
+ * one's as old as it was. A model not used here yet goes by the latest request
+ * of any, so choosing one mid-conversation does not summarise it. Takes every
+ * entry, not the branch: a recalled message's request used the cache too. A
+ * failed or stopped request counts only if the provider had read the prompt.
+ * Hexbot never asks for Pi's long retention.
+ */
+export function cacheExpired(entries: any[], model: any, now = Date.now()): boolean {
+  let used = 0;
+  let any = 0;
+  // Whether the latest model switch or reply was this model's. Pi keeps warm
+  // only the model in use, and may save that under the provider's own name.
+  let current = false;
+  for (const entry of entries) {
+    let at = 0;
+    if (entry.type === 'model_change') current = entry.provider === model?.provider && entry.modelId === model?.id;
+    else if (entry.type === 'usage' && entry.kind === 'cache_warm') at = Date.parse(entry.timestamp);
+    else if (entry.type === 'message' && entry.message.role === 'assistant') {
+      const {stopReason, usage, timestamp, provider, model: id} = entry.message;
+      const read = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+      if (read > 0 || !['error', 'aborted'].includes(stopReason)) at = timestamp;
+      current = provider === model?.provider && id === model?.id;
+    }
+    any = Math.max(any, at);
+    if (current) used = Math.max(used, at);
+  }
+  const last = used || any;
+  return last > 0 && now - last > (model?.promptCache?.short ?? UNKNOWN_CACHE_SECONDS) * 1000;
+}
+
 export const FILE_TRANSPORT_LIMIT = 1024 * 1024;
 const FILE_SIZE_ERROR = 'Restricted write/edit exceeds the 1 MiB transport limit (about 767 KiB of file data). Use a command for larger files.';
 export function fileRequestTitle(args: any): string {
@@ -108,6 +145,8 @@ export default function hexbot(pi: any) {
     const native = nativeProviders.find((item: any) => item.id === provider)!;
     pi.registerProvider(provider, {api, streamSimple(model: any, context: any, options: any = {}) {
       return lazyStream(model, async () => {
+        // A run stopped before it began still gets here; it needs no sign-in.
+        if (options.signal?.aborted) throw new Error('The turn was interrupted');
         if (provider === 'xai') {
           const auth = JSON.parse(readFileSync(process.env.PI_CODING_AGENT_DIR + '/auth.json', 'utf8'));
           if (auth.xai?.type !== 'oauth') return native.streamSimple(model, context, options);
@@ -121,7 +160,7 @@ export default function hexbot(pi: any) {
         const apiKey = headers['x-api-key'] || headers.authorization?.replace(/^Bearer /, '');
         if (!apiKey) throw new Error('Provider authentication returned no token');
         return native.streamSimple(model, context, {...options, apiKey, headers: {...options.headers, ...headers}});
-      });
+      }, undefined, options.signal);
     }});
   }
   let fallbackUsed = false;
@@ -628,7 +667,44 @@ export default function hexbot(pi: any) {
     if (reply.error) throw new Error(reply.error);
     Object.assign(event.headers, reply.result?.headers ?? {});
   });
+  const selectModel = async (ctx: any) => {
+    primary ??= ctx.model;
+    const model = ctx.modelRegistry.find(live.provider, live.model) ?? primary;
+    if (model && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.id)) await pi.setModel(model);
+  };
+  // The owner's message to a large chat whose cache has expired summarises the
+  // chat first, so the reply does not reread all of it at full price. Nothing
+  // runs until they write. It happens here because Pi is still idle: during
+  // before_agent_start, compact() would wait for the run it is holding up. If
+  // the summary fails, the reply goes ahead without it.
+  let compactSignal: AbortSignal | undefined;
+  let stopped = false;
+  pi.on('session_before_compact', (event: any) => {
+    // Pi checks a full context again before the stopped run begins.
+    if (stopped && event.reason !== 'manual') return {cancel: true};
+    compactSignal = event.signal;
+  });
+  pi.on('input', async (event: any, ctx: any) => {
+    if (event.streamingBehavior) return;
+    stopped = false;
+    if ((ctx.getContextUsage()?.tokens ?? 0) < COLD_CHAT_TOKENS) return;
+    try {
+      await refresh(ctx);
+      if (live.chatMessage !== true) return;
+      await selectModel(ctx);
+      // Pi refuses the message itself when the model has no sign-in.
+      if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return;
+      if (!cacheExpired(ctx.sessionManager.getEntries(), ctx.model)) return;
+      compactSignal = undefined;
+      await new Promise<void>(done => ctx.compact({onComplete: () => done(), onError: () => done()}));
+      stopped = compactSignal?.aborted === true;
+    } catch (error: any) { stopped = error?.interrupted === true; }
+  });
   pi.on('before_agent_start', async (_event: any, ctx: any) => {
+    // Stop came before this run existed, and Pi's abort does not carry over to
+    // it. Aborting now keeps the message and asks the model for nothing. A
+    // prompt offered after a summary waits for a run that sends a request.
+    if (stopped) { stopped = false; ctx.abort(); return {systemPrompt: prompt}; }
     // Pi 1.5.2 drops the result of a handler that throws and runs on its
     // launch prompt, which is stale once a section adopts a refreshed one.
     // Whatever fails here, still return the prompt Pi is running.
@@ -636,9 +712,7 @@ export default function hexbot(pi: any) {
       await refresh(ctx);
       fastModel = live.fast === true ? live.model : undefined;
       await registerMcp(ctx);
-      primary ??= ctx.model;
-      const model = ctx.modelRegistry.find(live.provider, live.model) ?? primary;
-      if (model && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.id)) await pi.setModel(model);
+      await selectModel(ctx);
     } catch (error: any) {
       if (!error?.interrupted) ctx.ui.notify(`Could not load this bot's latest settings, so this message uses the previous ones.\n${error?.message ?? error}`, 'warning');
     }
