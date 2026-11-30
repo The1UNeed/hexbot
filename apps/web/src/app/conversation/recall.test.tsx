@@ -149,7 +149,8 @@ it('takes back the latest message after its turn stopped and puts it in the comp
   const input = call.mock.calls.find(([method]) => method === 'session.recall')![1]
   expect(input).toEqual({ session_id: 'chat', input_id: expect.any(String) })
   expect(screen.queryByTestId('stopped-card')).toBeNull()
-  expect(field()).toHaveValue('Read my plan')
+  // The message goes first; the composer fills in the render after it.
+  await waitFor(() => expect(field()).toHaveValue('Read my plan'))
   expect(useDrafts.getState().byId.chat).toBe('Read my plan')
 })
 
