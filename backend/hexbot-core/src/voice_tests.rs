@@ -255,6 +255,9 @@ fn only_the_transcriber_comes_out_of_the_engine_archive() {
     };
     assert_eq!(names("bin"), ["sherpa-onnx-offline"]);
     assert_eq!(names("lib"), ["libonnxruntime.so"]);
+    use std::os::unix::fs::PermissionsExt;
+    let engine = fs::metadata(to.join("bin/sherpa-onnx-offline")).unwrap();
+    assert_eq!(engine.permissions().mode() & 0o777, 0o755);
     for (at, entries) in [
         vec![(program, file)],
         vec![(program, tar::EntryType::Symlink), (library, file)],

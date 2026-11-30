@@ -229,7 +229,6 @@ async fn fetch(
 /// Takes only the transcriber and its library out of the engine's archive,
 /// never the servers that come with them.
 fn unpack_engine(archive: &Path, build: &EngineBuild, to: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let wanted = [
         (
             PathBuf::from(&build.name).join("bin/sherpa-onnx-offline"),
@@ -260,7 +259,13 @@ fn unpack_engine(archive: &Path, build: &EngineBuild, to: &Path) -> Result<()> {
             .create_new(true)
             .open(target)?;
         std::io::copy(&mut entry.by_ref().take(256 * 1024 * 1024), &mut file)?;
-        fs::set_permissions(target, fs::Permissions::from_mode(*mode))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(target, fs::Permissions::from_mode(*mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
         found += 1;
     }
     if found != wanted.len() {
