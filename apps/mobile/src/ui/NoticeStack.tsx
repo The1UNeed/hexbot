@@ -83,7 +83,8 @@ function NoticeCard({
           name={ICONS[notice.tone]}
           size={17}
         />
-        <Text numberOfLines={1} style={styles.title} variant="subhead">
+        {/* A notice without detail, such as a refused send, has its reason as the title: all of it shows. */}
+        <Text numberOfLines={notice.detail ? 1 : undefined} style={styles.title} variant="subhead">
           {notice.title}
         </Text>
         {more ? (

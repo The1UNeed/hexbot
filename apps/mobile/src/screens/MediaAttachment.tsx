@@ -1,7 +1,7 @@
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio'
 import { useVideoPlayer, VideoView } from 'expo-video'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
-import { Image, StyleSheet, View } from 'react-native'
+import { Image, Pressable, StyleSheet, View } from 'react-native'
 
 import { Button, IconButton, Text, useTheme } from '../ui'
 import type { AttachmentView } from './types'
@@ -21,9 +21,12 @@ export function MediaAttachment({
   card,
   file,
   load,
+  onOpen,
   onReload
 }: {
   card: ReactNode
+  /** Opens a picture on its card, to mark it up. */
+  onOpen?: () => void
   onReload?: () => void
   file: AttachmentView
   load?: (path: string, id: string) => Promise<string>
@@ -80,8 +83,8 @@ export function MediaAttachment({
         testID="chat-media-loading"
       />
     )
-  if (file.kind === 'image')
-    return (
+  if (file.kind === 'image') {
+    const picture = (
       <Image
         accessibilityLabel={file.name}
         onError={failed}
@@ -89,6 +92,21 @@ export function MediaAttachment({
         style={[styles.image, { backgroundColor: theme.fill }]}
       />
     )
+    return onOpen ? (
+      <Pressable
+        accessibilityHint="Opens it to mark up"
+        accessibilityLabel={file.name}
+        accessibilityRole="button"
+        onPress={onOpen}
+        style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
+        testID={`chat-picture-${file.id}`}
+      >
+        {picture}
+      </Pressable>
+    ) : (
+      picture
+    )
+  }
   return file.kind === 'audio' ? (
     <AudioPlayer name={file.name} uri={uri} onError={failed} />
   ) : (

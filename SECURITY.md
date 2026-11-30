@@ -480,7 +480,7 @@ Provider credentials are local files protected by directory and file permissions
 not encrypted by an OS keychain. Same-user malware and unprotected backups can
 read them. The daemon and its configured providers must be trusted with these keys.
 
-Saved passwords are a KeePass (KDBX 4) vault per user, encrypted with a random
+The vault (logins, API keys, SSH keys and identities) is a KeePass (KDBX 4) file per user, encrypted with a random
 256-bit key kept in the macOS Keychain or the Linux Secret Service, or, where
 neither is available (Windows, most headless Linux), in an owner-only key file
 beside the vault. A backup of the vault alone can't be opened; a backup that
@@ -570,15 +570,50 @@ Disconnecting a connector removes its file. Google ends every grant an
 account gave Hexbot at once, so its grant is withdrawn there only with that
 account's last connector.
 
-A bot never receives a password in its conversation. The daemon types it into
-the page the bot names, and only when the browser's page is on the login's own
-site (the same host, or one inside the other, never https to http). On the
-bots' computer the daemon can't see the address, so it asks first unless the
-bot runs in Bypass. This keeps passwords out of prompts, history and provider
-traffic; it does not contain a bot that is trying to steal one. A filled
-field can be read back by a page script, so the daemon blanks the filled
-values out of every later browser result in that conversation, but an encoded
-read would get past that. The sign-in card's answer travels on the same
+A bot never receives a password, key or identity field in its conversation.
+Site icons are fetched by the daemon from each saved site itself, so the
+sites in a vault are seen by those sites (once), and by the hosts a site's
+page sends its icon or a redirect to, and by no icon service. A bot
+that saves or changes an item's address can make the daemon ask that site
+for an icon, so every request, redirect and icon link goes through the same
+network safety check as the web tools. Private addresses are refused, however
+they are named, unless the daemon's own `security.allow_private_urls` is on
+(off by default; a bot's override never counts), and metadata addresses are
+always refused. While it is off, sites on the user's own network get letters.
+The answer reaches only the vault.
+
+API keys and SSH keys reach only commands on the daemon's computer, through
+the bash tool's `vault`. Each such command asks the user in Manual and is
+reviewed in Auto, every time: the card and the reviewer both name the keys,
+Allow for now never covers the next command, and the card never offers
+Always allow (the reviewer still weighs rules the user saved before). What runs is what
+was allowed: a key replaced after the approval is refused. An API key is in the command's environment, so a
+command written to leak it can: the daemon hides the value from the output,
+(as it streams, before anything of it is kept), but an encoded copy, a file
+or a request to another site gets past that, and
+the Auto review is a model judgment, not containment. On this computer a
+command needs network access (`full_access`) for an API to answer, which Auto
+reviews too. An SSH key never enters the command: OpenSSH's agent, started for
+that command alone and ended with it, signs for it and never hands out the
+key, so a command can use the key only while it runs; Stop and closing the
+conversation end the agent even when the command can't report back, and so
+does the daemon stopping, or crashing: a small shell supervisor ends the
+agent as soon as the daemon's end of its pipe closes. Its keys also expire
+after four hours by themselves. While
+it runs, its socket is in an owner-only temporary folder: a sandboxed command
+can't reach it (no Unix sockets on macOS, a private /tmp on Linux), but
+another command of the same user running outside the sandbox at that moment
+could. Identities are typed like passwords, and only after the user allows
+each fill, except in Bypass. A typed field shows its value, so a later
+screenshot can show it to the bot; the card says so.
+
+A login's password is typed the same way, at the point on the bots'
+computer the bot names. The daemon can't see which site is showing there, so
+it asks first unless the bot runs in Bypass. This keeps passwords out of
+prompts, history and provider traffic; it does not contain a bot that is
+trying to steal one. A filled field can be read back by a page script, and a
+page that shows what was typed shows it in a later screenshot.
+The sign-in card's answer travels on the same
 connection as chat, so plain LAN HTTP exposes it the same way.
 
 Installers validate archive paths, reject links, enforce size limits, and verify

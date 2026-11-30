@@ -664,6 +664,19 @@ pub(crate) fn merged_config_with(home: &Path, profile_config: &Value) -> Result<
 pub fn allow_private_urls(home: &Path, bot: &str) -> Result<bool> {
     let mut env = env_values(home)?;
     env.extend(env_values(&crate::catalog::profile(home, bot)?)?);
+    private_urls_allowed(&env, || merged_config(home, bot))
+}
+
+/// The same setting for what the daemon fetches for no bot, such as site
+/// icons: the daemon's own, never one bot's.
+pub fn daemon_allows_private_urls(home: &Path) -> Result<bool> {
+    private_urls_allowed(&env_values(home)?, || merged_config_with(home, &json!({})))
+}
+
+fn private_urls_allowed(
+    env: &std::collections::BTreeMap<String, String>,
+    cfg: impl FnOnce() -> Result<Value>,
+) -> Result<bool> {
     let setting = env
         .get("HERMES_ALLOW_PRIVATE_URLS")
         .cloned()
@@ -678,7 +691,7 @@ pub fn allow_private_urls(home: &Path, bot: &str) -> Result<bool> {
         Some("false" | "0" | "no") => return Ok(false),
         _ => (),
     }
-    let cfg = merged_config(home, bot)?;
+    let cfg = cfg()?;
     Ok(["security", "browser"].iter().any(|section| {
         cfg[section]["allow_private_urls"]
             .as_bool()
@@ -1184,6 +1197,18 @@ mod tool_safety_tests {
         for ip in ["8.8.8.8", "2606:4700:4700::1111"] {
             assert!(!blocked_ip(ip.parse().unwrap(), false));
         }
+    }
+    #[test]
+    fn the_daemons_own_fetches_never_follow_one_bots_setting() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let owl = h.join("profiles/owl");
+        fs::create_dir_all(&owl).unwrap();
+        write_config(&owl, &json!({"security":{"allow_private_urls":true}})).unwrap();
+        assert!(allow_private_urls(h, "owl").unwrap());
+        assert!(!daemon_allows_private_urls(h).unwrap());
+        write_config(h, &json!({"security":{"allow_private_urls":true}})).unwrap();
+        assert!(daemon_allows_private_urls(h).unwrap());
     }
     #[tokio::test]
     async fn dns_failures_and_metadata_names_fail_closed() {

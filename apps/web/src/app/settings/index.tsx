@@ -69,15 +69,15 @@ import { DiagnosticsSettings } from './diagnostics'
 import { ExperimentalSettings } from './experimental'
 import { OPEN_SOURCE } from './licenses'
 import { NotificationsSettings } from './notifications'
-import { PasswordsSettings } from './passwords'
 import { PluginsSettings } from './plugins'
 import { PrivacySettings } from './privacy'
 import { UsageSettings } from './usage'
+import { VaultSettings } from './vault'
 
 export const SETTINGS_TABS = [
   'providers',
   'plugins',
-  'passwords',
+  'vault',
   'computer',
   'network',
   'connect',
@@ -146,7 +146,7 @@ export function SettingsPanel({ tab }: { tab: string }): React.JSX.Element {
     >
       {tab === 'providers' && <ProvidersSettings />}
       {tab === 'plugins' && <PluginsSettings />}
-      {tab === 'passwords' && <PasswordsSettings />}
+      {tab === 'vault' && <VaultSettings />}
       {tab === 'computer' && <ComputerSettings />}
       {tab === 'network' && <NetworkSettings />}
       {tab === 'connect' && <ConnectSettings />}
@@ -1697,6 +1697,8 @@ export function UpdatesSettings(): React.JSX.Element {
                 </>
               }
             />
+            {/* With Update everything the track is the daemon's, for every app. */}
+            {supported ? null : (
             <Row
               control={
                 <div className="w-[160px]">
@@ -1715,6 +1717,7 @@ export function UpdatesSettings(): React.JSX.Element {
               }
               title="Update track"
             />
+            )}
           </Group>
         ) : null}
         {bridge ? (

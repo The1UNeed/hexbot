@@ -61,9 +61,9 @@ export interface ClarifyRequest {
 }
 
 /**
- * The sign-in card's fields, on an approval a bot asks with
- * `hexbot_passwords`. What the user types goes to the daemon with the answer
- * and is saved in Passwords; the bot never sees it.
+ * The sign-in card's fields, on an approval a bot asks with `hexbot_vault`
+ * (`hexbot_passwords` before the rename). What the user types goes to the
+ * daemon with the answer and is saved in the vault; the bot never sees it.
  */
 export interface SignInForm {
   kind: 'sign_in'
@@ -205,23 +205,94 @@ export interface PluginAnswer {
   values: Record<string, string>
 }
 
-/** A saved login in Settings, Passwords: never its password or code key. */
-export interface PasswordLogin {
+/** What a vault item is. */
+export type VaultItemType = 'api_key' | 'identity' | 'login' | 'ssh_key'
+
+/** An identity's fields, by the keys the daemon names them with (`vault::IDENTITY`). */
+export type IdentityField =
+  | 'address1'
+  | 'address2'
+  | 'birthday'
+  | 'city'
+  | 'company'
+  | 'country'
+  | 'email'
+  | 'license'
+  | 'name'
+  | 'national_id'
+  | 'passport'
+  | 'phone'
+  | 'postcode'
+  | 'region'
+
+/**
+ * An item in Settings, Vault, as the daemon lists it: never a password, key,
+ * code key or identity field beyond the name. Fields beyond the shared ones
+ * belong to one type.
+ */
+export interface VaultItem {
   /** The bots that may use it; null means every bot, including new ones. */
   bots: null | string[]
-  has_code: boolean
-  has_password: boolean
+  /** An SSH key's algorithm and fingerprint, such as ssh-ed25519 and SHA256:…. */
+  algorithm?: null | string
+  /** The names of the fields an identity has filled. */
+  fields?: IdentityField[]
+  fingerprint?: null | string
+  /** A login's one-time code key. */
+  has_code?: boolean
+  has_key?: boolean
+  has_passphrase?: boolean
+  has_password?: boolean
+  /** Where an SSH key signs in, such as git@github.com. */
+  host?: string
+  /** The site icon's id in `hexbot.vault.icons`; null shows letters. */
+  icon: null | string
   id: string
+  /** An identity's full name. */
+  name?: string
   notes: string
+  public_key?: string
   site: null | string
   title: string
+  type: VaultItemType
   updated_at: null | number
   url: string
   username: string
+  /** The environment variable a command reads an API key from. */
+  variable?: string
 }
 
-/** Where the vault's key is kept; null before the first password. */
-export type PasswordKeyStore = 'file' | 'keychain' | 'locked' | 'secret_service' | null
+/** What the owner sees of an item's secrets, by its type. */
+export interface VaultRevealed {
+  code?: null | { code: string; valid_for: number }
+  fields?: Partial<Record<IdentityField, string>>
+  item: VaultItem
+  key?: string
+  passphrase?: string
+  password?: string
+  private_key?: string
+}
+
+/** Where the vault's key is kept; null before the first item. */
+export type VaultKeyStore = 'file' | 'keychain' | 'locked' | 'secret_service' | null
+
+/**
+ * The key card's fields, on an approval a bot asks with `hexbot_vault` for
+ * an API key or an SSH key. What the user pastes goes to the daemon with
+ * the answer and is saved in the vault; the bot never sees it.
+ */
+export interface VaultSecretForm {
+  host?: string
+  kind: 'vault_secret'
+  /** The host of an API key's service, when the bot named one. */
+  site?: string
+  title: string
+  type: 'api_key' | 'ssh_key'
+  /** True when it replaces a key already saved. */
+  update?: boolean
+  url?: string
+  variable?: string
+}
 
 export interface ApprovalRequest {
   messageId?: string
@@ -233,7 +304,7 @@ export interface ApprovalRequest {
   failed?: boolean
   /** The command or action, rendered in monospace. */
   command?: string
-  form?: EmailDraftForm | PluginForm | SignInForm
+  form?: EmailDraftForm | PluginForm | SignInForm | VaultSecretForm
   /** What a draft card did once the mailbox took it, and the email as it went. */
   outcome?: EmailDraftAnswer
   reason?: string

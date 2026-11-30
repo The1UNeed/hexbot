@@ -769,6 +769,38 @@ fn strings_of(v: &Value) -> Vec<String> {
 
 const SKILL: &str = "---\ndescription: Find and file GitHub issues.\n---\nUse mcp__github__ tools.";
 
+/// A new skill for everyone that starts off for a bot would turn off that
+/// bot's own skill of the same name: it is refused, and the bot's stays on.
+#[test]
+fn a_new_skill_never_turns_off_a_bots_own_skill_of_its_name() {
+    let home = setup();
+    let save = |p: Value| crate::skills::call(home.path(), "alice", "hexbot.skills.save", &p);
+    save(json!({"name":"notes","content":SKILL,"bot":"owl"})).unwrap();
+    let own = || {
+        crate::skills::resolve(home.path(), Some("owl"))
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "notes")
+            .unwrap()
+    };
+    assert!(own().source == "bot" && own().enabled_for_bot);
+    let error = save(json!({"name":"notes","content":SKILL,"create":true,"bots_disabled":["owl"]}))
+        .unwrap_err();
+    assert_eq!(error.code, 4208, "{}", error.message);
+    assert!(own().source == "bot" && own().enabled_for_bot);
+    // Whatever the capitals of a skill owl wrote by hand: off for a bot is
+    // kept without them.
+    let dir = home.path().join("profiles/owl/skills/Minutes");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), SKILL).unwrap();
+    let error =
+        save(json!({"name":"minutes","content":SKILL,"create":true,"bots_disabled":["owl"]}))
+            .unwrap_err();
+    assert_eq!(error.code, 4208, "{}", error.message);
+    // Another name starts off for owl, as asked.
+    save(json!({"name":"agenda","content":SKILL,"create":true,"bots_disabled":["owl"]})).unwrap();
+}
+
 fn github() -> Value {
     json!({
         "name": "github",

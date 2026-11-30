@@ -12,13 +12,14 @@ import type {
   EmailDraftForm,
   MailService,
   PluginForm,
-  SignInForm
+  SignInForm,
+  VaultSecretForm
 } from './types'
 
 export interface SettledCard {
   /** `once` when the user went ahead, `deny` when they closed the card. */
   decision: 'deny' | 'once'
-  form: EmailDraftForm | PluginForm | SignInForm
+  form: EmailDraftForm | PluginForm | SignInForm | VaultSecretForm
   /** The user agreed, but what the card was for didn't work. */
   failed?: true
   /** A draft card's email as it went, and whether it was sent or saved. */
@@ -36,13 +37,17 @@ export interface CardTool {
 
 /**
  * What each tool returns when the user closed its card, word for word as the
- * daemon writes it (`runtime_mail.rs`, `runtime_passwords.rs`,
+ * daemon writes it (`runtime_mail.rs`, `runtime_vault.rs`,
  * `runtime_plugins.rs`). Any other failure came before a card showed.
+ * `hexbot_passwords` is the vault's tool from before the rename.
  */
 const CLOSED = {
   hexbot_mail: 'The user closed the draft without sending it.',
   hexbot_passwords: 'The user closed the sign-in card.',
-  hexbot_plugins: 'The user said no.'
+  hexbot_plugins: 'The user said no.',
+  hexbot_vault: 'The user closed the sign-in card.',
+  hexbot_vault_api_key: 'The user closed the API key card.',
+  hexbot_vault_ssh_key: 'The user closed the SSH key card.'
 } as const
 
 /**
@@ -114,7 +119,7 @@ const host = (url: string) => {
   try {
     const { hostname, protocol } = new URL(url)
 
-    // As `passwords::host` names it: the host alone, without www.
+    // As `vault::host` names it: the host alone, without www.
     return protocol === 'http:' || protocol === 'https:'
       ? hostname.toLowerCase().replace(/^www\./, '')
       : ''
@@ -173,7 +178,82 @@ function emailCard(tool: CardTool, args: Fields): SettledCard | null {
   }
 }
 
-function signInCard(tool: CardTool, args: Fields): SettledCard | null {
+/**
+ * The vault's cards: the sign-in card for a login, the key card for an API
+ * key or SSH key. A card asked by an item's id alone names its type in the
+ * result, or in the words a closed one returned.
+ */
+function vaultCard(tool: CardTool, args: Fields): SettledCard | null {
+  if (args.action !== 'ask') {
+    return null
+  }
+
+  const result = tool.status === 'ok' ? output(tool.result) : null
+
+  // A failed save names the key it was for, after the agreed words.
+  const failedFor = agreedThenFailed(tool) ? failure(tool.result).slice(AGREED.length).trim() : ''
+
+  // What the daemon said comes first: asked by id, it used the saved item's
+  // type, whatever type the call also named.
+  const answered =
+    closed(tool, 'hexbot_vault_api_key') || failedFor.startsWith('API key:')
+      ? 'api_key'
+      : closed(tool, 'hexbot_vault_ssh_key') || failedFor.startsWith('SSH key:')
+        ? 'ssh_key'
+        : // A key card's failure names its key; asked by id, any other is a login's.
+          closed(tool, 'hexbot_vault') || (failedFor && text(args.id))
+          ? 'login'
+          : ''
+
+  const type = text(result?.type) || answered || text(args.type) || 'login'
+
+  if (type !== 'api_key' && type !== 'ssh_key') {
+    return signInCard(tool, args, 'hexbot_vault')
+  }
+
+  const saved = Boolean(result && typeof result.id === 'string')
+  const failed = agreedThenFailed(tool)
+
+  if (
+    !saved &&
+    !failed &&
+    !closed(tool, type === 'api_key' ? 'hexbot_vault_api_key' : 'hexbot_vault_ssh_key')
+  ) {
+    return null
+  }
+
+  const url = text(args.url)
+  const site = text(result?.site) || host(url)
+
+  const title =
+    text(result?.title) ||
+    text(args.title).trim() ||
+    site ||
+    (type === 'api_key' ? 'API key' : 'SSH key')
+
+  const variable = text(result?.variable) || text(args.variable)
+  const where = text(result?.host) || text(args.host)
+
+  return {
+    decision: saved || failed ? 'once' : 'deny',
+    ...(failed && { failed: true as const }),
+    form: {
+      kind: 'vault_secret',
+      title,
+      type,
+      ...(site && { site }),
+      ...(url && { url }),
+      ...(variable && { variable }),
+      ...(where && { host: where })
+    }
+  }
+}
+
+function signInCard(
+  tool: CardTool,
+  args: Fields,
+  name: 'hexbot_passwords' | 'hexbot_vault' = 'hexbot_passwords'
+): SettledCard | null {
   if (args.action !== 'ask') {
     return null
   }
@@ -182,7 +262,7 @@ function signInCard(tool: CardTool, args: Fields): SettledCard | null {
   const saved = Boolean(result && typeof result.id === 'string')
   const failed = agreedThenFailed(tool)
 
-  if (!saved && !failed && !closed(tool, 'hexbot_passwords')) {
+  if (!saved && !failed && !closed(tool, name)) {
     return null
   }
 
@@ -266,6 +346,9 @@ export function settledCard(tool: CardTool): SettledCard | null {
 
     case 'hexbot_passwords':
       return signInCard(tool, args)
+
+    case 'hexbot_vault':
+      return vaultCard(tool, args)
 
     case 'hexbot_plugins':
       return pluginCard(tool, args)

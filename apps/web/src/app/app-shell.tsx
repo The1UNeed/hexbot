@@ -82,8 +82,10 @@ function Shell({ children }: { children?: ReactNode }) {
   const roomMode = Boolean(params.room)
   // A bot-to-bot thread opens full-view over the main card, tucking the side panel away.
   const showThread = Boolean(thread) && !children
-  // Visuals opened beside the chat take the slot first, wider, as tabs.
-  const showVisuals = useVisuals(state => state.tabs.length > 0) && !children
+  // Files and visuals opened beside the chat stay open, as tabs, while the bot's
+  // details are on top; on top themselves they take the slot, wider.
+  const hasTabs = useVisuals(state => state.tabs.length > 0) && !children
+  const showVisuals = useVisuals(state => state.shown) && hasTabs
   // A room has no profile panel; its slot opens for search alone.
   const showSearch = useSearch(state => state.open) && roomMode && !children
 
@@ -186,7 +188,17 @@ function Shell({ children }: { children?: ReactNode }) {
   useEffect(() => visualsActions().closeAll(), [params.bot, params.room, params.section])
   useEffect(() => searchActions().reset(), [params.bot, params.room, params.section])
 
-  const panel = showVisuals ? <VisualPanel /> : roomMode ? <RoomSearchPanel /> : <ProfilePanel />
+  // The tabs stay mounted beneath the details, so an edit not saved yet survives.
+  const panel = (
+    <>
+      {hasTabs ? (
+        <div className="h-full" hidden={!showVisuals}>
+          <VisualPanel />
+        </div>
+      ) : null}
+      {showVisuals ? null : roomMode ? <RoomSearchPanel /> : <ProfilePanel />}
+    </>
+  )
 
   const resize = (side: 'left' | 'right', start: number) => (event: React.PointerEvent) => {
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -319,7 +331,7 @@ function Shell({ children }: { children?: ReactNode }) {
         ) : null}
       </section>
       <div className="hex-shell-track relative flex min-w-0 justify-end overflow-hidden max-[700px]:hidden">
-        {panelMounted && !compact ? (
+        {(panelMounted || hasTabs) && !compact ? (
           <>
             <div
               aria-label="Resize profile"
@@ -344,7 +356,7 @@ function Shell({ children }: { children?: ReactNode }) {
           </>
         ) : null}
       </div>
-      {panelMounted && compact ? (
+      {(panelMounted || hasTabs) && compact ? (
         <aside
           aria-hidden={!showPanel || undefined}
           className={cn(

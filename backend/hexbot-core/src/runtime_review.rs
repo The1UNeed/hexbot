@@ -454,8 +454,22 @@ impl Runtime {
             }
             // Present the reviewer's concise explanation cleanly instead of
             // stacking noisy sandbox boilerplate in front of it.
-            payload["reason"] = json!(card.note);
-            if card.allow_always {
+            // A command that gets saved keys keeps saying which, and is
+            // allowed once each time: no rule may cover the next one.
+            let vault = payload["tool"] == "bash"
+                && payload["input"]["vault"]
+                    .as_array()
+                    .is_some_and(|keys| !keys.is_empty());
+            payload["reason"] = if vault {
+                json!(format!(
+                    "{} {}",
+                    card.note,
+                    payload["reason"].as_str().unwrap_or("")
+                ))
+            } else {
+                json!(card.note)
+            };
+            if card.allow_always && !vault {
                 let tool = payload["tool"].as_str().unwrap_or("");
                 let command = payload["command"].as_str().unwrap_or("");
                 let computer = payload["computer"].as_str();

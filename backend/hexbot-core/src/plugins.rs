@@ -257,15 +257,18 @@ pub(crate) fn set_bots(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     let _listed = connectors::Listed::hold(home)?;
     if kind == "connector" && id == "discord" {
         let chosen = connectors::chosen_bots(home, caller, &[], &p["bots"])?;
-        for bot in &own {
-            let on = chosen.contains(bot);
-            let was = current["bots"]
+        let was = |bot: &str| {
+            current["bots"]
                 .as_array()
-                .is_some_and(|b| b.iter().any(|n| n == bot));
-            if on != was {
-                crate::discord::set_enabled(home, caller, bot, on)?;
-            }
-        }
+                .is_some_and(|b| b.iter().any(|n| n == bot))
+        };
+        // A connected bot refuses to lose Discord, and then no bot changes.
+        let changes = own
+            .iter()
+            .map(|bot| (bot.as_str(), chosen.contains(bot)))
+            .filter(|(bot, on)| *on != was(bot))
+            .collect::<Vec<_>>();
+        crate::discord::set_enabled_for(home, caller, &changes)?;
         return Ok(json!({"plugin": find(home, caller, kind, id)?}));
     }
     // A switched-off server is still given to the bots on its stored list.

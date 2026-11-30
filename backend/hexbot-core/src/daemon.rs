@@ -283,6 +283,9 @@ async fn run() -> Result<()> {
     // build may need to restore the snapshot of an update that failed.
     let trial = hexbot_core::update_trial::on_start(&home)?;
     if let Some(trial) = &trial {
+        // A rolled-back build reads its vault where it left it: the vault
+        // moves only once this build is kept.
+        hexbot_core::vault::hold_move(&home);
         trial.start_watchdog(
             tokio::runtime::Handle::current(),
             hexbot_core::update_trial::WATCHDOG,
@@ -398,6 +401,15 @@ async fn serve(
                 .as_bytes(),
         )?;
         if first {
+            // Migrations, startup and the port are done, and nothing has run
+            // yet that a rollback couldn't undo: keep the new build. Room
+            // recovery, Discord, the scheduler and Connect start after this,
+            // so a trial never runs a job or answers a room twice.
+            if let Some(trial) = trial {
+                trial.commit()?;
+                hexbot_core::vault::allow_move(&home);
+                println!("Update to {} committed", trial.trial().to_version);
+            }
             let phase = Instant::now();
             app.rooms.reconcile().await?;
             diagnostics.launch_phase("Recover room turns", phase);
@@ -407,12 +419,6 @@ async fn serve(
             let phase = Instant::now();
             app.dreaming.start().await?;
             diagnostics.launch_phase("Schedule dreaming", phase);
-            // Everything that can fail has run and nothing serves clients
-            // yet: keep the new build. Connect starts after this.
-            if let Some(trial) = trial {
-                trial.commit()?;
-                println!("Update to {} committed", trial.trial().to_version);
-            }
         }
         let phase = Instant::now();
         if let Err(error) = services::start_daemon(&home, port).await {

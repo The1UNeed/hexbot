@@ -43,10 +43,13 @@ export const savesPicture = (mime: string) => SAVES.has(mime)
 /** The format a marked-up picture is written in: its own, or PNG. */
 export const pictureMime = (mime: string) => (SAVES.has(mime) ? mime : 'image/png')
 
-/** The name a marked-up picture goes by: its own, or its stem with the format written. */
-export function pictureName(name: string, mime: string): string {
-  const written = pictureMime(mime)
-  return written === mime ? name : `${name.replace(/\.[^.]+$/, '')}.${EXTENSIONS[written]}`
+/**
+ * The name for a picture as exported: its own when the export kept its
+ * format, else its stem with the format written (WebKit writes WebP as PNG).
+ */
+export function exportedName(name: string, mime: string, dataUrl: string): string {
+  const written = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? 'image/png'
+  return written === mime ? name : `${name.replace(/\.[^.]+$/, '')}.${EXTENSIONS[written] ?? 'png'}`
 }
 
 /** The delimiter a table's file uses. */

@@ -109,6 +109,7 @@ impl App {
         crate::computers::attach(&home, events.clone());
         crate::machines::attach_events(&home, events.clone());
         crate::app_updates::attach_events(&home, events.clone());
+        crate::providers::attach(&home, events.clone());
         let runtime = Runtime::new(home.clone(), events.clone(), pi)?;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let runtime = runtime.clone();
@@ -538,10 +539,17 @@ impl App {
                     result
                 } else if let Some(result) = rooms::call(&self.home, owner, method, p) {
                     result
-                } else if let Some(result) = crate::passwords::call(&self.home, owner, method, p) {
-                    if result.is_ok() && crate::passwords::CHANGES.contains(&method) {
-                        self.events
-                            .emit(owner, None, "hexbot.passwords.changed", json!({}));
+                } else if let Some(result) = crate::vault::call(&self.home, owner, method, p) {
+                    if result.is_ok() && crate::vault::CHANGES.contains(&method) {
+                        crate::vault::changed(&self.events, owner);
+                    }
+                    if result.is_ok() && crate::vault::LOOKS_FOR_ICONS.contains(&method) {
+                        let (events, who) = (self.events.clone(), owner.to_owned());
+                        crate::vault_icons::look_for(
+                            &self.home,
+                            owner,
+                            std::sync::Arc::new(move || crate::vault::changed(&events, &who)),
+                        );
                     }
                     result
                 } else if let Some(result) = crate::reactions::call(&self.home, owner, method, p) {
@@ -574,6 +582,9 @@ impl App {
                         connectors::drop_sessions(&self.home, &server).await;
                     }
                     result
+                } else if method == "hexbot.providers.check_recovery" {
+                    common::user(&self.home, owner)?;
+                    providers::check_recovery(&self.home, &self.events, true).await
                 } else if let Some(result) = providers::call(&self.home, owner, method, p).await {
                     result
                 } else if let Some(result) =
@@ -787,6 +798,7 @@ impl App {
         self.rooms.shutdown().await;
         self.dreaming.shutdown().await;
         self.runtime.shutdown().await;
+        crate::providers::detach(&self.home);
         crate::searxng::stop(&self.home).await;
     }
     fn addresses(&self) -> Vec<String> {
@@ -2107,7 +2119,7 @@ async fn handle_request(
     } else if method == "hexbot.apps.list" {
         crate::app_updates::list(&app.home, &owner, computer.1)
     } else if method == "hexbot.apps.update" {
-        crate::app_updates::update(&app.home, &owner, &params)
+        crate::app_updates::update(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.update.run" {
         crate::app_updates::run(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.computers.reply" {
@@ -2526,6 +2538,12 @@ mod auth_tests {
     fn install_identity_preserves_legacy_and_early_native_files() {
         for legacy in [true, false] {
             let home = tempfile::tempdir().unwrap();
+            // The files are there before the daemon starts, which reads them.
+            let name = if legacy { "install_id" } else { "install-id" };
+            std::fs::write(home.path().join(name), "0123456789abcdef0123456789abcdef\n").unwrap();
+            if legacy {
+                std::fs::write(home.path().join("install-id"), "different-native-id").unwrap();
+            }
             let app = App::new(
                 home.path().into(),
                 "127.0.0.1:9119".parse().unwrap(),
@@ -2533,11 +2551,6 @@ mod auth_tests {
                 None,
             )
             .unwrap();
-            let name = if legacy { "install_id" } else { "install-id" };
-            std::fs::write(home.path().join(name), "0123456789abcdef0123456789abcdef\n").unwrap();
-            if legacy {
-                std::fs::write(home.path().join("install-id"), "different-native-id").unwrap();
-            }
             assert_eq!(
                 app.install_id().unwrap(),
                 "0123456789abcdef0123456789abcdef"

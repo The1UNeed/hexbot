@@ -715,8 +715,16 @@ fn the_apps_know_the_words_a_closed_or_failed_card_returns() {
             "The user closed the draft without sending it.",
         ),
         (
-            include_str!("runtime_passwords.rs"),
+            include_str!("runtime_vault.rs"),
             "The user closed the sign-in card.",
+        ),
+        (
+            include_str!("runtime_vault.rs"),
+            "The user closed the API key card.",
+        ),
+        (
+            include_str!("runtime_vault.rs"),
+            "The user closed the SSH key card.",
         ),
         (include_str!("runtime_plugins.rs"), "The user said no."),
         (

@@ -36,7 +36,6 @@ pub mod native_selection;
 pub mod native_tools;
 mod native_zip;
 pub mod osutil;
-pub mod passwords;
 pub mod pi;
 pub mod plugins;
 pub mod provider_acp;
@@ -71,6 +70,8 @@ mod update_path;
 pub mod update_signature;
 pub mod update_trial;
 pub mod usage;
+pub mod vault;
+pub mod vault_icons;
 
 // The services and file formats of the Google and Microsoft connectors.
 mod calendar;

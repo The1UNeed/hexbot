@@ -306,8 +306,21 @@ with Viewport Segments place both poses on the exact halves.
   PDF preview), and on iPhone Share saves or sends it. A visual's card there
   takes its bot's colour, like the bot's bubbles.
 - Files beside the chat open as tabs in the side panel, next to any
-  visuals, each shown and edited the way its kind wants. Text opens in the
-  editor (Markdown and plain text formatted, code and data as plain text);
+  visuals, each shown and edited the way its kind wants. The panel button at
+  the chat's top right (`PanelRight`, "Show files") opens them: the open tabs
+  if there are any, otherwise the Recent page, a browser's new tab. + beside
+  the tabs opens it again. It lists the chat's files newest first, once each:
+  the ones you opened beside it on this device, the ones you attached, and
+  the ones the bot shared or wrote ("You attached", "Scout edited"), with the
+  time, or Open for a file in a tab. A file chosen there takes the page's
+  tab. The name pill puts the bot's details on top instead; the tabs stay
+  open, hidden, beneath them, and the panel button brings them back. The
+  phone has the same list behind a Files button in the chat's bar, and a
+  file there opens on its card. Text opens in the
+  editor (Markdown and plain text formatted, code and data as plain text;
+  Markdown with a table, image or HTML the editor would drop reads as the
+  chat draws it, with Formatted and Markdown to switch, and is edited as
+  Markdown);
   CSV and TSV as a table (Table or Text), with cells edited in place, rows
   and columns added or removed, copy and paste as tab-separated text; HTML
   and SVG rendered in a frame that runs no scripts (Preview or Source).
@@ -341,7 +354,10 @@ with Viewport Segments place both poses on the exact halves.
   Markdown (Formatted or Edit) are edited in a field, CSV and TSV as a table
   whose picked cell the field under it edits (Add row adds one), and
   pictures are marked up with the same tools, colours and sizes, drawn by
-  the desktop's renderer in a web view. Save, or closing the card, writes
+  the desktop's renderer in a web view; a tap on a picture in a message
+  opens it there. A picture waiting in the composer, or one the phone can't
+  write in its own format (a GIF, or WebP on iPhone), is marked up only to
+  add to the message. Save, or closing the card, writes
   the edit back; a save after the bot changed the file is refused with
   "Load {bot}'s version". Selecting words, a cell (a long press picks the
   range up to another) or an area of a picture offers Comment; the note is
@@ -386,6 +402,11 @@ with Viewport Segments place both poses on the exact halves.
   Stopped card closes the same way. A failure with no room or
   conversation of its own, such as a dream's or a scheduled job's, shows in
   the bot's chat, so a red dot always has a message you can read and close.
+  When a bot stops on a provider usage limit, rate limit, or exhausted credit
+  balance, the daemon watches for that provider to recover and clears those
+  Stopped cards and red dots automatically across every bot sharing those
+  credentials (and matching model for per-model limits) once the subscription
+  resets, credits are added, credentials change, or a turn completes cleanly.
 - Recall: your latest message in a bot's chat, while the bot works on it or
   after its turn stopped, shows Recall beside Copy on hover; the phone offers
   it on a long press. The message and everything after it leave the chat, and
@@ -422,7 +443,9 @@ notice. Working and idle draw the plain pill.
 
 ### Right: side panel
 
-- A glass card opened from the name pill above the chat. At the top, the
+- A glass card opened from the name pill above the chat. Hovering the pill,
+  or focusing it, lights its glass and slides a chevron in after the name
+  (always shown without hover); open, the chevron points back. At the top, the
   bot's large face (click it for the Bot / Upload picker), its name and
   label as bare fields saved on blur ("Add a label" when empty), and while
   the bot works, a blue status chip saying what it is doing in plain words

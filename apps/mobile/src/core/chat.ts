@@ -18,6 +18,7 @@ import type {
   PendingApproval,
   RoomTurnAsk,
   SignInForm,
+  VaultSecretForm,
   TurnState
 } from './types'
 export const emptyTurn = (): TurnState => ({
@@ -79,6 +80,14 @@ const isSignIn = (value: unknown): value is SignInForm =>
   (value as SignInForm).kind === 'sign_in' &&
   typeof (value as SignInForm).site === 'string' &&
   typeof (value as SignInForm).title === 'string'
+
+/** A key card's fields, from an `approval.request`. */
+const isVaultSecret = (value: unknown): value is VaultSecretForm =>
+  typeof value === 'object' &&
+  value !== null &&
+  (value as VaultSecretForm).kind === 'vault_secret' &&
+  ['api_key', 'ssh_key'].includes((value as VaultSecretForm).type) &&
+  typeof (value as VaultSecretForm).title === 'string'
 
 /** A plugin card's fields, from an `approval.request`. */
 const isPlugin = (value: unknown): value is PluginForm =>
@@ -1548,7 +1557,9 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         reason: typeof p.reason === 'string' ? p.reason : undefined,
         choices: Array.isArray(p.choices) ? (p.choices as string[]) : ['once', 'deny'],
         ...(typeof p.tool_id === 'string' && { toolId: p.tool_id }),
-        ...((isSignIn(p.form) || isPlugin(p.form) || isEmailDraft(p.form)) && { form: p.form })
+        ...((isSignIn(p.form) || isVaultSecret(p.form) || isPlugin(p.form) || isEmailDraft(p.form)) && {
+          form: p.form
+        })
       }
       return {
         ...state,

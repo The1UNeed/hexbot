@@ -635,8 +635,11 @@ function PluginRow({
 }
 
 export function AddServerForm({
+  bots,
   onDone
 }: {
+  /** The bots it starts on for; every bot when left out. The table gives it to none, and stages the rest. */
+  bots?: string[]
   /** With the new server's name once it is added. */
   onDone: (name?: string) => void
 }) {
@@ -660,6 +663,7 @@ export function AddServerForm({
         const parts = target.trim().split(/\s+/)
 
         const input: PluginInstallInput = {
+          ...(bots ? { bots } : {}),
           description: description.trim(),
           mcp: isUrl ? { url: target.trim() } : { args: parts.slice(1), command: parts[0] ?? '' },
           name: plugin
@@ -726,7 +730,7 @@ export function AddServerForm({
         />
       </label>
       <p className="text-[length:var(--text-meta)] text-muted">
-        On for every bot. Add tokens under the server once it is added.
+        {bots ? 'You choose its bots next.' : 'On for every bot.'} Add tokens under the server once it is added.
       </p>
       {error ? (
         <p className="text-[length:var(--text-secondary)] text-danger" role="alert">
@@ -758,10 +762,13 @@ export function AddServerForm({
 export function AddSkillForm({
   bots,
   focus,
+  nobody = false,
   onDone
 }: {
   bots: Bot[]
   focus: Bot | null
+  /** Start on for no bot: the table stages who gets it. */
+  nobody?: boolean
   /** With the new skill's name once it is added, so its sheet can open. */
   onDone: (name?: string) => void
 }) {
@@ -799,9 +806,11 @@ export function AddSkillForm({
         const skill = name.trim()
 
         void skillsSave({
-          botsDisabled: focus
-            ? bots.filter(bot => bot.name !== focus.name).map(bot => bot.name)
-            : [],
+          botsDisabled: nobody
+            ? bots.map(bot => bot.name)
+            : focus
+              ? bots.filter(bot => bot.name !== focus.name).map(bot => bot.name)
+              : [],
           content: file ? file.content : skillContent(description, instructions),
           name: skill
         })
@@ -852,9 +861,11 @@ export function AddSkillForm({
         </>
       )}
       <p className="text-[length:var(--text-meta)] text-muted">
-        {focus
-          ? `On for ${focus.display_name}. Choose more bots once it is added.`
-          : 'On for every bot. Choose its bots once it is added.'}{' '}
+        {nobody
+          ? 'You choose its bots next.'
+          : focus
+            ? `On for ${focus.display_name}. Choose more bots once it is added.`
+            : 'On for every bot. Choose its bots once it is added.'}{' '}
         A skill built into Hexbot can't be added again.
       </p>
       {error ? (

@@ -1501,6 +1501,7 @@ async fn update_status(home: &Path) -> Result<Value> {
         }
     }
     current["capability"] = json!(capability);
+    current["track"] = json!(daemon_track(home));
     current["staged"] = json!(data.staged.as_ref().map(|staged| &staged.version));
     current["outcome"] = crate::update_trial::outcome(home).unwrap_or(Value::Null);
     Ok(current)
@@ -2468,12 +2469,23 @@ async fn signed_manifest(url: &str) -> Result<Value> {
         .map_err(|_| Error::new(5243, "native update manifest is invalid JSON"))
 }
 
-/// The track a daemon follows: the one its own build came from.
-fn daemon_track() -> &'static str {
-    if crate::version().contains("-nightly.") {
-        "nightly"
-    } else {
-        "stable"
+/// The track the daemon, and with it every app, follows: the one chosen with
+/// `hexbot.update.set_track`, else the one its own build came from.
+fn daemon_track(home: &Path) -> &'static str {
+    match common::read_config(home)
+        .ok()
+        .and_then(|config| {
+            config
+                .pointer("/updates/track")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .as_deref()
+    {
+        Some("stable") => "stable",
+        Some("nightly") => "nightly",
+        _ if crate::version().contains("-nightly.") => "nightly",
+        _ => "stable",
     }
 }
 fn update_base(home: &Path) -> Result<String> {
@@ -2519,7 +2531,7 @@ async fn update_check(home: &Path, track: Option<&str>) -> Result<Value> {
     static CACHE: std::sync::Mutex<Option<(String, String, std::time::Instant, Value)>> =
         std::sync::Mutex::new(None);
     let track = match track {
-        None => daemon_track(),
+        None => daemon_track(home),
         Some(track @ ("stable" | "nightly")) => track,
         Some(_) => return Err(Error::new(4200, "invalid parameter: track")),
     };
@@ -2627,6 +2639,13 @@ async fn stage_native(home: &Path, version: &str, service: &Service) -> Result<S
     let staging = native.join(format!(".staged-{version}-{}", common::id()));
     fs::create_dir(&staging)?;
     let staged = place_staged(home, version, &manifest, tmp.path(), &staging).await;
+    drop(tmp);
+    // The download took space the first check counted on: check again while
+    // the daemon still serves, never after it stopped.
+    let staged = staged.and_then(|staged| {
+        crate::update_trial::require_space(home)?;
+        Ok(staged)
+    });
     if staged.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -2771,6 +2790,17 @@ pub(crate) fn staged_digests(root: &Path) -> Result<std::collections::BTreeMap<S
 /// build again, snapshot, place it, write the trial file and switch.
 #[cfg(unix)]
 pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<PathBuf> {
+    begin_update_from(home, staged, update_id, &std::env::current_exe()?)
+}
+
+/// `begin_update` for the build running at `running`.
+#[cfg(unix)]
+pub(crate) fn begin_update_from(
+    home: &Path,
+    staged: Staged,
+    update_id: &str,
+    running: &Path,
+) -> Result<PathBuf> {
     let native = native_directory(home)?;
     let runtime = native.parent().unwrap();
     let _lock = activation_lock(runtime)?;
@@ -2781,12 +2811,17 @@ pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<Path
     let floor = automatic_native_floor(&native)?;
     require_newer_native_build(&staged.manifest, &json!({"builtAt":floor}))?;
     // Without a selected build and its record there is nothing to go back
-    // to: such a home updates as before, without a trial.
+    // to: such a home updates as before, without a trial. Nor when setup
+    // selected another build than the one running: only the running build
+    // takes the snapshot, so only it can be trusted to restore it.
+    let bundle = |path: &Path| path.parent().and_then(|dir| dir.canonicalize().ok());
     let from = match (
         selected_native_executable(home),
         native_metadata(&runtime.join("native-current.json"))?,
     ) {
-        (Ok(executable), Some(record)) => Some((executable, record)),
+        (Ok(executable), Some(record)) if bundle(&executable) == bundle(running) => {
+            Some((executable, record))
+        }
         _ => None,
     };
     let snapshot = match from {
@@ -2796,7 +2831,19 @@ pub fn begin_update(home: &Path, staged: Staged, update_id: &str) -> Result<Path
     let directory = native.join(format!("{}-{}", staged.version, common::id()));
     fs::rename(&staged.dir, &directory)?;
     let to_executable = directory.join(&staged.entrypoint).canonicalize()?;
-    if let (Some((from_executable, from_record)), Some(snapshot)) = (from, snapshot) {
+    let Some((from_executable, from_record)) = from else {
+        // No trial, but the client still reads this update's outcome by id.
+        crate::update_trial::write_pending(home, update_id, &staged.version)?;
+        activate_native_with_update_locked(
+            &native,
+            &staged.version,
+            &to_executable,
+            Some(&staged.manifest),
+            None,
+        )?;
+        return Ok(to_executable);
+    };
+    if let Some(snapshot) = snapshot {
         crate::update_trial::write_trial(
             home,
             &crate::update_trial::Trial {
@@ -3048,6 +3095,7 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
             | "hexbot.update.request"
             | "hexbot.update.status"
             | "hexbot.update.check"
+            | "hexbot.update.set_track"
     ) {
         return None;
     }
@@ -3088,6 +3136,26 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                     connect_status(home).await
                 }
                 "hexbot.update.status" => update_status(home).await,
+                // The fleet's track: the daemon moves when the new track has a
+                // newer build, and every app moves with it (docs/channels.md).
+                "hexbot.update.set_track" => {
+                    let track = match p.get("track").and_then(Value::as_str) {
+                        Some(track @ ("stable" | "nightly")) => track,
+                        _ => return Err(Error::new(4200, "invalid parameter: track")),
+                    };
+                    common::update_config(home, |config| {
+                        if !config["updates"].is_object() {
+                            config["updates"] = json!({});
+                        }
+                        config["updates"]["track"] = json!(track);
+                        Ok(())
+                    })?;
+                    match update_check(home, Some(track)).await {
+                        Ok(check) => Ok(check),
+                        // Saved either way; the check says what it can later.
+                        Err(_) => Ok(json!({"track": track, "current": crate::version(), "latest": null, "newer": false})),
+                    }
+                }
                 "hexbot.update.check" => {
                     update_check(home, p.get("track").and_then(Value::as_str)).await
                 }
@@ -3181,7 +3249,11 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                                     update_state(&worker_service, status, Some(&version), None)
                                         .await;
                                     let mut data = worker_service.data.lock().await;
-                                    data.staged = Some(staged);
+                                    if let Some(old) = data.staged.replace(staged)
+                                        && data.staged.as_ref().is_some_and(|new| new.dir != old.dir)
+                                    {
+                                        let _ = fs::remove_dir_all(&old.dir);
+                                    }
                                     if !stage_only {
                                         data.restart = Some(id);
                                     }
@@ -3590,6 +3662,47 @@ mod update_check_tests {
         );
         assert_eq!(
             update_check(home.path(), Some("beta"))
+                .await
+                .unwrap_err()
+                .code,
+            4200
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fleet_track_is_saved_and_followed_by_every_check() {
+        let manifest = json!({"schema":1,"channel":"nightly","version":"9.9.9-nightly.20261127.1","minInstaller":"0.1.0","targets":{}});
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let base = server(vec![
+            ("/install/nightly.json".to_owned(), bytes.clone()),
+            (
+                "/install/9.9.9-nightly.20261127.1/nightly.json.sig".to_owned(),
+                crate::update_signature::test_signature(&bytes).into_bytes(),
+            ),
+        ])
+        .await;
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        common::write_config(home.path(), &json!({"updates":{"base_url":base}})).unwrap();
+        let call = |method: &'static str, p: Value| {
+            let home = home.path().to_owned();
+            async move { call(&home, "local", method, &p).await.unwrap() }
+        };
+        let switched = call("hexbot.update.set_track", json!({"track":"nightly"}))
+            .await
+            .unwrap();
+        assert_eq!(switched["track"], "nightly");
+        assert_eq!(switched["latest"], "9.9.9-nightly.20261127.1");
+        // The base URL stays beside it.
+        let config = common::read_config(home.path()).unwrap();
+        assert_eq!(config["updates"]["track"], "nightly");
+        assert_eq!(config["updates"]["base_url"], json!(base));
+        let check = call("hexbot.update.check", json!({})).await.unwrap();
+        assert_eq!(check["track"], "nightly");
+        let status = call("hexbot.update.status", json!({})).await.unwrap();
+        assert_eq!(status["track"], "nightly");
+        assert_eq!(
+            call("hexbot.update.set_track", json!({"track":"beta"}))
                 .await
                 .unwrap_err()
                 .code,

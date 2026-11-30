@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fileBridgeReply} from './fixtures/pi-files.mjs';
-import hexbot, {canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, riskyCommand, mcpReadOnly} from './extension.ts';
+import hexbot, {canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, riskyCommand, mcpReadOnly, vaultIds, listed, hider, redactor, redactingOperations, HIDDEN} from './extension.ts';
 
 // Scans read the user's own Git configuration. These tests use none, so the
 // developer's ~/.gitconfig and system config cannot change their results.
@@ -76,7 +76,7 @@ test('a native tool names its Pi call, so a card it shows names the call too', a
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
-  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
+  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
     const denial = await nested(tool, input);
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
@@ -637,6 +637,9 @@ test('bash gains the escalation fields in every mode without changing its schema
   const tools = ['manual', 'smart', 'off'].map(mode => fixture(t, mode, ['terminal']).tools.bash);
   assert.equal(new Set(tools.map(tool => JSON.stringify([tool.description, tool.parameters]))).size, 1);
   assert.deepEqual(Object.keys(tools[0].parameters.properties), ['command', 'timeout', 'computer', 'full_access', 'reason']);
+  // Only a conversation that has the vault's tool learns about vault.
+  const vault = fixture(t, 'smart', ['terminal'], {tools: [{name: 'hexbot_vault', parameters: {type: 'object', properties: {}}}]}).tools.bash;
+  assert.deepEqual(Object.keys(vault.parameters.properties), ['command', 'timeout', 'computer', 'full_access', 'reason', 'vault']);
   assert.deepEqual(tools[0].parameters.required, ['command']);
   assert.match(tools[0].description, /full_access/);
 });
@@ -1171,6 +1174,7 @@ test('SSH public files stay readable, private keys and auth stores do not, and c
   for (const name of ['id_ed25519', 'work.pem', 'deploy.key']) assert.equal(credentialPath(join(homedir(), '.ssh', name), f.home), true);
   assert.equal(credentialPath(join(f.home, 'desktop-data/Local Storage/token'), f.home), true);
   for (const name of ['passwords.kdbx', 'passwords.key', '.tmpA1b2C3']) assert.equal(credentialPath(join(f.home, 'users/alice/passwords', name), f.home), true);
+  for (const name of ['vault.kdbx', 'vault.key', '.tmpA1b2C3']) assert.equal(credentialPath(join(f.home, 'users/alice/vault', name), f.home), true);
   assert.equal(credentialPath(join(f.home, 'users/alice/user.md'), f.home), false);
   assert.equal(credentialPath(join(f.home, '../connect.json'), f.home), false);
   assert.equal(credentialPath(join(homedir(), '.codex/auth.json'), f.home), true);
@@ -1554,4 +1558,173 @@ test('on Linux a command asks when a missing Git target would pin a repository o
   if (process.platform === 'linux') assert.match(linked.reason, /symbolic link.*githooks-link/);
   else assert.equal(linked, undefined);
   assert.equal(f.choices.length, 0);
+});
+
+const VAULT_TOOL = {name: 'hexbot_vault', parameters: {type: 'object', properties: {}}};
+test('Auto reviews a command with saved keys every time, naming them', async t => {
+  const f = fixture(t, 'smart', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key (as $OPENAI_API_KEY)'], revisions: {k1: 'r1'}}};
+  f.ctx.choice = 'once';
+  for (let i = 0; i < 2; i++) assert.equal(await f.gate('bash', {command: 'curl https://api.openai.com', full_access: true, reason: 'API', vault: ['k1']}), undefined);
+  assert.equal(f.choices.length, 2, 'never covered by an earlier answer');
+  assert.equal(f.choices[0].review, true);
+  assert.deepEqual(f.choices[0].input.vault, ['OpenAI API key (as $OPENAI_API_KEY)']);
+});
+test('a command gets its saved keys unseen, asked first and hidden after', async t => {
+  const key = 'sk-test-correct-horse-1234';
+  const f = fixture(t, 'manual', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key'], revisions: {k1: 'r1'}, lease: 'L1', env: {OPENAI_API_KEY: key}, blank: [key]}};
+  f.ctx.choice = 'once';
+  const result = await f.run('bash', {command: 'printf "key=%s\\n" "$OPENAI_API_KEY"', vault: ['k1']});
+  const text = result.content.map(part => part.text).join('');
+  assert.match(text, new RegExp(`key=\\${HIDDEN.slice(0, -1)}\\]`));
+  assert.equal(text.includes(key), false);
+  // Manual asks every time, and Allow for now isn't offered.
+  const card = f.choices.at(-1);
+  assert.match(card.reason, /gets your OpenAI API key from your vault/);
+  assert.deepEqual(card.options, ['once', 'deny']);
+  assert.ok(f.requests.some(r => r.name === 'hexbot_vault_lease' && r.args.check === true));
+  assert.ok(f.requests.some(r => r.name === 'hexbot_vault_release' && r.args.lease === 'L1'));
+  // The lease carries what the approval saw.
+  assert.deepEqual(f.requests.find(r => r.name === 'hexbot_vault_lease' && !r.args.check).args.revisions, {k1: 'r1'});
+  // Structured output carries stdout too.
+  assert.equal(JSON.stringify(result).includes(key), false);
+  // Denied, nothing is leased.
+  f.ctx.choice = 'deny';
+  const before = f.requests.filter(r => r.name === 'hexbot_vault_lease' && !r.args.check).length;
+  const denied = await f.gate('bash', {command: 'echo $OPENAI_API_KEY', vault: ['k1']});
+  assert.equal(denied?.block, true);
+  assert.equal(f.requests.filter(r => r.name === 'hexbot_vault_lease' && !r.args.check).length, before);
+});
+test('saved keys stay on this computer and are checked even in Bypass', async t => {
+  const none = fixture(t, 'off', ['terminal']);
+  assert.match((await none.gate('bash', {command: 'echo hi', vault: ['k1']})).reason, /can't use the vault/);
+  const f = fixture(t, 'off', ['terminal'], {tools: [VAULT_TOOL], computers: [{id: 'host', terminal: true}, {id: 'vm', terminal: true}]});
+  const remote = await f.gate('bash', {command: 'echo hi', computer: 'vm', vault: ['k1']});
+  assert.equal(remote?.block, true);
+  assert.match(remote.reason, /only to commands on this computer/);
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['GitHub SSH key']}};
+  assert.equal(await f.gate('bash', {command: 'git fetch', vault: ['k1']}), undefined, 'Bypass asks nobody');
+  assert.equal(f.choices.length, 0);
+  // A key the bot may not use stops the command before it runs.
+  f.ctx.toolReplies = {};
+  const input = f.ctx.ui.input;
+  f.ctx.ui.input = async (title, ...rest) => title.includes('"hexbot_vault_lease"') ? JSON.stringify({error: "Deploy isn't shared with you."}) : input(title, ...rest);
+  const refused = await f.gate('bash', {command: 'git fetch', vault: ['k2']});
+  assert.equal(refused?.block, true);
+  assert.match(refused.reason, /isn't shared/);
+});
+test('saved keys are hidden however the output carries them', () => {
+  assert.deepEqual(vaultIds({vault: ['a', ' a ', '', 3, 'b']}), ['a', 'b']);
+  assert.deepEqual(vaultIds({vault: 'a'}), ['a']);
+  assert.deepEqual(vaultIds({}), []);
+  assert.equal(listed(['A']), 'A');
+  assert.equal(listed(['A', 'B', 'C']), 'A, B and C');
+  const hide = hider(['abcd1234', 'abcd1234XYZ', 'ab']);
+  assert.equal(hide('x abcd1234XYZ y abcd1234 ab'), `x ${HIDDEN} y ${HIDDEN} ab`);
+  assert.deepEqual(hide({content: [{type: 'text', text: 'abcd1234'}, {type: 'image', data: 'abcd1234'}], structuredContent: {output: 'x abcd1234'}, details: {nested: ['abcd1234']}}),
+    {content: [{type: 'text', text: HIDDEN}, {type: 'image', data: 'abcd1234'}], structuredContent: {output: `x ${HIDDEN}`}, details: {nested: [HIDDEN]}});
+  // As it streams: a key split across chunks, and one held at the end.
+  const out = [];
+  const stream = redactor(['abcd1234'], chunk => out.push(chunk));
+  for (const chunk of ['x ab', 'cd12', '34 y abc', 'd1234']) stream.write(Buffer.from(chunk));
+  stream.flush();
+  assert.equal(Buffer.concat(out).toString(), `x ${HIDDEN} y ${HIDDEN}`);
+  // A short key inside a longer one never leaves the longer one in part,
+  // however the output is split, and a partial key at the end is plain text.
+  const long = 'prod-SECRET-tail', short = 'SECRET';
+  const text = `a ${long} b ${short} c prod-SEC`;
+  for (let size = 1; size <= text.length; size++) {
+    const parts = [];
+    const overlapping = redactor([short, long], chunk => parts.push(chunk));
+    for (let at = 0; at < text.length; at += size) overlapping.write(Buffer.from(text.slice(at, at + size)));
+    overlapping.flush();
+    assert.equal(Buffer.concat(parts).toString(), `a ${HIDDEN} b ${HIDDEN} c prod-SEC`, `chunks of ${size}`);
+  }
+  // Three keys chained across a boundary, and a run of a repeated key that
+  // never stops matching: no part shows, and almost nothing waits.
+  const chained = 'x ABCDEFGH-IJKL-MNOP y';
+  for (let size = 1; size <= chained.length; size++) {
+    const parts = [];
+    const three = redactor(['ABCDEFGH', 'FGH-IJKL', 'IJKL-MNOP'], chunk => parts.push(chunk));
+    for (let at = 0; at < chained.length; at += size) three.write(Buffer.from(chained.slice(at, at + size)));
+    three.flush();
+    assert.equal(Buffer.concat(parts).toString(), `x ${HIDDEN} y`, `chunks of ${size}`);
+  }
+  const sent = [];
+  const repeated = redactor(['aaaaaaaa'], chunk => sent.push(chunk));
+  for (let i = 0; i < 64; i++) repeated.write(Buffer.from('a'.repeat(256)));
+  assert.equal(Buffer.concat(sent).toString(), HIDDEN, 'sent as it goes, not held to the end');
+  repeated.write(Buffer.from(' done'));
+  repeated.flush();
+  assert.equal(Buffer.concat(sent).toString(), `${HIDDEN} done`);
+  // Keys that overlap past each other's end are hidden as one span.
+  const crossing = 'x abcdefxyz y';
+  for (let size = 1; size <= crossing.length; size++) {
+    const parts = [];
+    const overlapping = redactor(['abcdef', 'defxyz'], chunk => parts.push(chunk));
+    for (let at = 0; at < crossing.length; at += size) overlapping.write(Buffer.from(crossing.slice(at, at + size)));
+    overlapping.flush();
+    assert.equal(Buffer.concat(parts).toString(), `x ${HIDDEN} y`, `chunks of ${size}`);
+  }
+});
+test('a mode changed while the vault answers stops the command instead of skipping its card', async t => {
+  const f = fixture(t, 'manual', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key'], revisions: {k1: 'r1'}}};
+  const input = f.ctx.ui.input;
+  // Bypass is switched on while the key is looked up.
+  f.ctx.ui.input = async (title, ...rest) => {
+    if (title.includes('"hexbot_vault_lease"') && title.includes('"check":true')) f.settings.approvalMode = 'off';
+    return input(title, ...rest);
+  };
+  const stopped = await f.gate('bash', {command: 'echo hi', vault: ['k1']});
+  assert.equal(stopped?.block, true);
+  assert.match(stopped.reason, /approval mode changed/);
+  assert.equal(f.choices.length, 0);
+});
+test('settings changed while keys were leased stop the command and release them', async t => {
+  const f = fixture(t, 'off', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key'], revisions: {k1: 'r1'}, lease: 'L2', env: {OPENAI_API_KEY: 'sk-test-1234567'}, blank: ['sk-test-1234567']}};
+  assert.equal(await f.gate('bash', {command: 'echo hi', vault: ['k1']}, 'call-mode'), undefined);
+  // The user switches to Manual while the agent starts.
+  const input = f.ctx.ui.input;
+  f.ctx.ui.input = async (title, ...rest) => {
+    if (title.includes('"hexbot_vault_lease"') && !title.includes('"check":true')) f.settings.approvalMode = 'manual';
+    return input(title, ...rest);
+  };
+  await assert.rejects(f.tools.bash.execute('call-mode', {command: 'echo hi', vault: ['k1']}, undefined, undefined, f.ctx), /changed before this ran/);
+  assert.ok(f.requests.some(r => r.name === 'hexbot_vault_release' && r.args.lease === 'L2'));
+});
+test('a registered bash command with a key leaves it out of Pi\'s spool file', async t => {
+  const key = 'sk-spooled-correct-horse-98765';
+  const f = fixture(t, 'off', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key'], revisions: {k1: 'r1'}, lease: 'L3', env: {OPENAI_API_KEY: key}, blank: [key]}};
+  const result = await f.run('bash', {command: 'i=0; while [ $i -lt 3000 ]; do echo "line $i $OPENAI_API_KEY"; i=$((i+1)); done', vault: ['k1']});
+  const spool = result.details?.fullOutputPath;
+  assert.ok(spool, 'the output was long enough to spool');
+  const spooled = readFileSync(spool, 'utf8');
+  assert.equal(spooled.includes(key), false);
+  assert.match(spooled, /line 2999 \[hidden\]/);
+  assert.equal(JSON.stringify(result).includes(key), false);
+});
+test('stderr goes through the same redacted stream as stdout', async t => {
+  const key = 'EXAMPLE-TOKEN-1234';
+  const f = fixture(t, 'off', ['terminal'], {tools: [VAULT_TOOL]});
+  f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['A key'], revisions: {k1: 'r1'}, lease: 'L4', env: {K: key}, blank: [key]}};
+  const result = await f.run('bash', {command: 'printf "EXAMPLE-"; printf "warning\\n" >&2; printf "TOKEN-1234 and %s\\n" "$K"', vault: ['k1']});
+  const text = result.content.map(part => part.text).join('');
+  assert.equal(JSON.stringify(result).includes(key), false);
+  // One stream, in the order the command wrote it.
+  assert.equal(text.trim(), `EXAMPLE-warning\nTOKEN-1234 and ${HIDDEN}`);
+});
+test('Pi never sees a saved key, not in updates, its spool file or a long result', async t => {
+  const key = 'sk-spool-correct-horse-1234';
+  const ops = redactingOperations([key]);
+  const seen = [];
+  const lines = Array.from({length: 4000}, (_, i) => `line ${i} ${key}`).join('\\n');
+  const result = await ops.exec(`printf '%s' "${lines}"`, tmpdir(), {onData: chunk => seen.push(Buffer.from(chunk)), env: process.env});
+  assert.equal(result.exitCode, 0);
+  const all = Buffer.concat(seen).toString();
+  assert.equal(all.includes(key), false);
+  assert.equal(all.includes(`line 3999 ${HIDDEN}`), true);
 });

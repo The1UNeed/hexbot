@@ -11,6 +11,7 @@ import { IconButton, type IconName, useTheme } from '../src/ui'
 const ICONS: Record<BarAction['systemImage'], IconName> = {
   desktopcomputer: 'desktop-outline',
   'desktopcomputer.and.arrow.down': 'desktop',
+  'doc.on.doc': 'documents-outline',
   gearshape: 'settings-outline',
   magnifyingglass: 'search',
   'person.crop.circle': 'person-circle-outline'

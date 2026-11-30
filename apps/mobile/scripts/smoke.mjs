@@ -112,7 +112,7 @@ const model = createServer(async (req, res) => {
             ? { name: 'write', args: { path: 'mobile-approval.txt', content: 'approved' } }
             : !toolAnswered && prompt.includes('Sign in to the school site')
               ? {
-                  name: 'hexbot_passwords',
+                  name: 'hexbot_vault',
                   args: { action: 'ask', title: 'Northfield School', url: 'https://school.example/login' }
                 }
             : !toolAnswered && prompt.includes('Draft an email to Ana')
@@ -587,6 +587,17 @@ try {
   await expect
     .poll(async () => (await rpc('session.status', { session_id: live })).status)
     .toBe('idle')
+  // Files in the bar lists the chat's files; one opens on its card.
+  await page.getByTestId('chat-files').click()
+  await expect(page.getByTestId('recent-file-brief.txt')).toBeVisible()
+  await expect(page.getByTestId('recent-file-brief.txt')).toContainText('You attached')
+  await page.screenshot({ path: path.join(artifacts, 'recent-files.png') })
+  await page.getByTestId('recent-file-brief.txt').click()
+  await expect(page.getByTestId('recent-files-sheet')).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'File text' })).toHaveValue('A brief from the phone.')
+  await page.screenshot({ path: path.join(artifacts, 'recent-file-open.png') })
+  await page.getByTestId('file-sheet-close').click()
+  await expect(page.getByTestId('file-sheet')).toHaveCount(0)
   const otherSubmit = {
     session_id: live,
     text: 'Read the other app attachment',
@@ -676,10 +687,10 @@ try {
   await expect(message('The school sign-in is saved.', { exact: true })).toBeVisible({
     timeout: 30000
   })
-  const saved = (await rpc('hexbot.passwords.list')).logins
+  const saved = (await rpc('hexbot.vault.list')).items
   assert.deepEqual(
-    saved.map(login => [login.title, login.site, login.username, login.bots]),
-    [['Northfield School', 'school.example', 'alex', null]]
+    saved.map(login => [login.type, login.title, login.site, login.username, login.bots]),
+    [['login', 'Northfield School', 'school.example', 'alex', null]]
   )
   assert.doesNotMatch(JSON.stringify(modelRequests), /mobile-secret-42/)
   await shot('chat-signed-in')
@@ -901,7 +912,7 @@ try {
     'settings',
     'providers',
     'plugins',
-    'passwords',
+    'vault',
     'activity',
     'usage',
     'network',
@@ -924,12 +935,12 @@ try {
       await page.getByTestId('daemon-settings').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible()
     }
-    if (area === 'passwords') {
+    if (area === 'vault') {
       // The saved sign-in opens, and its password shows only when asked.
-      await page.locator('[data-testid^="password-"]').first().click()
+      await page.locator('[data-testid^="vault-"]').first().click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await expect(page.getByTestId('field-username')).toHaveValue('alex')
-      await page.getByTestId('action-show-password').click()
+      await page.getByTestId('action-show-secret').click()
       await expect(page.getByText('mobile-secret-42', { exact: true })).toBeVisible()
       await settle()
       await shot('password')

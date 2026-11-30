@@ -64,13 +64,15 @@ export function daemonSteps(rpc: Rpc): DaemonSteps {
       app_id: row.appId,
       device: row.device,
       request_id: requestId,
+      run_id: row.runId,
       track: row.track,
       version: row.to === 'newest' ? null : row.to
     })
 
   return {
     claim: async runId => {
-      await rpc('hexbot.update.run', { action: 'begin', run_id: runId })
+      // Protocol 2: every prepare and commit names this run.
+      await rpc('hexbot.update.run', { action: 'begin', protocol: 2, run_id: runId })
     },
     release: async runId => {
       await rpc('hexbot.update.run', { action: 'end', run_id: runId })
@@ -148,18 +150,40 @@ export function daemonSteps(rpc: Rpc): DaemonSteps {
         return 'failed'
       }
 
-      // The countdown runs there, so give it time; an app that left is restarting.
-      const settled = await until(async () => {
-        const entry = await app(row)
+      // The countdown runs there, so give it time. An app that left after its
+      // countdown or install began is restarting; one that just dropped isn't.
+      let committing = false
 
-        if (!entry) {
-          return 'installing' as const
-        }
+      const settled = await until(
+        async () => {
+          let entry: ReportedApp | null
 
-        const state = entry.request?.id === requestId ? entry.request.state : null
+          try {
+            entry = await app(row)
+          } catch (error) {
+            // The app that runs the daemon takes the daemon with it.
+            if (committing && row.hostsDaemon) {
+              return 'installing' as const
+            }
 
-        return state === 'installing' || state === 'postponed' || state === 'failed' ? state : null
-      }, 60_000)
+            throw error
+          }
+
+          // Gone, or back on the new version, once it began: it restarted.
+          if (!entry || (committing && entry.version !== row.from)) {
+            return committing ? ('installing' as const) : null
+          }
+
+          const state = entry.request?.id === requestId ? entry.request.state : null
+
+          committing ||= state === 'countdown' || state === 'installing'
+
+          return state === 'installing' || state === 'postponed' || state === 'failed'
+            ? state
+            : null
+        },
+        row.hostsDaemon ? RESTART_MS : 60_000
+      )
 
       return settled ?? 'failed'
     },

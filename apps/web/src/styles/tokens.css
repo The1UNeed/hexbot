@@ -357,6 +357,47 @@ body {
       opacity: 0.5;
     }
   }
+  /*
+   * The name pill above a chat opens the bot's details. Hovering it, or
+   * focusing it from the keyboard, slides a chevron in after the name and
+   * lights the glass a little more; open, the chevron points back. A screen
+   * without hover always shows it.
+   */
+  .hex-pill-cue {
+    width: 0;
+    margin-left: -8px;
+    opacity: 0;
+    transition:
+      width var(--hex-motion-fast) var(--hex-ease-out),
+      margin var(--hex-motion-fast) var(--hex-ease-out),
+      opacity var(--hex-motion-fast) var(--hex-ease-out),
+      rotate var(--hex-motion-fast) var(--hex-ease-out);
+  }
+  .hex-pill-cue-open {
+    rotate: 180deg;
+  }
+  .hex-pill:focus-visible .hex-pill-cue {
+    width: 14px;
+    margin-left: -4px;
+    opacity: 1;
+  }
+  @media (hover: hover) {
+    .hex-pill:hover .hex-pill-cue {
+      width: 14px;
+      margin-left: -4px;
+      opacity: 1;
+    }
+    .hex-glass.hex-pill:hover::after {
+      opacity: 0.8;
+    }
+  }
+  @media (hover: none) {
+    .hex-pill-cue {
+      width: 14px;
+      margin-left: -4px;
+      opacity: 1;
+    }
+  }
   .hex-glass.hex-glass-press:active::after {
     opacity: 1;
     transition-duration: var(--hex-motion-fast);
@@ -1357,7 +1398,7 @@ html {
 .hex-ask-enter {
   animation: hex-ask-enter 280ms var(--hex-ease-out) both;
 }
-/* Reserves the widest prefix ("Message from") purely in CSS so the pill stays locked in place. */
+/* Reserves the widest prefix ("Message from") purely in CSS so the name stays locked in place. */
 .hex-ask-prefix {
   display: inline-flex;
   flex-direction: column;
@@ -1376,16 +1417,6 @@ html {
   animation: hex-ask-label var(--hex-motion-rise) var(--hex-ease-out) both;
 }
 .hex-ask-live-text {
-  animation: hex-ask-breathe 2s ease-in-out infinite;
-}
-/* Dedicated tinted aura layer so opacity fades out smoothly with zero box-shadow snap. */
-.hex-ask-ring {
-  pointer-events: none;
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--hex-ask-tint, var(--hex-muted-text)) 40%, transparent),
-    0 0 12px -3px color-mix(in srgb, var(--hex-ask-tint, var(--hex-muted-text)) 26%, transparent);
-}
-.hex-ask-ring-live {
   animation: hex-ask-breathe 2s ease-in-out infinite;
 }
 .hex-thread-in {
@@ -1600,7 +1631,6 @@ html {
   .hex-ask-enter,
   .hex-ask-label,
   .hex-ask-live-text,
-  .hex-ask-ring-live,
   .hex-thread-in,
   .hex-tick,
   .hex-step,
@@ -1710,5 +1740,38 @@ html {
   }
   .hex-brand-button img[data-scheme='dark'] {
     display: var(--hex-brand-button-dark);
+  }
+}
+
+/*
+ * A vault item's letter tile, for one without a site icon: a soft
+ * background and a darker letter of one hue (`tileHue` in lib/vault.ts).
+ */
+:root {
+  --hex-tile-bg-l: 89%;
+  --hex-tile-bg-s: 60%;
+  --hex-tile-fg-l: 32%;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hex-tile-bg-l: 27%;
+    --hex-tile-bg-s: 32%;
+    --hex-tile-fg-l: 84%;
+  }
+}
+[data-theme='light'] {
+  --hex-tile-bg-l: 89%;
+  --hex-tile-bg-s: 60%;
+  --hex-tile-fg-l: 32%;
+}
+[data-theme='dark'] {
+  --hex-tile-bg-l: 27%;
+  --hex-tile-bg-s: 32%;
+  --hex-tile-fg-l: 84%;
+}
+@layer components {
+  .hex-tile {
+    background: hsl(var(--hex-tile-hue, 210) var(--hex-tile-bg-s) var(--hex-tile-bg-l));
+    color: hsl(var(--hex-tile-hue, 210) 48% var(--hex-tile-fg-l));
   }
 }

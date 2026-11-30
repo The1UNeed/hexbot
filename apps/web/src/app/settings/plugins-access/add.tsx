@@ -274,6 +274,8 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
               {step.at === 'server' ? (
                 <div className={cardClass}>
                   <AddServerForm
+                    // No bot has it until the changes are reviewed, like anything else here.
+                    bots={[]}
                     onDone={name => {
                       if (!name) {
                         go({ at: 'pick' })
@@ -285,7 +287,7 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
                         .getState()
                         .plugins.find(plugin => plugin.category === 'mcp' && plugin.name === name)
 
-                      go({ at: 'give', everyone: true, keys: made ? [pluginKey(made)] : [] })
+                      go({ added: true, at: 'give', keys: made ? [pluginKey(made)] : [] })
                     }}
                   />
                 </div>
@@ -295,14 +297,15 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
                   <AddSkillForm
                     bots={bots}
                     focus={null}
-                    onDone={name => go(name ? { at: 'give', everyone: true, keys: [`skill:${name}`] } : { at: 'pick' })}
+                    nobody
+                    onDone={name => go(name ? { added: true, at: 'give', keys: [`skill:${name}`] } : { at: 'pick' })}
                   />
                 </div>
               ) : null}
               {step.at === 'give' ? (
                 <Give
+                  added={Boolean(step.added)}
                   bots={bots}
-                  everyone={Boolean(step.everyone)}
                   note={step.note}
                   onDone={names => {
                     if (names.length) {
@@ -768,15 +771,15 @@ function SignIn({
 
 /** The last step: the bots that get what was just connected, staged like any other change. */
 function Give({
+  added,
   bots,
-  everyone,
   note,
   onDone,
   plugins
 }: {
+  /** Added, as a server or a skill is, where an account is connected. */
+  added: boolean
   bots: Bot[]
-  /** Already on for every bot, as a new server or skill is. */
-  everyone: boolean
   note?: string
   onDone: (bots: string[]) => void
   plugins: Plugin[]
@@ -850,13 +853,11 @@ function Give({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block font-medium">
-            {what} {one ? 'is' : 'are'} {everyone ? 'added' : 'connected'}
+            {what} {one ? 'is' : 'are'} {added ? 'added' : 'connected'}
             {email ? ` as ${email}` : ''}.
           </span>
           <span className="block text-muted">
-            {everyone
-              ? `${one ? 'It is' : 'They are'} on for every bot, and ${one ? 'is a new column' : 'are new columns'} in the table.`
-              : `${one ? 'It is a new column' : 'They are new columns'} in the table. No bot has ${one ? 'it' : 'them'} yet.`}
+            {one ? 'It is a new column' : 'They are new columns'} in the table. No bot has {one ? 'it' : 'them'} yet.
           </span>
         </span>
       </div>
@@ -866,69 +867,58 @@ function Give({
           {note}
         </p>
       ) : null}
-      {everyone ? (
-        <div className="flex justify-end">
-          <Button onClick={() => onDone([])} size="sm" variant="primary">
-            Show {one ? 'it' : 'them'} in the table
-          </Button>
-        </div>
-      ) : (
-        <>
-          <div>
-            <p className={section}>Who gets {one ? 'it' : 'them'}?</p>
-            <div aria-label="Bots that get it" className="grid gap-1.5 @min-[460px]:grid-cols-2" role="group">
-              {choice(all, () => setAll(!all), bots, 'Every bot', count(bots.length, 'bot'))}
-              {groups.map(group =>
-                choice(
-                  all || chosen.includes(group.id),
-                  () => {
-                    setAll(false)
-                    setChosen(
-                      chosen.includes(group.id) && !all
-                        ? chosen.filter(id => id !== group.id)
-                        : [...chosen.filter(id => id !== group.id), group.id]
-                    )
-                  },
-                  group.bots,
-                  group.name,
-                  group.text
+      <div>
+        <p className={section}>Who gets {one ? 'it' : 'them'}?</p>
+        <div aria-label="Bots that get it" className="grid gap-1.5 @min-[460px]:grid-cols-2" role="group">
+          {choice(all, () => setAll(!all), bots, 'Every bot', count(bots.length, 'bot'))}
+          {groups.map(group =>
+            choice(
+              all || chosen.includes(group.id),
+              () => {
+                setAll(false)
+                setChosen(
+                  chosen.includes(group.id) && !all
+                    ? chosen.filter(id => id !== group.id)
+                    : [...chosen.filter(id => id !== group.id), group.id]
                 )
-              )}
-            </div>
-            {others && !all ? (
-              <p className="mt-2 px-1 text-[length:var(--text-meta)] text-muted">
-                {count(others, 'bot')} with no shared label {others === 1 ? 'has its' : 'have their'} own row in
-                the table.
-              </p>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <p aria-live="polite" className="min-w-[10rem] flex-1 px-1 text-muted" role="status">
-              {picked.length ? (
-                <>
-                  <span className="font-medium text-foreground">
-                    {count(picked.length, 'bot')} {picked.length === 1 ? 'gets' : 'get'} {what}.
-                  </span>{' '}
-                  Nothing changes until you review.
-                </>
-              ) : (
-                'Choose here, or tick boxes in the table later.'
-              )}
-            </p>
-            <Button onClick={() => onDone([])} size="sm" variant="ghost">
-              Not now
-            </Button>
-            <Button
-              disabled={!picked.length}
-              onClick={() => onDone(picked.map(bot => bot.name))}
-              size="sm"
-              variant="primary"
-            >
-              Add to changes
-            </Button>
-          </div>
-        </>
-      )}
+              },
+              group.bots,
+              group.name,
+              group.text
+            )
+          )}
+        </div>
+        {others && !all ? (
+          <p className="mt-2 px-1 text-[length:var(--text-meta)] text-muted">
+            {count(others, 'bot')} with no shared label can be given {one ? 'it' : 'them'} in the table.
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <p aria-live="polite" className="min-w-[10rem] flex-1 px-1 text-muted" role="status">
+          {picked.length ? (
+            <>
+              <span className="font-medium text-foreground">
+                {count(picked.length, 'bot')} {picked.length === 1 ? 'gets' : 'get'} {what}.
+              </span>{' '}
+              Nothing changes until you review.
+            </>
+          ) : (
+            'Choose here, or tick boxes in the table later.'
+          )}
+        </p>
+        <Button onClick={() => onDone([])} size="sm" variant="ghost">
+          Not now
+        </Button>
+        <Button
+          disabled={!picked.length}
+          onClick={() => onDone(picked.map(bot => bot.name))}
+          size="sm"
+          variant="primary"
+        >
+          Add to changes
+        </Button>
+      </div>
     </div>
   )
 }

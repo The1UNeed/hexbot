@@ -34,7 +34,6 @@ import { useConnectors } from '../stores/connectors'
 import { useDiscord } from '../stores/discord'
 import { useHeartbeat } from '../stores/heartbeat'
 import { useMe } from '../stores/me'
-import { refreshPasswordsIfLoaded } from '../stores/passwords'
 import { refreshPluginsIfLoaded } from '../stores/plugins'
 import { useReactions } from '../stores/reactions'
 import { useRooms } from '../stores/rooms'
@@ -48,6 +47,7 @@ import type {
 import { holdHeartbeatMessage, transcriptNotify, useTranscripts } from '../stores/transcripts'
 import { useUi } from '../stores/ui'
 import { useUpdateRun } from '../stores/update-run'
+import { refreshVaultIfLoaded } from '../stores/vault'
 
 import { handleAppUpdateRequest } from './app-reporter'
 import { handleComputerRequest } from './computer-endpoint'
@@ -79,7 +79,7 @@ const defaultDeps: Required<EventRouterDeps> = {
     void useBots.getState().refresh()
     // A bot added or deleted elsewhere changes the bots each plugin can go to.
     refreshPluginsIfLoaded()
-    refreshPasswordsIfLoaded()
+    refreshVaultIfLoaded()
   },
   refreshConnectors: () => {
     void useConnectors.getState().refreshAll()
@@ -200,11 +200,23 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
       }
 
       return
-
-    case 'hexbot.bots.changed':
+    case 'hexbot.bots.changed': {
       effects.refreshBots()
 
+      const resolved = Array.isArray(payload.resolved_incidents)
+        ? payload.resolved_incidents.filter((id): id is string => typeof id === 'string')
+        : []
+
+      const resolvedSections = Array.isArray(payload.resolved_sections)
+        ? payload.resolved_sections.filter((id): id is string => typeof id === 'string')
+        : []
+
+      if (resolved.length > 0 || resolvedSections.length > 0) {
+        transcripts.dismissIncidents(resolved, resolvedSections)
+      }
+
       return
+    }
 
     case 'hexbot.users.changed':
       void useMe.getState().refresh()
@@ -302,8 +314,8 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
 
       return
 
-    case 'hexbot.passwords.changed':
-      refreshPasswordsIfLoaded()
+    case 'hexbot.vault.changed':
+      refreshVaultIfLoaded()
 
       return
 

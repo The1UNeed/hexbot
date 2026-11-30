@@ -77,10 +77,17 @@ describe('collectTargets', () => {
     const moving = collectTargets(fleet({ apps: list([nightly]) }))
     expect(row(moving, 'laptop/app.hexbot.client')).toMatchObject({ skip: null, track: 'stable' })
 
+    // Switched to Stable, but the daemon still runs Nightly until the next Stable release.
     const still = collectTargets(
       fleet({
         apps: list([nightly]),
-        check: { current: '0.1.6', latest: '0.1.6', newer: false, track: 'stable' }
+        check: {
+          current: '0.1.7-nightly.20261120.1',
+          latest: '0.1.6',
+          newer: false,
+          track: 'stable'
+        },
+        daemon: { capability: 'service', version: '0.1.7-nightly.20261120.1' }
       })
     )
 
@@ -88,6 +95,24 @@ describe('collectTargets', () => {
     // A remote Mac can't relaunch a bundle the switch renamed.
     const mac = collectTargets(fleet({ apps: list([{ ...nightly, platform: 'darwin' }]) }))
     expect(row(mac, 'laptop/app.hexbot.client').skip).toBe('Switch tracks on that Mac')
+  })
+
+  it('lets an app catch up with a daemon already on the fleet track', () => {
+    const plan = collectTargets(
+      fleet({
+        apps: list([app({ track: 'stable', version: '0.1.6' })]),
+        check: {
+          current: '0.1.7-nightly.20261120.1',
+          latest: '0.1.7-nightly.20261120.1',
+          newer: false,
+          track: 'nightly'
+        },
+        daemon: { capability: 'service', version: '0.1.7-nightly.20261120.1' }
+      })
+    )
+
+    expect(row(plan, 'daemon').skip).toBe('Up to date')
+    expect(row(plan, 'laptop/app.hexbot.client')).toMatchObject({ skip: null, track: 'nightly' })
   })
 
   it('says when a daemon moves to the new track only with its next release', () => {
@@ -222,9 +247,12 @@ describe('runUpdateEverything', () => {
       'prepare studio/app.hexbot.client id2',
       'prepare laptop/app.hexbot.client id3',
       'prepare this-app id4',
+      // The claim is renewed at each phase.
+      'claim id0',
       'restart-daemon id1 0.1.7',
       'wait studio/app.hexbot.client id2',
       'wait laptop/app.hexbot.client id3',
+      'claim id0',
       'commit laptop/app.hexbot.client id3',
       'commit studio/app.hexbot.client id2',
       'countdown',
@@ -261,6 +289,25 @@ describe('runUpdateEverything', () => {
     expect(calls.at(-1)).toBe('release id0')
   })
 
+  it('installs nothing when the daemon the run needs could not download', async () => {
+    const plan = collectTargets(fleet({ apps: list([app({})]) }))
+
+    const { calls, steps: run } = steps({
+      stageDaemon: async () => ({ error: 'The daemon needs 120 MB free', ok: false })
+    })
+
+    const end = await runUpdateEverything(plan, run, () => undefined)
+
+    expect(calls).toContain('cancel laptop/app.hexbot.client id2')
+    expect(calls).toContain('cancel-this id3')
+    expect(calls.some(call => call.startsWith('commit') || call.startsWith('restart'))).toBe(false)
+    expect(end.rows.find(r => r.kind === 'app')).toMatchObject({
+      message: 'Not updated: the daemon could not update',
+      status: 'skipped'
+    })
+    expect(end.result).toEqual({ message: 'Daemon: The daemon needs 120 MB free', ok: false })
+  })
+
   it('settles Later on another app without calling it a failure', async () => {
     const plan = collectTargets(fleet({ apps: list([app({})]), thisApp: null }))
     const { steps: run } = steps({ commitApp: async () => 'postponed' })
@@ -270,6 +317,19 @@ describe('runUpdateEverything', () => {
       status: 'later'
     })
     expect(end.result).toEqual({ message: 'Updated, except Laptop (Later)', ok: true })
+  })
+
+  it('lets go of an app that downloaded a different build than the run expects', async () => {
+    const plan = collectTargets(fleet({ apps: list([app({})]), thisApp: null }))
+
+    const { calls, steps: run } = steps({
+      prepareApp: async () => ({ ok: true, version: '0.1.8' })
+    })
+
+    const end = await runUpdateEverything(plan, run, () => undefined)
+
+    expect(calls).toContain('cancel laptop/app.hexbot.client id2')
+    expect(end.rows.find(r => r.kind === 'app')?.message).toContain('A different build (0.1.8)')
   })
 
   it('skips only the row whose prepare failed', async () => {
@@ -314,6 +374,7 @@ describe('describeCapsule', () => {
           label: 'Daemon',
           message: null,
           requestId: null,
+          runId: 'r',
           skip: null,
           status: 'done',
           to: null,
@@ -326,6 +387,7 @@ describe('describeCapsule', () => {
           label: 'Laptop',
           message: null,
           requestId: null,
+          runId: 'r',
           skip: null,
           status: 'updating',
           to: null,
@@ -338,6 +400,7 @@ describe('describeCapsule', () => {
           label: 'Mini',
           message: null,
           requestId: null,
+          runId: 'r',
           skip: 'Up to date',
           status: 'skipped',
           to: null,

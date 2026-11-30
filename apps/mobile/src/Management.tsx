@@ -22,7 +22,8 @@ import {
   type SheetAction,
   SwitchRow,
   Text,
-  useTheme
+  useTheme,
+  VaultIcon
 } from './ui'
 import { Licenses } from './Licenses'
 import { UpdateEverything } from './UpdateEverything'
@@ -35,7 +36,7 @@ import {
   type Connector,
   type DiscordMode,
   type Device,
-  type PasswordLogin,
+  type VaultItem,
   type Plugin,
   type PluginsList,
   type Room,
@@ -63,8 +64,20 @@ import {
 } from '../../web/src/lib/plugin-rows'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
 import { skillContent } from '../../web/src/lib/skill-file'
-import type { DaemonUpdateOutcome } from '../../web/src/lib/types'
+import type {
+  DaemonUpdateOutcome,
+  IdentityField,
+  VaultItemType,
+  VaultRevealed
+} from '../../web/src/lib/types'
 import { outcomeFailure } from '../../web/src/lib/update-outcome'
+import {
+  IDENTITY_FIELDS,
+  itemSubtitle,
+  typeLabel,
+  VAULT_TYPES,
+  variableFor
+} from '../../web/src/lib/vault'
 import { BrandSignInButton } from './ui/BrandSignInButton'
 import { PluginIcon } from './ui/PluginIcon'
 import { PluginAccess } from './screens/PluginAccess'
@@ -98,9 +111,10 @@ export type Panel = {
     | 'memory'
     | 'network'
     | 'notifications'
-    | 'password'
-    | 'password-create'
-    | 'passwords'
+    | 'vault'
+    | 'vault-add'
+    | 'vault-create'
+    | 'vault-item'
     | 'plugin'
     | 'plugins'
     | 'provider'
@@ -178,15 +192,42 @@ const pluginBots = (plugin: Plugin, bots: PluginBot[]) => {
   if (on.length <= 2) return on.map(b => b.display_name).join(' and ')
   return `${on.length} bots`
 }
-/** Who may use a saved login, in a few words; null is every bot. */
-const passwordBots = (login: PasswordLogin, bots: PluginBot[]) => {
-  if (login.bots === null) return 'Every bot'
-  const on = bots.filter(b => login.bots?.includes(b.name))
+/** Who may use a vault item, in a few words; null is every bot. */
+const vaultBots = (item: VaultItem, bots: PluginBot[]) => {
+  if (item.bots === null) return 'Every bot'
+  const on = bots.filter(b => item.bots?.includes(b.name))
   if (!on.length) return 'No bots'
   if (on.length <= 2) return on.map(b => b.display_name).join(' and ')
   return `${on.length} bots`
 }
-const PASSWORD_STORE_TEXT: Record<string, string> = {
+/** What a bot does with each type, as on the desktop. */
+const VAULT_TYPE_TEXT: Record<VaultItemType, string> = {
+  api_key: 'A bot runs a command with it as an environment variable, and never sees it.',
+  identity:
+    'A bot sees its name and which fields are filled. Hexbot types a field into a page after you allow it, or without asking in Bypass.',
+  login:
+    'A bot has Hexbot type it into the sign-in page on the bots’ computer, after you allow it, and never sees it.',
+  ssh_key: 'A bot runs a command with it in an SSH agent, which never hands out the key.'
+}
+/** A type as "New …" names it: "New login", "New API key". */
+const newVaultName = (type: VaultItemType) =>
+  type === 'login' || type === 'identity' ? typeLabel(type).toLowerCase() : typeLabel(type || 'login')
+/** A vault item's form, empty for a new one; secrets always start empty. */
+const vaultFields = (item: VaultItem | undefined): Record<string, string> => ({
+  title: item?.title ?? '',
+  url: item?.url ?? '',
+  username: item?.username ?? '',
+  password: '',
+  code: '',
+  variable: item?.variable ?? '',
+  key: '',
+  host: item?.host ?? '',
+  private_key: '',
+  passphrase: '',
+  notes: item?.notes ?? '',
+  ...Object.fromEntries(IDENTITY_FIELDS.map(f => [`f_${f.key}`, '']))
+})
+const VAULT_STORE_TEXT: Record<string, string> = {
   file: "The vault's key is in a file on the daemon's computer that only you can read.",
   keychain: "The vault's key is in the keychain of the daemon's computer.",
   locked: "Hexbot can't read the vault's key. Unlock the keychain on the daemon's computer.",
@@ -656,8 +697,8 @@ export function Management({
           'updates',
           'plugins',
           'plugin',
-          'passwords',
-          'password'
+          'vault',
+          'vault-item'
         ].includes(kind)
       )
         await load()
@@ -808,32 +849,40 @@ export function Management({
       case 'plugins':
         data = pluginRows(await rpc<PluginsList>('hexbot.plugins.list')) as unknown as RowData[]
         break
-      case 'passwords': {
-        const list = await rpc<{ logins: PasswordLogin[]; store: string | null }>(
-          'hexbot.passwords.list'
-        )
-        data = list.logins as unknown as RowData[]
-        detail = { store: list.store }
+      case 'vault': {
+        const list = await rpc<{ items: VaultItem[]; store: string | null }>('hexbot.vault.list')
+        // Icons only decorate the list: one that fails to load leaves letters.
+        // One that fails keeps the icons already shown.
+        const icons = list.items.some(item => item.icon)
+          ? ((
+              await rpc<{ icons: Record<string, string> }>('hexbot.vault.icons').catch(() => null)
+            )?.icons ?? (extra.icons as Record<string, string> | undefined) ?? {})
+          : {}
+        data = list.items as unknown as RowData[]
+        detail = { icons, store: list.store }
         break
       }
-      case 'password': {
+      case 'vault-item': {
         // Fresh from the daemon, so a card returned to shows the current bots.
-        const opened = panel?.data as unknown as PasswordLogin | undefined
-        const { logins } = await rpc<{ logins: PasswordLogin[] }>('hexbot.passwords.list')
-        const login = logins.find(l => l.id === opened?.id) ?? opened
-        detail = { login }
-        fields = {
-          title: str(login?.title),
-          url: str(login?.url),
-          username: str(login?.username),
-          password: '',
-          code: '',
-          notes: str(login?.notes)
+        const opened = panel?.data as unknown as VaultItem | undefined
+        const { items } = await rpc<{ items: VaultItem[] }>('hexbot.vault.list')
+        const item = items.find(i => i.id === opened?.id)
+        // Deleted elsewhere, or taken away: what it showed goes with it.
+        if (opened && !item) {
+          if (current === epoch.current) {
+            setExtra({})
+            setValues({})
+            ;(onBack ?? onClose)()
+          }
+          return
         }
+        fields = vaultFields(item)
+        // What the form opened with: an edit sends only what changed from it.
+        detail = { item, opened: fields }
         break
       }
-      case 'password-create':
-        fields = { title: '', url: '', username: '', password: '', code: '', notes: '' }
+      case 'vault-create':
+        fields = vaultFields(undefined)
         break
       case 'plugin': {
         // Fresh from the daemon, so a card returned to shows the current bots.
@@ -957,7 +1006,15 @@ export function Management({
       // A plugin card reloads after each action; keep values typed but not
       // yet saved. It opens empty, and Save values clears them itself.
       if (kind !== 'plugin' && !keep) setValues(fields)
-      setExtra(detail)
+      // An open vault item read again keeps what it showed, so an identity's
+      // edits still save with its fields.
+      if (keep && kind === 'vault-item')
+        setExtra(previous =>
+          (previous.item as VaultItem | undefined)?.id === (detail.item as VaultItem | undefined)?.id
+            ? { ...detail, opened: previous.opened ?? detail.opened, revealed: previous.revealed }
+            : detail
+        )
+      else setExtra(detail)
     }
   }
   useEffect(() => {
@@ -1028,6 +1085,27 @@ export function Management({
       if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
     })
   }, [mobile.discordChanges])
+  // The vault changes elsewhere, or a site's icon arrives, while its list is
+  // open; one that comes while it loads is read once the load ends.
+  const vaultSeen = useRef(mobile.vaultChanges)
+  useEffect(() => {
+    vaultSeen.current = mobile.vaultChanges
+  }, [kind])
+  useEffect(() => {
+    // An open item reads its grants again too, so a switch never starts
+    // from bots changed elsewhere; what was typed stays.
+    if (
+      (kind !== 'vault' && kind !== 'vault-item') ||
+      panelLoading ||
+      vaultSeen.current === mobile.vaultChanges
+    )
+      return
+    vaultSeen.current = mobile.vaultChanges
+    const current = epoch.current
+    void load(true).catch(e => {
+      if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
+    })
+  }, [mobile.vaultChanges, panelLoading])
   // A connector panel reads its row again after a sign-in or sign-out, so
   // it shows who is signed in and offers the right actions.
   const reloadConnector = async () => {
@@ -2346,6 +2424,8 @@ export function Management({
           name,
           description: about,
           mcp,
+          // With plugins as a table no bot has it yet: it is ticked there and reviewed.
+          ...(pluginsTable ? { bots: [] } : {}),
           // JSON strings are valid YAML, so any description survives the frontmatter.
           ...(skill
             ? {
@@ -2392,7 +2472,8 @@ export function Management({
                 'Optional. How bots should use this server: which tools to call and what to avoid.'
               )}
               <Text tone="muted" variant="footnote">
-                On for every bot. Add tokens on the server's card once it is added.
+                {pluginsTable ? 'No bot has it until you tick its boxes in Plugins.' : 'On for every bot.'} Add
+                tokens on the server's card once it is added.
               </Text>
             </>
           )}
@@ -2481,16 +2562,11 @@ export function Management({
           onConnect={p => navigate('connector', p.connector as unknown as RowData)}
           onOpenPlugin={p => navigate('plugin', p as unknown as RowData)}
           plugins={plugins}
+          read={async () => pluginRows(await rpc<PluginsList>('hexbot.plugins.list'))}
           reload={() => load()}
-          // Only bots that still exist are sent: one deleted elsewhere
-          // would make the daemon refuse the whole change.
-          setBots={(p, names) =>
-            rpc('hexbot.plugins.set_bots', {
-              kind: p.kind,
-              id: p.id,
-              bots: names.filter(name => bots.some(b => b.name === name))
-            })
-          }
+          // The list comes from the plugins as just read, so it holds no bot
+          // deleted elsewhere and every bot made since this page opened.
+          setBots={(p, names) => rpc('hexbot.plugins.set_bots', { kind: p.kind, id: p.id, bots: names })}
         />
       ) : (
         list
@@ -2621,7 +2697,8 @@ export function Management({
           ) : null}
           {/* Until it is set up, a plugin can be taken away from bots but not given,
               except to a bot whose own settings hold its key. */}
-          {isDiscord(p) ? null : (
+          {/* With plugins as a table, bots are ticked there, where a change is reviewed and undone. */}
+          {isDiscord(p) || (pluginsTable && !bot) ? null : (
             <Group
               title="Bots"
               footer={p.ready ? undefined : `Set up ${p.name} before giving it to a bot.`}
@@ -2786,104 +2863,279 @@ export function Management({
       )
       break
     }
-    case 'passwords': {
-      const logins = rows as unknown as PasswordLogin[]
+    case 'vault': {
+      const items = rows as unknown as VaultItem[]
       const store = str(extra.store)
+      const icons = (extra.icons ?? {}) as Record<string, string>
+      const groups = VAULT_TYPES.map(type => ({
+        ...type,
+        items: items.filter(item => item.type === type.type)
+      })).filter(group => group.items.length)
       content = (
         <>
-          <Group footer={store ? PASSWORD_STORE_TEXT[store] : undefined}>
-            {row('Add password', 'password-create')}
-            {logins.map(login => (
-              <Row
-                key={login.id}
-                title={login.title}
-                subtitle={[login.site, login.username, passwordBots(login, pluginRoster)]
-                  .filter(Boolean)
-                  .join(' · ')}
-                testID={`password-${login.id}`}
-                chevron
-                onPress={() => navigate('password', login as unknown as RowData)}
-              />
-            ))}
+          <Group footer={groups.length ? undefined : store ? VAULT_STORE_TEXT[store] : undefined}>
+            {row('Add', 'vault-add')}
           </Group>
-          {logins.length ? null : (
+          {groups.map((group, index) => (
+            <Group
+              key={group.type}
+              title={group.plural}
+              footer={index === groups.length - 1 && store ? VAULT_STORE_TEXT[store] : undefined}
+            >
+              {group.items.map(item => (
+                <Row
+                  key={item.id}
+                  leading={<VaultIcon icons={icons} item={item} />}
+                  title={item.title}
+                  subtitle={[itemSubtitle(item), vaultBots(item, pluginRoster)]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  testID={`vault-${item.id}`}
+                  chevron
+                  onPress={() => navigate('vault-item', item as unknown as RowData)}
+                />
+              ))}
+            </Group>
+          ))}
+          {items.length ? null : (
             <Text tone="muted" variant="footnote">
-              When a bot needs to sign in somewhere, it asks you in its chat.
+              When a bot needs to sign in somewhere or use a key, it asks you in its chat.
             </Text>
           )}
         </>
       )
       break
     }
-    case 'password-create':
-    case 'password': {
-      const login = (extra.login ?? panel?.data) as unknown as PasswordLogin | undefined
-      const editing = kind === 'password' && login
+    case 'vault-add':
+      content = (
+        <Group footer="Bots never see a secret: Hexbot types it into a page or hands it to a command.">
+          {VAULT_TYPES.map(type => (
+            <Row
+              key={type.type}
+              title={type.label}
+              subtitle={VAULT_TYPE_TEXT[type.type]}
+              testID={`vault-add-${type.type}`}
+              chevron
+              disabled={busy || mobile.connection !== 'connected'}
+              onPress={() => navigate('vault-create', { type: type.type } as RowData)}
+            />
+          ))}
+        </Group>
+      )
+      break
+    case 'vault-create':
+    case 'vault-item': {
+      const item = (extra.item ?? panel?.data) as unknown as VaultItem | undefined
+      const editing = kind === 'vault-item' && item ? item : undefined
+      const type = (editing?.type ?? (str(panel?.data?.type) || 'login')) as VaultItemType
+      const revealed = extra.revealed as VaultRevealed | undefined
+      // A new SSH key is made by the daemon unless the user pastes their own.
+      const generating = !editing && type === 'ssh_key' && !str(values.private_key).trim()
       save = () => {
-        const change: Record<string, unknown> = {
-          title: str(values.title),
-          url: str(values.url).trim(),
-          username: str(values.username),
-          notes: str(values.notes)
+        if (generating)
+          return rpc('hexbot.vault.generate', {
+            title: str(values.title).trim() || 'SSH key',
+            host: str(values.host).trim(),
+            notes: str(values.notes)
+          })
+        const change: Record<string, unknown> = editing ? { id: editing.id } : { type }
+        // An edit sends only what changed since the form opened, so a change
+        // made elsewhere meanwhile stays; a new item sends everything.
+        const opened = (extra.opened ?? {}) as Record<string, string>
+        const put = (key: string, value: string) => {
+          const was = opened[key] ?? ''
+          // Notes and a username are sent as typed; the rest are trimmed.
+          const same = value === (key === 'notes' || key === 'username' ? was : was.trim())
+          if (!editing || !same) change[key] = value
         }
-        if (editing) change.id = login.id
-        if (str(values.password)) change.password = str(values.password)
-        if (str(values.code).trim()) change.code = str(values.code)
-        return rpc('hexbot.passwords.save', change)
+        put('title', str(values.title).trim())
+        put('notes', str(values.notes))
+        if (type === 'login') {
+          put('url', str(values.url).trim())
+          put('username', str(values.username))
+          if (str(values.password)) change.password = str(values.password)
+          if (str(values.code).trim()) change.code = str(values.code)
+        } else if (type === 'api_key') {
+          put('url', str(values.url).trim())
+          // Left empty, the daemon names it from the title, as the hint shows.
+          if (str(values.variable).trim()) put('variable', str(values.variable).trim())
+          if (str(values.key).trim()) change.key = str(values.key).trim()
+        } else if (type === 'ssh_key') {
+          put('host', str(values.host).trim())
+          if (str(values.private_key).trim()) change.private_key = str(values.private_key)
+          if (str(values.passphrase)) change.passphrase = str(values.passphrase)
+        } else if (!editing || revealed) {
+          // Only what changed here, so an edit made elsewhere since stays;
+          // an emptied field is sent empty, which clears it.
+          change.fields = Object.fromEntries(
+            IDENTITY_FIELDS.map(f => [f.key, str(values[`f_${f.key}`]).trim()]).filter(
+              ([key, value]) => value !== (revealed?.fields?.[key as IdentityField] ?? '').trim()
+            )
+          )
+        }
+        return rpc('hexbot.vault.save', change)
       }
       const bots = pluginRoster
-      const every = editing ? login.bots === null : true
-      const on = (name: string) => every || Boolean(login?.bots?.includes(name))
+      const every = editing ? editing.bots === null : true
+      const on = (name: string) => every || Boolean(editing?.bots?.includes(name))
       // Not through `run`: reloading the card would drop unsaved edits. Busy
       // holds the switches until the answer, which only this card may take.
       const share = (next: string[] | null) => {
         const current = epoch.current
         setBusy(true)
         setError(null)
-        void rpc<{ login: PasswordLogin }>('hexbot.passwords.set_bots', {
-          id: login!.id,
-          bots: next
+        // From the list shown: the daemon refuses one changed elsewhere meanwhile.
+        void rpc<{ item: VaultItem }>('hexbot.vault.set_bots', {
+          id: editing!.id,
+          bots: next,
+          expected: editing!.bots
         })
           .then(result => {
-            if (current === epoch.current)
-              setExtra(previous => ({ ...previous, login: result.login }))
+            if (current === epoch.current) setExtra(previous => ({ ...previous, item: result.item }))
           })
           .catch(e => {
-            if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
+            if (current !== epoch.current) return
+            setError(e instanceof Error ? e.message : String(e))
+            // Changed elsewhere: read the bots again, keeping what was typed.
+            if (/changed elsewhere/.test(String(e))) void load(true).catch(() => {})
           })
           .finally(() => {
             if (current === epoch.current) setBusy(false)
           })
       }
-      const revealed = extra.revealed as { password: string; code: string | null } | undefined
+      // Not through `run`: reloading the card would hide it again. Only this
+      // card takes the answer, and a one-time code goes when it expires.
+      const reveal = () => {
+        const current = epoch.current
+        void rpc<VaultRevealed>('hexbot.vault.reveal', { id: editing!.id })
+          .then(shown => {
+            if (current !== epoch.current) return
+            setExtra(previous => ({ ...previous, revealed: shown }))
+            // An identity's fields become its form, from what it holds.
+            if (shown.fields)
+              setValues(previous => ({
+                ...previous,
+                ...Object.fromEntries(
+                  IDENTITY_FIELDS.map(f => [`f_${f.key}`, shown.fields?.[f.key] ?? ''])
+                )
+              }))
+            if (shown.code)
+              setTimeout(() => {
+                if (current === epoch.current)
+                  setExtra(previous => ({ ...previous, revealed: undefined }))
+              }, Math.max(1, shown.code.valid_for) * 1000)
+          })
+          .catch(e => {
+            if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
+          })
+      }
+      const keep = editing ? 'Leave empty to keep it.' : undefined
+      // Once revealed, something shows, even for an item a KeePass app left empty.
+      const shown =
+        type === 'login'
+          ? revealed
+            ? `${revealed.password || 'No password'}${revealed.code?.code ? `\nOne-time code ${revealed.code.code}` : ''}`
+            : undefined
+          : type === 'api_key'
+            ? revealed
+              ? revealed.key || 'No key'
+              : undefined
+            : type === 'ssh_key'
+              ? revealed
+                ? revealed.private_key || 'No private key'
+                : undefined
+              : undefined
+      // Copied as it is, each by itself: the key as its file, never with the passphrase.
+      const copyRow = (title: string, value: string) => (
+        <Row
+          key={title}
+          title={title}
+          testID={`action-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+          onPress={() => {
+            void Clipboard.setStringAsync(value).then(() => setNotice('Copied'))
+          }}
+        />
+      )
       content = (
         <>
-          {field('url', 'Site', false, 'Such as https://app.schoology.com')}
-          {field('title', 'Name')}
-          {field('username', 'Username or email')}
-          {field(
-            'password',
-            'Password',
-            false,
-            editing ? 'Leave empty to keep it.' : undefined,
-            true
-          )}
-          {field(
-            'code',
-            'One-time code key (optional)',
-            false,
-            editing && login.has_code
-              ? 'Leave empty to keep it.'
-              : 'The setup key or otpauth:// link',
-            true
-          )}
+          {type === 'login' ? (
+            <>
+              {field('url', 'Site', false, 'Such as https://app.schoology.com')}
+              {field('title', 'Name')}
+              {field('username', 'Username or email')}
+              {field('password', 'Password', false, keep, true)}
+              {field(
+                'code',
+                'One-time code key (optional)',
+                false,
+                editing?.has_code ? 'Leave empty to keep it.' : 'The setup key or otpauth:// link',
+                true
+              )}
+            </>
+          ) : null}
+          {type === 'api_key' ? (
+            <>
+              {field('title', 'Name', false, 'Such as OpenAI')}
+              {field('url', 'Service (optional)', false, 'Such as https://platform.openai.com')}
+              {field(
+                'variable',
+                'Variable',
+                false,
+                `A command reads the key from this environment variable. Empty: ${
+                  editing?.variable || variableFor(str(values.title), str(values.url))
+                }`
+              )}
+              {field('key', 'Key', false, keep, true)}
+            </>
+          ) : null}
+          {type === 'ssh_key' ? (
+            <>
+              {field('title', 'Name', false, 'Such as GitHub deploy key')}
+              {field('host', 'Host (optional)', false, 'Where it signs in, such as git@github.com')}
+              {field(
+                'private_key',
+                'Private key',
+                true,
+                editing
+                  ? 'Leave empty to keep it.'
+                  : 'Leave empty and Hexbot makes a new Ed25519 key. Or paste one you have.'
+              )}
+              {/* A key Hexbot makes has none: asked only for one pasted or saved. */}
+              {editing || str(values.private_key).trim()
+                ? field('passphrase', 'Passphrase (if the key has one)', false, keep, true)
+                : null}
+            </>
+          ) : null}
+          {type === 'identity' ? (
+            <>
+              {field(
+                'title',
+                'Name',
+                false,
+                'Bots see this name and which fields are filled, never what they hold.'
+              )}
+              {!editing || revealed
+                ? IDENTITY_FIELDS.map(f => field(`f_${f.key}`, f.label))
+                : null}
+            </>
+          ) : null}
           {field('notes', 'Notes', true)}
+          {editing?.type === 'ssh_key' && editing.public_key ? (
+            <Group title="Public key" footer={editing.fingerprint ?? undefined}>
+              <View style={styles.inset} testID="vault-public-key">
+                <Text selectable variant="footnote">
+                  {editing.public_key}
+                </Text>
+              </View>
+              {copyRow('Copy public key', editing.public_key)}
+            </Group>
+          ) : null}
           {editing ? (
             <>
               <Group title="Bots" footer={every ? 'Every bot, and bots you add later.' : undefined}>
                 <SwitchRow
                   title="Every bot"
-                  testID="password-every-bot"
+                  testID="vault-every-bot"
                   value={every}
                   disabled={busy || mobile.connection !== 'connected'}
                   onValueChange={value => share(value ? null : [])}
@@ -2892,76 +3144,75 @@ export function Management({
                   <SwitchRow
                     key={b.name}
                     title={b.display_name}
-                    testID={`password-bot-${b.name}`}
+                    testID={`vault-bot-${b.name}`}
                     value={on(b.name)}
                     disabled={busy || mobile.connection !== 'connected'}
                     onValueChange={value =>
                       share(
                         value
-                          ? [...(login.bots ?? []), b.name]
+                          ? [...(editing.bots ?? []), b.name]
                           : bots.map(x => x.name).filter(x => x !== b.name && on(x))
                       )
                     }
                   />
                 ))}
               </Group>
-              <Group>
-                {revealed ? (
+              <Group footer={VAULT_TYPE_TEXT[type]}>
+                {shown ? (
                   // All of it, selectable to copy: a row would cut a long one off.
-                  <View style={styles.inset} testID="password-revealed">
-                    <Text selectable variant="body">
-                      {revealed.password}
-                    </Text>
-                    <Text tone="muted" variant="footnote">
-                      {revealed.code ? `Password. One-time code ${revealed.code}` : 'Password'}
-                    </Text>
-                  </View>
-                ) : (
+                  <>
+                    <View style={styles.inset} testID="vault-revealed">
+                      <Text selectable variant="body">
+                        {shown}
+                      </Text>
+                    </View>
+                    {type === 'ssh_key' && revealed?.private_key
+                      ? copyRow('Copy private key', revealed.private_key)
+                      : null}
+                    {type === 'ssh_key' && revealed?.passphrase ? (
+                      <>
+                        <View style={styles.inset} testID="vault-revealed-passphrase">
+                          <Text selectable variant="body">
+                            {revealed.passphrase}
+                          </Text>
+                          <Text tone="muted" variant="footnote">
+                            Passphrase
+                          </Text>
+                        </View>
+                        {copyRow('Copy passphrase', revealed.passphrase)}
+                      </>
+                    ) : null}
+                  </>
+                ) : (type === 'identity' && revealed) ||
+                  (type === 'ssh_key' && revealed) ? null : (
                   <Row
-                    title="Show password"
-                    testID="action-show-password"
+                    title={
+                      type === 'identity'
+                        ? 'Show details'
+                        : type === 'ssh_key'
+                          ? 'Show private key'
+                          : type === 'api_key'
+                            ? 'Show key'
+                            : 'Show password'
+                    }
+                    testID="action-show-secret"
                     disabled={busy || mobile.connection !== 'connected'}
-                    onPress={() => {
-                      // Not through `run`: reloading the card would hide it again.
-                      // Only this card takes the answer, and a one-time code
-                      // goes when it expires.
-                      const current = epoch.current
-                      void rpc<{
-                        password: string
-                        code: { code: string; valid_for: number } | null
-                      }>('hexbot.passwords.reveal', { id: login.id })
-                        .then(shown => {
-                          if (current !== epoch.current) return
-                          setExtra(previous => ({
-                            ...previous,
-                            revealed: { password: shown.password, code: shown.code?.code ?? null }
-                          }))
-                          if (shown.code)
-                            setTimeout(() => {
-                              if (current === epoch.current)
-                                setExtra(previous => ({ ...previous, revealed: undefined }))
-                            }, shown.code.valid_for * 1000)
-                        })
-                        .catch(e => {
-                          if (current === epoch.current)
-                            setError(e instanceof Error ? e.message : String(e))
-                        })
-                    }}
+                    onPress={reveal}
                   />
                 )}
-                {login.has_code
+                {editing.has_code
                   ? action('Remove one-time code', () =>
-                      rpc('hexbot.passwords.save', { id: login.id, code: '' })
+                      rpc('hexbot.vault.save', { id: editing.id, code: '' })
                     )
                   : null}
                 {action(
-                  'Delete password',
+                  `Delete ${newVaultName(type)}`,
                   async () => {
-                    await rpc('hexbot.passwords.delete', { id: login.id })
+                    await rpc('hexbot.vault.delete', { id: editing.id })
                     ;(onBack ?? onClose)()
                   },
                   true,
-                  'Your bots can no longer sign in with it.'
+                  'Your bots can no longer use it. This cannot be undone.'
                 )}
               </Group>
             </>
@@ -3016,7 +3267,8 @@ export function Management({
           content: skillContent(str(values.description), str(values.instructions)),
           // Adding never replaces a skill of the same name.
           create: true,
-          ...(bot ? { bot: bot.name } : {})
+          // With plugins as a table no bot has it yet: it is ticked there and reviewed.
+          ...(bot ? { bot: bot.name } : pluginsTable ? { bots_disabled: mobile.bots.map(b => b.name) } : {})
         })
       content = (
         <Group footer="A skill built into Hexbot can't be added again.">
@@ -3641,9 +3893,10 @@ export function Management({
     plugins: 'Plugins',
     experimental: 'Experimental',
     plugin: str(panel?.data?.name),
-    passwords: 'Passwords',
-    password: str(panel?.data?.title),
-    'password-create': 'New password',
+    vault: 'Vault',
+    'vault-add': 'Add to vault',
+    'vault-item': str(panel?.data?.title),
+    'vault-create': `New ${newVaultName(str(panel?.data?.type) as VaultItemType)}`,
     skills: 'Skills',
     skill: str(panel?.data?.name),
     'skill-create': 'Create skill',
@@ -3666,8 +3919,8 @@ export function Management({
       'Reach this daemon from outside your network. Chat traffic never passes through Connect.',
     devices: 'Phones, browsers and computers that can use this daemon.',
     network: 'Pair devices with this daemon over your local network.',
-    passwords:
-      "Sign-ins your bots use for you. A bot has Hexbot type them into a page and never sees them. They're kept in a KeePass vault on this daemon.",
+    vault:
+      'Logins, keys and details your bots use for you. A bot never sees a secret: Hexbot types it into a page or hands it to a command. Everything is kept in a KeePass vault on this daemon.',
     plugins:
       pluginsTable
         ? 'Every bot against every plugin, under the account it comes from. Changes wait until you review them.'

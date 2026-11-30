@@ -106,12 +106,20 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
     let home = home.path();
     let mut own = reporter(home, &local, 3001, app("app.hexbot.desktop", "0.1.5"));
     let mut other = reporter(home, &laptop, 3002, app("app.hexbot.client", "0.1.5"));
-    update(
+    let prepare = json!({"device":laptop,"app_id":"app.hexbot.client","action":"prepare","request_id":"r1","version":"0.1.6","track":"stable","run_id":"run-a"});
+    // No run holds the claim yet: nothing is prepared.
+    assert_eq!(
+        update(home, "local", &local, &prepare).unwrap_err().code,
+        4409
+    );
+    run(
         home,
         "local",
-        &json!({"device":laptop,"app_id":"app.hexbot.client","action":"prepare","request_id":"r1","version":"0.1.6","track":"stable"}),
+        &local,
+        &json!({"run_id":"run-a","action":"begin"}),
     )
     .unwrap();
+    update(home, "local", &local, &prepare).unwrap();
     let frame = other.try_recv().unwrap();
     assert_eq!(frame["params"]["type"], "hexbot.apps.update_requested");
     assert_eq!(
@@ -119,7 +127,35 @@ fn a_request_reaches_only_that_app_and_only_from_its_owner() {
         json!({"action":"prepare","request_id":"r1","version":"0.1.6","track":"stable"})
     );
     assert!(own.try_recv().is_err());
-    let send = |p: Value| update(home, "local", &p).unwrap_err().code;
+    // Another run, or none named, can't prepare or install; anyone may cancel.
+    let mut stale = prepare.clone();
+    stale["run_id"] = json!("run-b");
+    assert_eq!(
+        update(home, "local", &local, &stale).unwrap_err().code,
+        4409
+    );
+    // A client from before run ids, on the device that claimed, finishes its run.
+    let mut older = prepare.clone();
+    older.as_object_mut().unwrap().remove("run_id");
+    update(home, "local", &local, &older).unwrap();
+    assert_eq!(
+        other.try_recv().unwrap()["params"]["payload"]["action"],
+        "prepare"
+    );
+    assert_eq!(
+        update(home, "local", &laptop, &older).unwrap_err().code,
+        4409
+    );
+    stale["action"] = json!("cancel");
+    update(home, "local", &local, &stale).unwrap();
+    assert_eq!(
+        other.try_recv().unwrap()["params"]["payload"]["action"],
+        "cancel"
+    );
+    let send = |mut p: Value| {
+        p["run_id"] = json!("run-a");
+        update(home, "local", &local, &p).unwrap_err().code
+    };
     assert_eq!(
         send(
             json!({"device":laptop,"app_id":"app.hexbot.other","action":"commit","request_id":"r1"})
@@ -203,4 +239,46 @@ fn one_run_at_a_time_and_the_same_run_may_claim_again() {
     std::fs::write(home.join(RUN), stale.to_string()).unwrap();
     assert!(list(home, "local", 0).unwrap()["run"].is_null());
     claim(&local, "run-c", "begin").unwrap();
+}
+
+#[test]
+fn a_run_with_run_ids_never_takes_a_request_without_one() {
+    let (home, local, laptop) = home();
+    let home = home.path();
+    let _laptop = reporter(home, &laptop, 5001, app("app.hexbot.client", "0.1.5"));
+    run(
+        home,
+        "local",
+        &local,
+        &json!({"run_id":"run-a","action":"begin","protocol":2}),
+    )
+    .unwrap();
+    let mut request =
+        json!({"device":laptop,"app_id":"app.hexbot.client","action":"commit","request_id":"r1"});
+    // From the claiming device, but this run names itself: refused.
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4409
+    );
+    request["run_id"] = json!("");
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4200
+    );
+    request["run_id"] = json!("run-a");
+    update(home, "local", &local, &request).unwrap();
+    // A renewal that leaves protocol out keeps it.
+    run(
+        home,
+        "local",
+        &local,
+        &json!({"run_id":"run-a","action":"begin"}),
+    )
+    .unwrap();
+    request.as_object_mut().unwrap().remove("run_id");
+    assert_eq!(
+        update(home, "local", &local, &request).unwrap_err().code,
+        4409
+    );
+    detach(home, 5001);
 }

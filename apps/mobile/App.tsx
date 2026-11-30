@@ -48,6 +48,7 @@ import {
   ConnectionScreen,
   DaemonSwitcher,
   FileSheet,
+  RecentFilesSheet,
   type HomeScreenProps,
   LibraryScreen,
   ModelSummary,
@@ -113,7 +114,19 @@ import { mediaUri } from './src/core/media'
 import type { OpenedFile } from './src/core/files'
 import { mixHex } from '../web/src/app/conversation/visual'
 import { CONNECT_ORIGIN, parseConnectCallback } from './src/core/links'
-import { clearConnectSession, loadConnectSession, saveConnectSession } from './src/core/storage'
+import {
+  clearConnectSession,
+  loadConnectSession,
+  loadOpenedFiles,
+  saveConnectSession,
+  saveOpenedFiles
+} from './src/core/storage'
+import { chatFiles } from './src/core/recent-files'
+import {
+  type ChatFile,
+  recentFiles,
+  rememberOpened
+} from '../web/src/lib/recent-files'
 import { connectGrant, request, RevokedError } from './src/core/transport'
 import type { Bot, ChatTool, ConnectDaemon, PluginsList, Room, Section } from './src/core/types'
 WebBrowser.maybeCompleteAuthSession()
@@ -130,11 +143,12 @@ const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
   memory: 'about',
   network: 'network',
   notifications: 'notifications',
-  passwords: 'passwords',
+  passwords: 'vault',
   plugins: 'plugins',
   providers: 'providers',
   updates: 'updates',
-  usage: 'usage'
+  usage: 'usage',
+  vault: 'vault'
 }
 /** One empty list, so a chat without comments keeps the same one. */
 const NO_COMMENTS: FileComment[] = []
@@ -288,6 +302,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const [computerOpen, setComputerOpen] = useState(false)
   /** Search in the open conversation, and the message it last asked the transcript to show. */
   const [searchOpen, setSearchOpen] = useState(false)
+  /** A bot's chat's Recent files, and the files opened from each chat on this phone. */
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [openedFiles, setOpenedFiles] = useState<Record<string, ChatFile[]>>({})
+  useEffect(() => {
+    void loadOpenedFiles().then(saved => setOpenedFiles(current => ({ ...saved, ...current })))
+  }, [])
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
   const [searchMemory, setSearchMemory] = useState('')
   const [draft, setDraft] = useState('')
@@ -460,6 +480,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const commentKey =
     route?.kind === 'section' && mobile.active ? `${mobile.active.id}:${route.section.id}` : null
   const chatComments = (commentKey && fileComments[commentKey]) || NO_COMMENTS
+  /** Opens a file on its card; a bot's chat remembers it for its Recent files. */
+  const showFile = (opened: AttachmentView) => {
+    setFile(opened)
+    const path = opened.path
+    if (!commentKey || !path || opened.staged) return
+    setOpenedFiles(all => {
+      const next = {
+        ...all,
+        [commentKey]: rememberOpened(all[commentKey] ?? [], {
+          at: Date.now(),
+          name: opened.name,
+          path
+        })
+      }
+      void saveOpenedFiles(next)
+      return next
+    })
+  }
+  // For the memoised tag handlers, which would otherwise keep an old chat's.
+  const showFileRef = useRef(showFile)
+  showFileRef.current = showFile
   const setChatComments = (key: string, change: (list: FileComment[]) => FileComment[]) =>
     setFileComments(all => ({ ...all, [key]: change(all[key] ?? []) }))
   // Opening a chat or a room, from the list, a link or Settings, shows it in
@@ -488,6 +529,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   // Search belongs to the conversation it was opened in.
   useEffect(() => {
     setSearchOpen(false)
+    setFilesOpen(false)
     setFocus(null)
     setSearchMemory('')
   }, [chatKey])
@@ -755,7 +797,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const item = attachments.find(file => file.id === id)
     const asset = attachmentData.current.get(id)
     if (item?.status !== 'ready' || !asset) return
-    if (item.path && item.kind !== 'pdf' && !asset.kept) return setFile(item)
+    if (item.path && item.kind !== 'pdf' && !asset.kept) return setFile({ ...item, staged: true })
     const base64 =
       typeof asset.params.content_base64 === 'string'
         ? asset.params.content_base64
@@ -969,7 +1011,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               'extension-puzzle-outline',
               'Connectors, MCP servers, skills'
             ),
-            area('passwords', 'Passwords', 'lock-closed-outline', 'Sign-ins your bots use'),
+            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities'),
             area('computer', 'Computers', 'desktop-outline', 'Where your bots work'),
             area('activity', 'Bot activity', 'pulse-outline')
           ]
@@ -1406,6 +1448,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   )
   const send = (text: string) => {
     const pending = mobile.chat.questions[0]
+    // Comments alone don't answer the bot's question; they wait for the next message.
+    if (pending?.questions[0] && !text.trim() && !attachmentData.current.size) return
     if (pending?.questions[0]) {
       if (attachmentData.current.size) {
         const q = pending.questions[0]
@@ -1580,7 +1624,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             return liveChat && route?.kind === 'section' && !route.section.peer_bot
               ? {
                   onPress: () =>
-                    setFile({
+                    showFileRef.current({
                       id: tag.path,
                       kind: mediaKind(mimeOf(tag.name), tag.name),
                       name: tag.name,
@@ -1725,6 +1769,16 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [],
     [searchOpen, mobile.chat.messages, mobile.bots, mobile.user?.id, route]
   )
+  const recent = useMemo(
+    () =>
+      filesOpen
+        ? recentFiles(
+            chatFiles(mobile.chat.messages),
+            (commentKey && openedFiles[commentKey]) || []
+          ).filter(item => item.path)
+        : [],
+    [filesOpen, mobile.chat.messages, commentKey, openedFiles]
+  )
   const searchDocuments = useMemo<SearchDocument[] | undefined>(
     () =>
       route?.kind === 'section'
@@ -1762,8 +1816,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
         id: `comment-${comment.path}`,
         kind: mediaKind(mimeOf(comment.name), comment.name),
         name: comment.name,
-        path: comment.path
+        path: comment.path,
+        // A picture still waiting in the composer is marked up only to send.
+        staged: attachments.some(file => file.path === comment.path)
       }),
+    // Comments alone don't answer a question the bot is waiting on.
+    holdComments: Boolean(mobile.chat.questions[0]?.questions[0]),
     draft,
     onDraftChange: setDraft,
     // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
@@ -1775,7 +1833,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onApprove: approve,
     rpc: mobile.rpc,
     onOpenVisual: openVisual,
-    onOpenFile: route?.kind === 'section' && liveChat ? setFile : undefined,
+    onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
     onReact: mobile.react,
     onOpenThread: openThread,
     sendDisabledReason: uploading
@@ -2019,6 +2077,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onOpenComputer={
         offersComputer(mobile.computersListed, route.bot) ? () => setComputerOpen(true) : undefined
       }
+      onOpenFiles={liveChat ? () => setFilesOpen(true) : undefined}
       computerLive={!!mobile.computer?.actor || mobile.computer?.control === 'user'}
       onOpenSettings={() => {
         if (!uploading) setPanels([{ kind: 'bot', bot: route.bot }])
@@ -2385,6 +2444,21 @@ function MobileApp({ children }: { children?: ReactNode }) {
           }
           read={readFile}
           write={route?.kind === 'section' ? writeFile : undefined}
+        />
+        <RecentFilesSheet
+          botName={route?.kind === 'section' ? route.bot.display_name : 'The bot'}
+          files={recent}
+          onClose={() => setFilesOpen(false)}
+          onOpen={opened =>
+            opened.path &&
+            showFile({
+              id: `recent-${opened.path}`,
+              kind: mediaKind(opened.mime, opened.name),
+              name: opened.name,
+              path: opened.path
+            })
+          }
+          visible={filesOpen && route?.kind === 'section'}
         />
         <SearchSheet
           documents={searchDocuments}

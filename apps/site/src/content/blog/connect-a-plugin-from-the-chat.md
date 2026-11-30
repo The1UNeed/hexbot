@@ -20,4 +20,4 @@ What you type goes to the daemon and nowhere else. It's saved the same way Setti
 
 The card a bot shows when it needs a [password](/blog/passwords-your-bots-never-see/) gets the same look: the site's name and a **Sign in** button that opens the fields. Once the login is in Passwords, the card says **Saved**.
 
-Both cards work in the app, the browser, and on the phone. Signing in with a service's own page instead of a key is not available yet. See [Plugins](/docs/tools-and-skills/#plugins) and [Passwords](/docs/passwords/).
+Both cards work in the app, the browser, and on the phone. Signing in with a service's own page instead of a key is not available yet. See [Plugins](/docs/tools-and-skills/#plugins) and [Passwords](/docs/vault/).

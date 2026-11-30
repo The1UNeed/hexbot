@@ -83,6 +83,22 @@ export type ImageOpener = (
 ) => void
 
 /**
+ * The picture Mark up opens: bytes already here as they are, a streamed one
+ * read whole, or nothing when that read fails (the editor can't export a
+ * picture drawn from the daemon's link).
+ */
+export async function markupSource(
+  src: string,
+  whole?: () => Promise<string | undefined>
+): Promise<string | undefined> {
+  if (/^(data|blob):/.test(src) || !whole) {
+    return src
+  }
+
+  return whole().catch(() => undefined)
+}
+
+/**
  * A picture, video or audio file in the chat. A picture opens over the chat;
  * a video or audio file plays where it is. While the daemon's copy loads the
  * space it will take is held; a file that cannot be read is its card.

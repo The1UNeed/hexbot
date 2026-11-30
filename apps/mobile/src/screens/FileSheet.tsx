@@ -163,8 +163,11 @@ export function FileSheet({
   const path = shown?.local ? undefined : shown?.path
 
   const writeFile: WriteFile | undefined =
-    // A GIF or other picture the daemon won't take back is marked up only to send.
-    write && path && (editor !== 'image' || savesPicture(current?.file?.mime ?? ''))
+    // A GIF or other picture the daemon won't take back, or one waiting in the composer
+    // (Send gives the bot the copy taken at upload), is marked up only to send.
+    write &&
+    path &&
+    (editor !== 'image' || (!shown?.staged && savesPicture(current?.file?.mime ?? '')))
       ? async contents => {
           try {
             const reply = await write(path, contents, version.current)
@@ -199,7 +202,8 @@ export function FileSheet({
 
   // An edit is written back as the card closes; one that was refused keeps it open.
   const close = () => {
-    if (!dirty || !writeFile) return onClose()
+    // A save still writing may hold text the field has since gone back from: wait for it.
+    if ((!dirty && !writing.current) || !writeFile) return onClose()
     void (async () => {
       // An edit made while the closing save wrote is saved too before the card goes;
       // one that keeps coming, or a refused save, keeps it open.

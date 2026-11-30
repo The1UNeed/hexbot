@@ -400,6 +400,47 @@ pub(crate) fn enabled(conn: &rusqlite::Connection, bot: &str) -> Result<bool> {
 
 /// Turn Discord on or off for a bot in Plugins. A connected bot is
 /// disconnected first (`Discord::forget`), so it never stays online off.
+/// Whether `bot` is connected to Discord. While it is, Discord can't be
+/// turned off for it.
+pub(crate) fn connected(conn: &rusqlite::Connection, bot: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM discord_bots WHERE bot=?)",
+        [bot],
+        |r| r.get(0),
+    )?)
+}
+pub(crate) fn still_connected(bot: &str) -> Error {
+    Error::new(
+        CONNECTED,
+        format!("Disconnect {bot} from Discord first, in its Discord settings."),
+    )
+}
+/// Turns Discord on and off for several bots as one change: a bot that is
+/// connected refuses to lose it, and then no bot changes. One transaction
+/// with the check, like `set_enabled`, so a bot that connects meanwhile is
+/// either seen here or refused there.
+pub(crate) fn set_enabled_for(home: &Path, owner: &str, changes: &[(&str, bool)]) -> Result<()> {
+    let mut conn = db::open(home)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (bot, _) in changes.iter().filter(|(_, on)| !on) {
+        if connected(&tx, bot)? {
+            return Err(still_connected(bot));
+        }
+    }
+    for (bot, on) in changes {
+        if *on {
+            tx.execute(
+                "INSERT OR IGNORE INTO discord_plugin(bot,owner_id,mode,enabled_at) VALUES (?,?,?,?)",
+                params![bot, owner, DEFAULT_MODE, now()],
+            )?;
+        } else {
+            tx.execute("DELETE FROM discord_plugin WHERE bot=?", [bot])?;
+            tx.execute("DELETE FROM discord_guilds WHERE bot=?", [bot])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
 pub(crate) fn set_enabled(home: &Path, owner: &str, bot: &str, on: bool) -> Result<()> {
     let mut conn = db::open(home)?;
     if on {
@@ -412,16 +453,8 @@ pub(crate) fn set_enabled(home: &Path, owner: &str, bot: &str, on: bool) -> Resu
     // One transaction with the check, so a connection being saved
     // (`Discord::connect`) is either seen here or refused there.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let connected: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM discord_bots WHERE bot=?)",
-        [bot],
-        |r| r.get(0),
-    )?;
-    if connected {
-        return Err(Error::new(
-            CONNECTED,
-            format!("Disconnect {bot} from Discord first, in its Discord settings."),
-        ));
+    if connected(&tx, bot)? {
+        return Err(still_connected(bot));
     }
     tx.execute("DELETE FROM discord_plugin WHERE bot=?", [bot])?;
     tx.execute("DELETE FROM discord_guilds WHERE bot=?", [bot])?;

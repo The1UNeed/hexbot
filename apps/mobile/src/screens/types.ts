@@ -104,6 +104,7 @@ export interface ApprovalRequestView {
     | import('../../../web/src/lib/types').EmailDraftForm
     | import('../../../web/src/lib/types').PluginForm
     | import('../../../web/src/lib/types').SignInForm
+    | import('../../../web/src/lib/types').VaultSecretForm
 }
 
 /** What the user typed into a sign-in card. */
@@ -112,11 +113,18 @@ export interface SignInAnswer {
   password: string
 }
 
-/** What a card answers with: a login, or a plugin's keys. */
+/** What the user pasted into a key card: an API key, or an SSH key and its passphrase. */
+export interface VaultSecretAnswer {
+  passphrase: string
+  secret: string
+}
+
+/** What a card answers with: a login, a key, or a plugin's keys. */
 export type CardAnswer =
   | import('../../../web/src/lib/types').EmailDraftAnswer
   | import('../../../web/src/lib/types').PluginAnswer
   | SignInAnswer
+  | VaultSecretAnswer
 
 export interface AttachmentView {
   id: string
@@ -128,6 +136,12 @@ export interface AttachmentView {
   path?: string
   /** The file itself, for one only this phone holds whole, such as a PDF in the composer. */
   local?: import('../core/files').OpenedFile
+  /**
+   * Waiting in the composer. Send gives the bot a picture as it was taken
+   * at upload, so one marked up on its card goes with Add to message, never
+   * saved over the file; other files go by path and are edited as usual.
+   */
+  staged?: boolean
 }
 
 /** A file in the composer. It uploads as soon as it is picked; Send waits for it. */

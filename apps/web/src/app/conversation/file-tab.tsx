@@ -7,9 +7,11 @@ import { filesRead, filesWrite, filesWriteBytes, type OpenedFile } from '../../l
 import { cn } from '../../lib/cn'
 import type { Area } from '../../lib/markup'
 import { mediaKind, mimeOf } from '../../lib/media'
+import { FILE_TOOLS } from '../../lib/recent-files'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { fileCommentsActions, useChatComments } from '../../stores/file-comments'
+import { recentFilesActions } from '../../stores/recent-files'
 import { useLiveSessionId } from '../../stores/sections'
 import { useTranscript } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
@@ -24,31 +26,42 @@ import { DocxView, officeKind, PptxView, XlsxView } from '../panel/files/office-
 
 import type { FileTarget } from './shared-files'
 
-/** The bot's tools that change a file; when one finishes, an open file is read again. */
-export const FILE_TOOLS = new Set(['edit', 'patch', 'write', 'write_file'])
+// The bot's tools that change a file; when one finishes, an open file is read again.
+export { FILE_TOOLS }
 
 export { filesOf, type FileTarget, mimeOf, SHARE_FILE_TOOL } from './shared-files'
 
 /**
  * Opens a file in a tab beside the chat, read and saved through the chat's live
  * session. `askable` is false where the user cannot write (a thread between bots).
+ * From the Recent page, the file opens in the page's place. Your own chat
+ * remembers it for its Recent page.
  */
 export function openFile(
   sessionId: string,
   target: FileTarget,
   askable = true,
-  sectionId?: null | string
+  sectionId?: null | string,
+  fromRecent = false
 ) {
-  visualsActions().open(
-    fileTab(target.name, {
-      askable,
-      mime: target.mime,
-      path: target.path,
-      sectionId: sectionId ?? undefined,
-      sessionId,
-      url: target.url
-    })
-  )
+  const tab = fileTab(target.name, {
+    askable,
+    mime: target.mime,
+    path: target.path,
+    sectionId: sectionId ?? undefined,
+    sessionId,
+    url: target.url
+  })
+
+  if (fromRecent) {
+    visualsActions().openFromRecent(tab)
+  } else {
+    visualsActions().open(tab)
+  }
+
+  if (askable && sectionId) {
+    recentFilesActions().opened(sectionId, { name: target.name, path: target.path })
+  }
 }
 
 /** The chat's current live session: a daemon restart gives it a new one. */

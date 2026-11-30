@@ -177,6 +177,128 @@ describe('settled cards', () => {
     ).toEqual({ decision: 'deny', form: { kind: 'sign_in', site: '', title: 'Sign-in' } })
   })
 
+  it("brings back the vault's sign-in and key cards", () => {
+    expect(
+      settledCard({
+        args: { action: 'ask', title: 'PowerSchool', url: 'https://ps.example.org/login' },
+        name: 'hexbot_vault',
+        result: JSON.stringify({
+          id: 'l1',
+          site: 'ps.example.org',
+          title: 'PowerSchool',
+          type: 'login',
+          username: 'alex'
+        }),
+        status: 'ok'
+      })
+    ).toMatchObject({
+      decision: 'once',
+      form: { kind: 'sign_in', site: 'ps.example.org', username: 'alex' }
+    })
+    expect(
+      settledCard({
+        args: {
+          action: 'ask',
+          title: 'OpenAI',
+          type: 'api_key',
+          url: 'https://platform.openai.com'
+        },
+        name: 'hexbot_vault',
+        result: JSON.stringify({
+          id: 'k1',
+          site: 'platform.openai.com',
+          title: 'OpenAI',
+          type: 'api_key',
+          variable: 'OPENAI_API_KEY'
+        }),
+        status: 'ok'
+      })
+    ).toEqual({
+      decision: 'once',
+      form: {
+        kind: 'vault_secret',
+        site: 'platform.openai.com',
+        title: 'OpenAI',
+        type: 'api_key',
+        url: 'https://platform.openai.com',
+        variable: 'OPENAI_API_KEY'
+      }
+    })
+    // Asked by an SSH key's id alone and closed: its words say which card it was.
+    expect(
+      settledCard({
+        args: { action: 'ask', id: 's1' },
+        name: 'hexbot_vault',
+        result: 'The user closed the SSH key card. Ask what they would like to do instead.',
+        status: 'error'
+      })
+    ).toEqual({
+      decision: 'deny',
+      form: { kind: 'vault_secret', title: 'SSH key', type: 'ssh_key' }
+    })
+    // Asked by id with another type named: the daemon used the item's.
+    expect(
+      settledCard({
+        args: { action: 'ask', id: 's1', type: 'login' },
+        name: 'hexbot_vault',
+        result: 'The user closed the SSH key card. Ask what they would like to do instead.',
+        status: 'error'
+      })
+    ).toMatchObject({ decision: 'deny', form: { kind: 'vault_secret', type: 'ssh_key' } })
+    // And the other way: a login asked by id with a key type named.
+    const askedAsKey = { action: 'ask', id: 'l1', type: 'api_key', url: 'https://example.com' }
+    expect(
+      settledCard({
+        args: askedAsKey,
+        name: 'hexbot_vault',
+        result: 'The user closed the sign-in card. Ask what they would like to do instead.',
+        status: 'error'
+      })
+    ).toMatchObject({ decision: 'deny', form: { site: 'example.com' } })
+    expect(
+      settledCard({
+        args: askedAsKey,
+        name: 'hexbot_vault',
+        result: JSON.stringify({ id: 'l1', site: 'example.com', title: 'Example', type: 'login' }),
+        status: 'ok'
+      })?.form
+    ).not.toMatchObject({ kind: 'vault_secret' })
+    expect(
+      settledCard({
+        args: askedAsKey,
+        name: 'hexbot_vault',
+        result:
+          "The user agreed on the card, but it didn't work: Your vault changed in another app just now. Try again.",
+        status: 'error'
+      })
+    ).toMatchObject({ failed: true, form: { site: 'example.com' } })
+    expect(
+      settledCard({
+        args: { action: 'ask', title: 'GitHub', type: 'ssh_key', host: 'git@github.com' },
+        name: 'hexbot_vault',
+        result:
+          "The user agreed on the card, but it didn't work: That isn't an OpenSSH private key.",
+        status: 'error'
+      })
+    ).toMatchObject({
+      decision: 'once',
+      failed: true,
+      form: { host: 'git@github.com', type: 'ssh_key' }
+    })
+    // Asked again by id alone, then saving failed: still the key card.
+    expect(
+      settledCard({
+        args: { action: 'ask', id: 'k1' },
+        name: 'hexbot_vault',
+        result: "The user agreed on the card, but it didn't work: API key: That key is too long.",
+        status: 'error'
+      })?.form
+    ).toMatchObject({ kind: 'vault_secret', type: 'api_key' })
+    expect(
+      settledCard({ args: { action: 'list' }, name: 'hexbot_vault', result: '{}', status: 'ok' })
+    ).toBeNull()
+  })
+
   it('brings back a plugin card, by its name or one read from its id', () => {
     const plugin = (args: object, result: unknown, status: 'error' | 'ok' = 'ok') =>
       settledCard({ args, name: 'hexbot_plugins', result, status })

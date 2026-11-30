@@ -16,9 +16,10 @@ use tokio::sync::mpsc::UnboundedSender;
 
 const RUN: &str = "runtime/update-run.json";
 const RUN_SECONDS: f64 = 30.0 * 60.0;
-const REQUEST_STATES: [&str; 6] = [
+const REQUEST_STATES: [&str; 7] = [
     "preparing",
     "ready",
+    "countdown",
     "installing",
     "postponed",
     "failed",
@@ -181,7 +182,7 @@ pub fn report(
     let mut report = report;
     report["device"] = json!(device);
     report["label"] = json!(label);
-    {
+    let changed_more = {
         let mut registry = lock();
         registry.unreported.remove(&(home.to_owned(), connection));
         let key = (
@@ -189,6 +190,16 @@ pub fn report(
             device.to_owned(),
             report["app_id"].as_str().unwrap_or_default().to_owned(),
         );
+        // Download progress alone doesn't make every client ask again.
+        let without_percent = |report: &Value| {
+            let mut report = report.clone();
+            report["updater"]["percent"] = Value::Null;
+            report
+        };
+        let changed_more = registry.apps.get(&key).is_none_or(|entry| {
+            entry.connection != connection
+                || without_percent(&entry.report) != without_percent(&report)
+        });
         registry.apps.insert(
             key,
             Entry {
@@ -198,8 +209,11 @@ pub fn report(
                 report,
             },
         );
+        changed_more
+    };
+    if changed_more {
+        changed(home, owner);
     }
-    changed(home, owner);
     Ok(json!({"reported": true}))
 }
 
@@ -242,7 +256,8 @@ pub fn list(home: &Path, owner: &str, connection: u64) -> Result<Value> {
 }
 
 /// `hexbot.apps.update`: pass prepare, commit or cancel on to one app.
-pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
+/// Prepare and commit need the `run_id` that holds the claim.
+pub fn update(home: &Path, owner: &str, caller: &str, p: &Value) -> Result<Value> {
     let device =
         text(p, "device", 120).ok_or_else(|| Error::new(4200, "invalid parameter: device"))?;
     let app_id =
@@ -259,7 +274,28 @@ pub fn update(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     if label(home, owner, &device)?.is_none() {
         return Err(Error::new(4302, "Unknown device"));
     }
+    // Under the lock `run` changes the claim with.
     let registry = lock();
+    // Only the run that holds the claim prepares or installs; a driver that
+    // lost it (a phone back from the background, say) can still cancel. A
+    // client from before run ids names none: it may finish the run its own
+    // device claimed.
+    if action != "cancel" {
+        let live = live_run(home)?;
+        let holds = match p.get("run_id") {
+            Some(Value::String(run_id)) if crate::update_trial::valid_id(run_id) => {
+                live.as_ref().and_then(|run| run["run_id"].as_str()) == Some(run_id.as_str())
+            }
+            Some(_) => return Err(Error::new(4200, "invalid parameter: run_id")),
+            // Only for a claim made by such a client, never one with run ids.
+            None => live
+                .as_ref()
+                .is_some_and(|run| run["device"] == caller && run["protocol"] != 2),
+        };
+        if !holds {
+            return Err(Error::new(4409, "This update run is over"));
+        }
+    }
     let entry = registry
         .apps
         .get(&(home.to_owned(), device, app_id))
@@ -304,8 +340,10 @@ pub fn run(home: &Path, owner: &str, device: &str, p: &Value) -> Result<Value> {
         if current.is_some() && !ours {
             return Err(Error::new(4409, "Another update is running"));
         }
-        let run =
-            json!({"run_id": run_id, "device": device, "expires_at": common::now() + RUN_SECONDS});
+        // Protocol 2: this run names itself on every prepare and commit; a
+        // renewal never takes that back.
+        let run = json!({"run_id": run_id, "device": device, "protocol": (p["protocol"] == 2 || (ours && current.as_ref().is_some_and(|run| run["protocol"] == 2))).then_some(2),
+            "expires_at": common::now() + RUN_SECONDS});
         common::atomic_write(&home.join(RUN), run.to_string().as_bytes())?;
         Some(run)
     } else {

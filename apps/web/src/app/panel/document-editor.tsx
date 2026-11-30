@@ -15,12 +15,16 @@ import {
   X
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 
 import { Menu } from '../../components/ui/menu'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { cn } from '../../lib/cn'
 import { errorText } from '../bot-settings/shared'
+import { Markdown as MarkdownView } from '../conversation/markdown'
+
+import { ViewSwitch } from './files/file-toolbar'
 
 /** How long typing must pause before the file is saved. */
 const SAVE_DELAY = 800
@@ -32,7 +36,7 @@ const words = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')
 /**
  * Whether the formatted view would lose part of the file: a table, or words
  * (an image's address, raw HTML) the editor drops when it writes it back.
- * Such a file is edited as source only.
+ * Such a file is edited as source only, and read formatted as the chat draws it.
  */
 export function loses(original: string, formatted: string): boolean {
   return /^\s*\|.*\|\s*$/m.test(original) || words(original) !== words(formatted)
@@ -237,6 +241,7 @@ function printDocument(title: string, html: string) {
       h1{font-size:1.9em;margin:1.2em 0 .4em}h2{font-size:1.4em;margin:1.1em 0 .4em}h3{font-size:1.15em;margin:1em 0 .3em}
       p,ul,ol,blockquote{margin:.6em 0}ul,ol{padding-left:1.4em}blockquote{border-left:2px solid #ccc;margin-left:0;padding-left:1em;color:#555}
       code{font-family:ui-monospace,Menlo,monospace;font-size:.9em}pre{background:#f4f4f4;padding:.8em;border-radius:6px;white-space:pre-wrap}
+      table{border-collapse:collapse;margin:.8em 0}th,td{border:1px solid #ccc;padding:.4em .6em;text-align:left}th{background:#f4f4f4}img{max-width:100%}button[aria-label='Copy code']{display:none}
     </style></head><body>${html}</body></html>`
   )
   page.close()
@@ -244,6 +249,18 @@ function printDocument(title: string, html: string) {
   frame.contentWindow.print()
   // Printing blocks until the dialog closes in most browsers; give the rest a moment.
   setTimeout(() => frame.remove(), 1000)
+}
+
+/** Markdown drawn as the chat draws it, as HTML, for printing. */
+function formatted(text: string): string {
+  const node = document.createElement('div')
+  const root = createRoot(node)
+
+  flushSync(() => root.render(<MarkdownView text={text} />))
+  const html = node.innerHTML
+  root.unmount()
+
+  return html
 }
 
 /**
@@ -325,6 +342,11 @@ export function DocumentEditor({
   // Computed once, as the file opens: a file the formatted view would damage opens as source.
   const [sourceOnly, setSourceOnly] = useState(() => plain || loses(value, editor.getMarkdown()))
   const [source, setSource] = useState<null | string>(sourceOnly ? value : null)
+  // A file edited as source only still reads formatted, drawn as the chat
+  // draws Markdown, until Markdown is chosen to edit it.
+  const [reading, setReading] = useState(sourceOnly && !plain)
+  // The formatted reading, for printing what it shows.
+  const readingRef = useRef<HTMLDivElement>(null)
   // The source text as it was shown, to tell whether switching back needs to reload the editor.
   const shownSource = useRef(source)
   // The source field grows with its text, so the page scroller (and its
@@ -441,12 +463,16 @@ export function DocumentEditor({
     // Both views take the new text, so switching from source back to formatted
     // shows it too. When the formatted view would drop part of it (the bot added
     // a table), the file stays in source from now on, so a later edit cannot
-    // lose it.
+    // lose it; one that was open formatted reads formatted still.
     editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false })
 
     if (source !== null || loses(value, editor.getMarkdown())) {
       if (loses(value, editor.getMarkdown())) {
         setSourceOnly(true)
+
+        if (source === null) {
+          setReading(true)
+        }
       }
 
       setSource(value)
@@ -538,18 +564,35 @@ export function DocumentEditor({
         ? 'Saved'
         : ''
 
+  // A file the formatting tools would damage switches between reading it and its Markdown.
+  const viewSwitch =
+    sourceOnly && !plain ? (
+      <ViewSwitch
+        onChange={mode => setReading(mode === 'formatted')}
+        options={[
+          { label: 'Formatted', value: 'formatted' },
+          { label: 'Markdown', value: 'markdown' }
+        ]}
+        value={reading ? 'formatted' : 'markdown'}
+      />
+    ) : null
+
   const menu = (
     <Menu
       items={[
-        {
-          label: item(
-            source === null ? <Code size={14} /> : <FileText size={14} />,
-            source === null ? 'View source' : 'View formatted'
-          ),
-          disabled: sourceOnly,
-          onSelect: toggleSource
-        },
-        { label: '', separator: true },
+        ...(viewSwitch
+          ? []
+          : [
+              {
+                label: item(
+                  source === null ? <Code size={14} /> : <FileText size={14} />,
+                  source === null ? 'View source' : 'View formatted'
+                ),
+                disabled: sourceOnly,
+                onSelect: toggleSource
+              },
+              { label: '', separator: true }
+            ]),
         { label: item(<Copy size={14} />, 'Copy'), onSelect: () => void copy() },
         {
           label: item(<Download size={14} />, 'Download'),
@@ -561,6 +604,14 @@ export function DocumentEditor({
               {
                 label: item(<FileText size={14} />, 'Download as PDF'),
                 onSelect: () => {
+                  // A file the editor would damage prints as it reads, from either
+                  // view; from Markdown, a copy drawn off the page, so the field stays.
+                  if (sourceOnly) {
+                    printDocument(title, readingRef.current?.innerHTML ?? formatted(current()))
+
+                    return
+                  }
+
                   if (source !== null) {
                     editor.commands.setContent(source, {
                       contentType: 'markdown',
@@ -591,13 +642,17 @@ export function DocumentEditor({
           {error}
         </p>
       ) : null}
-      {sourceOnly && !plain ? (
+      {sourceOnly && !plain && !reading ? (
         <p className="mb-5 text-[length:var(--text-secondary)] text-muted">
-          This file has a table, image or HTML that the formatted view would drop, so it opens as
-          Markdown.
+          This file has a table, image or HTML that the formatting tools would drop, so it is edited
+          as Markdown.
         </p>
       ) : null}
-      {source !== null ? (
+      {source !== null && reading ? (
+        <div className="hex-document" data-testid="document-formatted" ref={readingRef}>
+          <MarkdownView text={source} />
+        </div>
+      ) : source !== null ? (
         <textarea
           aria-label={`${title} source`}
           className="min-h-[60vh] w-full resize-none bg-transparent [field-sizing:content] font-mono text-[13px] leading-relaxed text-foreground outline-none"
@@ -635,7 +690,7 @@ export function DocumentEditor({
                     </span>
                   ))
                 ) : (
-                  <Toolbar disabled={source !== null} editor={editor} />
+                  (viewSwitch ?? <Toolbar disabled={source !== null} editor={editor} />)
                 )}
                 <span
                   aria-live="polite"
@@ -673,7 +728,7 @@ export function DocumentEditor({
               {title}
             </span>
             <div className="hex-glass flex h-10 items-center rounded-full px-1.5">
-              <Toolbar disabled={source !== null} editor={editor} />
+              {viewSwitch ?? <Toolbar disabled={source !== null} editor={editor} />}
             </div>
             <div className="flex items-center justify-end gap-1">
               {cap !== undefined ? (

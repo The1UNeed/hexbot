@@ -12,13 +12,13 @@ mod admission_tests;
 #[path = "runtime_mail_tests.rs"]
 mod mail_tests;
 #[cfg(unix)]
-#[path = "runtime_passwords_tests.rs"]
-mod passwords_tests;
-#[cfg(unix)]
 #[path = "runtime_pi_file_tests.rs"]
 mod pi_file_tests;
 #[path = "runtime_recall_tests.rs"]
 mod recall_tests;
+#[cfg(unix)]
+#[path = "runtime_vault_tests.rs"]
+mod vault_tests;
 #[path = "runtime_workspace_tests.rs"]
 mod workspace_tests;
 

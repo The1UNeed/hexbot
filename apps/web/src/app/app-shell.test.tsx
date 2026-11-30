@@ -145,6 +145,35 @@ describe('AppShell', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it('keeps open files mounted beneath the details, and brings them back on top', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      }))
+    )
+    render(<AppShell />)
+    expect(screen.getByText('Profile')).toBeInTheDocument()
+
+    act(() => visualsActions().openRecent())
+    const recent = screen.getByRole('tab', { name: 'Recent' })
+    expect(recent).toBeVisible()
+    expect(screen.queryByText('Profile')).toBeNull()
+
+    // The name pill puts the details on top; the tabs stay, hidden, beneath them.
+    act(() => visualsActions().hide())
+    expect(screen.getByText('Profile')).toBeInTheDocument()
+    expect(recent).toBeInTheDocument()
+    expect(recent).not.toBeVisible()
+
+    act(() => visualsActions().show())
+    expect(recent).toBeVisible()
+    expect(screen.queryByText('Profile')).toBeNull()
+    act(() => visualsActions().closeAll())
+  })
+
   it('hides the right panel on direct peer routes and closes the compact roster drawer on row click', () => {
     vi.stubGlobal(
       'matchMedia',

@@ -66,6 +66,7 @@ import { EmailDraftCard } from './EmailDraftCard'
 import { PluginCard } from './PluginCard'
 import { SelectTextSheet } from './SelectTextSheet'
 import { SignInCard } from './SignInCard'
+import { VaultSecretCard } from './VaultSecretCard'
 import type {
   ApprovalChoice,
   ApprovalRequestView,
@@ -115,6 +116,8 @@ export interface ChatScreenProps {
   onRemoveComment?: (id: string) => void
   /** Opens the file a comment is on. */
   onOpenComment?: (comment: FileComment) => void
+  /** The bot waits on a question: comments alone can't send until it is answered. */
+  holdComments?: boolean
   /** Controlled draft; leave both out to let the screen keep it. */
   draft?: string
   onDraftChange?: (text: string) => void
@@ -180,6 +183,8 @@ export interface ChatScreenProps {
   onOpenFile?: (file: AttachmentView) => void
   /** Opens search in this conversation; the button shows only with this. */
   onOpenSearch?: () => void
+  /** Opens a bot's chat's Recent files; the button shows only with this. */
+  onOpenFiles?: () => void
   /** A message search found: the transcript scrolls to it and marks it. A new nonce shows it again. */
   focus?: { id: string; nonce: number } | null
   /** Under the empty state of a new chat, such as the model it will use. */
@@ -202,6 +207,7 @@ export interface BarAction {
   systemImage:
     | 'desktopcomputer'
     | 'desktopcomputer.and.arrow.down'
+    | 'doc.on.doc'
     | 'gearshape'
     | 'magnifyingglass'
     | 'person.crop.circle'
@@ -212,7 +218,7 @@ export interface BarAction {
 
 /**
  * The buttons a chat puts in the system's bar, in reading order: Search, the
- * bots' computer, and the profile or room settings. iOS moves them into the
+ * chat's files, the bots' computer, and the profile or room settings. iOS moves them into the
  * side rail on the closed iPhone Duo, top to bottom in the same order. Each
  * shows only when the screen offers it.
  */
@@ -227,6 +233,16 @@ export function chatActions(props: ChatScreenProps): BarAction[] {
       label: 'Search',
       onPress: props.onOpenSearch,
       systemImage: 'magnifyingglass'
+    })
+  }
+
+  if (props.onOpenFiles) {
+    actions.push({
+      accessibilityLabel: 'Recent files',
+      key: 'files',
+      label: 'Files',
+      onPress: props.onOpenFiles,
+      systemImage: 'doc.on.doc'
     })
   }
 
@@ -752,6 +768,13 @@ const TranscriptEntry = memo(function TranscriptEntry({
           request={entry.request}
           rpc={rpc}
         />
+      ) : entry.request.form?.kind === 'vault_secret' ? (
+        <VaultSecretCard
+          form={entry.request.form}
+          joined={continued}
+          onAnswer={onApprove!}
+          request={entry.request}
+        />
       ) : entry.request.form ? (
         <SignInCard
           form={entry.request.form}
@@ -889,7 +912,17 @@ function MessageBubble({
               />
             )
             return file.kind === 'image' || file.kind === 'video' || file.kind === 'audio' ? (
-              <MediaAttachment card={card} file={file} key={file.id} load={loadMedia} />
+              <MediaAttachment
+                card={card}
+                file={file}
+                key={file.id}
+                load={loadMedia}
+                onOpen={
+                  file.kind === 'image' && file.path && onOpenFile
+                    ? () => onOpenFile(file)
+                    : undefined
+                }
+              />
             ) : (
               card
             )
@@ -1019,7 +1052,7 @@ function AskRow({
   const reduceMotion = useReduceMotion()
   const running = ask.running ?? ask.before === 'Messaging'
   const labelOpacity = useRef(new Animated.Value(1)).current
-  const ringOpacity = useRef(new Animated.Value(running ? 0.45 : 0)).current
+  const [pressed, setPressed] = useState(false)
   const prevRunning = useRef(running)
   const prevBefore = useRef(ask.before)
 
@@ -1032,71 +1065,40 @@ function AskRow({
     let active: Animated.CompositeAnimation | null = null
 
     if (running) {
-      if (reduceMotion !== false) {
-        labelOpacity.setValue(1)
-        ringOpacity.setValue(0.45)
-      } else {
-        labelOpacity.setValue(1)
-        ringOpacity.setValue(0.28)
+      labelOpacity.setValue(1)
+      if (reduceMotion === false) {
         active = Animated.loop(
-          Animated.parallel([
-            Animated.sequence([
-              Animated.timing(labelOpacity, {
-                duration: 1100,
-                toValue: 0.56,
-                useNativeDriver: nativeDriver
-              }),
-              Animated.timing(labelOpacity, {
-                duration: 1100,
-                toValue: 1,
-                useNativeDriver: nativeDriver
-              })
-            ]),
-            Animated.sequence([
-              Animated.timing(ringOpacity, {
-                duration: 1100,
-                toValue: 0.72,
-                useNativeDriver: nativeDriver
-              }),
-              Animated.timing(ringOpacity, {
-                duration: 1100,
-                toValue: 0.28,
-                useNativeDriver: nativeDriver
-              })
-            ])
+          Animated.sequence([
+            Animated.timing(labelOpacity, {
+              duration: 1100,
+              toValue: 0.56,
+              useNativeDriver: nativeDriver
+            }),
+            Animated.timing(labelOpacity, {
+              duration: 1100,
+              toValue: 1,
+              useNativeDriver: nativeDriver
+            })
           ])
         )
         active.start()
       }
-    } else if (wasRunning || beforeChanged) {
-      if (reduceMotion !== false) {
-        ringOpacity.setValue(0)
-        labelOpacity.setValue(1)
-      } else {
-        if (beforeChanged) labelOpacity.setValue(0.35)
-        active = Animated.parallel([
-          Animated.timing(ringOpacity, {
-            duration: 200,
-            toValue: 0,
-            useNativeDriver: nativeDriver
-          }),
-          Animated.timing(labelOpacity, {
-            duration: 220,
-            toValue: 1,
-            useNativeDriver: nativeDriver
-          })
-        ])
-        active.start()
-      }
+    } else if ((wasRunning || beforeChanged) && reduceMotion === false) {
+      if (beforeChanged) labelOpacity.setValue(0.35)
+      active = Animated.timing(labelOpacity, {
+        duration: 220,
+        toValue: 1,
+        useNativeDriver: nativeDriver
+      })
+      active.start()
     } else {
-      ringOpacity.setValue(0)
       labelOpacity.setValue(1)
     }
 
     return () => {
       active?.stop()
     }
-  }, [ask.before, labelOpacity, reduceMotion, ringOpacity, running])
+  }, [ask.before, labelOpacity, reduceMotion, running])
 
   const open =
     onOpen && ask.bot && ask.peer
@@ -1105,8 +1107,6 @@ function AskRow({
             ? onOpen(ask.bot!, ask.peer!, ask.sectionId)
             : onOpen(ask.bot!, ask.peer!)
       : undefined
-  const ringTint = (ask.face ? faceColor?.(ask.face)?.color : null) ?? theme.accent ?? theme.hairline
-  const ringColor = ringTint ? withAlpha(ringTint, 0.55) : theme.hairline
 
   return (
     <Pressable
@@ -1116,7 +1116,9 @@ function AskRow({
       disabled={!open}
       hitSlop={6}
       onPress={open}
-      style={({ pressed }) => [styles.ask, { opacity: pressed ? 0.65 : 1 }]}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={styles.ask}
       testID={`chat-ask-${ask.id}`}
     >
       {ask.before ? (
@@ -1142,13 +1144,12 @@ function AskRow({
       <View
         style={[
           styles.askPill,
-          { backgroundColor: theme.fill, borderColor: theme.hairline }
+          pressed && open
+            ? { backgroundColor: theme.fill, borderColor: theme.hairline }
+            : { backgroundColor: 'transparent', borderColor: 'transparent' }
         ]}
+        testID={`chat-ask-pill-${ask.id}`}
       >
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.askRing, { borderColor: ringColor, opacity: ringOpacity }]}
-        />
         {ask.face ? <BotFace {...ask.face} size={18} /> : null}
         <Text numberOfLines={1} style={styles.askName} variant="caption">
           {ask.name}
@@ -1388,6 +1389,7 @@ function Composer({
   busy,
   comments,
   draft,
+  holdComments,
   onAttach,
   onDraftChange,
   onOpenAttachment,
@@ -1409,7 +1411,9 @@ function Composer({
   const text = draft ?? own
   const setText = onDraftChange ?? setOwn
   const canSend =
-    (text.trim() !== '' || !!attachments?.length || !!comments?.length) && !sendDisabledReason
+    (text.trim() !== '' || !!attachments?.length || (!!comments?.length && !holdComments)) &&
+    !sendDisabledReason
+  const commentsWait = !!comments?.length && holdComments && text.trim() === ''
 
   const send = () => {
     if (!canSend) {
@@ -1425,9 +1429,9 @@ function Composer({
 
   return (
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
-      {sendDisabledReason ? (
+      {sendDisabledReason || commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          {sendDisabledReason}
+          {sendDisabledReason ?? 'Answer the question first. Your comments go with your next message.'}
         </Text>
       ) : null}
       {comments?.length ? (
@@ -1678,15 +1682,6 @@ const styles = StyleSheet.create({
     paddingLeft: 6,
     paddingRight: 10,
     paddingVertical: 4
-  },
-  askRing: {
-    borderRadius: 999,
-    borderWidth: 1.5,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-    right: 0,
-    top: 0
   },
   askName: { flexShrink: 1, fontWeight: '600' },
   archivedText: { textAlign: 'center' },
