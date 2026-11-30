@@ -552,8 +552,13 @@ more freedom and more capability than a hosted product can offer.
   Hexbot's own colours, type and icons. Milestone 1 panels: roster, chat,
   right profile panel. Attachment parity with Grok Bot: text, links, images,
   local files, with previews.
-- Light and dark themes following the system. Voice dictation as the core
-  implements it. One daemon connection at a time (several in the Connect
+- Light and dark themes following the system. Voice: a microphone button
+  beside Send turns speech into text in the composer, to edit before
+  sending. The daemon transcribes it with the one provider the user chose,
+  on its own computer, on the user's server or in the cloud, and never falls
+  back to another, so choosing this computer keeps audio off the cloud. It
+  is the user's and not a plugin: it is set up in Settings, Voice, and bots
+  never get it. One daemon connection at a time (several in the Connect
   milestone).
 - Bot avatars: uploaded image, generated initials by default.
 - While a bot works, one line at the foot of its turn says what it is doing:

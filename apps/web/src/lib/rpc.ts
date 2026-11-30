@@ -28,8 +28,14 @@ export class HexbotRpcClient {
     return this.client.connect(this.wsUrl)
   }
 
-  call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    return this.client.request<T>(method, params)
+  call<T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs?: number
+  ): Promise<T> {
+    return timeoutMs === undefined
+      ? this.client.request<T>(method, params)
+      : this.client.request<T>(method, params, timeoutMs)
   }
 
   subscribe<P = unknown>(
@@ -110,11 +116,13 @@ function waitForActive(timeoutMs: number): Promise<HexbotRpcClient> {
  * Call a method on the active connection, waiting up to `waitMs` for one.
  * With 0 it never waits: a call that carries a secret goes out on the
  * connection there is now or not at all, never to a daemon switched to since.
+ * `timeoutMs` is for a call that takes longer than most.
  */
 export async function rpcCall<T>(
   method: string,
   params: Record<string, unknown> = {},
-  waitMs = CONNECT_WAIT_MS
+  waitMs = CONNECT_WAIT_MS,
+  timeoutMs?: number
 ): Promise<T> {
   const client = active ?? (waitMs > 0 ? await waitForActive(waitMs).catch(() => null) : null)
 
@@ -122,5 +130,7 @@ export async function rpcCall<T>(
     throw new NotConnectedError(method)
   }
 
-  return client.call<T>(method, params)
+  return timeoutMs === undefined
+    ? client.call<T>(method, params)
+    : client.call<T>(method, params, timeoutMs)
 }

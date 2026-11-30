@@ -436,8 +436,24 @@ notice. Working and idle draw the plain pill.
 - Left: attach button (file picker; drag and drop anywhere over the
   transcript; paste images and text files). Attachments preview as chips
   above the textarea with remove buttons.
-- Right: dictation button (Hexbot voice), send button (accent) that turns
-  into Stop while streaming.
+- Right: the microphone button (Voice), then the send button (accent) that
+  turns into Stop while streaming.
+- Recording takes over the pill, which keeps its place. Cancel sits where
+  attach was and Done, in ink, where send was, so nothing is sent by
+  mistake; the draft and its cursor wait out of sight. Between them the
+  user's voice moves from right to left, a bar for each 80 ms: ink for
+  sound, a dot for silence, faint dots for what is still to come. The time
+  is beside Done. It is neutral, since red means something went wrong. Esc
+  cancels and Enter is Done. With reduced motion, "Listening" and then
+  "Hearing you" replace the bars. A spinner with a few words shows while the
+  words become text, and Cancel stays. They go in at the cursor and are
+  never sent by themselves. What went wrong shows above the field until
+  dismissed. With Voice off, the button opens Settings, Voice.
+- Settings, Voice starts with one card: what is in use, where recordings go,
+  Test and Turn off. Under it, Local, Your server and Cloud are tabs that
+  only show what there is. A check means in use and nothing else: a cloud
+  service opens to its key without one, and a model that isn't downloaded
+  has no mark. Downloads show a thin bar in their row.
 - @-mention: typing "@" opens a popover listing the section's bot and, in
   rooms, all members (milestone 3).
 

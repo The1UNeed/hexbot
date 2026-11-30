@@ -53,7 +53,8 @@ export const SETTINGS_PAGES = [
   'providers',
   'updates',
   'usage',
-  'vault'
+  'vault',
+  'voice'
 ] as const
 
 export type SettingsPage = (typeof SETTINGS_PAGES)[number]

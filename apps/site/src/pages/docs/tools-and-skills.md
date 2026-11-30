@@ -84,6 +84,22 @@ Removing the keys returns web search to SearXNG, and every bot keeps it. To keep
 
 Your model provider and your connectors may bill separately. A model key does not set up X search's X API, which X bills per post; a SuperGrok sign-in serves both xAI models and X search.
 
+## Speak instead of typing
+
+Voice turns what you say into text. It is for you and not a plugin, so no bot can use it. Press the microphone button beside Send and speak. Bars show that the microphone hears you. Press **Done** and your words go into the message where the cursor is, for you to edit; Hexbot never sends them for you. **Cancel** throws the recording away and keeps your message. On a computer, Enter is Done and Esc cancels. A recording can be up to 5 minutes.
+
+Settings, Voice says what is in use and where your recordings go. The microphone button opens it while Voice is off. Looking through its tabs changes nothing.
+
+- **Local** runs on the daemon computer. **Parakeet v3** is fast and knows 25 European languages, including English. **Whisper large-v3-turbo** is slower and knows about 99 languages. They are 671 MB and 1.0 GB, and the first download adds about 25 MB. They run on Macs and on Linux x64, and use 1 to 3 GB of memory only while they transcribe. The first one you download is the one Voice uses. If something else already works, downloading a model doesn't switch to it: choose it once it is downloaded.
+- **Your server** is any server with an OpenAI-compatible `/audio/transcriptions` address, as the daemon computer reaches it. For Ollama, enter `http://127.0.0.1:11434/v1` and the name of a model that accepts audio. Use HTTPS for a server beyond a network you trust. A key saved for one server is never sent to another, so enter the new server's own key if it needs one.
+- **Cloud** is OpenAI, Groq, ElevenLabs or Mistral, with an API key. The key is for Voice alone, apart from a model provider's. A ChatGPT plan doesn't cover Voice. The service may charge for each recording.
+
+Hexbot sends a server or cloud service one second of sound before using it. If that fails, nothing changes and what you had keeps working. **Test** does the same with what is in use, and really runs a local model. **Turn off** removes Voice's keys and server and keeps downloaded models.
+
+Recordings go only to what you chose. If it fails, Hexbot says so and never tries another, so with a local model your voice doesn't go to a cloud service. From a phone or another computer, it still travels to your daemon. Hexbot doesn't keep recordings; a cloud service follows its own terms.
+
+Browsers allow the microphone only over HTTPS or on the daemon computer itself. On another computer, use the app or open Hexbot through Hex Connect. If the microphone is blocked, allow Hexbot in your system or browser settings.
+
 ## Add an MCP server
 
 Add a server in Settings, Plugins, or in Bot settings, Connectors. Enter a name and a **Command or URL**. A command launches a local server on the daemon computer; an HTTP URL connects to a remote server. Make sure the local command and its dependencies exist on that computer. Servers that sign in through a browser (OAuth) and SSE-only servers are not supported.

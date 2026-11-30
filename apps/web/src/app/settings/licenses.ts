@@ -425,6 +425,12 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
       },
       {
         license: 'MIT OR Apache-2.0',
+        name: 'bzip2',
+        packages: ['bzip2'],
+        repository: 'https://github.com/trifectatechfoundation/bzip2-rs'
+      },
+      {
+        license: 'MIT OR Apache-2.0',
         name: 'tempfile',
         packages: ['tempfile'],
         repository: 'https://github.com/Stebalien/tempfile'

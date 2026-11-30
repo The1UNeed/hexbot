@@ -10,6 +10,7 @@ import {
   Info,
   KeyRound,
   LockKeyhole,
+  Mic,
   Monitor,
   Puzzle,
   ShieldCheck,
@@ -57,14 +58,15 @@ const ITEMS: Record<SettingsTab, SettingsTabItem<SettingsTab>> = {
   providers: { icon: KeyRound, id: 'providers', label: 'Providers' },
   updates: { icon: Download, id: 'updates', label: 'Updates' },
   usage: { icon: Gauge, id: 'usage', label: 'Usage' },
-  vault: { icon: LockKeyhole, id: 'vault', label: 'Vault' }
+  vault: { icon: LockKeyhole, id: 'vault', label: 'Vault' },
+  voice: { icon: Mic, id: 'voice', label: 'Voice' }
 }
 
 const GROUPS: { ids: SettingsTab[]; label: string }[] = [
   { ids: ['providers', 'usage'], label: 'Models' },
   { ids: ['plugins', 'vault', 'computer'], label: 'Bots' },
   { ids: ['network', 'connect'], label: 'Devices' },
-  { ids: ['memory', 'approvals', 'notifications', 'appearance'], label: 'You' },
+  { ids: ['memory', 'voice', 'approvals', 'notifications', 'appearance'], label: 'You' },
   { ids: ['updates', 'privacy', 'about'], label: 'App' },
   { ids: ['diagnostics', 'experimental'], label: 'Advanced' }
 ]

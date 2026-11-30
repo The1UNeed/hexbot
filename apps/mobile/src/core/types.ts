@@ -197,5 +197,7 @@ export interface ChatState extends TurnState {
 }
 export type Rpc = <T = Record<string, unknown>>(
   method: string,
-  params?: Record<string, unknown>
+  params?: Record<string, unknown>,
+  /** For a call that takes longer than most. */
+  timeoutMs?: number
 ) => Promise<T>

@@ -73,6 +73,7 @@ import { PluginsSettings } from './plugins'
 import { PrivacySettings } from './privacy'
 import { UsageSettings } from './usage'
 import { VaultSettings } from './vault'
+import { VoiceSettings } from './voice'
 
 export const SETTINGS_TABS = [
   'providers',
@@ -84,6 +85,7 @@ export const SETTINGS_TABS = [
   'memory',
   'usage',
   'approvals',
+  'voice',
   'notifications',
   'appearance',
   'updates',
@@ -153,6 +155,7 @@ export function SettingsPanel({ tab }: { tab: string }): React.JSX.Element {
       {tab === 'memory' && <MemorySettings />}
       {tab === 'usage' && <UsageSettings />}
       {tab === 'approvals' && <ApprovalsSettings />}
+      {tab === 'voice' && <VoiceSettings />}
       {tab === 'notifications' && <NotificationsSettings />}
       {tab === 'appearance' && <AppearanceSettings />}
       {tab === 'updates' && <UpdatesSettings />}

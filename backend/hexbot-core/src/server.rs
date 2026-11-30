@@ -567,6 +567,13 @@ impl App {
                     crate::machines::call(&self.home, owner, method, p).await
                 {
                     result
+                } else if let Some(result) = crate::voice::call(&self.home, owner, method, p).await
+                {
+                    if result.is_ok() && crate::voice::CHANGES.contains(&method) {
+                        self.events
+                            .emit(owner, None, "hexbot.voice.changed", json!({}));
+                    }
+                    result
                 } else if let Some(result) = connectors::call(&self.home, owner, method, p).await {
                     result
                 } else if let Some(result) = crate::plugins::call(&self.home, owner, method, p) {
@@ -799,6 +806,7 @@ impl App {
         self.dreaming.shutdown().await;
         self.runtime.shutdown().await;
         crate::providers::detach(&self.home);
+        crate::voice::stop(&self.home);
         crate::searxng::stop(&self.home).await;
     }
     fn addresses(&self) -> Vec<String> {

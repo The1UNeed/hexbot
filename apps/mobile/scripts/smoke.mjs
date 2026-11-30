@@ -915,6 +915,7 @@ try {
     'vault',
     'activity',
     'usage',
+    'voice',
     'network',
     'devices',
     'connect',
@@ -925,6 +926,20 @@ try {
     await expect(page.getByTestId('management-error')).not.toBeVisible()
     await settle()
     await shot(`area-${area}`)
+    if (area === 'voice') {
+      // Looking through what there is changes nothing.
+      await expect(page.getByTestId('voice-in-use')).toContainText('Voice is off')
+      await page.getByTestId('voice-kind-server').click()
+      await expect(page.getByTestId('voice-use-server')).toBeVisible()
+      await shot('voice-server')
+      await page.getByTestId('voice-kind-cloud').click()
+      await page.getByTestId('voice-service-openai').click()
+      await expect(page.getByTestId('voice-use-openai')).toBeVisible()
+      await shot('voice-cloud')
+      await expect(page.getByTestId('voice-in-use')).toContainText('Voice is off')
+      const voice = await rpc('hexbot.voice.status')
+      assert.deepEqual([voice.provider, voice.download], [null, null])
+    }
     if (area === 'settings') {
       await page.getByTestId('field-room_bot_turns_per_human_turn').fill('')
       await page.getByTestId('management-sheet-action').click()

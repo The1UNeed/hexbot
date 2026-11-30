@@ -1,6 +1,6 @@
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
-import { guardWindow, isRendererUrl, isTrustedSender } from './window-security'
+import { guardMicrophone, guardWindow, isRendererUrl, isTrustedSender } from './window-security'
 
 describe('renderer trust', () => {
   it('admits app routes and only the configured development origin', () => {
@@ -38,6 +38,52 @@ describe('renderer trust', () => {
     ).toBe(false)
     mainFrame.url = 'https://attacker.test/'
     expect(isTrustedSender(event, window)).toBe(false)
+  })
+})
+
+describe('microphone', () => {
+  const setPermissionRequestHandler = vi.fn()
+  const contents = { session: { setPermissionRequestHandler } } as unknown as WebContents
+  guardMicrophone(contents, 'http://localhost:5173')
+  const handler = setPermissionRequestHandler.mock.calls[0]![0]
+  const ask = (
+    details: { isMainFrame?: boolean; mediaTypes?: string[]; requestingUrl?: string } = {},
+    permission = 'media',
+    from = contents
+  ) => {
+    const answer = vi.fn()
+    handler(from, permission, answer, {
+      isMainFrame: true,
+      mediaTypes: ['audio'],
+      requestingUrl: 'hexbot-app://app/b/owl',
+      ...details
+    })
+    expect(answer).toHaveBeenCalledOnce()
+    return answer.mock.calls[0]![0]
+  }
+
+  it("is for sound in Hexbot's own page alone", () => {
+    expect(ask()).toBe(true)
+    expect(ask({ requestingUrl: 'http://localhost:5173/b/owl' })).toBe(true)
+    // A bot's visual or a computer's screen, each in a frame.
+    expect(ask({ isMainFrame: false })).toBe(false)
+    expect(ask({ isMainFrame: false, requestingUrl: 'hexbot-app://app/visual-frame.html' })).toBe(
+      false
+    )
+    expect(ask({ requestingUrl: 'https://attacker.test/' })).toBe(false)
+    expect(ask({}, 'media', {} as WebContents)).toBe(false)
+  })
+
+  it('never includes the camera, or a request that names nothing', () => {
+    expect(ask({ mediaTypes: ['video'] })).toBe(false)
+    expect(ask({ mediaTypes: ['audio', 'video'] })).toBe(false)
+    expect(ask({ mediaTypes: [] })).toBe(false)
+    expect(ask({ mediaTypes: undefined })).toBe(false)
+  })
+
+  it('leaves other permissions as they were', () => {
+    for (const permission of ['notifications', 'clipboard-sanitized-write', 'fullscreen'])
+      expect(ask({ isMainFrame: false }, permission)).toBe(true)
   })
 })
 
