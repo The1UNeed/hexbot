@@ -2872,17 +2872,19 @@ async fn real_app_names_with_parentheses_launch() {
 #[tokio::test]
 async fn queued_host_desktop_action_revalidates_mode_and_app_under_dispatch_gate() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _host_target_guard = host_target_test_lock().lock().await;
     let home = setup();
     let h = home.path();
     migrate(h).unwrap();
     let log = h.join("cua.log");
-    let seen = h.join("window_list_seen");
-    let reply = h.join("reply_window_list");
+    let pause = h.join("pause_window_list");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
     let cua = h.join("fake-host-cua");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 if sys.argv[1:3] == ["sb", "ls"]:
     print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
@@ -2890,8 +2892,8 @@ if sys.argv[1:3] == ["sb", "ls"]:
 if sys.argv[1:2] != ["mcp"]:
     sys.exit(0)
 log_path = {log:?}
-seen_path = {seen:?}
-reply_path = {reply:?}
+pause_path = {pause:?}
+gate_port = {gate_port}
 for raw in sys.stdin:
     if not raw.strip():
         continue
@@ -2906,10 +2908,14 @@ for raw in sys.stdin:
         with open(log_path, "a") as f:
             f.write(name + "\n")
         if name == "computer_window_list":
-            with open(seen_path, "w") as f:
-                f.write("1")
-            while not os.path.exists(reply_path):
-                time.sleep(0.005)
+            if os.path.exists(pause_path):
+                try:
+                    os.remove(pause_path)
+                except FileNotFoundError:
+                    pass
+                with socket.create_connection(("127.0.0.1", gate_port), timeout=10) as s:
+                    s.sendall(b"seen\n")
+                    s.recv(16)
             windows = json.dumps({{"windows": [{{"app": "Notes", "focused": True, "position": [0.0, 0.0], "size": [400.0, 400.0], "state": "normal"}}]}})
             result = {{"content": [{{"type": "text", "text": windows}}]}}
         elif name == "computer_get_screen_size":
@@ -2922,8 +2928,8 @@ for raw in sys.stdin:
     sys.stdout.flush()
 "#,
         log = log.to_str().unwrap(),
-        seen = seen.to_str().unwrap(),
-        reply = reply.to_str().unwrap(),
+        pause = pause.to_str().unwrap(),
+        gate_port = gate_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2937,8 +2943,7 @@ for raw in sys.stdin:
     *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
 
     for target_mode in ["manual", "smart"] {
-        let _ = fs::remove_file(&seen);
-        let _ = fs::remove_file(&reply);
+        fs::write(&pause, "").unwrap();
         let _ = fs::remove_file(&log);
         let current_mode = std::sync::Arc::new(Mutex::new("off".to_owned()));
         let mode_reader = current_mode.clone();
@@ -2958,18 +2963,23 @@ for raw in sys.stdin:
             .await
         });
         // Wait until `computer_window_list` has released dispatch_gate and is
-        // waiting on our reply, then hold `dispatch_gate` before releasing it.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !seen.exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("computer_window_list did not start");
+        // blocked on our socket handshake, then hold `dispatch_gate` before
+        // releasing it.
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("computer_window_list did not start")
+            .unwrap();
+        let mut ack = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+            .await
+            .expect("computer_window_list did not acknowledge handshake")
+            .unwrap();
+        assert_eq!(&ack, b"seen\n");
         {
             let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
             let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
-            fs::write(&reply, "").unwrap();
+            sock.write_all(b"go\n").await.unwrap();
+            drop(sock);
             // `act_checked` passes its pre-gate check in Bypass ("off"), then
             // queues `computer_key` on `dispatch_gate`.
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -3275,20 +3285,21 @@ async fn paired_device_desktop_action_aborts_on_stop_and_mode_change_under_dispa
 #[tokio::test]
 async fn host_desktop_revocation_rpcs_and_focus_drift_serialize_with_dispatch_gate() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _host_target_guard = host_target_test_lock().lock().await;
     let home = setup();
     let h = home.path();
     migrate(h).unwrap();
     let log = h.join("cua.log");
     let app_file = h.join("focused_app");
-    let seen = h.join("window_list_seen");
-    let reply_flag = h.join("reply_window_list");
+    let pause_flag = h.join("pause_window_list");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
     fs::write(&app_file, "Notes").unwrap();
-    fs::write(&reply_flag, "").unwrap();
     let cua = h.join("fake-host-cua-rpcs");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 if sys.argv[1:3] == ["sb", "ls"]:
     print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
@@ -3297,8 +3308,8 @@ if sys.argv[1:2] != ["mcp"]:
     sys.exit(0)
 log_path = {log:?}
 app_path = {app_file:?}
-seen_path = {seen:?}
-reply_path = {reply_flag:?}
+pause_path = {pause_flag:?}
+gate_port = {gate_port}
 for raw in sys.stdin:
     if not raw.strip():
         continue
@@ -3313,10 +3324,14 @@ for raw in sys.stdin:
         with open(log_path, "a") as f:
             f.write(name + "\n")
         if name == "computer_window_list":
-            with open(seen_path, "a") as f:
-                f.write("1\n")
-            while not os.path.exists(reply_path):
-                time.sleep(0.005)
+            if os.path.exists(pause_path):
+                try:
+                    os.remove(pause_path)
+                except FileNotFoundError:
+                    pass
+                with socket.create_connection(("127.0.0.1", gate_port), timeout=10) as s:
+                    s.sendall(b"seen\n")
+                    s.recv(16)
             with open(app_path) as f:
                 focused = f.read().strip()
             windows = json.dumps({{"windows": [{{"app": focused, "focused": True, "position": [0.0, 0.0], "size": [400.0, 400.0], "state": "normal"}}]}})
@@ -3332,8 +3347,8 @@ for raw in sys.stdin:
 "#,
         log = log.to_str().unwrap(),
         app_file = app_file.to_str().unwrap(),
-        seen = seen.to_str().unwrap(),
-        reply_flag = reply_flag.to_str().unwrap(),
+        pause_flag = pause_flag.to_str().unwrap(),
+        gate_port = gate_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3497,9 +3512,8 @@ for raw in sys.stdin:
         Ok(())
     })
     .unwrap();
-    let _ = fs::remove_file(&seen);
-    let _ = fs::remove_file(&reply_flag);
     let _ = fs::remove_file(&log);
+    fs::write(&pause_flag, "").unwrap();
     fs::write(&app_file, "Notes").unwrap();
     let home3 = h.to_owned();
     let acting = tokio::spawn(async move {
@@ -3515,17 +3529,21 @@ for raw in sys.stdin:
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !seen.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("computer_window_list did not start");
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("computer_window_list did not start")
+        .unwrap();
+    let mut ack = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("computer_window_list did not acknowledge handshake")
+        .unwrap();
+    assert_eq!(&ack, b"seen\n");
     {
         let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
         let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
-        fs::write(&reply_flag, "").unwrap();
+        sock.write_all(b"go\n").await.unwrap();
+        drop(sock);
         wait_probe(count_before).await;
         // Focus moves from allowed `Notes` to blocked `iTerm2` while queued.
         fs::write(&app_file, "iTerm2").unwrap();
@@ -3555,6 +3573,7 @@ for raw in sys.stdin:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_desktop_pipe_stall_re_resolves_or_discards_session() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _host_target_guard = host_target_test_lock().lock().await;
     let home = setup();
     let h = home.path();
@@ -3562,12 +3581,13 @@ async fn host_desktop_pipe_stall_re_resolves_or_discards_session() {
     let log = h.join("cua.log");
     let app_file = h.join("focused_app");
     let pause_after_wl = h.join("pause_after_window_list");
-    let resume_flag = h.join("resume_pipe");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
     fs::write(&app_file, "Notes").unwrap();
     let cua = h.join("fake-host-cua-stall");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 if sys.argv[1:3] == ["sb", "ls"]:
     print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
@@ -3577,7 +3597,7 @@ if sys.argv[1:2] != ["mcp"]:
 log_path = {log:?}
 app_path = {app_file:?}
 pause_path = {pause_after_wl:?}
-resume_path = {resume_flag:?}
+gate_port = {gate_port}
 fd = sys.stdin.fileno()
 buf = b""
 def read_line():
@@ -3630,8 +3650,9 @@ while True:
                 os.remove(pause_path)
             except FileNotFoundError:
                 pass
-            while not os.path.exists(resume_path):
-                time.sleep(0.005)
+            with socket.create_connection(("127.0.0.1", gate_port), timeout=30) as s:
+                s.sendall(b"paused\n")
+                s.recv(16)
     else:
         sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"tools": []}}}}) + "\n")
         sys.stdout.flush()
@@ -3639,7 +3660,7 @@ while True:
         log = log.to_str().unwrap(),
         app_file = app_file.to_str().unwrap(),
         pause_after_wl = pause_after_wl.to_str().unwrap(),
-        resume_flag = resume_flag.to_str().unwrap(),
+        gate_port = gate_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3691,9 +3712,21 @@ while True:
     })
     .await
     .expect("host computer_key did not hit Poll::Pending on full pipe");
-    // Focus moved to blocked `iTerm2` while stalled; drain pipe so retry re-resolves.
+    // Focus moved to blocked `iTerm2` while stalled; wake subprocess to drain
+    // the pipe so retry re-resolves.
     fs::write(&app_file, "iTerm2").unwrap();
-    fs::write(&resume_flag, "").unwrap();
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("fake MCP did not enter pause handshake")
+        .unwrap();
+    let mut ack = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("fake MCP did not acknowledge pause")
+        .unwrap();
+    assert_eq!(&ack, b"paused\n");
+    sock.write_all(b"go\n").await.unwrap();
+    drop(sock);
     let err = tokio::time::timeout(Duration::from_secs(10), acting)
         .await
         .unwrap()
@@ -3714,7 +3747,6 @@ while True:
     // 2. Pipe stalls AFTER a short first write (`written > 0`): must refuse
     //    and evict/discard the MCP session rather than completing the frame.
     let _ = fs::remove_file(&log);
-    let _ = fs::remove_file(&resume_flag);
     fs::write(&app_file, "Notes").unwrap();
     fs::write(&pause_after_wl, "").unwrap();
     let _short_hold = crate::computers::install_short_write_hold(h, "computer_key", 16);
@@ -3748,7 +3780,6 @@ while True:
     //    `computer_window_list`, reject `iTerm2`, and never send `computer_key`.
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(&pause_after_wl);
-    fs::write(&resume_flag, "").unwrap();
     fs::write(&app_file, "Notes").unwrap();
     let hold3 = crate::computers::install_write_hold(h, "computer_key");
     let home3 = h.to_owned();
