@@ -79,7 +79,7 @@ export interface LiveFaceProps {
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
 /** Whether the user asks for reduced motion, kept current as the setting changes. */
-function useReducedMotion(): boolean {
+export function useReducedMotion(): boolean {
   return useSyncExternalStore(
     notify => {
       const query = typeof matchMedia === 'function' ? matchMedia(REDUCED_MOTION) : null

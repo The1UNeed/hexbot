@@ -1,5 +1,9 @@
 import type { ExpoConfig } from 'expo/config'
 
+// iOS has one message for every use, and each plugin that names it writes it.
+const MICROPHONE =
+  'Hexbot turns what you say into text, and records sound with the videos you take for your bots.'
+
 const config: ExpoConfig = {
   icon: './assets/icon.png',
   backgroundColor: '#ffffff',
@@ -39,9 +43,11 @@ const config: ExpoConfig = {
       {
         photosPermission: 'Hexbot sends the photos and videos you choose to your bots.',
         cameraPermission: 'Hexbot takes photos and videos to send to your bots.',
-        microphonePermission: 'Hexbot records sound with the videos you take for your bots.'
+        microphonePermission: MICROPHONE
       }
     ],
+    // Voice: the microphone button beside Send. Adds Android's RECORD_AUDIO.
+    ['expo-audio', { microphonePermission: MICROPHONE }],
     ['./plugins/local-network.cjs']
   ],
   web: { bundler: 'metro' }

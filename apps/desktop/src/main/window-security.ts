@@ -31,6 +31,44 @@ export function isTrustedSender(
   )
 }
 
+/**
+ * Whether a page may use the microphone, for Voice: Hexbot's own page, in the
+ * main frame, for sound alone. Electron allows everything unless told
+ * otherwise, and the window also holds frames with bots' visuals.
+ */
+export function microphoneAllowed(
+  request: { isMainFrame: boolean; media: readonly string[]; url: string },
+  devUrl?: string
+): boolean {
+  return (
+    request.isMainFrame &&
+    request.media.length > 0 &&
+    request.media.every(kind => kind === 'audio') &&
+    isRendererUrl(request.url, devUrl)
+  )
+}
+
+/**
+ * Holds the window's microphone and camera to `microphoneAllowed`. Every
+ * other permission stays as Electron has it, which is to allow it.
+ */
+export function guardMicrophone(contents: WebContents, devUrl?: string): void {
+  contents.session.setPermissionRequestHandler((from, permission, callback, details) => {
+    if (permission !== 'media') return callback(true)
+    callback(
+      from === contents &&
+        microphoneAllowed(
+          {
+            isMainFrame: details.isMainFrame,
+            media: ('mediaTypes' in details && details.mediaTypes) || [],
+            url: details.requestingUrl
+          },
+          devUrl
+        )
+    )
+  })
+}
+
 export function guardWindow(
   contents: WebContents,
   openExternal: (url: string) => Promise<void>,

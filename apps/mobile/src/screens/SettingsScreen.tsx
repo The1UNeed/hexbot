@@ -39,6 +39,7 @@ export interface DaemonArea {
     | 'skills'
     | 'updates'
     | 'usage'
+    | 'voice'
   label: string
   detail?: string | null
   icon: IconName

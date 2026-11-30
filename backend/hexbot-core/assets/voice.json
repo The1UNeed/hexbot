@@ -1,0 +1,64 @@
+{
+  "engine": {
+    "version": "2.0.3",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3",
+    "targets": {
+      "darwin-arm64": {
+        "name": "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts",
+        "library": "libonnxruntime.dylib",
+        "size": 20241643,
+        "sha256": "611aee84500fbc8a1295c05c15afeefa74380602ddc1a212e8a703cfe76981fd"
+      },
+      "darwin-x64": {
+        "name": "sherpa-onnx-v2.0.3-osx-x64-shared-no-tts",
+        "library": "libonnxruntime.dylib",
+        "size": 22792603,
+        "sha256": "d44a9a15dfd318e4db403676056fd89a4984b363dd466a74f130928eb62a325d"
+      },
+      "linux-x64": {
+        "name": "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts",
+        "library": "libonnxruntime.so",
+        "size": 27264882,
+        "sha256": "c16987540bc90cd10bab271023b2dcfb0864892b5af74cb1c9a9c7f1c4efe3af"
+      }
+    }
+  },
+  "models": {
+    "parakeet": {
+      "label": "Parakeet v3",
+      "description": "Fast. Knows 25 European languages, including English.",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8",
+      "args": [
+        ["--model-type", null],
+        ["--tokens", "tokens.txt"],
+        ["--encoder", "encoder.int8.onnx"],
+        ["--decoder", "decoder.int8.onnx"],
+        ["--joiner", "joiner.int8.onnx"]
+      ],
+      "type": "nemo_transducer",
+      "files": [
+        { "name": "encoder.int8.onnx", "size": 652282294, "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479" },
+        { "name": "decoder.int8.onnx", "size": 11845274, "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5" },
+        { "name": "joiner.int8.onnx", "size": 6355277, "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98" },
+        { "name": "tokens.txt", "size": 93939, "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" }
+      ]
+    },
+    "whisper": {
+      "label": "Whisper large-v3-turbo",
+      "description": "Slower. Knows about 99 languages.",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff",
+      "args": [
+        ["--model-type", null],
+        ["--tokens", "turbo-tokens.txt"],
+        ["--whisper-encoder", "turbo-encoder.int8.onnx"],
+        ["--whisper-decoder", "turbo-decoder.int8.onnx"]
+      ],
+      "type": "whisper",
+      "files": [
+        { "name": "turbo-encoder.int8.onnx", "size": 674716297, "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b" },
+        { "name": "turbo-decoder.int8.onnx", "size": 361080764, "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547" },
+        { "name": "turbo-tokens.txt", "size": 816730, "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126" }
+      ]
+    }
+  }
+}

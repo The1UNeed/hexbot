@@ -48,6 +48,7 @@ import { holdHeartbeatMessage, transcriptNotify, useTranscripts } from '../store
 import { useUi } from '../stores/ui'
 import { useUpdateRun } from '../stores/update-run'
 import { refreshVaultIfLoaded } from '../stores/vault'
+import { refreshVoiceIfLoaded } from '../stores/voice'
 
 import { handleAppUpdateRequest } from './app-reporter'
 import { handleComputerRequest } from './computer-endpoint'
@@ -316,6 +317,11 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
 
     case 'hexbot.vault.changed':
       refreshVaultIfLoaded()
+
+      return
+
+    case 'hexbot.voice.changed':
+      refreshVoiceIfLoaded()
 
       return
 

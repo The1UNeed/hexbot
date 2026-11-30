@@ -6,5 +6,8 @@
     <true/>
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- Voice: the microphone button beside Send. macOS still asks. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
   </dict>
 </plist>

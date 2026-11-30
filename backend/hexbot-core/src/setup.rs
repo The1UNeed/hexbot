@@ -27,7 +27,7 @@ const REQUIRED_FILES: &[&str] = &[
     "pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
 ];
 
-fn target() -> String {
+pub(crate) fn target() -> String {
     format!(
         "{}-{}",
         if cfg!(target_os = "macos") {

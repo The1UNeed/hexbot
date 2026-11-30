@@ -155,6 +155,8 @@ export function useMobile() {
   const [discordChanges, setDiscordChanges] = useState(0)
   /** Counts vault changes, a site icon found included, so an open Vault shows them. */
   const [vaultChanges, setVaultChanges] = useState(0)
+  /** Counts changes to Voice, so its open page reads it again. */
+  const [voiceChanges, setVoiceChanges] = useState(0)
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
@@ -272,13 +274,15 @@ export function useMobile() {
     setChoosing(null)
     setLoading(false)
   }, [])
-  const rpc: Rpc = useCallback(async (method, params = {}) => {
+  const rpc: Rpc = useCallback(async (method, params = {}, timeoutMs) => {
     const current = session.current
     if (!current || current.client.connectionState !== 'open')
       throw new Error('Connect to a daemon first.')
     let value: unknown
     try {
-      value = await current.client.request(method, params)
+      value = await (timeoutMs === undefined
+        ? current.client.request(method, params)
+        : current.client.request(method, params, timeoutMs))
     } catch (error) {
       if (
         (method === 'attachments.clear' ||
@@ -903,6 +907,7 @@ export function useMobile() {
       if (event.type === 'hexbot.heartbeat.changed') setHeartbeats(n => n + 1)
       if (event.type === 'hexbot.discord.changed') setDiscordChanges(n => n + 1)
       if (event.type === 'hexbot.vault.changed') setVaultChanges(n => n + 1)
+      if (event.type === 'hexbot.voice.changed') setVoiceChanges(n => n + 1)
       if (
         event.type === 'hexbot.bots.changed' &&
         target?.kind === 'section' &&
@@ -1861,6 +1866,7 @@ export function useMobile() {
     heartbeats,
     discordChanges,
     vaultChanges,
+    voiceChanges,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */

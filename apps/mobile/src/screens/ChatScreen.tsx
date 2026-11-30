@@ -29,6 +29,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { FileComment } from '../../../web/src/lib/file-comments'
 import { plainError } from '../../../web/src/lib/plain-error'
+import { withSpoken } from '../../../web/src/lib/voice'
 import type { WorkLabel } from '../../../web/src/lib/work-label'
 import { messageText } from '../core/message-text'
 
@@ -58,6 +59,7 @@ import {
 } from '../ui'
 import type { AttachSource } from '../core/pickFile'
 import type { Rpc } from '../core/types'
+import { useVoice, VoiceBar, VoiceButton, type VoiceTarget } from './VoiceButton'
 import { AttachMenu } from './AttachMenu'
 import { FileCard } from './FileCard'
 import { MediaAttachment } from './MediaAttachment'
@@ -121,6 +123,8 @@ export interface ChatScreenProps {
   /** Controlled draft; leave both out to let the screen keep it. */
   draft?: string
   onDraftChange?: (text: string) => void
+  /** The microphone button beside Send. Leave out to hide it. */
+  voice?: VoiceTarget
   /** Turn off sending while offline; the composer says why. */
   sendDisabledReason?: string | null
 
@@ -1400,7 +1404,8 @@ function Composer({
   onSend,
   onStop,
   sendDisabledReason,
-  title
+  title,
+  voice
 }: ChatScreenProps & { bottom: number }) {
   const theme = useTheme()
   // A phone held sideways is short: the field grows to a third of it at most.
@@ -1410,6 +1415,22 @@ function Composer({
   const [menu, setMenu] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const text = draft ?? own
   const setText = onDraftChange ?? setOwn
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+  // Where the cursor is, for spoken words; null until the field is used.
+  const selection = useRef<{ start: number; end: number } | null>(null)
+  const voiceScope = voice?.scope
+  useEffect(() => {
+    selection.current = null
+    setVoiceError(null)
+  }, [voiceScope])
+  const speak = (spoken: string) => {
+    const at = selection.current
+    const next = withSpoken(text, spoken, at?.start, at?.end)
+    selection.current = { end: next.caret, start: next.caret }
+    setText(next.text)
+  }
+  const recorder = useVoice(voice, { onError: setVoiceError, onText: speak })
+  const speaking = recorder !== null && recorder.phase !== 'idle'
   const canSend =
     (text.trim() !== '' || !!attachments?.length || (!!comments?.length && !holdComments)) &&
     !sendDisabledReason
@@ -1433,6 +1454,18 @@ function Composer({
         <Text align="center" tone="muted" variant="footnote">
           {sendDisabledReason ?? 'Answer the question first. Your comments go with your next message.'}
         </Text>
+      ) : null}
+      {voiceError ? (
+        <Pressable
+          accessibilityHint="Dismisses this"
+          accessibilityRole="alert"
+          onPress={() => setVoiceError(null)}
+          testID="chat-voice-error"
+        >
+          <Text align="center" tone="danger" variant="footnote">
+            {voiceError}
+          </Text>
+        </Pressable>
       ) : null}
       {comments?.length ? (
         <ScrollView
@@ -1566,7 +1599,7 @@ function Composer({
         </ScrollView>
       ) : null}
       <View style={styles.composerRow}>
-        {onAttach ? (
+        {onAttach && !speaking ? (
           <View collapsable={false} ref={plus}>
             <IconButton
               accessibilityLabel="Attach a photo, video or file"
@@ -1580,23 +1613,30 @@ function Composer({
           </View>
         ) : null}
         <Glass radius={24} style={styles.inputWell}>
+          {speaking ? <VoiceBar voice={recorder} /> : null}
+          {/* Always here, so the draft and its cursor stay behind the recording bar. */}
           <TextInput
             accessibilityLabel={`Message ${title}`}
             maxFontSizeMultiplier={1.6}
             multiline
             onChangeText={setText}
+            onSelectionChange={event => {
+              selection.current = event.nativeEvent.selection
+            }}
             placeholder={`Message ${title}`}
             placeholderTextColor={theme.faint}
             selectionColor={theme.accent}
             style={[
               styles.input,
-              { color: theme.text, maxHeight: Math.min(140, Math.round(height / 3)) }
+              { color: theme.text, maxHeight: Math.min(140, Math.round(height / 3)) },
+              speaking && styles.behind
             ]}
             submitBehavior="newline"
             testID="chat-input"
             value={text}
           />
-          {busy && onStop && !canSend ? (
+          {recorder && !speaking ? <VoiceButton voice={recorder} /> : null}
+          {!speaking && busy && onStop && !canSend ? (
             <IconButton
               accessibilityLabel="Stop"
               icon="stop"
@@ -1608,7 +1648,7 @@ function Composer({
               variant="filled"
             />
           ) : null}
-          {!busy || canSend || !onStop ? (
+          {!speaking && (!busy || canSend || !onStop) ? (
             <IconButton
               accessibilityLabel="Send"
               disabled={!canSend}
@@ -1628,6 +1668,7 @@ function Composer({
 }
 
 const styles = StyleSheet.create({
+  behind: { display: 'none' },
   approval: { borderRadius: radius.bubble, gap: 10, marginTop: 14, maxWidth: '92%', padding: 14 },
   approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   approvalButton: { minHeight: 44, paddingHorizontal: 18 },
