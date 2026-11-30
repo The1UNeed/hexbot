@@ -44,7 +44,7 @@ If you connect remotely, the bot's files still belong to the daemon computer, an
 - Write a [heartbeat](/docs/bots-and-sections/#heartbeat) checklist, or ask a bot to keep an eye on something, and hear from it only when something needs you.
 - Ask for a chart or a table, and the bot shows a [visual](/docs/visuals/) above its reply.
 - Create a [room](/docs/rooms/) and mention two bots to get both perspectives.
-- Turn on Message other bots and give each teammate a description so bots can ask the right one for help.
+- Turn on Message other bots and give each bot a description so the others know which one to ask for context about you and your work.
 - Enable [Scheduling](/docs/scheduling/) when you want a job to run while you are away.
 - Choose which bots get web search, Notion, or an MCP server in Settings, [Plugins](/docs/tools-and-skills/#plugins).
 - Choose where your bots work in Settings, Computers: [a computer of their own](/docs/tools-and-skills/#computers) you can watch, this computer, or your other computers.

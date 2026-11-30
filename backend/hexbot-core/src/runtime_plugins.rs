@@ -116,7 +116,7 @@ impl Runtime {
                 if !primary {
                     return Err(Error::new(
                         4210,
-                        "Only the primary bot manages plugins for other bots, from its own chat. Ask the user, or the primary bot.",
+                        "Only the primary bot manages plugins for other bots, from its own chat. Tell the user to ask it there, or to use Settings, Plugins.",
                     ));
                 }
                 common::bot_owner(&self.home, &s.owner, bot)?;

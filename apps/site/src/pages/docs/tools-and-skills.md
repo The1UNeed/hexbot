@@ -34,7 +34,7 @@ Open Bot settings, Tools. Each switch controls one capability. Terminal acts on 
 | Files | Reads, writes, and searches files. |
 | Vision | Reads images you attach. |
 | Voice | Speaks replies with the built-in voice, which play in the chat. |
-| Message other bots | Asks a named teammate for help privately. |
+| Message other bots | Asks another of your bots, privately, for context about you and your work. |
 | Delegate | Hands a subtask to an isolated subagent. |
 | Scheduling | Creates and manages reminders and recurring jobs. |
 

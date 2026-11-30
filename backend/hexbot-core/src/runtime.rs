@@ -7748,12 +7748,12 @@ fn base_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "message_bot",
-            "description": "Ask another of the user's bots for help, one to one. Pick the bot from your Team list by its description. The exchange is private between you two; the user can open it. With wait true (the default) you get the reply; with wait false you keep working and the reply arrives later.",
+            "description": "Ask another of the user's bots, one to one, for context about the user or their work that it likely has and you can't find yourself. It is not a subagent: do your own work, and send it a task only when the user asks you to. Pick the bot from your Team list. The exchange is private between you two; the user can open it. With wait true (the default) you get the reply; with wait false you keep working and the reply arrives later.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "to": { "type": "string", "description": "The bot's name from your Team list" },
-                    "text": { "type": "string", "description": "Your message, written the way the user would ask, with the context the bot needs" },
+                    "text": { "type": "string", "description": "Your question, or what the user asked you to pass on, with the background the bot needs" },
                     "wait": { "type": "boolean", "description": "Wait for the reply (default true)" }
                 },
                 "required": ["to", "text"]

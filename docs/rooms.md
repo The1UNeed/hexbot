@@ -202,15 +202,22 @@ Open in Discord link.
 
 ## Bot-to-bot messages
 
-The native daemon provides `message_bot {to, text, wait: bool}` for bots:
+The native daemon provides `message_bot {to, text, wait: bool}` for bots. It
+is for context, not for handing out work: the prompt and the tool's
+description tell a bot to do its own work, and to message a teammate only for
+context about the user or their work that it can't find itself, or when the
+user asks it to involve a bot. The bot that is asked answers from its memory,
+notes and conversations, and says so when it doesn't know (`team.rs`).
+Subtasks go to `delegate_task`.
 
 - Every bot has a description. The user writes `bots.description`; when it
   is blank the daemon writes `bots.auto_description` with a one-shot call
   to the bot's own model from the display
-  name, title, and soul, and never returns it to clients. It is rewritten in
-  the background when those inputs change (`auto_description_key` is their
-  hash), after create, update, `profiles.configure`, a `hexbot_soul` write,
-  and once at daemon start.
+  name, title, and soul, about what the bot would know, and never returns it
+  to clients. It is rewritten in the background when those inputs or the
+  daemon's prompt for it change (`auto_description_key` is their hash),
+  after create, update, `profiles.configure`, a `hexbot_soul` write, and once
+  at daemon start.
 - When a section's prompt is built, the bot gets a `# Team` block before its skills: how other bots see it and, when its
   `hexbot` toolset is on, the owner's other bots (up to 24) with their
   descriptions. Like the rest of the prompt it is frozen with the section;
