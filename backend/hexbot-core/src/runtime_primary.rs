@@ -90,7 +90,7 @@ pub(super) fn descriptors() -> Vec<Value> {
                     "name": { "type": "string", "description": "The bot's handle" },
                     "display_name": { "type": "string" },
                     "title": { "type": "string", "description": "A few words on what the bot is for" },
-                    "description": { "type": "string" },
+                    "description": { "type": "string", "description": "One line other bots read: what the bot looks after for the user and so would know. While it is blank, Hexbot writes one" },
                     "persona": { "type": "string", "description": "The bot's soul, complete" },
                     "provider": { "type": "string", "description": "The id of a provider the user has connected, as list shows it" },
                     "model": { "type": "string", "description": "A model id of that provider" },

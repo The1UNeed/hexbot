@@ -715,7 +715,7 @@ updated_at, archived_at | null, done_at | null, preview, message_count,
 live_session_id | null, peer_bot | null, purpose | null}`
 
 `peer_bot` is set on a thread: the private conversation in which `peer_bot`
-asked `bot` for help through `message_bot`. `purpose` is set on a section
+messages `bot` through `message_bot`. `purpose` is set on a section
 with its own job, so far only `checkins`, the primary bot's Check-ins from
 before the heartbeat, which no longer adds to it; it is never the bot's chat. Daemons from before one chat per bot leave it out;
 there, `hexbot.checkins.status` names the Check-ins section.

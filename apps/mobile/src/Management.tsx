@@ -168,7 +168,7 @@ const TOOLS: { key: string; label: string; description: string }[] = [
   {
     key: 'message_bots',
     label: 'Message other bots',
-    description: 'Ask your other bots for help, one to one.'
+    description: 'Ask your other bots what they know about you and your work.'
   },
   { key: 'delegate', label: 'Delegate', description: 'Hand a subtask to a copy of itself.' },
   { key: 'scheduling', label: 'Scheduling', description: 'Create reminders and recurring jobs.' }
@@ -1486,7 +1486,7 @@ export function Management({
               'description',
               'Description',
               true,
-              'Shown under its name in your bot list.',
+              'Other bots read this to know what this bot can tell them about you and your work. Leave it blank and Hexbot writes one for them.',
               false,
               400
             )}
