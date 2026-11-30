@@ -2137,6 +2137,31 @@ enum SendOutcome {
     /// without calling `send(Close)`.
     AbortConnection,
 }
+#[cfg(test)]
+fn send_before_critical_hooks() -> &'static Mutex<HashMap<PathBuf, std::sync::mpsc::Sender<()>>> {
+    static HOOKS: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::mpsc::Sender<()>>>> =
+        std::sync::OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+#[cfg(test)]
+fn arm_send_before_critical(home: &std::path::Path) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    send_before_critical_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(home.to_owned(), tx);
+    rx
+}
+#[cfg(test)]
+fn signal_send_before_critical(home: &std::path::Path) {
+    let tx = send_before_critical_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(home);
+    if let Some(tx) = tx {
+        let _ = tx.send(());
+    }
+}
 /// Sends one WebSocket frame while racing against device revocation,
 /// per-request cancellation (Stop, grant removal, approval-mode change, or
 /// timeout), and direct Stop intent (`computers::notify_stop`). Each
@@ -2192,6 +2217,8 @@ where
 
         // 2. Serialize the final revocation/liveness/Stop check atomically
         //    with each non-blocking `poll_ready` / `start_send` / `poll_flush`.
+        #[cfg(test)]
+        signal_send_before_critical(home);
         let _crit = crate::computers::dispatch_critical(home);
         if !matches!(
             revoked_rx.try_recv(),
@@ -3604,6 +3631,7 @@ mod auth_tests {
         // Hold `dispatch_critical` while the sender enters `poll_fn`, publish
         // Stop intent BEFORE releasing `dispatch_critical` (never touching any
         // `watch::Sender` or dialog state), then release `dispatch_critical`.
+        let entered_rx = arm_send_before_critical(&home_path);
         let crit = crate::computers::dispatch_critical(&home_path);
         let h3 = home_path.clone();
         let dev3 = device_id.clone();
@@ -3620,9 +3648,12 @@ mod auth_tests {
             assert_eq!(outcome, SendOutcome::DroppedBeforeBuffer);
             drop(server_ws3);
         });
-        // Give the second worker thread time to poll all three wakers (`Pending`)
-        // and park directly on `dispatch_critical` before Stop intent publishes.
-        std::thread::sleep(Duration::from_millis(15));
+        // Wait deterministically until the sender has registered all three
+        // cancellation wakers (`Pending`) and is about to acquire
+        // `dispatch_critical`, then publish Stop intent before releasing it.
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("sender did not register wakers before dispatch_critical");
         stopped_flag.store(true, std::sync::atomic::Ordering::Release);
         drop(crit);
         crate::computers::notify_stop(&home_path);
