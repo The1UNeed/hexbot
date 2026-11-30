@@ -342,6 +342,7 @@ if args[0]=='mcp':
                 while (here/'hold').exists(): time.sleep(0.02)
                 log({'done':name})
             if name=='computer_screenshot': result={'content':[{'type':'image','mimeType':'image/png','data':png}]}
+            elif name=='computer_click' and r['params']['arguments']['x']==666: result={'isError':True,'content':[{'type':'text','text':'cua-diagnostic first-secret'}]}
             else: result={'content':[{'type':'text','text':json.dumps({'success':True})}]}
         else: result={}
         print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
@@ -903,6 +904,60 @@ async fn running_computer() -> support::TestHome {
         .await
         .unwrap();
     h
+}
+/// A fill checks before each click and each field, says a refusal as it is,
+/// and never passes on what the computer answers: it could hold the text.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fill_stops_at_a_refusal_and_hides_what_the_computer_says() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let h = running_computer().await;
+    let secrets = || Ok(vec!["first-secret".to_owned(), "second-secret".to_owned()]);
+    let failed = native_tools::computer_fill(
+        h.path(),
+        "tester",
+        &[json!([1, 2]), json!([666, 2])],
+        secrets,
+        Arc::new(|| Ok(())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, 4211);
+    assert!(
+        !failed.message.contains("cua-diagnostic"),
+        "{}",
+        failed.message
+    );
+    let log = cua_log(h.path());
+    assert!(log.contains("first-secret") && !log.contains("second-secret"));
+
+    // The third check is the second field's click: nothing more is sent.
+    let clicks = |log: &str| log.matches(r#""tool": "computer_click""#).count();
+    let before = clicks(&log);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counted = checks.clone();
+    let refused = native_tools::computer_fill(
+        h.path(),
+        "tester",
+        &[json!([1, 2]), json!([3, 4])],
+        secrets,
+        Arc::new(move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Err(hexbot_core::Error::new(4302, "Bypass was turned off."));
+            }
+            Ok(())
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (4302, "Bypass was turned off.")
+    );
+    assert_eq!(checks.load(Ordering::SeqCst), 3);
+    let log = cua_log(h.path());
+    assert_eq!(clicks(&log), before + 1);
+    assert!(!log.contains("second-secret"));
 }
 #[cfg(unix)]
 async fn computer_status(home: &Path) -> Value {

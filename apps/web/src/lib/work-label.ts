@@ -96,6 +96,7 @@ const FIXED: Record<string, WorkLabel> = {
   hexbot_jobs: { object: 'scheduled jobs', verb: 'Setting up' },
   hexbot_notify: { object: 'you', verb: 'Notifying' },
   hexbot_passwords: { object: 'to a site', verb: 'Signing in' },
+  hexbot_vault: { object: 'the vault', verb: 'Using' },
   hexbot_plugins: { object: 'plugins', verb: 'Checking' },
   hexbot_react: { object: 'to your message', verb: 'Reacting' },
   hexbot_rooms: { object: 'rooms', verb: 'Setting up' },

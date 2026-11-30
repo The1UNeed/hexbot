@@ -41,12 +41,11 @@ import type {
   DiscordStatus,
   EmailDraftAnswer,
   HeartbeatStatus,
+  IdentityField,
   Message,
   ModelOption,
   NetworkInfo,
   PairingCode,
-  PasswordKeyStore,
-  PasswordLogin,
   PluginAnswer,
   PluginKind,
   PluginsList,
@@ -61,7 +60,11 @@ import type {
   Section,
   Settings,
   SkillInfo,
-  Usage
+  Usage,
+  VaultItem,
+  VaultItemType,
+  VaultKeyStore,
+  VaultRevealed
 } from './types'
 import type {
   CurrentUser,
@@ -144,9 +147,12 @@ export function daemonInfo(): Promise<DaemonInfo> {
 }
 
 /** Ask the daemon to update itself to `version` (docs/api.md, "Updates"). */
-export function updateRequest(
+export function updateRequest(version: string): Promise<{
+  accepted: boolean
+  method: 'desktop' | 'service'
+  update_id?: string
   version: string
-): Promise<{ accepted: boolean; method: 'desktop' | 'service'; update_id?: string; version: string }> {
+}> {
   return rpcCall('hexbot.update.request', { version })
 }
 
@@ -374,51 +380,105 @@ export function connectorsRemoveMcp(name: string): Promise<{ removed: boolean }>
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Passwords
+// Vault
 // ---------------------------------------------------------------------------
 
-export interface PasswordsList {
+export type { VaultRevealed }
+
+export interface VaultList {
   bots: string[]
-  logins: PasswordLogin[]
-  store: PasswordKeyStore
+  items: VaultItem[]
+  store: VaultKeyStore
 }
 
-/** A new login (no `id`) or a change; fields left out stay. An empty `code` removes it. */
-export interface PasswordInput {
+/**
+ * A new item (no `id`, with `type`) or a change; fields left out stay. An
+ * empty `code` removes a login's one-time code key, and an empty identity
+ * field clears it.
+ */
+export interface VaultInput {
   bots?: null | string[]
   code?: string
+  fields?: Partial<Record<IdentityField, string>>
+  host?: string
   id?: string
+  key?: string
   notes?: string
+  passphrase?: string
   password?: string
+  private_key?: string
   title?: string
+  type?: VaultItemType
   url?: string
   username?: string
+  variable?: string
 }
 
-export function passwordsList(): Promise<PasswordsList> {
-  return rpcCall<PasswordsList>('hexbot.passwords.list', {})
+/**
+ * A vault call. A daemon from before the Vault doesn't know these, so it
+ * says to update it, as the mobile app does for other new calls.
+ */
+async function vaultCall<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  waitMs?: number
+): Promise<T> {
+  try {
+    return await rpcCall<T>(method, params, waitMs)
+  } catch (error) {
+    const { code, message } = (error ?? {}) as { code?: number; message?: string }
+
+    if (code === -32601 || /unknown method/i.test(message ?? '')) {
+      throw new Error('This daemon is older than this app. Update it on that computer.')
+    }
+
+    throw error
+  }
 }
 
-export function passwordsSave(input: PasswordInput): Promise<{ login: PasswordLogin }> {
-  return rpcCall<{ login: PasswordLogin }>('hexbot.passwords.save', { ...input })
+export function vaultList(): Promise<VaultList> {
+  return vaultCall<VaultList>('hexbot.vault.list', {})
 }
 
-export function passwordsSetBots(
+export function vaultSave(input: VaultInput): Promise<{ item: VaultItem }> {
+  // It can carry a secret, so it never waits for a connection.
+  return vaultCall<{ item: VaultItem }>('hexbot.vault.save', { ...input }, 0)
+}
+
+/** A new Ed25519 SSH key, made and kept by the daemon. */
+export function vaultGenerate(input: {
+  bots?: null | string[]
+  host?: string
+  notes?: string
+  title: string
+}): Promise<{ item: VaultItem }> {
+  return vaultCall<{ item: VaultItem }>('hexbot.vault.generate', input)
+}
+
+/**
+ * An item's bots, from the list the user saw: the daemon refuses (4209) when
+ * it changed meanwhile, so a stale switch never gives back a bot taken away.
+ */
+export function vaultSetBots(
   id: string,
-  bots: null | string[]
-): Promise<{ login: PasswordLogin }> {
-  return rpcCall<{ login: PasswordLogin }>('hexbot.passwords.set_bots', { bots, id })
+  bots: null | string[],
+  expected: null | string[]
+): Promise<{ item: VaultItem }> {
+  return vaultCall<{ item: VaultItem }>('hexbot.vault.set_bots', { bots, expected, id })
 }
 
-export function passwordsDelete(id: string): Promise<unknown> {
-  return rpcCall('hexbot.passwords.delete', { id })
+export function vaultDelete(id: string): Promise<unknown> {
+  return vaultCall('hexbot.vault.delete', { id })
 }
 
-/** The password and the one-time code for now, for the owner only. */
-export function passwordsReveal(
-  id: string
-): Promise<{ code: null | { code: string; valid_for: number }; password: string }> {
-  return rpcCall('hexbot.passwords.reveal', { id })
+/** An item's secrets, for the owner only: a login's code is the one for now. */
+export function vaultReveal(id: string): Promise<VaultRevealed> {
+  return vaultCall<VaultRevealed>('hexbot.vault.reveal', { id })
+}
+
+/** Every site icon items show, as `data:` URLs by icon id. */
+export function vaultIcons(): Promise<{ icons: Record<string, string> }> {
+  return vaultCall<{ icons: Record<string, string> }>('hexbot.vault.icons', {})
 }
 
 export function pluginsList(): Promise<PluginsList> {
@@ -1086,14 +1146,18 @@ export function approvalRespond(
   sessionId: string,
   requestId: string,
   choice: ApprovalChoice,
-  answer?: EmailDraftAnswer | PluginAnswer | { password: string; username: string }
+  answer?:
+    | EmailDraftAnswer
+    | PluginAnswer
+    | { passphrase?: string; secret: string }
+    | { password: string; username: string }
 ): Promise<{ resolved: boolean }> {
-  return rpcCall<{ resolved: boolean }>('approval.respond', {
-    choice,
-    request_id: requestId,
-    session_id: sessionId,
-    ...answer
-  })
+  const params = { choice, request_id: requestId, session_id: sessionId, ...answer }
+
+  // A password or key never waits for a connection, which could be another daemon's.
+  return answer && ('secret' in answer || 'password' in answer)
+    ? rpcCall<{ resolved: boolean }>('approval.respond', params, 0)
+    : rpcCall<{ resolved: boolean }>('approval.respond', params)
 }
 
 /** Answer a clarify question; `questionId` locks one question of a batch. */
@@ -1670,7 +1734,11 @@ export function messagesFromHistory(
     }
 
     for (const call of Array.isArray(row.tool_calls) ? row.tool_calls : []) {
-      const { function: fn, id, occurrence_id } = (call ?? {}) as {
+      const {
+        function: fn,
+        id,
+        occurrence_id
+      } = (call ?? {}) as {
         function?: { name?: unknown }
         id?: unknown
         occurrence_id?: unknown
@@ -1709,7 +1777,9 @@ export function messagesFromHistory(
       const parentId =
         typeof row.parent_tool_call_id === 'string' ? row.parent_tool_call_id : undefined
 
-      const occurrenceOwner = !parentId && occurrenceId ? callOwnersByOccurrence.get(occurrenceId) : undefined
+      const occurrenceOwner =
+        !parentId && occurrenceId ? callOwnersByOccurrence.get(occurrenceId) : undefined
+
       const declarations = callOwners.get(parentId ?? toolId) ?? []
 
       const candidates = declarations.filter(
@@ -1722,14 +1792,14 @@ export function messagesFromHistory(
 
       const declaration =
         !parentId && owner?.tool_calls && Array.isArray(owner.tool_calls)
-          ? (occurrenceId
+          ? ((occurrenceId
               ? owner.tool_calls.find(call => call?.occurrence_id === occurrenceId)
               : undefined) ??
             owner.tool_calls.find(
               call =>
                 call?.id === toolId &&
                 (!rowName || !call?.function?.name || call.function.name === rowName)
-            )
+            ))
           : undefined
 
       const args = declaration?.function?.arguments
@@ -2036,8 +2106,7 @@ export function messagesFromHistory(
         }
       } else if (
         row.role === 'tool' &&
-        (row.name === 'message_bot' ||
-          (row as { tool_name?: unknown }).tool_name === 'message_bot')
+        (row.name === 'message_bot' || (row as { tool_name?: unknown }).tool_name === 'message_bot')
       ) {
         const id = String(row.tool_call_id ?? row.tool_id ?? '')
 

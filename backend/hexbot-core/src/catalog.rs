@@ -2719,7 +2719,7 @@ fn finish_bot_delete_locked(home: &Path, name: &str) -> Result<()> {
     // config cleanup must be retried before another bot can use this name.
     crate::connectors::forget_bot(home, name)?;
     crate::plugins::forget_bot(home, name)?;
-    crate::passwords::forget_bot(home, name)?;
+    crate::vault::forget_bot(home, name)?;
     crate::machines::forget_bot(home, name)?;
     let targets = journal["targets"]
         .as_array()

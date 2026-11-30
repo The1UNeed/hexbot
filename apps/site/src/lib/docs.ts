@@ -16,7 +16,7 @@ export const docGroups = [
       { title: "Your bots' computer", summary: 'Bots run code and browse on a Linux desktop of their own. Watch it and use it with them.', href: '/docs/tools-and-skills/#your-bots-computer' },
       { title: 'Visuals', summary: 'Let a bot show a chart, table, diagram, or mockup in its chat.', href: '/docs/visuals/' },
       { title: 'Approvals', summary: 'Use Auto, Manual, or Bypass to control what a bot can do.', href: '/docs/approvals/' },
-      { title: 'Passwords', summary: 'Save sign-ins your bots type into websites without seeing them.', href: '/docs/passwords/' },
+      { title: 'Vault', summary: 'Save logins, API keys, SSH keys and identities your bots use without seeing them.', href: '/docs/vault/' },
       { title: 'Google and Microsoft', summary: 'Connect Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks, or Outlook, OneDrive, Word, Excel, PowerPoint and To Do.', href: '/docs/google-and-microsoft/' },
       { title: 'Email', summary: 'Let bots read Gmail, Outlook or any other mailbox and draft email you edit and send.', href: '/docs/email/' },
       { title: 'Memory', summary: "Edit a bot's soul and memory, and your About you text.", href: '/docs/memory/' },

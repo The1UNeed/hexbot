@@ -35,8 +35,6 @@ mod delegation;
 mod identity;
 #[path = "runtime_mail.rs"]
 mod mail_tool;
-#[path = "runtime_passwords.rs"]
-mod password_tool;
 #[path = "runtime_plugins.rs"]
 mod plugin_tool;
 #[path = "runtime_primary.rs"]
@@ -47,6 +45,8 @@ mod recall;
 mod review;
 #[path = "runtime_stop.rs"]
 mod stop;
+#[path = "runtime_vault.rs"]
+mod vault_tool;
 #[path = "runtime_workspace.rs"]
 mod workspace_tool;
 use crate::dreaming::heartbeat;
@@ -354,6 +354,8 @@ impl StopGuard {
         state.stops += 1;
         state.recovering = true;
         state.stop_epoch += 1;
+        // A stopped command's keys go now: Stop cancels the extension's release.
+        vault_tool::release_conversation(&s.stored);
         Self(s.clone())
     }
 }
@@ -858,6 +860,7 @@ impl Runtime {
         }
         s.replaced.store(uploads_move, Ordering::Release);
         state.closed = true;
+        vault_tool::release_conversation(&s.stored);
         s.run_ended.send_modify(|v| *v += 1);
         sessions.remove(&s.stored);
         true
@@ -1833,8 +1836,8 @@ impl Runtime {
             tools.push(crate::dreaming::tool_descriptor());
         }
         tools.extend(crate::native_tools::descriptors(&self.home, bot)?);
-        if password_tool::offered(&tools, own && restricted.is_none(), overrides) {
-            tools.push(password_tool::descriptor());
+        if vault_tool::offered(&tools, &enabled, own && restricted.is_none(), overrides) {
+            tools.push(vault_tool::descriptor());
         }
         let primary = crate::catalog::primary_bot(&self.home, owner)?.as_deref() == Some(bot);
         // The primary bot looks after the others from its own sections only.
@@ -2903,6 +2906,26 @@ impl Runtime {
                     mail.ok_or_else(|| Error::new(5201, "The draft card sent no draft."))?;
                 settled = mail_tool::settled(answer);
                 json!({"value": answer.to_string()})
+            } else if request["approval_payload"]["form"]["kind"] == "vault_secret"
+                && choice != "deny"
+            {
+                // The key card: what was pasted goes to the waiting tool only.
+                // An app from before the key card shows no field for it. The
+                // key itself was checked before this claim, off these locks.
+                let secret = p["secret"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty() && v.len() <= crate::vault::MAX_KEY)
+                    .ok_or_else(|| {
+                        Error::new(
+                            4202,
+                            "Paste the key. If this app shows no field for it, update the app.",
+                        )
+                    })?;
+                let passphrase = p["passphrase"].as_str().unwrap_or("");
+                if passphrase.len() > crate::vault::MAX_FIELD {
+                    return Err(Error::new(4202, "That passphrase is too long."));
+                }
+                json!({"value": json!({"secret": secret, "passphrase": passphrase}).to_string()})
             } else if request["approval_payload"]["form"].is_object() && choice != "deny" {
                 // The sign-in card: what was typed goes to the waiting tool
                 // only, never to an event, a log or the conversation.
@@ -3447,6 +3470,7 @@ impl Runtime {
     }
     pub async fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
+        vault_tool::release_all(&self.home);
 
         let sessions = self
             .sessions
@@ -3849,6 +3873,33 @@ impl Runtime {
                 json!({"acknowledged":s.state.lock().unwrap().pending.contains_key(required(p,"request_id")?)}),
             ),
             "approval.respond" | "clarify.respond" => {
+                // A key card's key is checked first, on a blocking worker and
+                // under no lock (opening an SSH key takes a moment), so a
+                // wrong one keeps the card open and Stop never waits on it.
+                if method == "approval.respond" && p["choice"] != "deny" {
+                    let form = {
+                        let state = s.state.lock().unwrap();
+                        state
+                            .pending
+                            .get(p["request_id"].as_str().unwrap_or(""))
+                            .map(|r| r["approval_payload"]["form"].clone())
+                    };
+                    if let Some(form) = form.filter(|f| f["kind"] == "vault_secret") {
+                        let kind = form["type"].as_str().unwrap_or("").to_owned();
+                        let secret =
+                            zeroize::Zeroizing::new(p["secret"].as_str().unwrap_or("").to_owned());
+                        let passphrase = zeroize::Zeroizing::new(
+                            p["passphrase"].as_str().unwrap_or("").to_owned(),
+                        );
+                        if !secret.trim().is_empty() {
+                            tokio::task::spawn_blocking(move || {
+                                crate::vault::check_card_secret(&kind, &secret, &passphrase)
+                            })
+                            .await
+                            .map_err(|e| Error::new(5200, e.to_string()))??;
+                        }
+                    }
+                }
                 // A draft card's email goes out first: the card settles only
                 // once Gmail or Outlook took it, and a refusal keeps it open.
                 let delivered = if method == "approval.respond" {
@@ -4288,49 +4339,7 @@ impl Runtime {
     // Read effective policy and stored metadata without resolving workdirs or
     // creating output directories. Windows gates must precede those operations.
     fn session_policy(&self, s: &Live) -> Result<(Value, Value, Option<String>, Value)> {
-        let conn = store::open(&self.home)?;
-        let mut stored = s.stored.clone();
-        let mut seen = std::collections::HashSet::new();
-        let mut own_options = None;
-        let (bot, mut saved) = loop {
-            if !seen.insert(stored.clone()) {
-                return Err(Error::new(5200, "Invalid delegated section parent"));
-            }
-            let (bot, raw): (String, String) = conn.query_row(
-                "SELECT bot,options FROM native_sessions WHERE stored_id=? AND owner=?",
-                params![stored, s.owner],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let saved: Value =
-                serde_json::from_str(&raw).map_err(|e| Error::new(5200, e.to_string()))?;
-            own_options.get_or_insert_with(|| saved.clone());
-            if let Some(parent) = saved["parent_session"].as_str() {
-                stored = parent.to_owned();
-            } else {
-                break (bot, saved);
-            }
-        };
-        let settings = crate::settings::get(&self.home)?;
-        let db = db::open(&self.home)?;
-        let (mode, bot_workdir): (Option<String>, Option<String>) = db.query_row(
-            "SELECT approval_mode,workdir FROM bots WHERE name=?",
-            [&bot],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let mode = session_approval(&db, &settings, &stored, mode.as_deref())?;
-        // Unattended jobs and their delegates keep the workspace sandbox even
-        // when the bot uses Bypass. Read the root's marker, not the child's.
-        let mode = if mode == "off" && saved["job"].is_string() {
-            "smart"
-        } else {
-            mode
-        };
-        let own = own_options.expect("section configuration");
-        saved["model"] = own["model"].clone();
-        saved["provider"] = own["provider"].clone();
-        saved["workdirOverride"] = own["workdirOverride"].clone();
-        saved["approvalMode"] = json!(mode);
-        Ok((saved, settings, bot_workdir, own))
+        session_policy_at(&self.home, &s.owner, &s.stored)
     }
 
     fn session_settings(&self, s: &Live) -> Result<Value> {
@@ -5782,6 +5791,12 @@ impl Runtime {
             "hexbot_terminal" => {
                 let computer = common::required(args, "computer")?;
                 let command = common::required(args, "command")?;
+                if args["vault"].as_array().is_some_and(|ids| !ids.is_empty()) {
+                    return Err(Error::new(
+                        4302,
+                        "Saved keys can be given only to commands on this computer (host) for now. Run the command there.",
+                    ));
+                }
                 // One this section started with, as the extension also checks;
                 // a section frozen before computers had this computer's only.
                 let raw: String = store::open(&self.home)?.query_row(
@@ -5872,7 +5887,9 @@ impl Runtime {
                 app.discord.read(&s.bot, &s.stored, args).await
             }
             plugin_tool::NAME => self.plugins_tool(s, args).await,
-            password_tool::NAME => self.passwords_tool(s, args).await,
+            vault_tool::NAME => self.vault_tool(s, args).await,
+            vault_tool::LEASE => self.vault_lease(s, args).await,
+            vault_tool::RELEASE => self.vault_release(s, args),
             mail_tool::NAME => self.mail_tool(s, args).await,
             name if workspace_tool::tool(name).is_some() => {
                 self.workspace_tool(s, name, args).await
@@ -7973,7 +7990,7 @@ Skip canned openers, recaps and generic closing offers. Ask only if the answer c
 State a gap once, as a plain fact, when it affects the answer. Never say what you won't claim or how careful you were.
 
 # Tags
-The user can click what you name, so name it as a Markdown link with a short label that says what it is, never a bare address. A web page: [MIT CER guide](https://...). A bot: @handle. A file: [report.pdf](/absolute/path/report.pdf), with <> around a path that has spaces. In Hexbot: [name](hexbot:room/<room name>) for a room, [name](hexbot:jobs/<bot handle>) for a bot's scheduled jobs, [name](hexbot:plugin/<name>) for a connector or MCP server, [name](hexbot:skill/<name>) for a skill, and [name](hexbot:settings/<page>) for a Settings page: providers, plugins, passwords, computer, network, connect, memory, approvals, notifications, appearance, updates, privacy, usage or about. Tag a thing where a message first names it, not every time.
+The user can click what you name, so name it as a Markdown link with a short label that says what it is, never a bare address. A web page: [MIT CER guide](https://...). A bot: @handle. A file: [report.pdf](/absolute/path/report.pdf), with <> around a path that has spaces. In Hexbot: [name](hexbot:room/<room name>) for a room, [name](hexbot:jobs/<bot handle>) for a bot's scheduled jobs, [name](hexbot:plugin/<name>) for a connector or MCP server, [name](hexbot:skill/<name>) for a skill, and [name](hexbot:settings/<page>) for a Settings page: providers, plugins, vault, computer, network, connect, memory, approvals, notifications, appearance, updates, privacy, usage or about. Tag a thing where a message first names it, not every time.
 
 # While you work
 In your chat with the user, when a task takes more than a moment, first say in one sentence what you're doing and about how long it will take. Then post a short message whenever something happens: you need the user, you're blocked, or a result is ready. Send each distinct result as its own short message when it's ready, and don't repeat them in a final report. Finish with what is left to conclude and, when useful, one specific offer tied to the task. After answering, post about teammate replies or delivery notices only if they change the answer.
@@ -8176,8 +8193,8 @@ fn tool_context(name: &str, args: &Value) -> String {
         "hexbot_share_file" => "path",
         "hexbot_react" => "emoji",
         "hexbot_bots" | "hexbot_rooms" | "hexbot_jobs" | "hexbot_settings" | "hexbot_heartbeat"
-        | "hexbot_plugins" | "hexbot_passwords" | "hexbot_mail" | "computer_use"
-        | "hexbot_discord" => "action",
+        | "hexbot_plugins" | "hexbot_vault" | "hexbot_passwords" | "hexbot_mail"
+        | "computer_use" | "hexbot_discord" => "action",
         // The action, as the app words the step: "Reading a document".
         name if workspace_tool::tool(name).is_some() => "action",
         "hexbot_notify" => "message",
@@ -8243,6 +8260,68 @@ fn message_bot_schema_issues(args: &Value) -> Vec<&'static str> {
     }
     issues
 }
+/// A section's effective policy and stored metadata, read from its root
+/// section, without resolving workdirs or creating output directories.
+#[allow(clippy::type_complexity)]
+fn session_policy_at(
+    home: &Path,
+    owner: &str,
+    stored: &str,
+) -> Result<(Value, Value, Option<String>, Value)> {
+    let conn = store::open(home)?;
+    let mut stored = stored.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    let mut own_options = None;
+    let (bot, mut saved) = loop {
+        if !seen.insert(stored.clone()) {
+            return Err(Error::new(5200, "Invalid delegated section parent"));
+        }
+        let (bot, raw): (String, String) = conn.query_row(
+            "SELECT bot,options FROM native_sessions WHERE stored_id=? AND owner=?",
+            params![stored, owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let saved: Value =
+            serde_json::from_str(&raw).map_err(|e| Error::new(5200, e.to_string()))?;
+        own_options.get_or_insert_with(|| saved.clone());
+        if let Some(parent) = saved["parent_session"].as_str() {
+            stored = parent.to_owned();
+        } else {
+            break (bot, saved);
+        }
+    };
+    let settings = crate::settings::get(home)?;
+    let db = db::open(home)?;
+    let (mode, bot_workdir): (Option<String>, Option<String>) = db.query_row(
+        "SELECT approval_mode,workdir FROM bots WHERE name=?",
+        [&bot],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mode = session_approval(&db, &settings, &stored, mode.as_deref())?;
+    // Unattended jobs and their delegates keep the workspace sandbox even
+    // when the bot uses Bypass. Read the root's marker, not the child's.
+    let mode = if mode == "off" && saved["job"].is_string() {
+        "smart"
+    } else {
+        mode
+    };
+    let own = own_options.expect("section configuration");
+    saved["model"] = own["model"].clone();
+    saved["provider"] = own["provider"].clone();
+    saved["workdirOverride"] = own["workdirOverride"].clone();
+    saved["approvalMode"] = json!(mode);
+    Ok((saved, settings, bot_workdir, own))
+}
+
+/// The approval mode a section runs in now: what a fill allowed without a
+/// card in Bypass checks again before each field it types.
+pub(crate) fn approval_mode_at(home: &Path, owner: &str, stored: &str) -> Result<String> {
+    Ok(session_policy_at(home, owner, stored)?.0["approvalMode"]
+        .as_str()
+        .unwrap_or("smart")
+        .to_owned())
+}
+
 /// The approval mode of a stored session: the bot's own mode (or the global
 /// one for `inherit`), replaced by its room's mode when it runs in a room.
 fn session_approval(

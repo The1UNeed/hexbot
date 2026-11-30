@@ -153,6 +153,8 @@ export function useMobile() {
   const [heartbeats, setHeartbeats] = useState(0)
   /** Counts Discord changes, so an open Discord page shows the connection as it is. */
   const [discordChanges, setDiscordChanges] = useState(0)
+  /** Counts vault changes, a site icon found included, so an open Vault shows them. */
+  const [vaultChanges, setVaultChanges] = useState(0)
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
@@ -279,7 +281,9 @@ export function useMobile() {
       value = await current.client.request(method, params)
     } catch (error) {
       if (
-        (method === 'attachments.clear' || method.startsWith('hexbot.jobs.')) &&
+        (method === 'attachments.clear' ||
+          method.startsWith('hexbot.jobs.') ||
+          method.startsWith('hexbot.vault.')) &&
         /unknown method|method not found|unsupported method|not implemented/i.test(errorText(error))
       )
         throw new Error('This daemon is older than this app. Update it on that computer.')
@@ -898,6 +902,7 @@ export function useMobile() {
       }
       if (event.type === 'hexbot.heartbeat.changed') setHeartbeats(n => n + 1)
       if (event.type === 'hexbot.discord.changed') setDiscordChanges(n => n + 1)
+      if (event.type === 'hexbot.vault.changed') setVaultChanges(n => n + 1)
       if (
         event.type === 'hexbot.bots.changed' &&
         target?.kind === 'section' &&
@@ -1750,7 +1755,11 @@ export function useMobile() {
   const approval = async (
     requestId: string,
     choice: string,
-    answer?: EmailDraftAnswer | PluginAnswer | { username: string; password: string }
+    answer?:
+      | EmailDraftAnswer
+      | PluginAnswer
+      | { passphrase: string; secret: string }
+      | { username: string; password: string }
   ) => {
     const pending = chat.approvals.find(a => a.requestId === requestId)
     if (!pending || pending.decision) return
@@ -1851,6 +1860,7 @@ export function useMobile() {
     connects,
     heartbeats,
     discordChanges,
+    vaultChanges,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */

@@ -539,10 +539,17 @@ impl App {
                     result
                 } else if let Some(result) = rooms::call(&self.home, owner, method, p) {
                     result
-                } else if let Some(result) = crate::passwords::call(&self.home, owner, method, p) {
-                    if result.is_ok() && crate::passwords::CHANGES.contains(&method) {
-                        self.events
-                            .emit(owner, None, "hexbot.passwords.changed", json!({}));
+                } else if let Some(result) = crate::vault::call(&self.home, owner, method, p) {
+                    if result.is_ok() && crate::vault::CHANGES.contains(&method) {
+                        crate::vault::changed(&self.events, owner);
+                    }
+                    if result.is_ok() && crate::vault::LOOKS_FOR_ICONS.contains(&method) {
+                        let (events, who) = (self.events.clone(), owner.to_owned());
+                        crate::vault_icons::look_for(
+                            &self.home,
+                            owner,
+                            std::sync::Arc::new(move || crate::vault::changed(&events, &who)),
+                        );
                     }
                     result
                 } else if let Some(result) = crate::reactions::call(&self.home, owner, method, p) {

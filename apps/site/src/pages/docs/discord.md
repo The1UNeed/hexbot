@@ -59,7 +59,7 @@ Anyone in the channel can talk to the bot, so it does much less there than in it
 
 - It can **search the web**, **read web pages**, and **keep notes** about the channel. Anyone can write there, so its [dream](/docs/dreaming/) treats those notes as suggestions and keeps only what it would record itself. The dream doesn't read Discord rooms.
 - Unless it is set to **Mentions only**, it can **read the server's other channels and threads**: list them, and read their latest messages. Only that server, only channels its Discord app can see, and only channels at least as public as the one it is asked in: from **#general** it never reads a channel only some people can see.
-- It can't run commands, read or change files, use your connectors or passwords, use the bots' computer, or ask your other bots for help. A Discord room always uses **Manual** [approvals](/docs/approvals/).
+- It can't run commands, read or change files, use your connectors or the vault, use the bots' computer, or ask your other bots for help. A Discord room always uses **Manual** [approvals](/docs/approvals/).
 - It keeps its soul but never sees its **memory** or **About you** there, so nobody can talk it into sharing them. Keep secrets out of the soul of a bot you put in a public server.
 - Its replies can mention your other bots, never `@everyone`, roles or other people, and replying to someone doesn't ping them.
 - Anyone in the channel can make it spend tokens by mentioning it, and where it is an **Active member** or **Answers everyone**, by writing anything. In a busy server, set a daily token budget for each bot; your primary bot can do it for you.

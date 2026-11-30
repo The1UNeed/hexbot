@@ -136,7 +136,7 @@ describe('tags in a message', () => {
     expect(screen.getByText('my jobs')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Passwords' }))
     expect(navigate).toHaveBeenLastCalledWith({
-      params: { tab: 'passwords' },
+      params: { tab: 'vault' },
       to: '/settings/$tab'
     })
     fireEvent.click(screen.getByRole('button', { name: 'Notion' }))

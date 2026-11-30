@@ -143,11 +143,12 @@ const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
   memory: 'about',
   network: 'network',
   notifications: 'notifications',
-  passwords: 'passwords',
+  passwords: 'vault',
   plugins: 'plugins',
   providers: 'providers',
   updates: 'updates',
-  usage: 'usage'
+  usage: 'usage',
+  vault: 'vault'
 }
 /** One empty list, so a chat without comments keeps the same one. */
 const NO_COMMENTS: FileComment[] = []
@@ -1010,7 +1011,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               'extension-puzzle-outline',
               'Connectors, MCP servers, skills'
             ),
-            area('passwords', 'Passwords', 'lock-closed-outline', 'Sign-ins your bots use'),
+            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities'),
             area('computer', 'Computers', 'desktop-outline', 'Where your bots work'),
             area('activity', 'Bot activity', 'pulse-outline')
           ]

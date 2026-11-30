@@ -28,8 +28,12 @@ import {
 import { useMe } from '../stores/me'
 
 export const Route = createFileRoute('/settings/$tab')({
-  // Old links, such as the Users tab, land on the first tab.
+  // Old links, such as the Users tab, land on the first tab; Passwords is the Vault now.
   beforeLoad: ({ params }) => {
+    if (params.tab === 'passwords') {
+      throw redirect({ params: { tab: 'vault' }, replace: true, to: '/settings/$tab' })
+    }
+
     if (!SETTINGS_TABS.includes(params.tab as SettingsTab)) {
       throw redirect({ params: { tab: 'providers' }, replace: true, to: '/settings/$tab' })
     }
@@ -48,17 +52,17 @@ const ITEMS: Record<SettingsTab, SettingsTabItem<SettingsTab>> = {
   memory: { icon: Brain, id: 'memory', label: 'Memory' },
   network: { icon: Wifi, id: 'network', label: 'Network' },
   notifications: { icon: Bell, id: 'notifications', label: 'Notifications' },
-  passwords: { icon: LockKeyhole, id: 'passwords', label: 'Passwords' },
   plugins: { icon: Puzzle, id: 'plugins', label: 'Plugins' },
   privacy: { icon: ShieldEllipsis, id: 'privacy', label: 'Privacy' },
   providers: { icon: KeyRound, id: 'providers', label: 'Providers' },
   updates: { icon: Download, id: 'updates', label: 'Updates' },
-  usage: { icon: Gauge, id: 'usage', label: 'Usage' }
+  usage: { icon: Gauge, id: 'usage', label: 'Usage' },
+  vault: { icon: LockKeyhole, id: 'vault', label: 'Vault' }
 }
 
 const GROUPS: { ids: SettingsTab[]; label: string }[] = [
   { ids: ['providers', 'usage'], label: 'Models' },
-  { ids: ['plugins', 'passwords', 'computer'], label: 'Bots' },
+  { ids: ['plugins', 'vault', 'computer'], label: 'Bots' },
   { ids: ['network', 'connect'], label: 'Devices' },
   { ids: ['memory', 'approvals', 'notifications', 'appearance'], label: 'You' },
   { ids: ['updates', 'privacy', 'about'], label: 'App' },

@@ -38,7 +38,8 @@ import type {
   StatusLine,
   ToolCall,
   ToolCallStatus,
-  Usage
+  Usage,
+  VaultSecretForm
 } from '../lib/types'
 
 import { useConnection } from './connection'
@@ -180,7 +181,7 @@ export interface ApprovalRequestPayload {
   turn_id?: string
   choices?: ApprovalChoice[]
   command?: string
-  form?: EmailDraftForm | PluginForm | SignInForm
+  form?: EmailDraftForm | PluginForm | SignInForm | VaultSecretForm
   reason?: string
   request_id?: string
   rule?: string
@@ -603,7 +604,7 @@ function names(card: ApprovalRequest) {
 
   return form?.kind === 'plugin'
     ? `${form.id} ${form.action}`
-    : form?.kind === 'sign_in'
+    : form?.kind === 'sign_in' || form?.kind === 'vault_secret'
       ? form.site || form.title
       : form?.kind === 'email_draft'
         ? (card.outcome?.draft.subject ?? form.subject)
@@ -691,7 +692,11 @@ const stopSteps = <T extends Message>(messages: T[], status: ToolCallStatus): T[
   if (status === 'ok' && hasRunning && hasPendingMeta) {
     for (const message of messages) {
       for (const call of message.toolCalls) {
-        if (call.name === ASKING_TOOL && call.status === 'error' && call.absorbedError !== undefined) {
+        if (
+          call.name === ASKING_TOOL &&
+          call.status === 'error' &&
+          call.absorbedError !== undefined
+        ) {
           absorbedPool.push({ call, used: false })
         }
       }
@@ -1017,10 +1022,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         const shown = state.bySession[sessionId]
         const existing = shown && snapshot ? reconcile(shown, snapshot) : shown
 
-        const hydratedMessage = (
-          id: string,
-          toolCalls: ToolCall[]
-        ): TranscriptMessage => ({
+        const hydratedMessage = (id: string, toolCalls: ToolCall[]): TranscriptMessage => ({
           attachments: [],
           createdAt: 0,
           id,
@@ -1041,9 +1043,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         )
 
         if (!existing || !existing.messages.length || differentTurn) {
-          const initial = calls.length
-            ? [hydratedMessage(`hydrated-turn:${sessionId}`, calls)]
-            : []
+          const initial = calls.length ? [hydratedMessage(`hydrated-turn:${sessionId}`, calls)] : []
 
           return {
             bySession: {
@@ -1127,8 +1127,8 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
               const sameOcc = Boolean(
                 current.occurrenceId &&
-                  incoming.occurrenceId &&
-                  current.occurrenceId === incoming.occurrenceId
+                incoming.occurrenceId &&
+                current.occurrenceId === incoming.occurrenceId
               )
 
               if (current.occurrenceId && incoming.occurrenceId && !sameOcc) {
@@ -1424,7 +1424,8 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
                   tool =>
                     !tool.parentToolCallId &&
                     tool.toolId === payload.parent_tool_call_id &&
-                    (!explicitParentOccurrenceId || tool.occurrenceId === explicitParentOccurrenceId) &&
+                    (!explicitParentOccurrenceId ||
+                      tool.occurrenceId === explicitParentOccurrenceId) &&
                     (!transcript.identity?.messageId ||
                       tool.messageId === transcript.identity.messageId) &&
                     (!transcript.identity?.turnId ||
@@ -1806,7 +1807,11 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
               // A completion without matching occurrence_id (including parallel calls that
               // share call_0 and message_id in one fragment) must never bind to a
               // message_bot call with a different target, wait/send mode, outcome, or thread.
-              if (!(occurrenceId && call.occurrenceId) && call.name === ASKING_TOOL && incomingAsk) {
+              if (
+                !(occurrenceId && call.occurrenceId) &&
+                call.name === ASKING_TOOL &&
+                incomingAsk
+              ) {
                 if (!asksCompatible(call, incomingAsk)) {
                   return false
                 }
@@ -2050,9 +2055,9 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
         const failed = Boolean(
           payload.error ||
-            payload.partial === true ||
-            payload.status === 'error' ||
-            payload.status === 'interrupted'
+          payload.partial === true ||
+          payload.status === 'error' ||
+          payload.status === 'interrupted'
         )
 
         const finishStatus: ToolCallStatus = failed ? 'error' : 'ok'
@@ -2151,6 +2156,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         choices: payload.choices ?? ['once', 'deny'],
         command: payload.command,
         ...((payload.form?.kind === 'sign_in' ||
+          payload.form?.kind === 'vault_secret' ||
           payload.form?.kind === 'plugin' ||
           payload.form?.kind === 'email_draft') && {
           form: payload.form
@@ -2195,9 +2201,13 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         title:
           payload.form?.kind === 'sign_in'
             ? 'Sign-in needed'
-            : payload.form?.kind === 'email_draft'
-              ? 'Email draft ready'
-              : 'Approval needed'
+            : payload.form?.kind === 'vault_secret'
+              ? payload.form.type === 'ssh_key'
+                ? 'SSH key needed'
+                : 'API key needed'
+              : payload.form?.kind === 'email_draft'
+                ? 'Email draft ready'
+                : 'Approval needed'
       })
     },
 
@@ -2517,7 +2527,11 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
         for (const [sessionId, transcript] of Object.entries(state.bySession)) {
           let sessionChanged = false
-          const sectionResolved = Boolean(transcript.sectionId && sections.has(transcript.sectionId))
+
+          const sectionResolved = Boolean(
+            transcript.sectionId && sections.has(transcript.sectionId)
+          )
+
           const messages: TranscriptMessage[] = []
 
           for (const message of transcript.messages) {
@@ -2547,7 +2561,9 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
             if (hasContent) {
               const { error: _error, errorDetail: _detail, status, ...rest } = message
-              messages.push(status === 'error' ? rest : { ...rest, ...(status !== undefined && { status }) })
+              messages.push(
+                status === 'error' ? rest : { ...rest, ...(status !== undefined && { status }) }
+              )
             }
           }
 

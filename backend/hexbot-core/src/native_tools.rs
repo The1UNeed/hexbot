@@ -2731,28 +2731,27 @@ pub async fn browser_fill(
 pub async fn computer_fill(
     home: &Path,
     bot: &str,
-    fills: &[(Option<Value>, String)],
+    points: &[Value],
+    values: impl FnOnce() -> Result<Vec<String>>,
+    still_allowed: crate::computers::Check,
 ) -> Result<()> {
     if !enabled(home, bot, "computer_use")? {
         return Err(Error::new(4302, "tool is disabled: computer_use"));
     }
-    let mut points = vec![];
-    for (point, secret) in fills {
-        let point = match point {
-            Some(point) => Some(
-                point
-                    .as_array()
-                    .filter(|v| v.len() == 2)
-                    .and_then(|v| Some((v[0].as_i64()?, v[1].as_i64()?)))
-                    .ok_or_else(|| Error::new(4200, "coordinate must be [x, y]"))?,
-            ),
-            None => None,
-        };
-        points.push((point, secret.clone()));
-    }
+    let points = points
+        .iter()
+        .map(|point| {
+            point
+                .as_array()
+                .filter(|v| v.len() == 2)
+                .and_then(|v| Some((v[0].as_i64()?, v[1].as_i64()?)))
+                .map(Some)
+                .ok_or_else(|| Error::new(4200, "coordinate must be [x, y]"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let cfg = common::merged_config(home, bot)?;
     let env = connectors::credentials(home, bot)?;
-    crate::computers::fill(home, bot, &cfg, &env, &points).await
+    crate::computers::fill(home, bot, &cfg, &env, &points, values, still_allowed).await
 }
 
 #[cfg(test)]

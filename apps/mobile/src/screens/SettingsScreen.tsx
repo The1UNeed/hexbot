@@ -32,7 +32,7 @@ export interface DaemonArea {
     | 'licenses'
     | 'network'
     | 'notifications'
-    | 'passwords'
+    | 'vault'
     | 'plugins'
     | 'providers'
     | 'settings'

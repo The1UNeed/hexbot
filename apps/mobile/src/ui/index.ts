@@ -78,3 +78,4 @@ export {
   useTheme
 } from './theme'
 export { useKeyboardVisible } from './useKeyboard'
+export { VaultIcon } from './VaultIcon'

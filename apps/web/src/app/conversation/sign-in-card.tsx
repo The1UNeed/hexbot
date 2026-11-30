@@ -9,10 +9,10 @@ import { transcriptActions } from '../../stores/transcripts'
 import { CardField, CardStatus, ConnectCard } from './connect-card'
 
 /**
- * The secure sign-in card a bot shows with `hexbot_passwords`. The form
- * folds behind Sign in; what the user types goes to the daemon with the
- * answer, which saves it in Passwords for every bot and types it into the
- * page. The bot never sees it, and nothing typed is kept in the transcript.
+ * The secure sign-in card a bot shows with `hexbot_vault`. The form folds
+ * behind Sign in; what the user types goes to the daemon with the answer,
+ * which saves it in the vault for every bot; the bot then fills it in. The
+ * bot never sees it, and nothing typed is kept in the transcript.
  */
 export function SignInCard({ approval, form }: { approval: ApprovalRequest; form: SignInForm }) {
   const [open, setOpen] = useState(false)
@@ -77,7 +77,11 @@ export function SignInCard({ approval, form }: { approval: ApprovalRequest; form
           </CardStatus>
         ) : null
       }
-      subtitle={form.update ? `The saved password for ${form.site} didn't work` : form.site}
+      subtitle={
+        form.update
+          ? `The saved password for ${form.site} didn't work. The bots that had it keep it.`
+          : form.site
+      }
       title={form.title}
     >
       {approval.decision || !open ? null : (

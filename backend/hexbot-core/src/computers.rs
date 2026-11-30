@@ -1971,13 +1971,21 @@ fn mcp_server(
 
 /// Types saved secrets: a click on each field first when a point is given,
 /// all in one turn, so no other bot's click lands between a click and its
-/// typing. Nothing Cua answers goes back to the bot.
+/// typing. Nothing Cua answers goes back to the bot. The secrets are read
+/// by `values` once the turn is held, one for each point, so an item taken
+/// away while the computer was busy types nothing and a one-time code is
+/// fresh (the caller checks there too, before reading them).
+/// `still_allowed` is asked again before each click and each field, with
+/// the computer's connection held, right before the action is sent; its
+/// refusal is said as it is.
 pub async fn fill(
     home: &Path,
     bot: &str,
     cfg: &Value,
     env: &BTreeMap<String, String>,
-    fills: &[(Option<(i64, i64)>, String)],
+    points: &[Option<(i64, i64)>],
+    values: impl FnOnce() -> Result<Vec<String>>,
+    still_allowed: Check,
 ) -> Result<()> {
     if with(home, |c| c.paused) {
         return Err(paused_error());
@@ -1996,43 +2004,67 @@ pub async fn fill(
     let server = mcp_server(home, bot, cfg, env)?;
     warm(home, bot, &server, &turn).await?;
     still_granted(home, bot)?;
+    let secrets = values()?;
+    if secrets.len() != points.len() {
+        return Err(Error::new(
+            5200,
+            "Hexbot couldn't read every field to type.",
+        ));
+    }
     with(home, |c| {
         c.actor = Some(bot.to_owned());
         c.activity = Some("type".to_owned());
     });
     changed(home);
     let _acting = Acting { home };
-    for (point, secret) in fills {
+    // A refusal from the check is said as it is; anything the computer
+    // answers stays unsaid, as it could hold the typed text.
+    let refused: Arc<std::sync::Mutex<Option<(i64, String)>>> = Arc::default();
+    let still_allowed: Check = {
+        let (check, refused) = (still_allowed, refused.clone());
+        Arc::new(move || {
+            check().inspect_err(|e| {
+                *refused.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some((e.code, e.message.clone()));
+            })
+        })
+    };
+    let said = |_: Error| match refused.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        Some((code, message)) => Error::new(code, message),
+        None => Error::new(
+            4211,
+            "Could not type on the computer. Take a screenshot and try again.",
+        ),
+    };
+    for (point, secret) in points.iter().zip(&secrets) {
         // Before every step: a grant taken away mid-fill types nothing more.
         still_granted(home, bot)?;
         if let Some((x, y)) = *point {
             aim(home, bot, "click", Some((x, y)));
-            act_request(
+            request_with(
                 home,
                 bot,
                 &server,
                 "computer_click",
                 json!({"x":x,"y":y,"button":"left"}),
                 &turn,
+                Some(still_allowed.clone()),
             )
-            .await?;
+            .await
+            .map_err(said)?;
         }
         still_granted(home, bot)?;
-        act_request(
+        request_with(
             home,
             bot,
             &server,
             "computer_type",
             json!({"text":secret}),
             &turn,
+            Some(still_allowed.clone()),
         )
         .await
-        .map_err(|_| {
-            Error::new(
-                4211,
-                "Could not type on the computer. Take a screenshot and try again.",
-            )
-        })?;
+        .map_err(said)?;
     }
     Ok(())
 }
@@ -2047,8 +2079,21 @@ async fn act_request(
     args: Value,
     turn: &Arc<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<Value> {
-    request_with(home, bot, server, tool, args, turn, true).await
+    request_with(
+        home,
+        bot,
+        server,
+        tool,
+        args,
+        turn,
+        Some(Arc::new(|| Ok(()))),
+    )
+    .await
 }
+
+/// A check run with the computer's connection held, right before an action
+/// is sent: one more thing that must still be true, such as a fill's.
+pub type Check = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 /// One call to the computer. It runs to its end even if the bot is stopped,
 /// and keeps the turn until then, so no other bot acts on the screen meanwhile.
 async fn request(
@@ -2059,7 +2104,7 @@ async fn request(
     args: Value,
     turn: &Arc<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<Value> {
-    request_with(home, bot, server, tool, args, turn, false).await
+    request_with(home, bot, server, tool, args, turn, None).await
 }
 async fn request_with(
     home: &Path,
@@ -2068,7 +2113,8 @@ async fn request_with(
     tool: &str,
     args: Value,
     turn: &Arc<tokio::sync::OwnedMutexGuard<()>>,
-    checked: bool,
+    // An action: the bot's grant, then this, checked with the session held.
+    checked: Option<Check>,
 ) -> Result<Value> {
     let (home, bot, server, name) = (
         home.to_owned(),
@@ -2079,7 +2125,7 @@ async fn request_with(
     let held = turn.clone();
     let result = tokio::spawn(async move {
         let _held = held;
-        if checked {
+        if let Some(also) = checked {
             connectors::mcp_call_config_checked(
                 &home,
                 &bot,
@@ -2088,7 +2134,11 @@ async fn request_with(
                 &name,
                 args,
                 true,
-                || still_granted(&home, &bot),
+                || {
+                    // The slower check first, the computer's grant last.
+                    also()?;
+                    still_granted(&home, &bot)
+                },
             )
             .await
         } else {

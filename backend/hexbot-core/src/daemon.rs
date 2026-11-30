@@ -278,6 +278,9 @@ async fn run() -> Result<()> {
     // build may need to restore the snapshot of an update that failed.
     let trial = hexbot_core::update_trial::on_start(&home)?;
     if let Some(trial) = &trial {
+        // A rolled-back build reads its vault where it left it: the vault
+        // moves only once this build is kept.
+        hexbot_core::vault::hold_move(&home);
         trial.start_watchdog(
             tokio::runtime::Handle::current(),
             hexbot_core::update_trial::WATCHDOG,
@@ -398,6 +401,7 @@ async fn serve(
             // so a trial never runs a job or answers a room twice.
             if let Some(trial) = trial {
                 trial.commit()?;
+                hexbot_core::vault::allow_move(&home);
                 println!("Update to {} committed", trial.trial().to_version);
             }
             let phase = Instant::now();

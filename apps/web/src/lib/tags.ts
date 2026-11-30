@@ -48,12 +48,12 @@ export const SETTINGS_PAGES = [
   'memory',
   'network',
   'notifications',
-  'passwords',
   'plugins',
   'privacy',
   'providers',
   'updates',
-  'usage'
+  'usage',
+  'vault'
 ] as const
 
 export type SettingsPage = (typeof SETTINGS_PAGES)[number]
@@ -214,7 +214,8 @@ export function tagOf(href: string | null | undefined): null | Tag {
     case 'room':
       return value ? { kind: 'room', room: value } : null
     case 'settings': {
-      const page = value.toLowerCase()
+      // Passwords is the Vault now; messages from before still open it.
+      const page = value.toLowerCase() === 'passwords' ? 'vault' : value.toLowerCase()
 
       return (SETTINGS_PAGES as readonly string[]).includes(page) ? { kind: 'settings', page } : null
     }

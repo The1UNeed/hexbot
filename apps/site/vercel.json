@@ -5,7 +5,8 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "redirects": [
-    { "source": "/docs/multi-user/", "destination": "/docs/connect/", "permanent": true }
+    { "source": "/docs/multi-user/", "destination": "/docs/connect/", "permanent": true },
+    { "source": "/docs/passwords/", "destination": "/docs/vault/", "permanent": true }
   ],
   "rewrites": [
     { "source": "/ingest/static/(.*)", "destination": "https://us-assets.i.posthog.com/static/$1" },

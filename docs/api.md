@@ -141,10 +141,13 @@ data model. The native transport and event projection live in
   background sections cannot wait for approval; actions that need it are
   refused. Opening a section re-emits its pending approval. An approval with a
   `form` (`{kind: "sign_in", title, site, url, username, update}`) is the
-  sign-in card `hexbot_passwords` shows: answer `once` with `username` and
-  `password` (4202 without a password), or `deny` to cancel. What was typed
-  goes to the waiting tool only and is saved in Passwords; no event, log or
-  history row carries it. A `form` with `kind: "plugin"` is the plugin card
+  sign-in card `hexbot_vault` shows: answer `once` with `username` and
+  `password` (4202 without a password), or `deny` to cancel. A `form` with
+  `kind: "vault_secret"` (`{type: "api_key" | "ssh_key", title, site, url,
+  variable, host, update}`) is its key card: answer `once` with `secret` (4202
+  without one) and, for an SSH key, `passphrase`. What was typed goes to the
+  waiting tool only and is saved in the vault; no event, log or history row
+  carries it. A `form` with `kind: "plugin"` is the plugin card
   `hexbot_plugins` shows: `{action: "install" | "enable" | "setup", id, name,
   description, icon, bot, other, detail, run, fields, providers, provider}`
   (`other` when it is for another bot than the one asking; `run`, with
@@ -2002,46 +2005,176 @@ include Pi's `nested_calls` record, with `section_id` enriched onto nested
 nested steps below the code step both live and after reload. Pi retains nested
 arguments and status, not full nested result bodies; its record is bounded.
 
-### Passwords
+### Vault
 
-Each user has one KeePass (KDBX 4) vault, `<home>/users/<id>/passwords/passwords.kdbx`.
-Its key, 256 random bits written as hex, is the vault's KeePass password. It
-lives in the macOS Keychain (service `hexbot-passwords`) or the Linux Secret
-Service, or, where neither works, in `<home>/users/<id>/passwords/passwords.key`
-(`0600`). `HEXBOT_PASSWORD_KEY_STORE=file` always uses the key file; `pnpm dev`
-and the mobile smoke test set it so temporary daemons leave nothing in the
-login keychain. Bots' shells and file tools can't read that folder, temporary files included. A vault
-whose key can't be read stays locked (5300); Hexbot never replaces it.
+Each user has one KeePass (KDBX 4) vault, `<home>/users/<id>/vault/vault.kdbx`,
+holding logins, API keys, SSH keys and identities. Its key, 256 random bits
+written as hex, is the vault's KeePass password. It lives in the macOS Keychain
+(service `hexbot-vault`) or the Linux Secret Service, or, where neither works,
+in `<home>/users/<id>/vault/vault.key` (`0600`). `HEXBOT_PASSWORD_KEY_STORE=file`
+always uses the key file; `pnpm dev` and the mobile smoke test set it so
+temporary daemons leave nothing in the login keychain. Bots' shells and file
+tools can't read that folder, temporary files included. A vault whose key
+can't be read stays locked (5300); Hexbot never replaces it.
 
-A login lists the bots that may use it in the entry's custom data
-`hexbot.bots`; `bots: null` means every bot, including bots created later.
-Deleting a bot takes it off every list; the bot's name stays reserved until that succeeds.
+A vault from before the rename, in `users/<id>/passwords/` with its key in the
+`hexbot-passwords` keychain item, moves on first use: the key file, then the
+vault, each renamed (never copied, so a save to the old path afterwards is a
+new file there, kept as a conflict), and the keychain key is
+copied to `hexbot-vault` and checked before the old item is removed. A move
+that stops part way is finished next time; an older daemon no longer finds the
+vault after it. The old folder first moves aside whole, in one rename, so a
+KeePass app saving to the old path afterwards fails visibly rather than
+writing a file the move would delete. While a daemon update is on trial nothing moves: vault
+calls that would move it fail (5300) until the update is committed, and a
+deleted bot's name stays reserved meanwhile. Once a vault is in `vault/`,
+nothing is copied into it: an
+old folder that holds anything different, as after saving on an older daemon,
+is kept whole with its own key as `users/<id>/vault/passwords-<time>-<id>/`,
+and so is one holding any other file, such as a backup, or a folder under the
+vault's or key's name. A key file already in `vault/` with no vault beside it
+(from a failed first save) is set aside as `vault.key.before-move-<id>`, kept,
+so the old vault moves in with its own key: its key file, or the keychain's
+key once that is found to open it and the file isn't. A key file in place that can't be
+read now, or a keychain that can't answer, leaves the move to be tried again.
 
-- `hexbot.passwords.list {}` → `{logins: [Login], bots: [string], store:
-  "keychain" | "secret_service" | "file" | "locked" | null}`. A `Login` is
-  `{id, title, url, site, username, bots, has_password, has_code, notes,
-  updated_at}`, never a password or code key.
-- `hexbot.passwords.save {id?, title?, url?, username?, password?, code?,
-  notes?, bots?}` → `{login}`. Without `id` it creates a login and needs a
-  password and a site or title. Fields left out stay. `code` is an
-  `otpauth://` link or base32 key; an empty `code` removes it. `url` must be
-  http or https.
-- `hexbot.passwords.set_bots {id, bots}` → `{login}`.
-- `hexbot.passwords.delete {id}` → `{deleted}`.
-- `hexbot.passwords.reveal {id}` → `{login, password, code: {code,
-  valid_for} | null}`, for the owner's own clients.
+Items keep to KeePass conventions so KeePassXC shows them: a login's standard
+fields; an API key in the entry's password with its variable in the `Variable`
+field; an SSH key as an attachment with KeePassXC's `KeeAgent.settings` beside
+it (never added to an agent when the vault opens), its passphrase as the
+password and its public half in `Public key`; an identity's fields as named
+string fields. The type is the entry's custom data `hexbot.type`; an entry
+without one is a login, or an SSH key when `KeeAgent.settings` is attached.
+An item lists the bots that may use it in `hexbot.bots`; `bots: null` means
+every bot, including bots created later. Deleting a bot takes it off every
+list; the bot's name stays reserved until that succeeds.
 
-Changes, including a bot's sign-in card, emit `hexbot.passwords.changed {}`.
+A site's icon is the entry's KeePass custom icon. After a list or a save the
+daemon asks the site of each login or API key without an icon for one, as
+KeePassXC's Download favicon does: the page's `apple-touch-icon` or largest
+non-SVG `rel=icon`, else `/favicon.ico`, kept as a PNG of at most 64 pixels.
+An SSH key whose passphrase takes more than 128 bcrypt rounds to open is
+refused. Entries in KeePass's recycle bin, or a group inside it, are gone:
+no list, lookup, fill or lease finds them. Bare IP addresses are never asked, and every request, redirect and icon link
+goes through `common::safe_get`, which follows the daemon's own
+`security.allow_private_urls` (off by default; a bot's override never counts).
+While it is off, a site on the user's own network gets letters, and so does
+every new site behind a VPN or proxy that answers DNS with placeholder
+addresses (such as `198.18.0.0/15`). At most six icons are tried per site. A
+site without an icon is asked again after a week, when the item's site
+changes, or once the setting is turned on.
+An icon set in a KeePass app stays, even when its item's site changes, and
+Hexbot never removes an icon it didn't fetch.
+Items that find one emit `hexbot.vault.changed`.
 
-The bot tool `hexbot_passwords` is offered to a bot with Computer use, in
-its own chat and its scheduled jobs; rooms and threads between bots never get
-it. `list` returns `{id, title, site, username, has_code}`. `ask` shows the
-sign-in card (refused in a job); the login it saves goes to every bot. `fill
-{id, fields: [{field: username | password | code, coordinate}]}` types on the
-bots' computer and asks first unless the bot runs in Bypass. A field with a
-`ref`, from the daemon's retired browser, is refused. The primary bot, in its own chat, also
-has `share {id, bots}`, `update {id, title?, url?, username?}` and `delete`
-(always asks).
+- `hexbot.vault.list {}` → `{items: [Item], bots: [string], store: "keychain"
+  | "secret_service" | "file" | "locked" | null}`. An `Item` is `{id, type:
+  "login" | "api_key" | "ssh_key" | "identity", title, url, site, username,
+  bots, notes, icon, updated_at}` with, by type, `has_password, has_code`;
+  `variable, has_key`; `host, public_key, algorithm, fingerprint,
+  has_passphrase`; or `fields` (the names of the filled identity fields) and
+  `name`, the identity's full name, which the owner's list shows and a bot's
+  list leaves out. Never a password, key or code key, and no other identity
+  value.
+- `hexbot.vault.save {id?, type?, title?, url?, username?, notes?, bots?, ...}`
+  → `{item}`. Without `id` it creates an item of `type` (login by default);
+  a type never changes. Secrets: a login's `password` and `code` (an
+  `otpauth://` link or base32 key; empty removes it); an API key's `key` and
+  `variable` (letters, digits and `_`, never one the shell, the loader or
+  Hexbot reads; default from the title, `OpenAI` → `OPENAI_API_KEY`); an SSH
+  key's `private_key` (OpenSSH format; one with a passphrase needs
+  `passphrase`, which must open it) and `host`; an identity's `fields`, an
+  object of `name, email, phone, company, address1, address2, city, region,
+  postcode, country, birthday, passport, license, national_id`, where an empty
+  value clears one. Fields left out stay. `url` must be http or https.
+- `hexbot.vault.generate {title, host?, notes?, bots?}` → `{item}`: a new Ed25519 SSH key.
+
+Replacing an SSH key's private key keeps every other attachment and the
+user's KeePassXC agent options, changing only the key's name in
+`KeeAgent.settings`; it is refused (4202) when KeePassXC reads the key from a
+file on disk, or when the key or its settings are also stored under another
+name in the same entry or in one of its earlier versions, as KeePassXC
+stores an identical attachment once (another entry sharing it keeps its
+copy). The key card checks this before it shows. A key's attachment is the
+one `KeeAgent.settings` names; with no settings, the entry's only
+attachment. A passphrase given for a key without one is
+refused, as is an API key containing a NUL character. The reader's record of
+who uses each attachment is rebuilt on every load, so removing one entry's
+use never drops a copy another still has, and an icon is removed only when no
+entry, version or group shows it.
+- `hexbot.vault.set_bots {id, bots, expected?}` → `{item}`. With `expected`,
+  the bots the app showed, it refuses (4209) when they changed meanwhile, so a
+  stale switch never gives back a bot someone took away.
+- `hexbot.vault.delete {id}` → `{deleted}`.
+- `hexbot.vault.reveal {id}` → `{item}` with `password, code: {code,
+  valid_for} | null`, `key`, `private_key, passphrase`, or `fields`, for the
+  owner's own clients.
+- `hexbot.vault.icons {}` → `{icons: {<icon id>: "data:image/png;base64,…"}}`.
+
+Changes, a bot's card included, emit `hexbot.vault.changed {}` and, for apps
+from before the rename, `hexbot.passwords.changed {}`. Those apps keep
+`hexbot.passwords.list | save | set_bots | delete | reveal`, which see and
+change logins only, in their old shapes (`{logins}`, `{login}`). Apps meeting
+a daemon from before the Vault say to update it.
+
+The bot tool `hexbot_vault` is offered to a bot with Computer use or a
+terminal, in its own chat and its scheduled jobs; rooms and threads
+between bots never get it. `list` returns `{id, type, title}` with a login's
+`site, username, has_code`, an API key's `site, variable`, an SSH key's
+`host, public_key`, or an identity's `fields`. `ask {type?: login | api_key |
+ssh_key}` shows the sign-in card or the key card (refused in a job); what it
+saves goes to every bot (a replacement keeps the bots that had it). `fill
+{id, fields: [{field, coordinate}]}` types a login's `username | password |
+code` or an identity's fields into the page on the bots' computer, where the
+daemon can't see the site, so it asks first unless the bot runs in Bypass (a
+scheduled job, which can't ask, can't fill). A `ref` from the retired browser
+is refused. Listing the vault looks for missing site icons, which writes a
+note of the look into the file, so a KeePass app with it open sees it change. `generate {title, host?}` (refused in a job) makes an SSH key and returns its
+public key. Filling and leasing need the item shared with the bot, the
+primary bot included: it lists every item to manage them, and uses only what
+it is given. A save refuses (5301) when another app, such as KeePassXC,
+changed the vault since Hexbot read it; the icon writer reads it again and
+retries. An API key's variable and an SSH key's public half are read from
+the entry each time, so edits made in a KeePass app count. The primary bot, in its own chat, also has `share {id, bots}`,
+`update {id, title?, url?, username?, variable?, host?}` and `delete` (always
+asks).
+
+API keys and SSH keys reach a command through the bash tool's `vault: [id]`,
+on this computer only. The extension asks the daemon with the bridge request
+`hexbot_vault_lease {ids, computer, check: true}` for the items' titles (with
+an API key's variable and an SSH key's host) and their `revisions`, then asks
+the user (Manual) or the reviewer (Auto) every time; the reviewer gets the
+titles in place of the ids, and the card never offers Always allow. Bypass
+asks nobody, but the daemon still checks every id. Right before the command
+runs it leases them with the `revisions` it was allowed with, refused (4302)
+when an item changed since: an API key joins the command's environment as its variable, and SSH keys
+go into an OpenSSH `ssh-agent` started for that command, added from stdin, so
+`SSH_AUTH_SOCK` is all the command gets. The key values are replaced with
+`[hidden]` in the command's output as it streams, through Pi's own `exec`
+wrapped by the extension, before Pi buffers, truncates, shows or spools any of
+it, and again in the result. Its stderr joins stdout in the command itself
+(`exec 2>&1`), so there is one stream; every byte any occurrence of a key
+covers, overlapping or not, is hidden, each run as one `[hidden]`, and only
+the last (longest key − 1) bytes wait for the next chunk. An API key shorter
+than eight characters, as a KeePass app can leave one, is refused (4202). The check, the revisions and the keys each come
+from one read of the vault, the sharing check included. `hexbot_vault_release
+{lease}` ends the agent when the command ends; a lease also ends as soon as
+its conversation is stopped or closed, however that happens (a lease
+registered after a Stop is refused, its agent killed), when the daemon shuts
+down, and after four hours at most; the agent's keys expire after four hours
+by themselves, and a supervisor (`/bin/sh`) holding the read end of a pipe
+from the daemon ends the agent the moment that pipe closes, a daemon crash
+included. After leasing,
+the extension checks the approval mode, working directory and this
+computer's terminal again and releases the lease if any changed. Two API
+keys with the same variable can't go to one command (4202). A scheduled job
+can't be asked or reviewed, and runs in Auto even for a bot in Bypass, so its
+commands can't use saved keys. A command that reaches the network, as SSH does, also needs
+`full_access`. The bash tool offers `vault` only in a conversation whose
+frozen tools include `hexbot_vault`. Commands on another computer can't use
+the vault yet. A key card's answer is checked before the card settles (an
+API key of at least eight characters, an OpenSSH key its passphrase opens),
+so a wrong one keeps the card open.
 
 ### Providers and models
 
@@ -2391,7 +2524,7 @@ emits `hexbot.rooms.event {room_id, event}`. Turn state changes emit
 `hexbot.rooms.turn {id, room_id, bot, live_session_id, status}`. Room events go
 to the owner.
 Dream triggers emit `hexbot.dreaming.changed {bot}`.
-Password changes emit `hexbot.passwords.changed {}`.
+Vault changes emit `hexbot.vault.changed {}` and `hexbot.passwords.changed {}`.
 Connector mutations emit `hexbot.connectors.changed {connector, bot?}` and
 `hexbot.bots.changed`. Recording a runtime failure emits
 `hexbot.bots.incident {bot, section_id, room_id, session_id, incident: {id,
