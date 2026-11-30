@@ -3,10 +3,11 @@
 //! key through a card, has the daemon type a login's or an identity's
 //! fields into a page on the bots' computer, makes SSH keys, and gives API
 //! keys and SSH keys to a command through the bash tool's `vault` (the
-//! extension leases them here with `hexbot_vault_lease`). The daemon can't
-//! see which site the bots' computer shows, so filling asks the user unless
-//! the bot runs in Bypass. The primary bot, in its own chat, also chooses
-//! which bots get each item, renames and deletes them.
+//! extension leases them here with `hexbot_vault_lease`). On the bots'
+//! computer, where the daemon can't see which site is showing, filling runs
+//! automatically in Auto and Bypass and asks the user in Manual. The primary
+//! bot, in its own chat, also chooses which bots get each item, renames and
+//! deletes them.
 use super::*;
 use crate::vault::{self, CommandSecret};
 use std::collections::HashMap;
@@ -28,10 +29,15 @@ pub(super) fn descriptor() -> Value {
         .collect::<Vec<_>>();
     let mut fields = vec!["username", "password", "code"];
     fields.extend(identity.iter().copied());
+    let fill_policy = if cfg!(unix) {
+        "It runs automatically in Auto and Bypass, and asks the user first in Manual."
+    } else {
+        "It is unavailable when Hexbot runs on Windows."
+    };
     json!({
         "name": NAME,
         "label": "Vault",
-        "description": format!("The user's vault: logins, API keys, SSH keys and identities, kept for their bots. You never see a password, key or identity field: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never reaches you. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. It asks the user first, except in Bypass. After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
+        "description": format!("The user's vault: logins, API keys, SSH keys and identities, kept for their bots. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
         "parameters": {
             "type": "object",
             "properties": {
@@ -239,31 +245,53 @@ async fn agent(keys: &[Zeroizing<String>]) -> Result<(String, Agent)> {
     Ok((socket_text, agent))
 }
 
+/// Run blocking vault reads off the Tokio async worker threads so waiting on
+/// the vault mutex can never stall an in-flight MCP write or Stop.
+async fn vault_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::new(5200, e.to_string()))?
+}
+
 impl Runtime {
     pub(super) async fn vault_tool(&self, s: &Arc<Live>, args: &Value) -> Result<Value> {
         if !s.tools.iter().any(|t| t["name"] == NAME) {
             return Err(Error::new(4210, "This tool is disabled for this section."));
         }
         let owner = s.owner.as_str();
+        let (start_approval_epoch, start_desktop_epoch, admitted_item_epoch) = TOOL_CALL
+            .try_with(|call| {
+                (
+                    call.approval_epoch,
+                    call.desktop_epoch,
+                    call.vault_item_epoch,
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    crate::computers::approval_epoch(&self.home, &s.bot),
+                    crate::computers::desktop_epoch(&self.home, &s.bot),
+                    None,
+                )
+            });
         let settings = self.session_settings(s)?;
         let job = settings["job"].is_string();
         let primary = self.vault_primary(s, job)?;
-        let usable = |id: &str| -> Result<Value> {
-            let item = vault::find(&self.home, owner, id)?;
-            if !primary && !vault::allowed(&item, &s.bot) {
-                return Err(Error::new(
-                    4302,
-                    "That item isn't shared with you. Use one from list, or ask the user.",
-                ));
-            }
-            Ok(item)
-        };
         match required(args, "action")? {
             "list" => {
-                let items = vault::list(&self.home, owner, (!primary).then_some(s.bot.as_str()))?
-                    .iter()
-                    .map(|item| listed(item, primary))
-                    .collect::<Vec<_>>();
+                let (home, owner_owned, filter_bot) = (
+                    self.home.clone(),
+                    s.owner.clone(),
+                    (!primary).then(|| s.bot.clone()),
+                );
+                let items =
+                    vault_blocking(move || vault::list(&home, &owner_owned, filter_bot.as_deref()))
+                        .await?
+                        .iter()
+                        .map(|item| listed(item, primary))
+                        .collect::<Vec<_>>();
                 let empty = items.is_empty();
                 let mut out = json!({"items": items});
                 if empty {
@@ -281,7 +309,26 @@ impl Runtime {
                     ));
                 }
                 let existing = match args["id"].as_str().filter(|id| !id.is_empty()) {
-                    Some(id) => Some(usable(id)?),
+                    Some(id) => {
+                        let (home, owner_owned, id_owned, bot_owned) = (
+                            self.home.clone(),
+                            s.owner.clone(),
+                            id.to_owned(),
+                            s.bot.clone(),
+                        );
+                        let item = vault_blocking(move || {
+                            let item = vault::find(&home, &owner_owned, &id_owned)?;
+                            if !primary && !vault::allowed(&item, &bot_owned) {
+                                return Err(Error::new(
+                                    4302,
+                                    "That item isn't shared with you. Use one from list, or ask the user.",
+                                ));
+                            }
+                            Ok(item)
+                        })
+                        .await?;
+                        Some(item)
+                    }
                     None => None,
                 };
                 let kind = match (&existing, args["type"].as_str()) {
@@ -304,15 +351,32 @@ impl Runtime {
             "fill" => {
                 {
                     // Using an item takes its grant, the primary bot's too:
-                    // managing items is not using them.
-                    let item = vault::find(&self.home, owner, required(args, "id")?)?;
+                    // managing items is not using them. Capture the item's
+                    // invalidation epoch before reading it so an edit committed
+                    // between lookup and fill cannot become the new baseline.
+                    let id = required(args, "id")?;
+                    let start_item_epoch = admitted_item_epoch
+                        .unwrap_or_else(|| crate::computers::vault_item_epoch(&self.home, id));
+                    let (home, owner_owned, id_owned) =
+                        (self.home.clone(), s.owner.clone(), id.to_owned());
+                    let item =
+                        vault_blocking(move || vault::find(&home, &owner_owned, &id_owned)).await?;
                     if !vault::allowed(&item, &s.bot) {
                         return Err(Error::new(
                             4302,
                             "That item isn't shared with you. Use one from list, or ask the user.",
                         ));
                     }
-                    self.vault_fill(s, args, item, Some(s.bot.as_str())).await
+                    self.vault_fill(
+                        s,
+                        args,
+                        item,
+                        Some(s.bot.as_str()),
+                        start_approval_epoch,
+                        start_desktop_epoch,
+                        start_item_epoch,
+                    )
+                    .await
                 }
             }
             "generate" => {
@@ -330,7 +394,7 @@ impl Runtime {
                     .filter(|t| !t.is_empty())
                     .ok_or_else(|| Error::new(4200, "missing parameter: title"))?;
                 let private_key = vault::new_private_key(title)?;
-                let item = vault::save(
+                let item = vault::save_async_checked(
                     &self.home,
                     owner,
                     &json!({
@@ -339,8 +403,11 @@ impl Runtime {
                         "host": args["host"].as_str().unwrap_or(""),
                         "private_key": private_key.as_str(),
                     }),
-                )?;
-                self.vault_changed(owner);
+                    self.vault_stop_check(s, "The vault action was stopped."),
+                    self.vault_commit_notify(owner),
+                )
+                .await?;
+                self.vault_icons_refresh(owner);
                 Ok(json!({
                     "id": item["id"],
                     "title": item["title"],
@@ -357,14 +424,26 @@ impl Runtime {
                     ));
                 }
                 let id = required(args, "id")?;
-                let item = vault::find(&self.home, owner, id)?;
+                let (home, owner_owned, id_owned) =
+                    (self.home.clone(), s.owner.clone(), id.to_owned());
+                let item =
+                    vault_blocking(move || vault::find(&home, &owner_owned, &id_owned)).await?;
                 let title = item["title"].as_str().unwrap_or("this item").to_owned();
+                let check_stop = self.vault_stop_check(s, "The vault action was stopped.");
+                let on_commit = self.vault_commit_notify(owner);
                 let result = match required(args, "action")? {
                     "share" => {
                         if args.get("bots").is_none() {
                             return Err(Error::new(4200, "missing parameter: bots"));
                         }
-                        vault::save(&self.home, owner, &json!({"id": id, "bots": args["bots"]}))?
+                        vault::save_async_checked(
+                            &self.home,
+                            owner,
+                            &json!({"id": id, "bots": args["bots"]}),
+                            check_stop,
+                            on_commit,
+                        )
+                        .await?
                     }
                     "update" => {
                         let mut patch = json!({"id": id});
@@ -373,7 +452,8 @@ impl Runtime {
                                 patch[key] = json!(value);
                             }
                         }
-                        vault::save(&self.home, owner, &patch)?
+                        vault::save_async_checked(&self.home, owner, &patch, check_stop, on_commit)
+                            .await?
                     }
                     _ => {
                         let request = json!({
@@ -387,12 +467,12 @@ impl Runtime {
                                 "The user said no. Leave it, and ask what they would like instead.",
                             ));
                         }
-                        vault::delete(&self.home, owner, id)?;
-                        self.vault_changed(owner);
+                        vault::delete_async_checked(&self.home, owner, id, check_stop, on_commit)
+                            .await?;
                         return Ok(json!({"deleted": id}));
                     }
                 };
-                self.vault_changed(owner);
+                self.vault_icons_refresh(owner);
                 Ok(listed(&result, true))
             }
             other => Err(Error::new(
@@ -414,9 +494,10 @@ impl Runtime {
     /// included, and, for a bot asking with its own grant, only while it
     /// still has it. Read before the card shows, and the card is made from
     /// this read: a bot other than the primary one must have the item in it.
-    fn as_seen(&self, owner: &str, item: &Value, bot: &str, primary: bool) -> Result<Value> {
-        let id = item["id"].as_str().unwrap_or("");
-        let seen = vault::as_card_saw(&self.home, owner, id)?;
+    async fn as_seen(&self, owner: &str, item: &Value, bot: &str, primary: bool) -> Result<Value> {
+        let id = item["id"].as_str().unwrap_or("").to_owned();
+        let (home, owner_owned) = (self.home.clone(), owner.to_owned());
+        let seen = vault_blocking(move || vault::as_card_saw(&home, &owner_owned, &id)).await?;
         let allowed = vault::allowed(&seen, bot);
         if !primary && !allowed {
             return Err(Error::new(
@@ -440,10 +521,10 @@ impl Runtime {
     ) -> Result<Value> {
         let owner = s.owner.as_str();
         // The card is made from the same read it saves against.
-        let seen = existing
-            .as_ref()
-            .map(|item| self.as_seen(owner, item, &s.bot, primary))
-            .transpose()?;
+        let seen = match existing.as_ref() {
+            Some(item) => Some(self.as_seen(owner, item, &s.bot, primary).await?),
+            None => None,
+        };
         let existing = seen.as_ref().map(|seen| seen["seen"].clone()).or(existing);
         let url = text_or(args, "url", existing.as_ref()).unwrap_or_default();
         let site = vault::host(&url).ok_or_else(|| {
@@ -486,7 +567,9 @@ impl Runtime {
                 fields.as_object_mut().unwrap().extend(seen.clone());
             }
         }
-        let login = vault::save(&self.home, owner, &fields).map_err(after_agreeing)?;
+        let login = vault::save_async(&self.home, owner, &fields)
+            .await
+            .map_err(after_agreeing)?;
         self.vault_changed(owner);
         Ok(json!({
             "type": "login",
@@ -513,10 +596,10 @@ impl Runtime {
     ) -> Result<Value> {
         let owner = s.owner.as_str();
         // The card is made from the same read it saves against.
-        let seen = existing
-            .as_ref()
-            .map(|item| self.as_seen(owner, item, &s.bot, primary))
-            .transpose()?;
+        let seen = match existing.as_ref() {
+            Some(item) => Some(self.as_seen(owner, item, &s.bot, primary).await?),
+            None => None,
+        };
         let existing = seen.as_ref().map(|seen| seen["seen"].clone()).or(existing);
         let api = kind == "api_key";
         let url = text_or(args, "url", existing.as_ref()).unwrap_or_default();
@@ -544,7 +627,8 @@ impl Runtime {
         if let Some(id) = existing.as_ref().and_then(|item| item["id"].as_str())
             && !api
         {
-            vault::replaceable(&self.home, owner, id)?;
+            let (home, owner_owned, id_owned) = (self.home.clone(), s.owner.clone(), id.to_owned());
+            vault_blocking(move || vault::replaceable(&home, &owner_owned, &id_owned)).await?;
         }
         let noun = if api { "API key" } else { "SSH key" };
         let request = json!({
@@ -596,10 +680,12 @@ impl Runtime {
             }
         }
         // The failure names the key, so the apps bring back this card, not a sign-in card.
-        let item = vault::save(&self.home, owner, &fields).map_err(|mut error| {
-            error.message = format!("{noun}: {}", error.message);
-            after_agreeing(error)
-        })?;
+        let item = vault::save_async(&self.home, owner, &fields)
+            .await
+            .map_err(|mut error| {
+                error.message = format!("{noun}: {}", error.message);
+                after_agreeing(error)
+            })?;
         self.vault_changed(owner);
         let mut out = listed(&item, false);
         out["note"] = json!(if existing.is_some() {
@@ -610,19 +696,36 @@ impl Runtime {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn vault_fill(
         &self,
         s: &Arc<Live>,
         args: &Value,
         item: Value,
         bot: Option<&str>,
+        start_approval_epoch: (u64, u64),
+        start_desktop_epoch: (u64, u64),
+        start_item_epoch: u64,
     ) -> Result<Value> {
-        let owner = s.owner.as_str();
         let id = item["id"].as_str().unwrap_or("");
         // Typing runs on past this call when Stop drops it, so what Stop
-        // changes is noted now and checked before each action, as a lease is.
-        let epoch = s.state.lock().unwrap().stop_epoch;
-        let dialog = TOOL_CALL.try_with(|call| call.dialog.clone()).ok();
+        // changes is noted at admission and checked lock-free before each
+        // action, as a lease is.
+        let (epoch, intent_epoch, dialog_cancelled) = TOOL_CALL
+            .try_with(|call| {
+                (
+                    call.stop_epoch,
+                    call.stop_intent_epoch,
+                    Some(call.dialog_cancelled.clone()),
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    s.stop_epoch_atomic.load(Ordering::Acquire),
+                    s.stop_intent_epoch_atomic.load(Ordering::Acquire),
+                    None,
+                )
+            });
         let identity = item["type"] == "identity";
         if !identity && item["type"] != "login" {
             return Err(Error::new(
@@ -647,6 +750,12 @@ impl Runtime {
                 "Give each field's coordinate from the latest screenshot of the bots' computer.",
             ));
         }
+        if cfg!(not(unix)) {
+            return Err(Error::new(
+                4302,
+                crate::connectors::WINDOWS_CHECKED_MCP_UNAVAILABLE,
+            ));
+        }
         // Read when typed: a one-time code read before a wait expires.
         // Each read checks again, in the same read, that the item is still
         // this bot's: the user may take it away while the card waits.
@@ -654,13 +763,22 @@ impl Runtime {
             .iter()
             .map(|f| required(f, "field").map(str::to_owned))
             .collect::<Result<Vec<_>>>()?;
-        let read = |names: &[String]| {
-            let names = names.iter().map(String::as_str).collect::<Vec<_>>();
-            vault::fill_values(&self.home, owner, id, bot, &names)
-        };
         // A field the item lacks fails before anyone is asked. The card is
         // made from this read, and the item must be the same when typed.
-        let shown = read(&names)?;
+        let shown = {
+            let (home, owner_owned, id_owned, bot_owned, names_owned) = (
+                self.home.clone(),
+                s.owner.clone(),
+                id.to_owned(),
+                bot.map(str::to_owned),
+                names.clone(),
+            );
+            vault_blocking(move || {
+                let refs = names_owned.iter().map(String::as_str).collect::<Vec<_>>();
+                vault::fill_values(&home, &owner_owned, &id_owned, bot_owned.as_deref(), &refs)
+            })
+            .await?
+        };
         let (asked_about, title) = (shown.revision, shown.title);
         let typed = fields
             .iter()
@@ -701,10 +819,23 @@ impl Runtime {
                 "reason": "Hexbot can't check which site the computer shows. Look at it before you allow this.",
             })
         };
-        // One read decides: in Bypass no card, and Bypass is checked again
-        // before each field is typed; otherwise the card always shows.
-        let bypassed = self.session_settings(s)?["approvalMode"] == "off";
-        if !bypassed && !self.ask_approval(s, request, true).await? {
+        // One read decides: in Auto and Bypass no card (so scheduled jobs
+        // can fill too), and the mode is checked again before each field is
+        // typed; in Manual the card always shows.
+        let unprompted = matches!(
+            self.session_settings(s)?["approvalMode"].as_str(),
+            Some("smart" | "off")
+        );
+        let inherits_global = db::open(&self.home)?
+            .query_row(
+                "SELECT approval_mode FROM bots WHERE name=?",
+                [&s.bot],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .is_none_or(|m| m == "inherit");
+        if !unprompted && !self.ask_approval(s, request, true).await? {
             return Err(Error::new(
                 4302,
                 "The user said no. Ask what they would like instead.",
@@ -716,64 +847,165 @@ impl Runtime {
             .iter()
             .map(|f| f["coordinate"].clone())
             .collect::<Vec<_>>();
-        // Checked once the computer is free and again, with its connection
-        // held, right before each field is sent: still in Bypass when it was
-        // allowed that way, and the item unchanged and still the bot's.
-        let still_allowed: crate::computers::Check = {
-            let (home, owner, stored) = (self.home.clone(), s.owner.clone(), s.stored.clone());
+        // Slow vault read (OS keyring lookup + KDBX decrypt) runs outside
+        // dispatch_gate before each click/type so it never delays Stop for
+        // unrelated bots, while recording the vault file's metadata stamp so
+        // `still_allowed` can recheck for external KeePassXC saves under
+        // dispatch_gate in microseconds without touching the OS keyring.
+        let verified_stamp: Arc<Mutex<Option<vault::FileStamp>>> = Arc::default();
+        let before_gate: crate::computers::Check = {
+            let (home, owner) = (self.home.clone(), s.owner.clone());
             let (id, bot, asked_about) =
                 (id.to_owned(), bot.map(str::to_owned), asked_about.clone());
-            let live = s.clone();
+            let verified_stamp = verified_stamp.clone();
             Arc::new(move || {
+                // Capture metadata before reading so a concurrent KeePassXC
+                // write during decryption leaves a mismatch at dispatch_gate.
+                let stamp = vault::file_stamp(&home, &owner)?;
                 let now = vault::fill_values(&home, &owner, &id, bot.as_deref(), &[])?;
                 if now.revision != asked_about {
                     return Err(Error::new(
                         4209,
-                        "The item changed after the user allowed this. Call fill again so they can see it.",
+                        "The item changed before this was typed. Call fill again.",
                     ));
                 }
-                // Last, right before the text goes: the slower vault read
-                // above can't outlast a Bypass switched off meanwhile.
-                if bypassed && crate::runtime::approval_mode_at(&home, &owner, &stored)? != "off" {
+                *verified_stamp.lock().unwrap() = stamp;
+                Ok(())
+            })
+        };
+        // Policy/grant/stamp check under `dispatch_gate` (outside
+        // `dispatch_critical` so SQLite/filesystem reads never delay Stop in
+        // unrelated conversations). File stamp runs last, immediately before
+        // entering the write loop.
+        let still_policy: crate::computers::Check = {
+            let (home, owner, stored) = (self.home.clone(), s.owner.clone(), s.stored.clone());
+            let id = id.to_owned();
+            let bot_name = s.bot.clone();
+            let verified_stamp = verified_stamp.clone();
+            Arc::new(move || {
+                if crate::computers::desktop_epoch(&home, &bot_name) != start_desktop_epoch {
                     return Err(Error::new(
                         4302,
-                        "The user turned Bypass off before this was typed. Call fill again so they can allow it.",
+                        "Access to the bots' computer changed before this was typed. Call fill again.",
                     ));
                 }
-                let state = live.state.lock().unwrap();
-                if state.stop_epoch != epoch
-                    || state.dialogs_cancelled()
-                    || dialog
-                        .as_ref()
-                        .is_some_and(|dialog| !state.tool_dialogs.contains(dialog))
+                if unprompted {
+                    if !matches!(
+                        crate::runtime::approval_mode_at(&home, &owner, &stored)?.as_str(),
+                        "smart" | "off"
+                    ) {
+                        return Err(Error::new(
+                            4302,
+                            "The user switched to Manual mode before this was typed. Call fill again so they can allow it.",
+                        ));
+                    }
+                    let (now_global, now_bot) = crate::computers::approval_epoch(&home, &bot_name);
+                    if now_bot != start_approval_epoch.1
+                        || (inherits_global && now_global != start_approval_epoch.0)
+                    {
+                        return Err(Error::new(
+                            4302,
+                            "The approval mode changed before this was typed. Call fill again.",
+                        ));
+                    }
+                }
+                // Check the Vault file stamp and item epoch last, immediately
+                // before the write loop, so an external KeePassXC save during
+                // the policy reads above prevents typing the old value.
+                let expected = *verified_stamp.lock().unwrap();
+                if expected.is_none()
+                    || vault::file_stamp(&home, &owner)? != expected
+                    || crate::computers::vault_item_epoch(&home, &id) != start_item_epoch
                 {
+                    return Err(Error::new(
+                        4209,
+                        "The item changed before this was typed. Call fill again.",
+                    ));
+                }
+                Ok(())
+            })
+        };
+        // Pure lock-free Stop check reserved for `dispatch_critical` right
+        // before every write chunk until the complete JSON-RPC line is sent:
+        // never acquires `Live::state` (which SQLite prompt staging may hold).
+        let still_stop: crate::computers::Check = {
+            let live = s.clone();
+            let dialog_cancelled = dialog_cancelled.clone();
+            Arc::new(move || {
+                if live.is_stopped_lockfree(epoch, intent_epoch, dialog_cancelled.as_deref()) {
                     return Err(Error::new(5201, "The fill was stopped."));
                 }
                 Ok(())
             })
         };
-        let fresh = || {
-            let now = read(&names)?;
-            if now.revision != asked_about {
-                return Err(Error::new(
-                    4209,
-                    "The item changed after the user allowed this. Call fill again so they can see it.",
-                ));
+        let fresh = {
+            let (home, owner_owned, stored, id_owned, bot_owned, names_owned) = (
+                self.home.clone(),
+                s.owner.clone(),
+                s.stored.clone(),
+                id.to_owned(),
+                bot.map(str::to_owned),
+                names,
+            );
+            let live = s.clone();
+            let dialog_cancelled = dialog_cancelled.clone();
+            move || {
+                let refs = names_owned.iter().map(String::as_str).collect::<Vec<_>>();
+                let now = vault::fill_values(
+                    &home,
+                    &owner_owned,
+                    &id_owned,
+                    bot_owned.as_deref(),
+                    &refs,
+                )?;
+                if now.revision != asked_about
+                    || crate::computers::vault_item_epoch(&home, &id_owned) != start_item_epoch
+                {
+                    return Err(Error::new(
+                        4209,
+                        "The item changed before this was typed. Call fill again.",
+                    ));
+                }
+                if crate::computers::desktop_epoch(&home, &live.bot) != start_desktop_epoch {
+                    return Err(Error::new(
+                        4302,
+                        "Access to the bots' computer changed before this was typed. Call fill again.",
+                    ));
+                }
+                if unprompted {
+                    if !matches!(
+                        crate::runtime::approval_mode_at(&home, &owner_owned, &stored)?.as_str(),
+                        "smart" | "off"
+                    ) {
+                        return Err(Error::new(
+                            4302,
+                            "The user switched to Manual mode before this was typed. Call fill again so they can allow it.",
+                        ));
+                    }
+                    let (now_global, now_bot) = crate::computers::approval_epoch(&home, &live.bot);
+                    if now_bot != start_approval_epoch.1
+                        || (inherits_global && now_global != start_approval_epoch.0)
+                    {
+                        return Err(Error::new(
+                            4302,
+                            "The approval mode changed before this was typed. Call fill again.",
+                        ));
+                    }
+                }
+                if live.is_stopped_lockfree(epoch, intent_epoch, dialog_cancelled.as_deref()) {
+                    return Err(Error::new(5201, "The fill was stopped."));
+                }
+                Ok(now.values)
             }
-            if bypassed && self.session_policy(s)?.0["approvalMode"] != "off" {
-                return Err(Error::new(
-                    4302,
-                    "The user turned Bypass off before this was typed. Call fill again so they can allow it.",
-                ));
-            }
-            Ok(now.values)
         };
         crate::native_tools::computer_fill(
             &self.home,
             &s.bot,
             &points,
             fresh,
-            still_allowed.clone(),
+            before_gate,
+            still_policy,
+            still_stop,
         )
         .await?;
         Ok(json!({"filled": typed, "item": title}))
@@ -810,8 +1042,10 @@ impl Runtime {
         // vault is not using what is in it.
         let bot = Some(s.bot.as_str());
         let check = args["check"] == true;
-        // Stop or close from here on ends what this would hand over.
-        let epoch = s.state.lock().unwrap().stop_epoch;
+        // Stop or close from admission on ends what this would hand over.
+        let epoch = TOOL_CALL
+            .try_with(|call| call.stop_epoch)
+            .unwrap_or_else(|_| s.state.lock().unwrap().stop_epoch);
         // Opening an SSH key can take a moment: off the async workers.
         let read = |secrets: bool| {
             let (home, owner) = (self.home.clone(), s.owner.clone());
@@ -944,14 +1178,49 @@ impl Runtime {
         Ok(json!({"released": true}))
     }
 
-    fn vault_changed(&self, owner: &str) {
-        vault::changed(&self.events, owner);
+    fn vault_stop_check(&self, s: &Arc<Live>, message: &'static str) -> crate::computers::Check {
+        let (epoch, intent_epoch, dialog_cancelled) = TOOL_CALL
+            .try_with(|call| {
+                (
+                    call.stop_epoch,
+                    call.stop_intent_epoch,
+                    Some(call.dialog_cancelled.clone()),
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    s.stop_epoch_atomic.load(Ordering::Acquire),
+                    s.stop_intent_epoch_atomic.load(Ordering::Acquire),
+                    None,
+                )
+            });
+        let live = s.clone();
+        Arc::new(move || {
+            if live.is_stopped_lockfree(epoch, intent_epoch, dialog_cancelled.as_deref()) {
+                return Err(Error::new(5201, message));
+            }
+            Ok(())
+        })
+    }
+
+    fn vault_commit_notify(&self, owner: &str) -> impl FnOnce() + Send + 'static {
+        let events = self.events.clone();
+        let who = owner.to_owned();
+        move || vault::changed(&events, &who)
+    }
+
+    fn vault_icons_refresh(&self, owner: &str) {
         let (events, who) = (self.events.clone(), owner.to_owned());
         crate::vault_icons::look_for(
             &self.home,
             owner,
             Arc::new(move || vault::changed(&events, &who)),
         );
+    }
+
+    fn vault_changed(&self, owner: &str) {
+        vault::changed(&self.events, owner);
+        self.vault_icons_refresh(owner);
     }
 }
 

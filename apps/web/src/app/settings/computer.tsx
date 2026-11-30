@@ -496,7 +496,11 @@ export function ComputerSettings(): React.JSX.Element {
           {vm ? (
             <section className="space-y-4">
               <Group
-                description="A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands run there without a sandbox and Auto checks only risky ones."
+                description={
+                  vm.desktop.note
+                    ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
+                    : "A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto."
+                }
                 title="The bots' computer"
               >
                 <Row
@@ -524,7 +528,7 @@ export function ComputerSettings(): React.JSX.Element {
                 description={
                   host.terminal.sandboxed
                     ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
-                    : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass.'
+                    : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
                 }
                 title={`${host.name}, where Hexbot runs`}
               >

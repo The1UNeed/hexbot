@@ -105,7 +105,10 @@ impl Runtime {
                 .map_err(|_| Error::new(5201, "session closed"))?;
         }
         let result = self.recall_latest(s, input_id, row_id).await;
-        let reread = s.state.lock().unwrap().end_turn();
+        let reread = {
+            let mut state = s.state.lock().unwrap();
+            s.end_turn(&mut state)
+        };
         s.run_ended.send_modify(|v| *v += 1);
         match &result {
             // Every open view drops the message and what followed it.

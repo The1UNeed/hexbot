@@ -10,7 +10,7 @@ export const toolGroups: ToolGroup[] = [
     title: 'On your computer',
     summary: 'On by default, no account needed. Each bot works in its own folder on the machine running Hexbot.',
     tools: [
-      { name: 'Terminal', does: 'Run shell commands and long-running processes.', note: 'Risky commands ask first in Manual mode' },
+      { name: 'Terminal', does: 'Run shell commands and long-running processes.', note: "Manual asks before commands that write, reach the internet, or run on the bots' computer (Allow for now covers the conversation)" },
       { name: 'Files', does: 'Read, write, edit, and search files.' },
       { name: 'Computer Use', does: "See and use the screens of each bot's computers, the bots' own Linux computer or yours: browse, click and type in apps. Watch it live and use it with them.", note: "A plugin you turn on for each bot. The bots' computer needs Cua and Docker; yours asks per app, except in Bypass" },
       { name: 'Vision', does: 'Look at images and screenshots you attach.', note: 'Needs a model that can see' },

@@ -149,7 +149,7 @@ const modes = [
 const modeHelp: Record<string, string> = {
   inherit: 'Uses the approval setting of this daemon.',
   smart:
-    'Works freely in the workspace. Steps outside it are checked by a model; only risky ones ask first.',
+    'Works freely in this computer’s workspace and on the bots’ computer. On this computer, steps outside the workspace sandbox are checked by a model; only risky ones ask first.',
   manual: 'Reads freely. Every file change and command asks first.',
   off: 'No prompts and no sandbox.'
 }
@@ -206,9 +206,9 @@ const vaultBots = (item: VaultItem, bots: PluginBot[]) => {
 const VAULT_TYPE_TEXT: Record<VaultItemType, string> = {
   api_key: 'A bot runs a command with it as an environment variable, and never sees it.',
   identity:
-    'A bot sees its name and which fields are filled. Hexbot types a field into a page after you allow it, or without asking in Bypass.',
+    'A bot sees its name and which fields are filled. Hexbot types fields where the bot points on the bots’ computer without asking in Auto and Bypass (Manual asks first); it can’t check which site is showing, and typed text stays visible on that shared desktop.',
   login:
-    'A bot has Hexbot type it into the sign-in page on the bots’ computer, after you allow it, and never sees it.',
+    'Hexbot types it where the bot points on the bots’ computer without showing it directly to the bot. Shared logins fill without asking in Auto and Bypass (Manual asks first); Hexbot can’t check which site or field is showing, and a signed-in session stays on the bots’ computer for any bot that works there.',
   ssh_key: 'A bot runs a command with it in an SSH agent, which never hands out the key.'
 }
 /** A type as "New …" names it: "New login", "New API key". */
@@ -510,7 +510,11 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
         <>
           <Group
             title="The bots' computer"
-            footer="A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands run there without a sandbox and Auto checks only risky ones."
+            footer={
+              vm.desktop.note
+                ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
+                : "A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto."
+            }
           >
             <SwitchRow
               disabled={offline}
@@ -535,7 +539,7 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
             footer={
               host.terminal.sandboxed
                 ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
-                : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass.'
+                : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
             }
           >
             <SwitchRow
@@ -1320,6 +1324,16 @@ export function Management({
         })
       content = (
         <>
+          {mobile.info?.approvals === 'sandbox' && mobile.info.sandbox === null ? (
+            <Banner
+              message={
+                mobile.info.platform === 'windows'
+                  ? "The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills do not run in any mode. Bypass has no sandbox or credential protection."
+                  : 'No OS sandbox is available, so Manual and Auto ask before every shell command and code run on this computer. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'
+              }
+              testID="settings-sandbox-notice"
+            />
+          ) : null}
           {chooseMode('approval_mode', false)}
           <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
             {field('default_model', 'Default for new bots')}
@@ -2919,7 +2933,7 @@ export function Management({
     }
     case 'vault-add':
       content = (
-        <Group footer="Bots never see a secret: Hexbot types it into a page or hands it to a command.">
+        <Group footer="The vault tool never returns a secret to a bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots).">
           {VAULT_TYPES.map(type => (
             <Row
               key={type.type}
@@ -3934,7 +3948,7 @@ export function Management({
     devices: 'Phones, browsers and computers that can use this daemon.',
     network: 'Pair devices with this daemon over your local network.',
     vault:
-      'Logins, keys and details your bots use for you. A bot never sees a secret: Hexbot types it into a page or hands it to a command. Everything is kept in a KeePass vault on this daemon.',
+      'Logins, keys and details your bots use for you. The vault tool never returns a secret to a bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots). Everything is kept in a KeePass vault on this daemon.',
     plugins:
       pluginsTable
         ? 'Every bot against every plugin, under the account it comes from. Changes wait until you review them.'

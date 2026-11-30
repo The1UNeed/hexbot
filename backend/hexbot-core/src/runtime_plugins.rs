@@ -223,15 +223,20 @@ impl Runtime {
                 }
                 // Read again after the user answered: only this bot changes.
                 // A plugin still missing its keys reaches no bot yet.
-                crate::plugins::set_for_bot(&self.home, owner, kind, id, &target, on).map_err(
-                    |e| match e.code {
-                        4209 => Error::new(
-                            4209,
-                            format!("{} Call setup with id {full}, so the user can finish it on a card.", e.message),
-                        ),
-                        _ => e,
-                    },
-                )?;
+                {
+                    let _gate = crate::computers::dispatch_gate(&self.home)
+                        .lock_owned()
+                        .await;
+                    crate::plugins::set_for_bot(&self.home, owner, kind, id, &target, on).map_err(
+                        |e| match e.code {
+                            4209 => Error::new(
+                                4209,
+                                format!("{} Call setup with id {full}, so the user can finish it on a card.", e.message),
+                            ),
+                            _ => e,
+                        },
+                    )?;
+                }
                 self.plugins_changed(owner);
                 let plugin = crate::plugins::find_for(&self.home, owner, kind, id, Some(&target))?;
                 let skills = plugin["skills"]

@@ -2427,7 +2427,7 @@ fn resolve_switched_provider_incidents(home: &Path, name: &str, before_provider:
 }
 fn update_bot(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     let name = required(p, "name")?;
-    bot_row(home, caller, name)?;
+    let before_row = bot_row(home, caller, name)?;
     validate_patch(home, p)?;
     // A face describes the picture sent with it; alone it would sit on a photo.
     if p.get("face").is_some_and(|v| !v.is_null()) && p.get("avatar").is_none_or(Value::is_null) {
@@ -2446,6 +2446,14 @@ fn update_bot(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     sync_computers(home, name, p, true)?;
     let mut conn = db::open(home)?;
     let tx = conn.transaction()?;
+    // Fence queued/in-flight paired-device frames and Vault fills BEFORE
+    // committing the bot's approval-mode change.
+    if p.get("approval_mode").is_some_and(|mode| {
+        mode.as_str().unwrap_or("inherit")
+            != before_row["approval_mode"].as_str().unwrap_or("inherit")
+    }) {
+        crate::computers::bump_bot_approval_epoch(home, name);
+    }
     write_bot_columns(&tx, name, p)?;
     tx.execute(
         "UPDATE bots SET updated_at=? WHERE name=?",
@@ -2680,51 +2688,64 @@ fn finish_bot_delete(home: &Path, name: &str) -> Result<()> {
 }
 
 fn finish_bot_delete_locked(home: &Path, name: &str) -> Result<()> {
-    let mut conn = db::open(home)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Another cleanup may have completed since the caller enumerated journals.
-    let Some(journal) = bot_delete_journal(&tx, name)? else {
-        return Ok(());
-    };
-    if journal["committed"] != true {
-        rollback_bot_delete_in(home, name, &tx, None, true)?;
-        tx.commit()?;
-        return Ok(());
-    }
     let dir = profile(home, name)?;
-    let bot_exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE name=?)",
-        [name],
-        |r| r.get(0),
-    )?;
-    if bot_exists {
-        return Err(Error::new(
-            5200,
-            format!(
-                "Cannot finish deleting bot {name}: catalog bot exists; preserved data and pending journal for recovery"
-            ),
-        ));
-    }
-    // Older journals allowed name reuse. With a remaining profile and no
-    // reservation provenance, its generation is unknown, even without a row.
-    if journal["name_reserved"] != true && dir.try_exists()? {
-        return Err(Error::new(
-            5200,
-            format!(
-                "Cannot finish deleting bot {name}: profile ownership is unknown; preserved data and pending journal for recovery"
-            ),
-        ));
-    }
+    // Inspect the journal and handle any uncommitted rollback inside a short
+    // SQLite transaction, then drop the writer lock before running Vault and
+    // file cleanup so slow keyring/KDBX I/O never stalls concurrent settings
+    // updates or Stop for unrelated bots. The `pending_bot_delete:<name>` row
+    // stays in `settings` throughout cleanup, keeping the bot name reserved
+    // until the final short commit removes it.
+    let targets = {
+        let mut conn = db::open(home)?;
+        let Some(journal) = bot_delete_journal(&conn, name)? else {
+            return Ok(());
+        };
+        if journal["committed"] != true {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(journal) = bot_delete_journal(&tx, name)? else {
+                return Ok(());
+            };
+            if journal["committed"] != true {
+                rollback_bot_delete_in(home, name, &tx, None, true)?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
+        let bot_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bots WHERE name=?)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if bot_exists {
+            return Err(Error::new(
+                5200,
+                format!(
+                    "Cannot finish deleting bot {name}: catalog bot exists; preserved data and pending journal for recovery"
+                ),
+            ));
+        }
+        // Older journals allowed name reuse. With a remaining profile and no
+        // reservation provenance, its generation is unknown, even without a row.
+        if journal["name_reserved"] != true && dir.try_exists()? {
+            return Err(Error::new(
+                5200,
+                format!(
+                    "Cannot finish deleting bot {name}: profile ownership is unknown; preserved data and pending journal for recovery"
+                ),
+            ));
+        }
+        journal["targets"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| Error::new(5200, "Invalid bot deletion journal"))?
+    };
     // Keep the name reserved until every server grant is removed. A failed
-    // config cleanup must be retried before another bot can use this name.
+    // config or vault cleanup must be retried before another bot can use this name.
     crate::connectors::forget_bot(home, name)?;
     crate::plugins::forget_bot(home, name)?;
     crate::vault::forget_bot(home, name)?;
     crate::machines::forget_bot(home, name)?;
-    let targets = journal["targets"]
-        .as_array()
-        .ok_or_else(|| Error::new(5200, "Invalid bot deletion journal"))?;
-    runtime_store::purge_bot_targets(home, name, targets)?;
+    runtime_store::purge_bot_targets(home, name, &targets)?;
     let jobs = runtime_store::open(home)?;
     jobs.execute("DELETE FROM native_jobs WHERE bot=?", [name])?;
     jobs.execute("DELETE FROM native_job_imports WHERE bot=?", [name])?;
@@ -2742,9 +2763,11 @@ fn finish_bot_delete_locked(home: &Path, name: &str) -> Result<()> {
         }
         fs::remove_dir_all(&dir)?;
     }
-    for target in targets {
+    for target in &targets {
         runtime_store::complete_legacy_delete(home, required(target, "id")?)?;
     }
+    let mut conn = db::open(home)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "DELETE FROM settings WHERE key=?",
         [format!("{BOT_DELETE_PREFIX}{name}")],
@@ -2818,7 +2841,26 @@ fn bot_delete_targets(home: &Path, committed_only: bool) -> Result<BTreeSet<Stri
     Ok(targets)
 }
 
-fn delete_bot(home: &Path, caller: &str, name: &str) -> Result<Value> {
+/// Async bot-delete commit: acquires the product-tool tombstone write lock on
+/// Tokio's blocking pool completely outside `dispatch_gate` (so `with_tombstone`
+/// and `dispatch_gate` never nest), commits deletion + bumps epochs, and then
+/// passes through `dispatch_gate` as a zero-hold barrier so every in-flight
+/// grant/save/dispatch finishes before `complete_bot_delete` removes grants and
+/// lifts the bot-name reservation.
+pub(crate) async fn commit_bot_delete_async(home: &Path, caller: &str, name: &str) -> Result<()> {
+    let home_owned = home.to_owned();
+    let caller = caller.to_owned();
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || commit_bot_delete_inner(&home_owned, &caller, &name))
+        .await
+        .map_err(|error| Error::new(5200, format!("bot delete commit failed: {error}")))??;
+    #[cfg(test)]
+    crate::computers::signal_dispatch_wait(home);
+    let _ = crate::computers::dispatch_gate(home).lock_owned().await;
+    Ok(())
+}
+
+fn commit_bot_delete_inner(home: &Path, caller: &str, name: &str) -> Result<()> {
     // Persist retirement provenance before touching the separate native store.
     let targets = retire_bot_delete(home, caller, name)?;
     let committed = runtime_store::with_tombstone(home, || {
@@ -2854,6 +2896,11 @@ fn delete_bot(home: &Path, caller: &str, name: &str) -> Result<Value> {
             "UPDATE settings SET value=json_set(value,'$.committed',json('true')) WHERE key=?",
             [format!("{BOT_DELETE_PREFIX}{name}")],
         )?;
+        // Fence queued/in-flight paired-device frames and Vault fills BEFORE
+        // committing the bot deletion.
+        crate::computers::bump_bot_approval_epoch(home, name);
+        crate::computers::bump_desktop_epoch(home, name);
+        crate::computers::bump_bot_delete_epoch(home, name);
         tx.commit()?;
         Ok::<_, Error>(())
     });
@@ -2867,11 +2914,20 @@ fn delete_bot(home: &Path, caller: &str, name: &str) -> Result<Value> {
         })?;
         return Err(error);
     }
+    Ok(())
+}
+
+pub(crate) fn complete_bot_delete(home: &Path, name: &str) -> Value {
     if let Err(error) = finish_bot_delete(home, name) {
         eprintln!("Deleted bot {name}, but cleanup is pending: {error}");
-        return Ok(json!({"deleted":true,"history_pending":true}));
+        return json!({"deleted":true,"history_pending":true});
     }
-    Ok(json!({"deleted":true}))
+    json!({"deleted":true})
+}
+
+fn delete_bot(home: &Path, caller: &str, name: &str) -> Result<Value> {
+    commit_bot_delete_inner(home, caller, name)?;
+    Ok(complete_bot_delete(home, name))
 }
 
 pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result<Value>> {

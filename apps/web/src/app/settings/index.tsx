@@ -1349,8 +1349,8 @@ export function ApprovalsSettings(): React.JSX.Element {
       {info?.approvals === 'sandbox' && info.sandbox === null ? (
         <Notice role="status">
           {info.platform === 'windows'
-            ? 'The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access, and scheduled scripts do not run. Bypass has no sandbox or credential protection.'
-            : 'No OS sandbox is available, so Manual and Auto ask before every shell command and code run. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'}
+            ? "The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills do not run in any mode. Bypass has no sandbox or credential protection."
+            : 'No OS sandbox is available, so Manual and Auto ask before every shell command and code run on this computer. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'}
         </Notice>
       ) : null}
       <div className="space-y-8">
@@ -1407,7 +1407,7 @@ export function ApprovalsSettings(): React.JSX.Element {
               title="Allow automatically"
             />
             <ApprovalRulesSection
-              footer="Always ask before steps matching these rules. Ask first rules win if an Allow automatically rule also matches."
+              footer="Always ask before reviewed steps matching these rules (commands on the bots' computer aren't reviewed in Auto). Ask first rules win if an Allow automatically rule also matches."
               kind="ask"
               placeholder="e.g. Before pushing to main or deleting files"
               title="Ask first"

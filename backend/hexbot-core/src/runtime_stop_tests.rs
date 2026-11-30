@@ -395,7 +395,7 @@ async fn stopping_cancels_an_inflight_auto_review_without_a_fallback_card() {
 // Pi 1.5.2 queues follow-ups while streaming, retains them on abort, and
 // starts a fresh run for a prompt received while idle. stop-queue.test.mjs
 // checks this contract against the pinned package with a local provider.
-fn install_queue_pi(home: &Path, idle_before_settled: bool) {
+pub(super) fn install_queue_pi(home: &Path, idle_before_settled: bool) {
     fs::write(
         home.join("idle-before-settled"),
         json!(idle_before_settled).to_string(),

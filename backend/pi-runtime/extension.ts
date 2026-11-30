@@ -383,15 +383,13 @@ export default function hexbot(pi: any) {
           input: {...event.input, vault: titles}, ...(live.approvalMode === 'manual' ? {once: true} : {})};
       }
       const remote = computer !== undefined && computer !== 'host';
+      if (remote && event.input?.full_access === true) return {block: true, reason: `full_access is only for this computer's sandbox. Run the command on ${computer} without it.`};
       if (live.approvalMode === 'off') return;
       if (remote) {
-        if (event.input?.full_access === true) return {block: true, reason: `full_access is only for this computer's sandbox. Run the command on ${computer} without it.`};
         const name = live.computersNow?.find((item: any) => item?.id === computer)?.name ?? computer;
         let remoteAsk: {key: string, command: string, reason: string, once?: boolean} | undefined;
         if (computer === 'vm') {
-          const risky = riskyCommand(event.input.command ?? '');
-          if (live.approvalMode === 'manual') remoteAsk = {key: 'computer:vm', command: event.input.command, reason: "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."};
-          else if (risky) remoteAsk = {key: 'computer:vm:review', command: event.input.command, reason: `On the bots' computer, commands that ${risky} are checked first.`};
+          if (live.approvalMode !== 'smart') remoteAsk = {key: 'computer:vm', command: event.input.command, reason: "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."};
         } else {
           // The user's own computer has no sandbox: each command asks, and
           // Allow for now never covers the next one.
@@ -1018,89 +1016,6 @@ export function mcpReadOnly(toolName: string, tool?: any): boolean {
   return !MCP_WRITE_TOKEN.test(normalized);
 }
 
-// Commands on the bots' computer that Auto checks first: root escalation,
-// pushing to external hosts/repos, uploading data out, piping remote code into
-// a shell, or deleting broadly. Routine dev work (package installs, git
-// clone/fetch/pull, read-only curl/wget GETs) runs freely inside the disposable VM.
-const RISKY_COMMANDS: [RegExp, string][] = [
-  [/(^|[\s;&|(])(sudo|su)\s/, 'run as root'],
-  [/(^|[\s;&|(])(ssh|scp|sftp|rsync|nc|ncat|telnet|ftp)\s/, 'connect to another host'],
-  [/(^|[\s;&|(])git\s+push\b/, 'push to a remote repository'],
-  [/(^|[\s;&|(])curl\b[^;&|\n]*(\s(-[A-Za-z]*[dFT]|--data[^\s]*|--form|--upload-file|--json)\b|\s(-X|--request)\s*(?:[Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])\b)/, 'send data over the network'],
-  [/(^|[\s;&|(])wget\b[^;&|\n]*\s(--post-data|--post-file|--body-data|--body-file|--method=(POST|PUT|PATCH|DELETE))\b/i, 'send data over the network'],
-  [/(^|[\s;&|(])(mkfs|dd\s+if=|shutdown|reboot|:\(\)\s*\{)/, 'delete broadly or stop the computer'],
-  [/\|\s*(sh|bash|zsh|python3?)\b/, 'run downloaded code'],
-];
-// Words that come before a command without being it: shell keywords and
-// grouping, and commands that run another (sudo, xargs, nice…), whose own
-// options and their numbers (nice -n 5, timeout 5) come before it too.
-const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '{', '}', '!']);
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
-// Wrapper options followed by a value (env -u NAME, timeout -s KILL, sudo -u ann).
-const VALUE_OPTIONS = new Set(['-u', '-g', '-n', '-s', '-k', '-c', '-C', '-S']);
-const WRAPPERS = new Set(['sudo', 'doas', 'xargs', 'nice', 'nohup', 'time', 'timeout', 'command', 'exec', 'env', 'builtin', 'stdbuf', 'ionice']);
-// A path that reaches past the folder it runs in: under / or a home folder,
-// a wildcard in the folder itself (*, *.log), or a parent folder anywhere in
-// it, a leading ./ aside (./* and ./../data are both broad; build/* is not).
-function broadPath(path: string): boolean {
-  const bare = path.replace(/^(\.\/)+/, '');
-  return /^(\/|~|\$\{?HOME\b|\*)/.test(bare) || bare.split('/').includes('..');
-}
-// A recursive rm, its options in any order and any of its paths broad, or a
-// find of a broad path that deletes (-delete, -exec rm), also inside sh -c;
-// a relative path inside the folder (rm -rf build) is routine.
-function broadDelete(command: string): boolean {
-  return command.split(/[;&|\n()]+/).some(part => {
-    const words = part.trim().split(/\s+/);
-    // rm as the command, not an argument (echo rm -rf /).
-    let at = 0;
-    let wrapped = false;
-    while (at < words.length) {
-      const word = words[at];
-      if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) {
-        at++;
-      } else if (WRAPPERS.has(word)) {
-        wrapped = true;
-        at++;
-      } else if (wrapped && (word.startsWith('-') || /^\d+[a-z]?$/.test(word))) {
-        at += VALUE_OPTIONS.has(word) ? 2 : 1;
-      } else {
-        break;
-      }
-    }
-    const name = words[at]?.replace(/^["']+/, '').split('/').pop();
-    // sh -c "…" (or -lc, -ec): the command it runs.
-    if (name && SHELLS.has(name) && /^-[a-z]*c$/.test(words[at + 1] ?? '')) {
-      return broadDelete(words.slice(at + 2).join(' ').replace(/["']/g, ''));
-    }
-    if (name === 'find') {
-      const rest = words.slice(at + 1);
-      const start = rest.findIndex(word => word.startsWith('-') || word === '!');
-      const paths = start < 0 ? rest : rest.slice(0, start);
-      const deletes = rest.some((word, i) => word === '-delete' || (/^-exec(dir)?$/.test(word) && rest[i + 1]?.split('/').pop() === 'rm'));
-      return deletes && paths.some(path => broadPath(path.replace(/^["']+|["']+$/g, '')));
-    }
-    if (name !== 'rm') return false;
-    let recursive = false;
-    const paths: string[] = [];
-    let optionsDone = false;
-    for (const word of words.slice(at + 1)) {
-      if (!optionsDone && word === '--') optionsDone = true;
-      else if (!optionsDone && word.startsWith('--')) recursive ||= word === '--recursive';
-      else if (!optionsDone && word.startsWith('-') && word.length > 1) recursive ||= /[rR]/.test(word);
-      else paths.push(word.replace(/^["']+|["';}]+$/g, ''));
-    }
-    return recursive && paths.some(broadPath);
-  });
-}
-export function riskyCommand(command: string): string | undefined {
-  if (broadDelete(command)) return 'delete broadly or stop the computer';
-  // A program named by its path through a bin folder (/usr/bin/curl,
-  // ./node_modules/.bin/npm, | /bin/sh) is checked by its name, and one
-  // in quotes (sh -c "curl …") as if they weren't there.
-  const named = command.replace(/["']/g, ' ').replace(/(^|[\s;&|(])[^\s;&|()]*\bs?bin\//g, '$1');
-  return RISKY_COMMANDS.find(([pattern]) => pattern.test(named))?.[1];
-}
 // The actions of each Google and Microsoft tool that only read; the gate
 // treats every other action as a change. Kept in step with `TOOLS` in
 // runtime_workspace.rs, where a test holds the two together.

@@ -36,9 +36,9 @@ const USE_TEXT: Record<VaultItemType, string> = {
   api_key:
     'A bot runs a command with it as an environment variable on this computer. The key never shows in the bot’s chat or the command’s output.',
   identity:
-    'A bot sees its name and which fields are filled. Hexbot types a field into a page after you allow it, or without asking in Bypass.',
+    'A bot sees its name and which fields are filled. Hexbot types fields where the bot points on the bots’ computer without asking in Auto and Bypass (Manual asks first); it can’t check which site is showing, and typed text stays visible on that shared desktop.',
   login:
-    'A bot has Hexbot type it into the sign-in page on the bots’ computer, after you allow it, and never sees it.',
+    'Hexbot types it where the bot points on the bots’ computer without showing it directly to the bot. Shared logins fill without asking in Auto and Bypass (Manual asks first); Hexbot can’t check which site or field is showing, and a signed-in session stays on the bots’ computer for any bot that works there.',
   ssh_key:
     'A bot runs a command with it in an SSH agent on this computer. The agent signs for the command and never hands out the key.'
 }
@@ -139,7 +139,7 @@ export function VaultSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Logins, keys and details your bots use for you. A bot never sees a secret: Hexbot types it into a page or hands it to a command. Everything is kept in a KeePass vault on this daemon.">
+      <Heading description="Logins, keys and details your bots use for you. The vault tool never returns a secret to the bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots). Everything is kept in a KeePass vault on this daemon.">
         Vault
       </Heading>
       <div className="mb-4 flex gap-2">

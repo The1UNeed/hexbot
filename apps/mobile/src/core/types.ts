@@ -189,6 +189,10 @@ export interface ChatState extends TurnState {
    * the ask pill and face never vanish or remount across the wire gap.
    */
   completingAsks?: Record<string, ChatTool[]>
+  /** Room turn id that populated `completingAsks[bot]`, guarding against late older failures. */
+  completingAskTurnIds?: Record<string, string>
+  /** Most recent room turn id seen per bot in this room. */
+  latestRoomTurnIds?: Record<string, string>
   /**
    * How many messages the chat had when the running turn started. Its reply
    * goes there, ahead of a message you sent since, which cut it off.

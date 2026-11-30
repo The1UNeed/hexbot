@@ -236,8 +236,13 @@ const turnAsks = (asks?: RoomTurn['asks']): ChatTool[] =>
 
 /** Reconnection starts from a fresh snapshot; only active sessions can receive replayed cards. */
 export function restoreRoom(room: Room, events: RoomEvent[]): ChatState {
+  const latestRoomTurnIds: Record<string, string> = {}
+  for (const t of room.turns ?? []) {
+    if (t.bot && t.id) latestRoomTurnIds[t.bot] = t.id
+  }
   return roomChat({
     ...emptyChat(),
+    ...(Object.keys(latestRoomTurnIds).length && { latestRoomTurnIds }),
     messages: events.flatMap(e => {
       const m = roomMessage(e, room)
       return m ? [m] : []
@@ -271,13 +276,20 @@ export function reduceRoom(
   const p = (event.payload ?? {}) as Record<string, unknown>
   const turns = { ...state.turns }
   const completingAsks = { ...(state.completingAsks ?? {}) }
+  const completingAskTurnIds = { ...(state.completingAskTurnIds ?? {}) }
+  const latestRoomTurnIds = { ...(state.latestRoomTurnIds ?? {}) }
   if (event.type === 'hexbot.rooms.turn' && p.room_id === room.id) {
     const id = typeof p.live_session_id === 'string' ? p.live_session_id : undefined
     const roomTurnId = typeof p.id === 'string' && p.id ? p.id : undefined
     const bot = String(p.bot ?? '')
     const status = String(p.status ?? '')
     if (id && ['running', 'working', 'waiting'].includes(status)) {
-      if (bot) delete completingAsks[bot]
+      if (bot) {
+        delete completingAsks[bot]
+        delete completingAskTurnIds[bot]
+        if (roomTurnId) latestRoomTurnIds[bot] = roomTurnId
+        else delete latestRoomTurnIds[bot]
+      }
       const existingTurn =
         turns[id] && roomTurnId && turns[id].roomTurnId && turns[id].roomTurnId !== roomTurnId
           ? undefined
@@ -288,21 +300,52 @@ export function reduceRoom(
         activity: `${botName(bot)} is working`
       }
     } else {
-      const endedTools = Object.entries(turns).flatMap(([key, turn]) =>
-        (key === id || turn.bot === bot) && !turn.silent
+      // Remove only turns matching the ended room turn id (or session/bot when
+      // older daemons omit it), preserving any newer turn already running for
+      // the same bot under a different live session id AND preserving completing
+      // asks populated by a newer turn regardless of completion order.
+      const matchesEnded = (key: string, turn: (typeof turns)[string]) => {
+        if (roomTurnId && turn.roomTurnId) return turn.roomTurnId === roomTurnId
+        if (roomTurnId && id && key !== id) return false
+        return key === id || turn.bot === bot
+      }
+      let matched = false
+      const endedTools = Object.entries(turns).flatMap(([key, turn]) => {
+        if (!matchesEnded(key, turn)) return []
+        matched = true
+        return !turn.silent
           ? (turn.asked?.length ? turn.asked : turn.tools)
               .filter(t => t.name === 'message_bot')
               .map(t => (t.status === 'running' ? { ...t, status: 'ok' as const } : t))
           : []
-      )
+      })
       for (const [key, turn] of Object.entries(turns))
-        if (key === id || turn.bot === bot) delete turns[key]
-      if (bot) {
-        if (status === 'complete' && endedTools.length) completingAsks[bot] = endedTools
-        else delete completingAsks[bot]
+        if (matchesEnded(key, turn)) delete turns[key]
+      const latestForBot = bot ? latestRoomTurnIds[bot] : undefined
+      const completingOwner = bot ? completingAskTurnIds[bot] : undefined
+      const isStaleTurn = Boolean(
+        roomTurnId &&
+          ((latestForBot && latestForBot !== roomTurnId) ||
+            (completingOwner && completingOwner !== roomTurnId))
+      )
+      const hasNewerActiveForBot =
+        Boolean(bot) &&
+        Object.values(turns).some(
+          turn => turn.bot === bot && (!roomTurnId || !latestForBot || turn.roomTurnId === latestForBot)
+        )
+      if (!matched && (isStaleTurn || hasNewerActiveForBot)) return state
+      if (bot && !isStaleTurn) {
+        if (status === 'complete' && endedTools.length) {
+          completingAsks[bot] = endedTools
+          if (roomTurnId) completingAskTurnIds[bot] = roomTurnId
+          else delete completingAskTurnIds[bot]
+        } else if (!hasNewerActiveForBot) {
+          delete completingAsks[bot]
+          delete completingAskTurnIds[bot]
+        }
       }
     }
-    return roomChat({ ...state, completingAsks, turns })
+    return roomChat({ ...state, completingAsks, completingAskTurnIds, latestRoomTurnIds, turns })
   }
   if (event.type === 'hexbot.rooms.event' && p.room_id === room.id) {
     const incoming = p.event as RoomEvent | undefined
@@ -310,15 +353,20 @@ export function reduceRoom(
     const message = roomMessage(incoming, room)
     // A durable reply replaces only that bot's transient text and completing asks.
     if (incoming.kind === 'message.bot') {
-      if (incoming.actor_id) delete completingAsks[incoming.actor_id]
+      if (incoming.actor_id) {
+        delete completingAsks[incoming.actor_id]
+        delete completingAskTurnIds[incoming.actor_id]
+      }
       for (const [id, turn] of Object.entries(turns))
         if (turn.bot === incoming.actor_id) turns[id] = { ...turn, streaming: '', interim: [] }
     } else if (incoming.kind === 'turn.failed' && incoming.actor_id) {
       delete completingAsks[incoming.actor_id]
+      delete completingAskTurnIds[incoming.actor_id]
     }
     return roomChat({
       ...state,
       completingAsks,
+      completingAskTurnIds,
       turns,
       messages: message ? [...state.messages, message] : state.messages
     })

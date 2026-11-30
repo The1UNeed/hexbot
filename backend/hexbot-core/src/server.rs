@@ -54,6 +54,10 @@ pub struct App {
     /// Bot deletion and promotion run one at a time, so a bot made primary
     /// mid-delete never has its sections purged before the refusal.
     roles: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    section_delete_retired: tokio::sync::Notify,
+    #[cfg(test)]
+    section_delete_rolled_back: tokio::sync::Notify,
 }
 struct BrowserLogin {
     client: String,
@@ -160,6 +164,10 @@ impl App {
             web_dist,
             stop,
             roles: Arc::default(),
+            #[cfg(test)]
+            section_delete_retired: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            section_delete_rolled_back: tokio::sync::Notify::new(),
         });
         app.runtime.set_dispatcher(Arc::downgrade(&app));
         // Before the ready line, so the app that started this daemon can tell
@@ -190,6 +198,10 @@ impl App {
             web_dist: self.web_dist.clone(),
             stop,
             roles: self.roles.clone(),
+            #[cfg(test)]
+            section_delete_retired: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            section_delete_rolled_back: tokio::sync::Notify::new(),
         });
         app.runtime.set_dispatcher(Arc::downgrade(&app));
         Ok(app)
@@ -220,7 +232,10 @@ impl App {
         };
         if matches!(
             method,
-            "hexbot.bots.delete" | "hexbot.rooms.delete" | "hexbot.rooms.remove_member"
+            "hexbot.bots.delete"
+                | "hexbot.sections.delete"
+                | "hexbot.rooms.delete"
+                | "hexbot.rooms.remove_member"
         ) {
             // A disconnected/cancelled RPC must not abandon retirement halfway
             // through Pi shutdown. This task owns closure, decision and rollback.
@@ -272,6 +287,8 @@ impl App {
             catalog::check_section_delete(&self.home, owner, stored)?;
             // The catalog removes its row before its history.
             retirements.push(self.runtime.retire_for_delete(owner, stored).await?);
+            #[cfg(test)]
+            self.section_delete_retired.notify_waiters();
         }
         if method == "hexbot.bots.delete" {
             let bot = common::required(p, "name")?;
@@ -314,7 +331,10 @@ impl App {
                 Ok(())
             }.await;
             if let Err(error) = prepared {
-                catalog::rollback_bot_delete(&self.home, bot)?;
+                let (home, name) = (self.home.clone(), bot.to_owned());
+                tokio::task::spawn_blocking(move || catalog::rollback_bot_delete(&home, &name))
+                    .await
+                    .map_err(|e| Error::new(5200, e.to_string()))??;
                 return Err(error);
             }
         }
@@ -494,14 +514,26 @@ impl App {
             "hexbot.rooms.stop" => {
                 Ok(json!({"stopped":self.rooms.stop(owner,common::required(p,"id")?).await?}))
             }
-            "hexbot.rooms.delete" => rooms::delete(&self.home, common::required(p, "id")?),
-            "hexbot.rooms.remove_member" => rooms::remove_bot(
-                &self.home,
-                owner,
-                common::required(p, "id")?,
-                common::required(p, "bot")?,
-                p["keep_room"] == true,
-            ),
+            "hexbot.rooms.delete" => {
+                let (home, room_id) = (self.home.clone(), common::required(p, "id")?.to_owned());
+                tokio::task::spawn_blocking(move || rooms::delete(&home, &room_id))
+                    .await
+                    .map_err(|error| Error::new(5200, error.to_string()))?
+            }
+            "hexbot.rooms.remove_member" => {
+                let (home, owner, room_id, bot_name, keep_room) = (
+                    self.home.clone(),
+                    owner.to_owned(),
+                    common::required(p, "id")?.to_owned(),
+                    common::required(p, "bot")?.to_owned(),
+                    p["keep_room"] == true,
+                );
+                tokio::task::spawn_blocking(move || {
+                    rooms::remove_bot(&home, &owner, &room_id, &bot_name, keep_room)
+                })
+                .await
+                .map_err(|error| Error::new(5200, error.to_string()))?
+            }
             _ => {
                 if let Some(result) = self.discord.call(owner, method, p).await {
                     result
@@ -511,9 +543,91 @@ impl App {
                     result
                 } else if crate::rpc::METHODS.contains(&method) {
                     crate::rpc::call(&self.memory, owner, method, p)
-                } else if let Some(result) = auth::call(&self.home, owner, method, p) {
+                } else if let Some(result) = {
+                    let _gate = if method == "hexbot.devices.revoke" {
+                        Some(
+                            crate::computers::dispatch_gate(&self.home)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    auth::call(&self.home, owner, method, p)
+                } {
                     result
-                } else if let Some(result) = catalog::call(&self.home, owner, method, p) {
+                } else if method == "hexbot.sections.delete" {
+                    let (home, owner, p) = (self.home.clone(), owner.to_owned(), p.clone());
+                    tokio::task::spawn_blocking(move || {
+                        catalog::call(&home, &owner, "hexbot.sections.delete", &p)
+                            .expect("hexbot.sections.delete is handled by catalog")
+                    })
+                    .await
+                    .map_err(|error| Error::new(5200, error.to_string()))?
+                } else if method == "hexbot.bots.delete" {
+                    // Run commit, dispatch barrier, all post-commit cleanup,
+                    // and client change notifications in one daemon-owned task
+                    // so a WebSocket disconnect mid-delete never strands
+                    // cleanup, leaves the bot name reserved, or drops events.
+                    let home = self.home.clone();
+                    let owner_owned = owner.to_owned();
+                    let name = common::required(p, "name")?.to_owned();
+                    let discord = self.discord.clone();
+                    let events = self.events.clone();
+                    let delete_rooms = std::mem::take(&mut affected_rooms);
+                    tokio::spawn(async move {
+                        catalog::commit_bot_delete_async(&home, &owner_owned, &name).await?;
+                        let result = tokio::task::spawn_blocking({
+                            let (home, name) = (home.clone(), name.clone());
+                            move || catalog::complete_bot_delete(&home, &name)
+                        })
+                        .await
+                        .map_err(|error| {
+                            Error::new(5200, format!("bot cleanup failed: {error}"))
+                        })?;
+                        crate::connectors::close_bot(&home, &name).await;
+                        crate::computers::forget_bot(&home, &name).await;
+                        if let Err(error) = discord
+                            .forget(&name)
+                            .and_then(|()| crate::discord::forget_bot(&home, &name))
+                        {
+                            eprintln!(
+                                "Could not disconnect {name} from Discord: {}",
+                                error.message
+                            );
+                        }
+                        events.emit(
+                            &owner_owned,
+                            None,
+                            "hexbot.bots.changed",
+                            json!({"deleted": true, "bot": name, "name": name}),
+                        );
+                        crate::machines::changed(&home, &owner_owned);
+                        crate::vault::changed(&events, &owner_owned);
+                        for room in delete_rooms {
+                            events.emit(
+                                room["owner_id"].as_str().unwrap_or(""),
+                                None,
+                                "hexbot.rooms.changed",
+                                json!({"id": room["id"]}),
+                            );
+                        }
+                        Ok(result)
+                    })
+                    .await
+                    .map_err(|error| Error::new(5200, format!("bot delete task failed: {error}")))?
+                } else if let Some(result) = {
+                    let _gate = if matches!(method, "hexbot.bots.update" | "profiles.configure") {
+                        Some(
+                            crate::computers::dispatch_gate(&self.home)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    catalog::call(&self.home, owner, method, p)
+                } {
                     if let Ok(value) = &result
                         && matches!(
                             method,
@@ -527,7 +641,20 @@ impl App {
                         self.runtime.spawn_description_refresh(name);
                     }
                     result
-                } else if let Some(result) = settings::call(&self.home, owner, method, p) {
+                } else if let Some(result) = {
+                    let _gate = if method == "hexbot.settings.set"
+                        && p["patch"].get("approval_mode").is_some()
+                    {
+                        Some(
+                            crate::computers::dispatch_gate(&self.home)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    settings::call(&self.home, owner, method, p)
+                } {
                     result
                 } else if let Some(result) =
                     crate::approval_rules::call(&self.home, owner, method, p)
@@ -537,20 +664,23 @@ impl App {
                             .emit(owner, None, "hexbot.approvals.changed", json!({}));
                     }
                     result
-                } else if let Some(result) = rooms::call(&self.home, owner, method, p) {
+                } else if let Some(result) = {
+                    let _gate = if method == "hexbot.rooms.update" {
+                        Some(
+                            crate::computers::dispatch_gate(&self.home)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    rooms::call(&self.home, owner, method, p)
+                } {
                     result
-                } else if let Some(result) = crate::vault::call(&self.home, owner, method, p) {
-                    if result.is_ok() && crate::vault::CHANGES.contains(&method) {
-                        crate::vault::changed(&self.events, owner);
-                    }
-                    if result.is_ok() && crate::vault::LOOKS_FOR_ICONS.contains(&method) {
-                        let (events, who) = (self.events.clone(), owner.to_owned());
-                        crate::vault_icons::look_for(
-                            &self.home,
-                            owner,
-                            std::sync::Arc::new(move || crate::vault::changed(&events, &who)),
-                        );
-                    }
+                } else if let Some(result) =
+                    crate::vault::call_async_notifying(&self.home, &self.events, owner, method, p)
+                        .await
+                {
                     result
                 } else if let Some(result) = crate::reactions::call(&self.home, owner, method, p) {
                     // Every app showing the chat draws the reaction.
@@ -576,7 +706,23 @@ impl App {
                     result
                 } else if let Some(result) = connectors::call(&self.home, owner, method, p).await {
                     result
-                } else if let Some(result) = crate::plugins::call(&self.home, owner, method, p) {
+                } else if let Some(result) = {
+                    let _gate = if matches!(
+                        method,
+                        "hexbot.plugins.set_bots"
+                            | "hexbot.plugins.configure"
+                            | "hexbot.plugins.remove"
+                    ) {
+                        Some(
+                            crate::computers::dispatch_gate(&self.home)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    crate::plugins::call(&self.home, owner, method, p)
+                } {
                     // A changed or removed server's open connections close;
                     // the next call reconnects with its new settings.
                     if result.is_ok()
@@ -615,12 +761,17 @@ impl App {
             }
         };
         if result.is_err() && method == "hexbot.bots.delete" {
-            catalog::rollback_bot_delete(&self.home, common::required(p, "name")?)?;
+            let (home, name) = (self.home.clone(), common::required(p, "name")?.to_owned());
+            tokio::task::spawn_blocking(move || catalog::rollback_bot_delete(&home, &name))
+                .await
+                .map_err(|error| Error::new(5200, error.to_string()))??;
         }
         if result.is_err() && !retirements.is_empty() {
             self.runtime
                 .rollback_retirements(std::mem::take(&mut retirements))
                 .await?;
+            #[cfg(test)]
+            self.section_delete_rolled_back.notify_waiters();
         }
         let mut result = result?;
         // Membership may change while Pi closes. If another bot now keeps the
@@ -687,11 +838,6 @@ impl App {
                 rusqlite::params![common::required(p, "id")?, common::required(p, "bot")?],
             )?;
         }
-        if method == "hexbot.bots.delete" {
-            let name = common::required(p, "name")?;
-            crate::connectors::close_bot(&self.home, name).await;
-            crate::computers::forget_bot(&self.home, name).await;
-        }
         if method == "hexbot.pairing.code" {
             let code = result["code"].as_str().unwrap_or("");
             result["link"] = json!(format!(
@@ -713,17 +859,6 @@ impl App {
             } else {
                 result["bind_host"] = json!(self.address.ip().to_string());
             }
-        }
-        // A deleted bot's Discord app goes offline, its token goes, and so
-        // does its place in Plugins.
-        if method == "hexbot.bots.delete"
-            && let Some(bot) = p["name"].as_str()
-            && let Err(error) = self
-                .discord
-                .forget(bot)
-                .and_then(|()| crate::discord::forget_bot(&self.home, bot))
-        {
-            eprintln!("Could not disconnect {bot} from Discord: {}", error.message);
         }
         if method == "hexbot.rooms.send" {
             let id = common::required(p, "id")?;
@@ -758,13 +893,14 @@ impl App {
         } else if method == "hexbot.bots.get" {
             self.bot_status(owner, &mut result["bot"]);
         }
-        self.changed(owner, method, p, &result);
-        // Creating a bot gives it computers, a tools change can give or take
-        // them, and deleting one takes them: Settings, Computers reads again.
-        if matches!(
-            method,
-            "hexbot.bots.create" | "hexbot.bots.create_primary" | "hexbot.bots.delete"
-        ) || method == "hexbot.bots.update" && p.get("tools").is_some()
+        if method != "hexbot.bots.delete" {
+            self.changed(owner, method, p, &result);
+        }
+        // Creating a bot gives it computers, and a tools change can give or
+        // take them: Settings, Computers reads again (bot delete emits inside
+        // its daemon-owned cleanup task).
+        if matches!(method, "hexbot.bots.create" | "hexbot.bots.create_primary")
+            || method == "hexbot.bots.update" && p.get("tools").is_some()
         {
             crate::machines::changed(&self.home, owner);
         }
@@ -1919,6 +2055,177 @@ async fn upgrade(
         .max_frame_size(WS_MESSAGE_LIMIT)
         .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app))
 }
+#[derive(Debug)]
+enum ComputerFrameAction {
+    Send(Option<Arc<tokio::sync::Notify>>),
+    Drop,
+    /// Transient database error while verifying the device token: fail/drop
+    /// this frame without closing the socket with `4401` (which signs out the client).
+    DropError,
+    CloseRevoked,
+}
+fn check_computer_frame(
+    app: &App,
+    token: &str,
+    device_id: &str,
+    connection_id: u64,
+    frame: &Value,
+) -> ComputerFrameAction {
+    // Use the read-only token lookup (never updating `last_seen_at`) and
+    // reserve `4401` strictly for `Ok(None)` so a transient SQLite error never
+    // signs out a valid paired device.
+    match auth::lookup_token_with(
+        &app.auth_connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        token,
+    ) {
+        Ok(Some(_)) => {}
+        Ok(None) => return ComputerFrameAction::CloseRevoked,
+        Err(_) => return ComputerFrameAction::DropError,
+    }
+    if frame["params"]["type"] == "hexbot.computers.request"
+        && matches!(
+            frame["params"]["payload"]["kind"].as_str(),
+            Some("terminal" | "desktop")
+        )
+    {
+        let request_id = frame["params"]["payload"]["request_id"]
+            .as_str()
+            .unwrap_or("");
+        if request_id.is_empty() {
+            return ComputerFrameAction::Drop;
+        }
+        return match crate::machines::request_cancel_signal(
+            &app.home,
+            device_id,
+            connection_id,
+            request_id,
+        ) {
+            Some(notify) => ComputerFrameAction::Send(Some(notify)),
+            None => ComputerFrameAction::Drop,
+        };
+    }
+    ComputerFrameAction::Send(None)
+}
+/// Returns `true` ONLY when a read-only token lookup succeeds and finds no
+/// active device/user (`Ok(None)`), reserving WebSocket close code `4401`
+/// strictly for confirmed revocation (never transient SQLite or `last_seen_at`
+/// update errors). Best-effort updates `last_seen_at` when the token is active.
+fn is_token_revoked_periodic(app: &App, token: &str) -> bool {
+    let conn = app
+        .auth_connection
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match auth::lookup_token_with(&conn, token) {
+        Ok(Some(mut device)) => {
+            let _ = auth::touch_device(&conn, &mut device);
+            false
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendOutcome {
+    Sent,
+    /// The request was cancelled before `start_send` buffered any bytes into
+    /// Tungstenite, so the frame can be dropped without closing a healthy socket.
+    DroppedBeforeBuffer,
+    /// The socket failed, the device was revoked, or cancellation arrived after
+    /// Tungstenite may have buffered frame bytes: drop the socket immediately
+    /// without calling `send(Close)`.
+    AbortConnection,
+}
+/// Sends one WebSocket frame while racing against device revocation,
+/// per-request cancellation (Stop, grant removal, approval-mode change, or
+/// timeout), and direct Stop intent (`computers::notify_stop`). Each
+/// non-blocking `poll_ready` / `start_send` / `poll_flush` step runs under
+/// `computers::dispatch_critical(home)` right after re-checking revocation and
+/// `still_live()`, eliminating any race window between checking cancellation
+/// and writing/flushing frame bytes onto the socket.
+async fn send_or_abort_on_cancel<S, M, E, F>(
+    home: &std::path::Path,
+    sink: &mut S,
+    message: M,
+    revoked_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    cancel_notify: Option<Arc<tokio::sync::Notify>>,
+    still_live: F,
+) -> SendOutcome
+where
+    S: futures_util::Sink<M, Error = E> + Unpin,
+    F: Fn() -> bool,
+{
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::Poll;
+
+    let tracked = cancel_notify.is_some();
+    let mut pending = Some(message);
+    let mut cancel_fut = cancel_notify.as_ref().map(|n| Box::pin(n.notified()));
+    let stop_notify = crate::computers::stop_notify(home);
+    let mut stop_fut = Box::pin(stop_notify.notified());
+
+    futures_util::future::poll_fn(|cx| {
+        // 1. Register wakers before acquiring `dispatch_critical` so any
+        //    revocation, cancellation, or Stop intent published right after we
+        //    release the critical section wakes this task immediately.
+        if Pin::new(&mut *revoked_rx).poll(cx).is_ready() {
+            return Poll::Ready(SendOutcome::AbortConnection);
+        }
+        if let Some(fut) = cancel_fut.as_mut()
+            && fut.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(if pending.is_some() {
+                SendOutcome::DroppedBeforeBuffer
+            } else {
+                SendOutcome::AbortConnection
+            });
+        }
+        if stop_fut.as_mut().poll(cx).is_ready() {
+            // Re-arm for subsequent Stop signals (e.g. if an unrelated
+            // conversation stopped) and fall through to `still_live()` under
+            // `dispatch_critical`.
+            stop_fut = Box::pin(stop_notify.notified());
+            let _ = stop_fut.as_mut().poll(cx);
+        }
+
+        // 2. Serialize the final revocation/liveness/Stop check atomically
+        //    with each non-blocking `poll_ready` / `start_send` / `poll_flush`.
+        let _crit = crate::computers::dispatch_critical(home);
+        if !matches!(
+            revoked_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            return Poll::Ready(SendOutcome::AbortConnection);
+        }
+        if tracked && !still_live() {
+            return Poll::Ready(if pending.is_some() {
+                SendOutcome::DroppedBeforeBuffer
+            } else {
+                SendOutcome::AbortConnection
+            });
+        }
+        if pending.is_some() {
+            match Pin::new(&mut *sink).poll_ready(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(_)) => return Poll::Ready(SendOutcome::AbortConnection),
+                Poll::Ready(Ok(())) => {
+                    let msg = pending.take().unwrap();
+                    if Pin::new(&mut *sink).start_send(msg).is_err() {
+                        return Poll::Ready(SendOutcome::AbortConnection);
+                    }
+                }
+            }
+        }
+        match Pin::new(&mut *sink).poll_flush(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => Poll::Ready(SendOutcome::Sent),
+            Poll::Ready(Err(_)) => Poll::Ready(SendOutcome::AbortConnection),
+        }
+    })
+    .await
+}
 async fn connection(
     app: Arc<App>,
     mut socket: WebSocket,
@@ -1947,19 +2254,131 @@ async fn connection(
     // Work for this app's own computer, once it attaches (machines.rs).
     let (computer_tx, mut computer_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let connection_id = crate::machines::connection_id();
+    let mut revoked_rx =
+        crate::machines::register_revoke_signal(&app.home, &device_id, connection_id);
+    struct RevokeSignalGuard {
+        home: PathBuf,
+        device_id: String,
+        connection_id: u64,
+    }
+    impl Drop for RevokeSignalGuard {
+        fn drop(&mut self) {
+            crate::machines::unregister_revoke_signal(
+                &self.home,
+                &self.device_id,
+                self.connection_id,
+            );
+        }
+    }
+    let _revoke_guard = RevokeSignalGuard {
+        home: app.home.clone(),
+        device_id: device_id.clone(),
+        connection_id,
+    };
     if is_app {
         // An app that never reports is too old to update from here.
         crate::app_updates::connected(&app.home, &owner, &device_id, connection_id);
     }
     'connection: loop {
         tokio::select! {
+            _ = &mut revoked_rx => {
+                let _ = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: 4401,
+                        reason: "Device revoked".into(),
+                    })))
+                    .await;
+                break;
+            }
             Some(frame) = computer_rx.recv() => {
-                if socket
-                    .send(Message::Text(format!("{frame}\n").into()))
-                    .await
-                    .is_err()
+                // Verify the device token has not been revoked before writing
+                // any buffered computer request onto the WebSocket, and drop
+                // stale/cancelled/timed-out terminal/desktop requests.
+                let cancel_notify = match check_computer_frame(&app, &token, &device_id, connection_id, &frame) {
+                    ComputerFrameAction::CloseRevoked => {
+                        let _ = socket
+                            .send(Message::Close(Some(CloseFrame {
+                                code: 4401,
+                                reason: "Device revoked".into(),
+                            })))
+                            .await;
+                        break;
+                    }
+                    ComputerFrameAction::Drop => {
+                        if let Some(request_id) =
+                            frame["params"]["payload"]["request_id"].as_str()
+                        {
+                            crate::machines::fail_dropped_request(
+                                &app.home,
+                                &device_id,
+                                request_id,
+                            );
+                        }
+                        continue;
+                    }
+                    ComputerFrameAction::DropError => {
+                        if let Some(request_id) =
+                            frame["params"]["payload"]["request_id"].as_str()
+                        {
+                            crate::machines::fail_request_on_error(
+                                &app.home,
+                                &device_id,
+                                connection_id,
+                                request_id,
+                            );
+                        }
+                        continue;
+                    }
+                    ComputerFrameAction::Send(notify) => notify,
+                };
+                let request_id = frame["params"]["payload"]["request_id"]
+                    .as_str()
+                    .unwrap_or("");
+                let tracked = cancel_notify.is_some();
+                let text = format!("{frame}\n");
+                // If revocation OR per-request cancellation (Stop, grant removal,
+                // approval-mode change) fires while `socket.send` is backpressured,
+                // drop the socket immediately instead of sending a Close frame
+                // through the same Tungstenite sink (which could flush buffered
+                // request bytes first).
+                match send_or_abort_on_cancel(
+                    &app.home,
+                    &mut socket,
+                    Message::Text(text.into()),
+                    &mut revoked_rx,
+                    cancel_notify,
+                    || {
+                        crate::machines::is_request_live(
+                            &app.home,
+                            &device_id,
+                            connection_id,
+                            request_id,
+                        )
+                    },
+                )
+                .await
                 {
-                    break;
+                    SendOutcome::Sent => {}
+                    SendOutcome::DroppedBeforeBuffer => {
+                        if tracked && !request_id.is_empty() {
+                            crate::machines::fail_dropped_request(
+                                &app.home,
+                                &device_id,
+                                request_id,
+                            );
+                        }
+                        continue;
+                    }
+                    SendOutcome::AbortConnection => {
+                        if tracked && !request_id.is_empty() {
+                            crate::machines::fail_dropped_request(
+                                &app.home,
+                                &device_id,
+                                request_id,
+                            );
+                        }
+                        break;
+                    }
                 }
             }
             _ = stop.changed() => {
@@ -1972,16 +2391,7 @@ async fn connection(
                 break;
             }
             _ = verify.tick() => {
-                if auth::verify_token_with(
-                    &app.auth_connection
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()),
-                    &token,
-                )
-                .ok()
-                .flatten()
-                .is_none()
-                {
+                if is_token_revoked_periodic(&app, &token) {
                     let _ = socket
                         .send(Message::Close(Some(CloseFrame {
                             code: 4401,
@@ -2753,5 +3163,1547 @@ mod auth_tests {
             headers.insert("origin", origin.parse().unwrap());
             assert!(valid_origin(&app, &headers));
         }
+    }
+    #[test]
+    fn buffered_computer_frames_drop_on_detach_and_close_on_revocation() {
+        let home = tempfile::tempdir().unwrap();
+        let app = App::new(
+            home.path().to_owned(),
+            "127.0.0.1:9119".parse().unwrap(),
+            PathBuf::from("unused"),
+            None,
+        )
+        .unwrap();
+        let owner = "local";
+        let code = auth::new_code(home.path(), owner).unwrap();
+        let paired = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Laptop",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let token = paired["device_token"].as_str().unwrap();
+        let device_id = paired["device_id"].as_str().unwrap();
+        let connection_id = crate::machines::connection_id();
+        let mut revoked_rx =
+            crate::machines::register_revoke_signal(home.path(), device_id, connection_id);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::machines::attach(
+            home.path(),
+            owner,
+            device_id,
+            connection_id,
+            tx,
+            &json!({"terminal": true, "desktop": true}),
+        )
+        .unwrap();
+        let _p1 = crate::machines::insert_pending_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r1",
+            Some("owl"),
+            "terminal",
+        );
+        let _p2 = crate::machines::insert_pending_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r2",
+            Some("owl"),
+            "desktop",
+        );
+        let _p3 = crate::machines::insert_pending_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r4",
+            Some("fox"),
+            "desktop",
+        );
+        let term = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":"r1"}}});
+        let desk = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"desktop","request_id":"r2"}}});
+        let fox_desk = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"desktop","request_id":"r4"}}});
+        let cancel = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"cancel","request_id":"r3"}}});
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &term),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &desk),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        // Revoking a bot's computer grant cancels its queued terminal & desktop
+        // requests immediately while leaving other bots' requests live.
+        crate::machines::set(
+            home.path(),
+            &format!("device:{device_id}"),
+            "terminal",
+            "owl",
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &term),
+            ComputerFrameAction::Drop
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &desk),
+            ComputerFrameAction::Drop
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &fox_desk),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        // Changing approval_mode invalidates queued requests admitted under the
+        // older approval mode (e.g. Bypass -> Manual) before delivery.
+        let _p4 = crate::machines::insert_pending_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r5",
+            Some("fox"),
+            "terminal",
+        );
+        let fox_term = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":"r5"}}});
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &fox_term),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        crate::computers::bump_global_approval_epoch(home.path());
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &fox_term),
+            ComputerFrameAction::Drop
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &fox_desk),
+            ComputerFrameAction::Drop
+        ));
+        // Switching a room's approval mode to Manual via `hexbot.rooms.update`
+        // invalidates queued paired-device requests for that room while leaving
+        // requests from other rooms live.
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "INSERT OR IGNORE INTO bots(name,owner_id) VALUES('owl','local'),('fox','local');",
+            )
+            .unwrap();
+        let room_a = rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.create",
+            &json!({"name": "Alpha", "bots": ["fox"], "approval_mode": "off"}),
+        )
+        .unwrap()
+        .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let room_b = rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.create",
+            &json!({"name": "Beta", "bots": ["fox"], "approval_mode": "off"}),
+        )
+        .unwrap()
+        .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let _pr_a = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r_room_a",
+            Some("fox"),
+            Some(&room_a),
+            "terminal",
+            None,
+        );
+        let _pr_b = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            device_id,
+            connection_id,
+            "r_room_b",
+            Some("fox"),
+            Some(&room_b),
+            "desktop",
+            None,
+        );
+        let room_a_frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":"r_room_a"}}});
+        let room_b_frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"desktop","request_id":"r_room_b"}}});
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &room_a_frame),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &room_b_frame),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.update",
+            &json!({"id": room_a, "approval_mode": "manual"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &room_a_frame),
+            ComputerFrameAction::Drop
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &room_b_frame),
+            ComputerFrameAction::Send(Some(_))
+        ));
+        // Removing a pending entry (timeout/completion) also drops buffered frames.
+        crate::machines::remove_pending_for_test(home.path(), "r4");
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &fox_desk),
+            ComputerFrameAction::Drop
+        ));
+        // Once detached (without revocation), cancel notifications still reach
+        // the still-valid app.
+        crate::machines::detach(home.path(), device_id, connection_id);
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &cancel),
+            ComputerFrameAction::Send(None)
+        ));
+        assert!(revoked_rx.try_recv().is_err());
+        // Once revoked, the socket revocation signal fires immediately and any
+        // buffered frame returns CloseRevoked (sent with close code 4401).
+        auth::call(
+            home.path(),
+            owner,
+            "hexbot.devices.revoke",
+            &json!({"id": device_id}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            revoked_rx.try_recv().is_ok(),
+            "revocation must immediately fire the socket revocation signal"
+        );
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &term),
+            ComputerFrameAction::CloseRevoked
+        ));
+        assert!(matches!(
+            check_computer_frame(&app, token, device_id, connection_id, &cancel),
+            ComputerFrameAction::CloseRevoked
+        ));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn backpressured_socket_send_aborts_without_flushing_on_revocation() {
+        use futures_util::StreamExt;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message as WsMessage, protocol::Role},
+        };
+        struct FlushProbe<S> {
+            inner: S,
+            stalled: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl<S, M> futures_util::Sink<M> for FlushProbe<S>
+        where
+            S: futures_util::Sink<M> + Unpin,
+        {
+            type Error = S::Error;
+            fn poll_ready(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Pin::new(&mut self.inner).poll_ready(cx)
+            }
+            fn start_send(
+                mut self: Pin<&mut Self>,
+                item: M,
+            ) -> std::result::Result<(), Self::Error> {
+                Pin::new(&mut self.inner).start_send(item)
+            }
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                let res = Pin::new(&mut self.inner).poll_flush(cx);
+                if res.is_pending()
+                    && let Some(tx) = self.stalled.take()
+                {
+                    let _ = tx.send(());
+                }
+                res
+            }
+            fn poll_close(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Pin::new(&mut self.inner).poll_close(cx)
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().to_owned();
+        // 1. Device revocation under 64-byte duplex transport backpressure.
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let (stalled_tx1, stalled_rx1) = tokio::sync::oneshot::channel();
+        let mut probe1 = FlushProbe {
+            inner: server_ws,
+            stalled: Some(stalled_tx1),
+        };
+        let (revoked_tx, mut revoked_rx) = tokio::sync::oneshot::channel();
+        let big_payload = "x".repeat(16 * 1024);
+        let h1 = home_path.clone();
+        let server_task = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h1,
+                &mut probe1,
+                WsMessage::Text(big_payload.into()),
+                &mut revoked_rx,
+                None,
+                || true,
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::AbortConnection);
+        });
+        stalled_rx1.await.unwrap();
+        let _ = revoked_tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), server_task)
+            .await
+            .expect("revoked backpressured send did not abort")
+            .unwrap();
+        while let Some(item) = client_ws.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!(
+                    "revoked backpressured request was flushed to client ({} bytes)",
+                    text.len()
+                );
+            }
+        }
+
+        // 2. Per-request cancellation (grant removal or approval-mode change)
+        //    while Tungstenite is backpressured MUST also abort and drop the
+        //    socket without flushing the buffered request frame.
+        let (client_io2, server_io2) = tokio::io::duplex(64);
+        let server_ws2 = WebSocketStream::from_raw_socket(server_io2, Role::Server, None).await;
+        let mut client_ws2 = WebSocketStream::from_raw_socket(client_io2, Role::Client, None).await;
+        let (stalled_tx2, stalled_rx2) = tokio::sync::oneshot::channel();
+        let mut probe2 = FlushProbe {
+            inner: server_ws2,
+            stalled: Some(stalled_tx2),
+        };
+        let (_revoked_tx2, mut revoked_rx2) = tokio::sync::oneshot::channel();
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancel_send = cancel_notify.clone();
+        let live_send = live.clone();
+        let big_payload2 = "y".repeat(16 * 1024);
+        let h2 = home_path.clone();
+        let server_task2 = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h2,
+                &mut probe2,
+                WsMessage::Text(big_payload2.into()),
+                &mut revoked_rx2,
+                Some(cancel_send),
+                || live_send.load(std::sync::atomic::Ordering::Acquire),
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::AbortConnection);
+        });
+        stalled_rx2.await.unwrap();
+        {
+            let _crit = crate::computers::dispatch_critical(&home_path);
+            live.store(false, std::sync::atomic::Ordering::Release);
+            cancel_notify.notify_waiters();
+        }
+        tokio::time::timeout(Duration::from_secs(5), server_task2)
+            .await
+            .expect("cancelled backpressured send did not abort")
+            .unwrap();
+        while let Some(item) = client_ws2.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!(
+                    "cancelled backpressured request was flushed to client ({} bytes)",
+                    text.len()
+                );
+            }
+        }
+
+        // 3. Direct Stop intent serialized with `dispatch_critical` beats even
+        //    an immediately-writable socket before `start_send`, returning
+        //    `DroppedBeforeBuffer` without sending any bytes.
+        let app = App::new(
+            home.path().to_owned(),
+            "127.0.0.1:9119".parse().unwrap(),
+            PathBuf::from("unused"),
+            None,
+        )
+        .unwrap();
+        let owner = "local";
+        let code = auth::new_code(home.path(), owner).unwrap();
+        let paired = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Laptop",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let device_id = paired["device_id"].as_str().unwrap().to_owned();
+        let connection_id = crate::machines::connection_id();
+        let (ep_tx, _ep_rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::machines::attach(
+            home.path(),
+            owner,
+            &device_id,
+            connection_id,
+            ep_tx,
+            &json!({"terminal": true, "desktop": true}),
+        )
+        .unwrap();
+        let stopped_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_check: crate::computers::Check = {
+            let flag = stopped_flag.clone();
+            Arc::new(move || {
+                if flag.load(std::sync::atomic::Ordering::Acquire) {
+                    Err(Error::new(5201, "stopped"))
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        let _p_stop1 = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_stop_fast",
+            Some("owl"),
+            None,
+            "desktop",
+            Some(stop_check.clone()),
+        );
+        let cancel1 = crate::machines::request_cancel_signal(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_stop_fast",
+        )
+        .unwrap();
+        let (client_io3, server_io3) = tokio::io::duplex(4096);
+        let mut server_ws3 = WebSocketStream::from_raw_socket(server_io3, Role::Server, None).await;
+        let mut client_ws3 = WebSocketStream::from_raw_socket(client_io3, Role::Client, None).await;
+        let (_revoked_tx3, mut revoked_rx3) = tokio::sync::oneshot::channel();
+        // Hold `dispatch_critical` while the sender enters `poll_fn`, publish
+        // Stop intent BEFORE releasing `dispatch_critical` (never touching any
+        // `watch::Sender` or dialog state), then release `dispatch_critical`.
+        let crit = crate::computers::dispatch_critical(&home_path);
+        let h3 = home_path.clone();
+        let dev3 = device_id.clone();
+        let server_task3 = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h3,
+                &mut server_ws3,
+                WsMessage::Text("immediate-action".into()),
+                &mut revoked_rx3,
+                Some(cancel1),
+                || crate::machines::is_request_live(&h3, &dev3, connection_id, "r_stop_fast"),
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::DroppedBeforeBuffer);
+            drop(server_ws3);
+        });
+        // Give the second worker thread time to poll all three wakers (`Pending`)
+        // and park directly on `dispatch_critical` before Stop intent publishes.
+        std::thread::sleep(Duration::from_millis(15));
+        stopped_flag.store(true, std::sync::atomic::Ordering::Release);
+        drop(crit);
+        crate::computers::notify_stop(&home_path);
+        tokio::time::timeout(Duration::from_secs(5), server_task3)
+            .await
+            .expect("stop-intent immediate send did not drop")
+            .unwrap();
+        while let Some(item) = client_ws3.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!("stopped immediate request reached client ({text})");
+            }
+        }
+
+        // 4. Direct Stop intent (`computers::notify_stop`) while Tungstenite is
+        //    backpressured mid-flush MUST wake and abort immediately even before
+        //    dialog cleanup / `watch::Sender` runs.
+        let stopped_flag2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_check2: crate::computers::Check = {
+            let flag = stopped_flag2.clone();
+            Arc::new(move || {
+                if flag.load(std::sync::atomic::Ordering::Acquire) {
+                    Err(Error::new(5201, "stopped"))
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        let _p_stop2 = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_stop_bp",
+            Some("owl"),
+            None,
+            "desktop",
+            Some(stop_check2),
+        );
+        let cancel2 = crate::machines::request_cancel_signal(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_stop_bp",
+        )
+        .unwrap();
+        let (client_io4, server_io4) = tokio::io::duplex(64);
+        let server_ws4 = WebSocketStream::from_raw_socket(server_io4, Role::Server, None).await;
+        let mut client_ws4 = WebSocketStream::from_raw_socket(client_io4, Role::Client, None).await;
+        let (stalled_tx4, stalled_rx4) = tokio::sync::oneshot::channel();
+        let mut probe4 = FlushProbe {
+            inner: server_ws4,
+            stalled: Some(stalled_tx4),
+        };
+        let (_revoked_tx4, mut revoked_rx4) = tokio::sync::oneshot::channel();
+        let big_payload4 = "z".repeat(16 * 1024);
+        let h4 = home_path.clone();
+        let dev4 = device_id.clone();
+        let server_task4 = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h4,
+                &mut probe4,
+                WsMessage::Text(big_payload4.into()),
+                &mut revoked_rx4,
+                Some(cancel2),
+                || crate::machines::is_request_live(&h4, &dev4, connection_id, "r_stop_bp"),
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::AbortConnection);
+        });
+        stalled_rx4.await.unwrap();
+        {
+            let _crit = crate::computers::dispatch_critical(&home_path);
+            stopped_flag2.store(true, std::sync::atomic::Ordering::Release);
+        }
+        crate::computers::notify_stop(&home_path);
+        tokio::time::timeout(Duration::from_secs(5), server_task4)
+            .await
+            .expect("stop-intent backpressured send did not abort")
+            .unwrap();
+        while let Some(item) = client_ws4.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!(
+                    "stop-intent backpressured request was flushed to client ({} bytes)",
+                    text.len()
+                );
+            }
+        }
+        drop(app);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rpc_policy_and_revoke_fence_paired_device_before_commit() {
+        use futures_util::StreamExt;
+        use std::pin::Pin;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message as WsMessage, protocol::Role},
+        };
+        struct CountingIo<T> {
+            inner: T,
+            written: Arc<AtomicUsize>,
+        }
+        impl<T: AsyncRead + Unpin> AsyncRead for CountingIo<T> {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+        impl<T: AsyncWrite + Unpin> AsyncWrite for CountingIo<T> {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                let res = Pin::new(&mut self.inner).poll_write(cx, buf);
+                if let Poll::Ready(Ok(n)) = res {
+                    self.written.fetch_add(n, Ordering::AcqRel);
+                }
+                res
+            }
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.inner).poll_flush(cx)
+            }
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.inner).poll_shutdown(cx)
+            }
+        }
+        struct FlushProbe<S> {
+            inner: S,
+            stalled: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl<S, M> futures_util::Sink<M> for FlushProbe<S>
+        where
+            S: futures_util::Sink<M> + Unpin,
+        {
+            type Error = S::Error;
+            fn poll_ready(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Pin::new(&mut self.inner).poll_ready(cx)
+            }
+            fn start_send(
+                mut self: Pin<&mut Self>,
+                item: M,
+            ) -> std::result::Result<(), Self::Error> {
+                Pin::new(&mut self.inner).start_send(item)
+            }
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                let res = Pin::new(&mut self.inner).poll_flush(cx);
+                if res.is_pending()
+                    && let Some(tx) = self.stalled.take()
+                {
+                    let _ = tx.send(());
+                }
+                res
+            }
+            fn poll_close(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Pin::new(&mut self.inner).poll_close(cx)
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let app = Arc::new(
+            App::new(
+                home.path().to_owned(),
+                "127.0.0.1:9119".parse().unwrap(),
+                PathBuf::from("unused"),
+                None,
+            )
+            .unwrap(),
+        );
+        let owner = "local";
+        db::open(home.path())
+            .unwrap()
+            .execute_batch("INSERT OR IGNORE INTO bots(name,owner_id) VALUES('fox','local');")
+            .unwrap();
+        let room_a = app
+            .call(
+                owner,
+                "hexbot.rooms.create",
+                &json!({"name": "Alpha", "bots": ["fox"], "approval_mode": "off"}),
+            )
+            .await
+            .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let room_default = app
+            .call(
+                owner,
+                "hexbot.rooms.create",
+                &json!({"name": "Default", "bots": ["fox"]}),
+            )
+            .await
+            .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Register a room root session plus a child delegate and grandchild
+        // delegate; `runtime::session_room_id` must walk `parent_session` to
+        // the root so delegates inherit room approval invalidation.
+        db::open(home.path())
+            .unwrap()
+            .execute(
+                "INSERT INTO room_sessions(room_id,bot,stored_session_id) VALUES(?,'fox','room-root-1')",
+                [&room_a],
+            )
+            .unwrap();
+        let store = crate::runtime_store::open(home.path()).unwrap();
+        store
+            .execute_batch(
+                "INSERT INTO native_sessions(stored_id,owner,bot,prompt,options) VALUES
+                 ('room-root-1','local','fox','','{}'),
+                 ('room-delegate-1','local','fox','','{\"parent_session\":\"room-root-1\"}'),
+                 ('room-grandchild-1','local','fox','','{\"parent_session\":\"room-delegate-1\"}');",
+            )
+            .unwrap();
+        let delegate_room =
+            crate::runtime::session_room_id(home.path(), owner, "room-delegate-1").unwrap();
+        assert_eq!(delegate_room.as_deref(), Some(room_a.as_str()));
+        assert_eq!(
+            crate::runtime::session_room_id(home.path(), owner, "room-grandchild-1")
+                .unwrap()
+                .as_deref(),
+            Some(room_a.as_str())
+        );
+
+        let code = auth::new_code(home.path(), owner).unwrap();
+        let paired = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Laptop",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let device_id = paired["device_id"].as_str().unwrap().to_owned();
+        let device_token = paired["device_token"].as_str().unwrap().to_owned();
+        let connection_id = crate::machines::connection_id();
+        let (ep_tx, _ep_rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::machines::attach(
+            home.path(),
+            owner,
+            &device_id,
+            connection_id,
+            ep_tx,
+            &json!({"terminal": true, "desktop": true}),
+        )
+        .unwrap();
+
+        // 0. Renaming a room while resubmitting an unchanged `approval_mode`
+        //    (including mobile's `"inherit"` for a NULL column or `"off"` for
+        //    an `"off"` room) must NOT bump the room epoch or cancel requests.
+        let _p_del = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_delegate",
+            Some("fox"),
+            delegate_room.as_deref(),
+            "terminal",
+            None,
+        );
+        let default_ep_before = crate::computers::room_approval_epoch(home.path(), &room_default);
+        app.call(
+            owner,
+            "hexbot.rooms.update",
+            &json!({"id": room_default, "name": "Default Renamed", "approval_mode": "inherit"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::computers::room_approval_epoch(home.path(), &room_default),
+            default_ep_before,
+            "resubmitting inherit for a NULL room approval_mode must not bump epoch"
+        );
+        app.call(
+            owner,
+            "hexbot.rooms.update",
+            &json!({"id": room_a, "name": "Alpha Renamed", "approval_mode": "off"}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::machines::is_request_live(home.path(), &device_id, connection_id, "r_delegate"),
+            "renaming a room with unchanged approval_mode must keep queued paired-device work live"
+        );
+
+        // 1. `hexbot.rooms.update` RPC must fence a backpressured paired-device
+        //    frame from a room delegate BEFORE SQLite commits the room update,
+        //    with zero additional transport bytes written after the fence.
+        let cancel_del = crate::machines::request_cancel_signal(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_delegate",
+        )
+        .unwrap();
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let written1 = Arc::new(AtomicUsize::new(0));
+        let server_ws = WebSocketStream::from_raw_socket(
+            CountingIo {
+                inner: server_io,
+                written: written1.clone(),
+            },
+            Role::Server,
+            None,
+        )
+        .await;
+        let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel();
+        let mut probe = FlushProbe {
+            inner: server_ws,
+            stalled: Some(stalled_tx),
+        };
+        let (_rev_tx, mut rev_rx) = tokio::sync::oneshot::channel();
+        let h1 = home.path().to_owned();
+        let dev1 = device_id.clone();
+        let send_task = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h1,
+                &mut probe,
+                WsMessage::Text("d".repeat(16 * 1024).into()),
+                &mut rev_rx,
+                Some(cancel_del),
+                || crate::machines::is_request_live(&h1, &dev1, connection_id, "r_delegate"),
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::AbortConnection);
+        });
+        stalled_rx.await.unwrap();
+        // Wait for the stalled `poll_flush` to exit `dispatch_critical`, then
+        // record exact transport bytes written before triggering the fence.
+        drop(crate::computers::dispatch_critical(home.path()));
+        let bytes_before_room_fence = written1.load(Ordering::Acquire);
+        // Halt SQLite right before the room UPDATE commits: the fence must have
+        // ALREADY aborted the buffered frame before SQLite could commit.
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER halt_room_update BEFORE UPDATE ON rooms
+                 BEGIN
+                   SELECT RAISE(ABORT, 'halt before room commit');
+                 END;",
+            )
+            .unwrap();
+        assert!(
+            app.call(
+                owner,
+                "hexbot.rooms.update",
+                &json!({"id": room_a, "approval_mode": "manual"}),
+            )
+            .await
+            .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(5), send_task)
+            .await
+            .expect("hexbot.rooms.update did not fence backpressured delegate frame before commit")
+            .unwrap();
+        assert_eq!(
+            written1.load(Ordering::Acquire),
+            bytes_before_room_fence,
+            "zero additional transport bytes may be written after room approval fence"
+        );
+        while let Some(item) = client_ws.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!(
+                    "delegate frame flushed despite hexbot.rooms.update fence ({} bytes)",
+                    text.len()
+                );
+            }
+        }
+        db::open(home.path())
+            .unwrap()
+            .execute_batch("DROP TRIGGER halt_room_update;")
+            .unwrap();
+        app.call(
+            owner,
+            "hexbot.rooms.update",
+            &json!({"id": room_a, "approval_mode": "manual"}),
+        )
+        .await
+        .unwrap();
+
+        // 2. `hexbot.devices.revoke` RPC must fence a backpressured paired-device
+        //    computer request BEFORE SQLite commits `revoked_at`, while NOT
+        //    signalling `4401` on an idle still-paired socket if SQLite rolls
+        //    back; once commit succeeds, `4401` fires immediately.
+        let mut revoked_rx_idle =
+            crate::machines::register_revoke_signal(home.path(), &device_id, connection_id);
+        let _p_rev = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_revoke",
+            Some("fox"),
+            None,
+            "terminal",
+            None,
+        );
+        let cancel_rev = crate::machines::request_cancel_signal(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_revoke",
+        )
+        .unwrap();
+        let (client_io2, server_io2) = tokio::io::duplex(64);
+        let written2 = Arc::new(AtomicUsize::new(0));
+        let server_ws2 = WebSocketStream::from_raw_socket(
+            CountingIo {
+                inner: server_io2,
+                written: written2.clone(),
+            },
+            Role::Server,
+            None,
+        )
+        .await;
+        let mut client_ws2 = WebSocketStream::from_raw_socket(client_io2, Role::Client, None).await;
+        let (stalled_tx2, stalled_rx2) = tokio::sync::oneshot::channel();
+        let mut probe2 = FlushProbe {
+            inner: server_ws2,
+            stalled: Some(stalled_tx2),
+        };
+        let (_rev_tx2, mut rev_rx2) = tokio::sync::oneshot::channel();
+        let h2 = home.path().to_owned();
+        let dev2 = device_id.clone();
+        let send_task2 = tokio::spawn(async move {
+            let outcome = send_or_abort_on_cancel(
+                &h2,
+                &mut probe2,
+                WsMessage::Text("r".repeat(16 * 1024).into()),
+                &mut rev_rx2,
+                Some(cancel_rev),
+                || crate::machines::is_request_live(&h2, &dev2, connection_id, "r_revoke"),
+            )
+            .await;
+            assert_eq!(outcome, SendOutcome::AbortConnection);
+        });
+        stalled_rx2.await.unwrap();
+        drop(crate::computers::dispatch_critical(home.path()));
+        let bytes_before_revoke_fence = written2.load(Ordering::Acquire);
+        // Force `last_seen_at = 0` so a write-side `verify_token_with` would
+        // have tried to `UPDATE devices` and tripped `halt_device_revoke`;
+        // `check_computer_frame` must use read-only `lookup_token_with`.
+        db::open(home.path())
+            .unwrap()
+            .execute("UPDATE devices SET last_seen_at=0 WHERE id=?", [&device_id])
+            .unwrap();
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER halt_device_revoke BEFORE UPDATE ON devices
+                 BEGIN
+                   SELECT RAISE(ABORT, 'halt before device revoke commit');
+                 END;",
+            )
+            .unwrap();
+        assert!(
+            app.call(owner, "hexbot.devices.revoke", &json!({"id": device_id}))
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(5), send_task2)
+            .await
+            .expect("hexbot.devices.revoke did not fence backpressured frame before commit")
+            .unwrap();
+        assert_eq!(
+            written2.load(Ordering::Acquire),
+            bytes_before_revoke_fence,
+            "zero additional transport bytes may be written after device revoke fence"
+        );
+        assert!(
+            matches!(
+                revoked_rx_idle.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "a rolled-back device revoke must leave the idle socket's revocation signal open and empty (neither fired nor closed)"
+        );
+        // After a rolled-back revoke, a fresh request MUST still be able to use
+        // the exact same attachment (and read-only `check_computer_frame` must
+        // succeed even while `UPDATE devices` is blocked by the trigger).
+        let mut p_fresh = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_after_rollback",
+            Some("fox"),
+            None,
+            "terminal",
+            None,
+        );
+        let fresh_frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":"r_after_rollback"}}});
+        assert!(
+            matches!(
+                check_computer_frame(&app, &device_token, &device_id, connection_id, &fresh_frame),
+                ComputerFrameAction::Send(Some(_))
+            ),
+            "rolled-back revoke must keep the desktop attachment usable for fresh requests without hitting UPDATE devices"
+        );
+        assert!(
+            !is_token_revoked_periodic(&app, &device_token),
+            "periodic verifier must not treat a failed last_seen_at UPDATE as revocation (4401)"
+        );
+        while let Some(item) = client_ws2.next().await {
+            if let Ok(WsMessage::Text(text)) = item {
+                panic!(
+                    "frame flushed despite hexbot.devices.revoke fence ({} bytes)",
+                    text.len()
+                );
+            }
+        }
+        db::open(home.path())
+            .unwrap()
+            .execute_batch("DROP TRIGGER halt_device_revoke;")
+            .unwrap();
+        let revoked = app
+            .call(owner, "hexbot.devices.revoke", &json!({"id": device_id}))
+            .await
+            .unwrap();
+        assert_eq!(revoked["revoked"], true);
+        assert!(
+            revoked_rx_idle.try_recv().is_ok(),
+            "committed device revoke must fire 4401 on the idle socket immediately"
+        );
+        assert!(
+            is_token_revoked_periodic(&app, &device_token),
+            "periodic verifier must return true once the device is durably revoked"
+        );
+        // 3. A transient database lookup error in `check_computer_frame` must
+        //    return `DropError` (never `CloseRevoked` / `4401`) and fail only
+        //    the single pending request cleanly; periodic verification must
+        //    likewise refuse to treat SQLite errors as `4401`.
+        let _ = p_fresh.try_recv();
+        let mut p_err = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_lookup_err",
+            Some("fox"),
+            None,
+            "terminal",
+            None,
+        );
+        let err_frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":"r_lookup_err"}}});
+        db::open(home.path())
+            .unwrap()
+            .execute_batch("DROP TABLE devices;")
+            .unwrap();
+        assert!(
+            matches!(
+                check_computer_frame(&app, &device_token, &device_id, connection_id, &err_frame),
+                ComputerFrameAction::DropError
+            ),
+            "transient DB lookup error must return DropError rather than CloseRevoked (4401)"
+        );
+        assert!(
+            !is_token_revoked_periodic(&app, &device_token),
+            "periodic verifier must not treat a SQLite lookup error as revocation (4401)"
+        );
+        crate::machines::fail_request_on_error(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_lookup_err",
+        );
+        assert_eq!(
+            p_err.try_recv().unwrap().unwrap_err().code,
+            5200,
+            "DropError must fail the waiting caller immediately"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bot_delete_disconnect_still_completes_cleanup() {
+        let home = tempfile::tempdir().unwrap();
+        let app = Arc::new(
+            App::new(
+                home.path().to_owned(),
+                "127.0.0.1:9119".parse().unwrap(),
+                PathBuf::from("unused"),
+                None,
+            )
+            .unwrap(),
+        );
+        let owner = "local";
+        app.call(
+            owner,
+            "hexbot.bots.create",
+            &json!({"name": "tempbot", "display_name": "Temp Bot"}),
+        )
+        .await
+        .unwrap();
+        // Hold `dispatch_gate` so the daemon-owned delete task finishes
+        // `commit_bot_delete_inner` and parks at the `dispatch_gate` barrier,
+        // then cancel the caller RPC task to simulate WebSocket disconnect.
+        let mut events = app.events.subscribe();
+        let probe = crate::computers::dispatch_probe(home.path());
+        let seen_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+        let gate = crate::computers::dispatch_gate(home.path())
+            .lock_owned()
+            .await;
+        let app_del = app.clone();
+        let mut rpc_task = tokio::spawn(async move {
+            app_del
+                .call(owner, "hexbot.bots.delete", &json!({"name": "tempbot"}))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > seen_before {
+                    break;
+                }
+                tokio::select! {
+                    _ = notified => {}
+                    early = &mut rpc_task => {
+                        panic!("bot delete finished unexpectedly before dispatch_gate: {early:?}");
+                    }
+                }
+            }
+        })
+        .await
+        .expect("bot delete commit did not reach dispatch_gate in time");
+        let journal: String = db::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='pending_bot_delete:tempbot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&journal).unwrap()["committed"],
+            true,
+            "bot delete commit must persist committed pending_bot_delete:tempbot before dispatch_gate"
+        );
+        // Disconnect the caller while `pending_bot_delete:tempbot` is still
+        // present and parked behind `dispatch_gate`.
+        rpc_task.abort();
+        let _ = rpc_task.await;
+        drop(gate);
+        // Await the daemon-owned cleanup completion event with a bounded wait
+        // (zero sleep polling) and verify the real journal row is gone.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.recv().await
+                    && let Some(frame) = event.frame_for(owner)
+                    && frame["params"]["type"] == "hexbot.bots.changed"
+                    && frame["params"]["payload"]["deleted"] == true
+                    && frame["params"]["payload"]["name"] == "tempbot"
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("disconnected bot delete did not emit hexbot.bots.changed after cleanup");
+        let pending_journal: i64 = db::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key='pending_bot_delete:tempbot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            pending_journal, 0,
+            "disconnected bot delete must clear pending_bot_delete:tempbot"
+        );
+        app.call(
+            owner,
+            "hexbot.bots.create",
+            &json!({"name": "tempbot", "display_name": "Temp Bot Reborn"}),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn section_delete_disconnect_rolls_back_retirement_on_catalog_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let app = Arc::new(
+            App::new(
+                home.path().to_owned(),
+                "127.0.0.1:9119".parse().unwrap(),
+                PathBuf::from("unused"),
+                None,
+            )
+            .unwrap(),
+        );
+        let owner = "local";
+        app.call(
+            owner,
+            "hexbot.bots.create",
+            &json!({"name": "tempbot", "display_name": "Temp Bot"}),
+        )
+        .await
+        .unwrap();
+        let section_id = "checkins-disconnect-test";
+        let now = common::now();
+        {
+            let conn = db::open(home.path()).unwrap();
+            conn.execute(
+                "INSERT INTO sections(id,bot,title,owner_id,purpose,created_at,updated_at) VALUES (?,'tempbot','Check-ins',?,'checkins',?,?)",
+                rusqlite::params![section_id, owner, now, now],
+            )
+            .unwrap();
+            // Inject a catalog failure on DELETE so the rollback path runs.
+            conn.execute_batch(
+                "CREATE TRIGGER fail_section_delete BEFORE DELETE ON sections BEGIN SELECT RAISE(ABORT, 'injected section delete failure'); END;",
+            )
+            .unwrap();
+        }
+        // Hold a catalog write lock so `catalog::call("hexbot.sections.delete")`
+        // blocks after `retire_for_delete` writes `native_deleted`.
+        let lock_conn = db::open(home.path()).unwrap();
+        lock_conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let retired = app.section_delete_retired.notified();
+        tokio::pin!(retired);
+        retired.as_mut().enable();
+        let rolled_back = app.section_delete_rolled_back.notified();
+        tokio::pin!(rolled_back);
+        rolled_back.as_mut().enable();
+        let app_del = app.clone();
+        let rpc_task = tokio::spawn(async move {
+            app_del
+                .call(owner, "hexbot.sections.delete", &json!({"id": section_id}))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), retired)
+            .await
+            .expect("section delete did not reach retirement");
+        let deleted_before: i64 = crate::runtime_store::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM native_deleted WHERE session_id=?",
+                [section_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            deleted_before, 1,
+            "retirement must record native_deleted before catalog delete"
+        );
+        // Simulate client WebSocket disconnect BEFORE releasing the catalog lock.
+        rpc_task.abort();
+        let _ = rpc_task.await;
+        lock_conn.execute_batch("ROLLBACK").unwrap();
+        drop(lock_conn);
+        // The daemon-owned delete task must survive disconnect, hit the
+        // injected catalog error, and roll back the runtime retirement claim.
+        tokio::time::timeout(Duration::from_secs(5), rolled_back)
+            .await
+            .expect(
+                "disconnected section delete did not roll back retirement after catalog failure",
+            );
+        let catalog_rows: i64 = db::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sections WHERE id=?",
+                [section_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let deleted_after: i64 = crate::runtime_store::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM native_deleted WHERE session_id=?",
+                [section_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(catalog_rows, 1, "section row must remain in catalog");
+        assert_eq!(
+            deleted_after, 0,
+            "failed disconnected section delete must release native_deleted tombstone"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vault_edit_disconnect_still_emits_changed_event() {
+        let home = tempfile::tempdir().unwrap();
+        let app = Arc::new(
+            App::new(
+                home.path().to_owned(),
+                "127.0.0.1:9119".parse().unwrap(),
+                PathBuf::from("unused"),
+                None,
+            )
+            .unwrap(),
+        );
+        let owner = "local";
+        let saved = app
+            .call(
+                owner,
+                "hexbot.vault.save",
+                &json!({"url": "https://vault.example", "username": "u", "password": "initial"}),
+            )
+            .await
+            .unwrap();
+        let id = saved["item"]["id"].as_str().unwrap().to_owned();
+        let mut events = app.events.subscribe();
+        let probe = crate::computers::dispatch_probe(home.path());
+        let seen_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+
+        let gate = crate::computers::dispatch_gate(home.path())
+            .lock_owned()
+            .await;
+        let app_edit = app.clone();
+        let id_edit = id.clone();
+        let mut rpc_task = tokio::spawn(async move {
+            app_edit
+                .call(
+                    owner,
+                    "hexbot.vault.save",
+                    &json!({"id": id_edit, "password": "rotated"}),
+                )
+                .await
+        });
+        // Wait until the Vault edit has staged its KDBX write and parked at
+        // `dispatch_gate`, bounding the wait and reporting any early error.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > seen_before {
+                    break;
+                }
+                tokio::select! {
+                    _ = notified => {}
+                    early = &mut rpc_task => {
+                        panic!("vault edit finished unexpectedly before dispatch_gate: {early:?}");
+                    }
+                }
+            }
+        })
+        .await
+        .expect("vault edit did not reach dispatch_gate in time");
+        // Disconnect the caller WebSocket RPC while the blocking worker is
+        // parked at `dispatch_gate`, then release `dispatch_gate`.
+        rpc_task.abort();
+        let _ = rpc_task.await;
+        drop(gate);
+        // The blocking worker still commits the edit AND MUST emit
+        // `hexbot.vault.changed` so other open clients do not show stale data.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.recv().await
+                    && let Some(frame) = event.frame_for(owner)
+                    && frame["params"]["type"] == "hexbot.vault.changed"
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("disconnected vault edit committed without emitting hexbot.vault.changed");
+        assert_eq!(
+            crate::vault::secret(home.path(), owner, &id, "password").unwrap(),
+            "rotated"
+        );
+    }
+
+    #[tokio::test]
+    async fn paired_device_approval_invalidation_respects_explicit_overrides() {
+        let home = common::TestHome::new();
+        let app = App::new(
+            home.path().to_owned(),
+            "127.0.0.1:9119".parse().unwrap(),
+            PathBuf::from("unused"),
+            None,
+        )
+        .unwrap();
+        let owner = "local";
+        let code = auth::new_code(home.path(), owner).unwrap();
+        let paired = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Laptop",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let token = paired["device_token"].as_str().unwrap().to_owned();
+        let device_id = paired["device_id"].as_str().unwrap().to_owned();
+        let connection_id = crate::machines::connection_id();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::machines::attach(
+            home.path(),
+            owner,
+            &device_id,
+            connection_id,
+            tx,
+            &json!({"terminal": true, "desktop": true}),
+        )
+        .unwrap();
+        for bot in ["owl", "fox"] {
+            std::fs::create_dir_all(home.path().join("profiles").join(bot)).unwrap();
+            std::fs::write(
+                home.path().join("profiles").join(bot).join("config.yaml"),
+                "model:\n  provider: openai\n  default: fixture\n",
+            )
+            .unwrap();
+        }
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO bots(name,owner_id,approval_mode) VALUES('owl','local','inherit'),('fox','local','off');",
+            )
+            .unwrap();
+        let room_explicit = rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.create",
+            &json!({"name": "Explicit", "members": ["owl", "fox"], "approval_mode": "off"}),
+        )
+        .unwrap()
+        .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let room_inherit = rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.create",
+            &json!({"name": "Inherit", "members": ["owl", "fox"]}),
+        )
+        .unwrap()
+        .unwrap()["room"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let _p_owl_chat = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_owl_chat",
+            Some("owl"),
+            None,
+            "terminal",
+            None,
+        );
+        let _p_fox_chat = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_fox_chat",
+            Some("fox"),
+            None,
+            "terminal",
+            None,
+        );
+        let _p_owl_explicit = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_owl_explicit",
+            Some("owl"),
+            Some(&room_explicit),
+            "terminal",
+            None,
+        );
+        let _p_fox_inherit = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_fox_inherit",
+            Some("fox"),
+            Some(&room_inherit),
+            "terminal",
+            None,
+        );
+        let _p_owl_inherit = crate::machines::insert_pending_full_for_test(
+            home.path(),
+            &device_id,
+            connection_id,
+            "r_owl_inherit",
+            Some("owl"),
+            Some(&room_inherit),
+            "terminal",
+            None,
+        );
+
+        let frame = |id: &str| json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","payload":{"kind":"terminal","request_id":id}}});
+        let is_send = |id: &str| {
+            matches!(
+                check_computer_frame(&app, &token, &device_id, connection_id, &frame(id)),
+                ComputerFrameAction::Send(Some(_))
+            )
+        };
+        for id in [
+            "r_owl_chat",
+            "r_fox_chat",
+            "r_owl_explicit",
+            "r_fox_inherit",
+            "r_owl_inherit",
+        ] {
+            assert!(is_send(id), "{id} should start live");
+        }
+
+        // 1. Changing the global default approval_mode cancels only requests
+        //    that inherit the global setting (`owl` chat + `owl` in inheriting
+        //    room) and preserves bots/rooms with explicit overrides.
+        crate::settings::update(home.path(), owner, &json!({"approval_mode": "manual"})).unwrap();
+        assert!(!is_send("r_owl_chat"), "inheriting bot must be cancelled");
+        assert!(
+            !is_send("r_owl_inherit"),
+            "inheriting bot in inheriting room must be cancelled"
+        );
+        assert!(
+            is_send("r_fox_chat"),
+            "explicit bot override must survive global approval_mode change"
+        );
+        assert!(
+            is_send("r_fox_inherit"),
+            "explicit bot override in inheriting room must survive global change"
+        );
+        assert!(
+            is_send("r_owl_explicit"),
+            "explicit room override must survive global approval_mode change"
+        );
+
+        // 2. Changing `owl`'s per-bot override must NOT cancel `owl` running in
+        //    a room with its own explicit override.
+        crate::catalog::call(
+            home.path(),
+            owner,
+            "hexbot.bots.update",
+            &json!({"name": "owl", "approval_mode": "manual"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            is_send("r_owl_explicit"),
+            "explicit room override must survive bot approval_mode change"
+        );
+
+        // 3. Changing `fox`'s per-bot override cancels both `fox`'s chat and
+        //    `fox` in the inheriting room.
+        crate::catalog::call(
+            home.path(),
+            owner,
+            "hexbot.bots.update",
+            &json!({"name": "fox", "approval_mode": "manual"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!is_send("r_fox_chat"));
+        assert!(!is_send("r_fox_inherit"));
+        assert!(is_send("r_owl_explicit"));
+
+        // 4. Changing the explicit room's approval_mode cancels its request.
+        rooms::call(
+            home.path(),
+            owner,
+            "hexbot.rooms.update",
+            &json!({"id": room_explicit, "approval_mode": "manual"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!is_send("r_owl_explicit"));
     }
 }
