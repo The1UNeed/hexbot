@@ -490,8 +490,19 @@ async fn a_scheduled_job_lists_the_vault_but_makes_no_keys() {
 /// Stands in for `cua`: a running computer that logs each action and holds
 /// a click while `hold` exists.
 const HOLDING_CUA: &str = r#"#!/usr/bin/env python3
-import json,sys,pathlib,time
+import json,socket,sys,pathlib,time
 here=pathlib.Path(__file__).parent
+def hold_port(path):
+    if not path.exists():
+        return
+    port=int(path.read_text().strip())
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"held\n")
+        s.recv(16)
 args=sys.argv[1:]
 if args[:2]==['runtime','doctor']:
     print(json.dumps({'backends':[{'backend':'container','ready':True}]})); sys.exit(0)
@@ -499,7 +510,7 @@ if args[:2]==['sb','info']:
     print(json.dumps({'name':args[2],'state':'running','status':'ready'})); sys.exit(0)
 if args[:2]==['sb','exec']:
     with (here/'actions.log').open('a') as f: f.write('sb_exec\n')
-    while (here/'hold-exec').exists(): time.sleep(0.02)
+    hold_port(here/'hold-exec-port')
     sys.exit(0)
 if args[:1]!=['mcp']: sys.exit(0)
 for line in sys.stdin:
@@ -512,7 +523,7 @@ for line in sys.stdin:
         name=r['params']['name']
         with (here/'actions.log').open('a') as f: f.write(name+'\n')
         while name=='computer_click' and (here/'hold').exists(): time.sleep(0.02)
-        while name=='computer_type' and (here/'hold-type').exists(): time.sleep(0.02)
+        if name=='computer_type': hold_port(here/'hold-type-port')
     print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 "#;
 
@@ -1030,31 +1041,40 @@ async fn vault_fill_dispatch_boundary_blocks_commits_before_write_and_releases_b
     // 3. Once computer_type has been written and flushed, dispatch_gate is
     //    released BEFORE Cua replies, so daemon mutations never deadlock on
     //    a slow MCP response.
-    fs::write(h.join("hold-type"), "").unwrap();
-    let filling = {
-        let (runtime, s, fill) = (runtime.clone(), s.clone(), fill.clone());
-        tokio::spawn(async move { runtime.tool(&s, "hexbot_vault", &fill).await })
-    };
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while actions().matches("computer_type").count() < 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let gate = tokio::time::timeout(
-        Duration::from_secs(2),
-        crate::computers::dispatch_gate(h).lock_owned(),
-    )
-    .await
-    .expect("dispatch_gate must be released before awaiting the MCP reply");
-    drop(gate);
-    fs::remove_file(h.join("hold-type")).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), filling)
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let hold_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hold_port = hold_listener.local_addr().unwrap().port();
+        fs::write(h.join("hold-type-port"), hold_port.to_string()).unwrap();
+        let filling = {
+            let (runtime, s, fill) = (runtime.clone(), s.clone(), fill.clone());
+            tokio::spawn(async move { runtime.tool(&s, "hexbot_vault", &fill).await })
+        };
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), hold_listener.accept())
+            .await
+            .expect("computer_type did not reach hold handshake")
+            .unwrap();
+        let mut ack = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+            .await
+            .expect("computer_type did not acknowledge hold")
+            .unwrap();
+        assert_eq!(&ack, b"held\n");
+        let gate = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::computers::dispatch_gate(h).lock_owned(),
+        )
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+        .expect("dispatch_gate must be released before awaiting the MCP reply");
+        drop(gate);
+        sock.write_all(b"go\n").await.unwrap();
+        drop(sock);
+        tokio::time::timeout(Duration::from_secs(10), filling)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
     assert_eq!(actions().matches("computer_type").count(), 2);
 
     // 4. ABA invalidation: switching Auto -> Manual -> Auto, revoking and
@@ -1386,39 +1406,48 @@ async fn admitted_vm_terminal_request_stopped_before_handler_starts_does_not_dis
     // 3. Once `cua sb exec` spawns, dispatch_gate is released before command
     //    output finishes so daemon mutations never block on a running command.
     set_mode("smart");
-    fs::write(h.join("hold-exec"), "").unwrap();
-    let running = {
-        let (runtime, s) = (runtime.clone(), s.clone());
-        tokio::spawn(async move {
-            runtime
-                .tool(
-                    &s,
-                    "hexbot_terminal",
-                    &json!({"computer": "vm", "command": "echo runs-ok", "mode": "smart"}),
-                )
-                .await
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !actions().contains("sb_exec") {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let gate = tokio::time::timeout(
-        Duration::from_secs(2),
-        crate::computers::dispatch_gate(h).lock_owned(),
-    )
-    .await
-    .expect("dispatch_gate must be released before waiting for VM command output");
-    drop(gate);
-    fs::remove_file(h.join("hold-exec")).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), running)
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let hold_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hold_port = hold_listener.local_addr().unwrap().port();
+        fs::write(h.join("hold-exec-port"), hold_port.to_string()).unwrap();
+        let running = {
+            let (runtime, s) = (runtime.clone(), s.clone());
+            tokio::spawn(async move {
+                runtime
+                    .tool(
+                        &s,
+                        "hexbot_terminal",
+                        &json!({"computer": "vm", "command": "echo runs-ok", "mode": "smart"}),
+                    )
+                    .await
+            })
+        };
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), hold_listener.accept())
+            .await
+            .expect("sb exec did not reach hold handshake")
+            .unwrap();
+        let mut ack = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+            .await
+            .expect("sb exec did not acknowledge hold")
+            .unwrap();
+        assert_eq!(&ack, b"held\n");
+        let gate = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::computers::dispatch_gate(h).lock_owned(),
+        )
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+        .expect("dispatch_gate must be released before waiting for VM command output");
+        drop(gate);
+        sock.write_all(b"go\n").await.unwrap();
+        drop(sock);
+        tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
 
     runtime.shutdown().await;
 }
@@ -1589,23 +1618,33 @@ async fn vault_fill_external_edit_and_per_bot_approval_scoping() {
 #[tokio::test]
 async fn stalled_mcp_stdin_releases_dispatch_gate_before_mcp_timeout() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::AsyncReadExt;
     let (home, runtime, _) = setup();
     let h = home.path();
+    let stall_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stall_port = stall_listener.local_addr().unwrap().port();
     let script = h.join("stalled-mcp.py");
     fs::write(
         &script,
-        r#"#!/usr/bin/env python3
-import json, sys, time
+        format!(
+            r#"#!/usr/bin/env python3
+import json, socket, sys
 line = sys.stdin.readline()
 req = json.loads(line)
-sys.stdout.write(json.dumps({
+sys.stdout.write(json.dumps({{
     "jsonrpc": "2.0",
     "id": req["id"],
-    "result": {"protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": {"name": "stalled", "version": "1"}}
-}) + "\n")
+    "result": {{"protocolVersion": "2025-03-26", "capabilities": {{}}, "serverInfo": {{"name": "stalled", "version": "1"}}}}
+}}) + "\n")
 sys.stdout.flush()
-time.sleep(30)
+try:
+    with socket.create_connection(("127.0.0.1", {stall_port}), timeout=30) as s:
+        s.recv(16)
+except OSError:
+    pass
 "#,
+            stall_port = stall_port,
+        ),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1630,6 +1669,7 @@ time.sleep(30)
     )
     .await
     .unwrap_err();
+    drop(stall_listener);
     let elapsed = started.elapsed();
     assert!(
         err.message.contains("request dispatch timed out"),
@@ -1658,13 +1698,14 @@ time.sleep(30)
     // A first-write broken pipe (child closes fd 0 while keeping stdout open)
     // must also evict the dead session from cache, while a pre-first-byte
     // policy refusal preserves a healthy session.
+    let epipe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let epipe_port = epipe_listener.local_addr().unwrap().port();
     let epipe_script = h.join("epipe-mcp.py");
-    let epipe_ready = h.join("epipe-closed-stdin");
     fs::write(
         &epipe_script,
         format!(
             r#"#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+import json, os, socket, sys
 req = json.loads(sys.stdin.readline())
 sys.stdout.write(json.dumps({{
     "jsonrpc": "2.0",
@@ -1674,10 +1715,14 @@ sys.stdout.write(json.dumps({{
 sys.stdout.flush()
 sys.stdin.readline()
 os.close(0)
-pathlib.Path({ready:?}).write_text("stdin-closed")
-time.sleep(5)
+try:
+    with socket.create_connection(("127.0.0.1", {epipe_port}), timeout=10) as s:
+        s.sendall(b"closed\n")
+        s.recv(16)
+except OSError:
+    pass
 "#,
-            ready = epipe_ready.to_str().unwrap()
+            epipe_port = epipe_port,
         ),
     )
     .unwrap();
@@ -1710,13 +1755,16 @@ time.sleep(5)
     );
     // Wait until the child has closed fd 0 (while keeping stdout open so the
     // failure is guaranteed to be EPIPE on the first write, not stdout EOF).
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !epipe_ready.exists() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let (mut epipe_sock, _) = tokio::time::timeout(Duration::from_secs(5), epipe_listener.accept())
+        .await
+        .expect("epipe fixture did not close stdin")
+        .unwrap();
+    let mut ack = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(5), epipe_sock.read_exact(&mut ack))
+        .await
+        .expect("epipe fixture did not acknowledge stdin close")
+        .unwrap();
+    assert_eq!(&ack, b"closed\n");
     let broken = crate::connectors::mcp_call_config_checked(
         h,
         "owl",
@@ -1730,6 +1778,7 @@ time.sleep(5)
     )
     .await
     .unwrap_err();
+    drop(epipe_sock);
     assert!(
         broken.message.to_ascii_lowercase().contains("broken pipe"),
         "expected first-write broken pipe error, got: {}",
@@ -2019,14 +2068,18 @@ async fn vault_commit_serializes_rename_and_epoch_with_dispatch_write() {
 #[tokio::test]
 async fn stop_after_final_check_while_pipe_unwritable_writes_nothing() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (home, runtime, _) = setup();
     let h = home.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
     let cua = h.join("cua-pipe-full");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 home = {home:?}
+gate_port = {gate_port}
 args = sys.argv[1:]
 if args[:2] == ["runtime", "doctor"]:
     print(json.dumps({{"backends": [{{"backend": "container", "ready": True}}]}}))
@@ -2037,8 +2090,6 @@ if args[:2] == ["sb", "info"]:
 if args[:1] != ["mcp"]:
     sys.exit(0)
 log_path = os.path.join(home, "actions.log")
-drain_path = os.path.join(home, "drain")
-drained_path = os.path.join(home, "drained")
 fd = sys.stdin.fileno()
 buf = b""
 def read_line():
@@ -2078,34 +2129,36 @@ while True:
         sys.stdout.flush()
         if name == "computer_click":
             # Stop reading stdin so the kernel pipe fills up until the test
-            # asks us to drain and inspect every byte that entered stdin.
-            while not os.path.exists(drain_path):
-                time.sleep(0.01)
-            os.set_blocking(fd, False)
-            while True:
-                try:
-                    chunk = os.read(fd, 65536)
-                    if not chunk:
-                        break
-                    buf += chunk
-                except BlockingIOError:
-                    break
-            with open(log_path, "a") as f:
-                for raw in buf.decode("utf-8", errors="replace").splitlines():
-                    if not raw.strip():
-                        continue
+            # asks us over the handshake socket to drain and inspect every byte
+            # that entered stdin.
+            with socket.create_connection(("127.0.0.1", gate_port), timeout=30) as s:
+                s.sendall(b"paused\n")
+                s.recv(16)
+                os.set_blocking(fd, False)
+                while True:
                     try:
-                        msg = json.loads(raw)
-                    except Exception:
-                        f.write("RAW:" + raw + "\n")
-                        continue
-                    if msg.get("method") == "tools/call":
-                        f.write(json.dumps(msg["params"]) + "\n")
-            with open(drained_path, "w") as f:
-                f.write("done\n")
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    except BlockingIOError:
+                        break
+                with open(log_path, "a") as f:
+                    for raw in buf.decode("utf-8", errors="replace").splitlines():
+                        if not raw.strip():
+                            continue
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            f.write("RAW:" + raw + "\n")
+                            continue
+                        if msg.get("method") == "tools/call":
+                            f.write(json.dumps(msg["params"]) + "\n")
+                s.sendall(b"done\n")
             sys.exit(0)
 "#,
-        home = h.to_str().unwrap()
+        home = h.to_str().unwrap(),
+        gate_port = gate_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2200,14 +2253,24 @@ while True:
 
     // Drain every byte that ever entered the child's stdin pipe and verify
     // neither `computer_type` nor the secret was written.
-    fs::write(h.join("drain"), "").unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !h.join("drained").exists() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("pipe-full Cua fixture did not finish draining stdin");
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("pipe-full Cua fixture did not enter pause handshake")
+        .unwrap();
+    let mut ack = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("pipe-full Cua fixture did not acknowledge pause")
+        .unwrap();
+    assert_eq!(&ack, b"paused\n");
+    sock.write_all(b"drain\n").await.unwrap();
+    let mut done = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut done))
+        .await
+        .expect("pipe-full Cua fixture did not finish draining stdin")
+        .unwrap();
+    assert_eq!(&done, b"done\n");
+    drop(sock);
     let log = fs::read_to_string(h.join("actions.log")).unwrap_or_default();
     assert!(
         log.contains("computer_click"),
@@ -2230,12 +2293,15 @@ async fn stop_after_short_first_write_discards_session_and_never_completes_frame
     use std::os::unix::fs::PermissionsExt;
     let (home, runtime, _) = setup();
     let h = home.path();
+    let _stall_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stall_port = _stall_listener.local_addr().unwrap().port();
     let cua = h.join("cua-short-write");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 home = {home:?}
+stall_port = {stall_port}
 args = sys.argv[1:]
 if args[:2] == ["runtime", "doctor"]:
     print(json.dumps({{"backends": [{{"backend": "container", "ready": True}}]}}))
@@ -2285,10 +2351,15 @@ while True:
         sys.stdout.flush()
         if name == "computer_click":
             # Stop reading stdin after click so chunk 2 after a short first
-            # write genuinely blocks on EAGAIN.
-            time.sleep(30)
+            # write genuinely blocks on EAGAIN until session eviction kills us.
+            try:
+                with socket.create_connection(("127.0.0.1", stall_port), timeout=30) as s:
+                    s.recv(16)
+            except OSError:
+                pass
 "#,
-        home = h.to_str().unwrap()
+        home = h.to_str().unwrap(),
+        stall_port = stall_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2412,14 +2483,18 @@ while True:
 #[tokio::test]
 async fn external_vault_edit_while_pipe_unwritable_prevents_typing() {
     use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (home, runtime, _) = setup();
     let h = home.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
     let cua = h.join("cua-pipe-resume");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, socket, sys
 
 home = {home:?}
+gate_port = {gate_port}
 args = sys.argv[1:]
 if args[:2] == ["runtime", "doctor"]:
     print(json.dumps({{"backends": [{{"backend": "container", "ready": True}}]}}))
@@ -2430,7 +2505,6 @@ if args[:2] == ["sb", "info"]:
 if args[:1] != ["mcp"]:
     sys.exit(0)
 log_path = os.path.join(home, "actions.log")
-resume_path = os.path.join(home, "resume")
 fd = sys.stdin.fileno()
 buf = b""
 def read_line():
@@ -2471,13 +2545,16 @@ while True:
         sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"content": [{{"type": "text", "text": "{{}}"}}]}}}}) + "\n")
         sys.stdout.flush()
         if name == "computer_click":
-            # Stop reading stdin until `resume` appears so the next write
-            # genuinely hits EAGAIN (`Poll::Pending`), then resume draining
-            # the pipe so the daemon's write future wakes up on writability.
-            while not os.path.exists(resume_path):
-                time.sleep(0.005)
+            # Stop reading stdin until the test signals resume over the
+            # handshake socket so the next write genuinely hits EAGAIN
+            # (`Poll::Pending`), then resume draining the pipe so the daemon's
+            # write future wakes up on writability.
+            with socket.create_connection(("127.0.0.1", gate_port), timeout=30) as s:
+                s.sendall(b"paused\n")
+                s.recv(16)
 "#,
-        home = h.to_str().unwrap()
+        home = h.to_str().unwrap(),
+        gate_port = gate_port,
     );
     fs::write(&cua, script).unwrap();
     fs::set_permissions(&cua, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2552,8 +2629,19 @@ while True:
     let tmp = h.join("users/alice/vault/vault.kdbx.keepassxc");
     fs::write(&tmp, fs::read(&kdbx).unwrap()).unwrap();
     fs::rename(&tmp, &kdbx).unwrap();
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("pipe-resume Cua fixture did not enter pause handshake")
+        .unwrap();
+    let mut ack = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("pipe-resume Cua fixture did not acknowledge pause")
+        .unwrap();
+    assert_eq!(&ack, b"paused\n");
     let resumed_at = std::time::Instant::now();
-    fs::write(h.join("resume"), "").unwrap();
+    sock.write_all(b"go\n").await.unwrap();
+    drop(sock);
 
     let err = tokio::time::timeout(Duration::from_secs(5), filling)
         .await
