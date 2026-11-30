@@ -1721,8 +1721,9 @@ test('Pi never sees a saved key, not in updates, its spool file or a long result
   const key = 'sk-spool-correct-horse-1234';
   const ops = redactingOperations([key]);
   const seen = [];
-  const lines = Array.from({length: 4000}, (_, i) => `line ${i} ${key}`).join('\\n');
-  const result = await ops.exec(`printf '%s' "${lines}"`, tmpdir(), {onData: chunk => seen.push(Buffer.from(chunk)), env: process.env});
+  // Printed by a loop: Linux takes at most 128 KiB in one argument.
+  const result = await ops.exec('i=0; while [ $i -lt 4000 ]; do echo "line $i $SPOOL_KEY"; i=$((i+1)); done', tmpdir(),
+    {onData: chunk => seen.push(Buffer.from(chunk)), env: {...process.env, SPOOL_KEY: key}});
   assert.equal(result.exitCode, 0);
   const all = Buffer.concat(seen).toString();
   assert.equal(all.includes(key), false);
