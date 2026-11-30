@@ -116,10 +116,15 @@ more freedom and more capability than a hosted product can offer.
 
 ### Bots talking to bots
 
-- Bots may message each other unprompted. Each bot reads its teammates'
-  descriptions (the user's, or a hidden one the daemon writes) and asks the
-  one that fits, in a private one-to-one conversation the user opens on
-  demand. Both bots dream over these conversations like any other.
+- Bots are not each other's subagents. A bot does its own work, and messages
+  another unprompted only for context about the user or their work that the
+  other likely has and it can't find in its own conversations, notes or
+  memory. It passes on work only when the user asks. Each bot reads its
+  teammates' descriptions (the user's, or a hidden one the daemon writes,
+  about what that bot would know) to pick whom to ask, in a private
+  one-to-one conversation the user opens on demand. This is guidance in the
+  prompt and the tool's description; the daemon doesn't judge a message.
+  Both bots dream over these conversations like any other.
 - The activity view shows bot pairs with message counts, later a network
   graph, with click-through to the conversation.
 
@@ -490,7 +495,7 @@ more freedom and more capability than a hosted product can offer.
   is no new chat, archive or delete, and summarising older messages keeps it
   going. Rooms have one conversation each. Internally each is a section, its
   own persistent Pi conversation with its own context window; the threads in
-  which bots ask each other for help are sections too.
+  which bots message each other are sections too.
 - Updating from a build with many sections per bot keeps, for each bot, the
   section with the latest conversation (something said, not the old Dreams
   log, not archived, newest) and deletes the rest with their history. It runs
@@ -547,8 +552,13 @@ more freedom and more capability than a hosted product can offer.
   Hexbot's own colours, type and icons. Milestone 1 panels: roster, chat,
   right profile panel. Attachment parity with Grok Bot: text, links, images,
   local files, with previews.
-- Light and dark themes following the system. Voice dictation as the core
-  implements it. One daemon connection at a time (several in the Connect
+- Light and dark themes following the system. Voice: a microphone button
+  beside Send turns speech into text in the composer, to edit before
+  sending. The daemon transcribes it with the one provider the user chose,
+  on its own computer, on the user's server or in the cloud, and never falls
+  back to another, so choosing this computer keeps audio off the cloud. It
+  is the user's and not a plugin: it is set up in Settings, Voice, and bots
+  never get it. One daemon connection at a time (several in the Connect
   milestone).
 - Bot avatars: uploaded image, generated initials by default.
 - While a bot works, one line at the foot of its turn says what it is doing:

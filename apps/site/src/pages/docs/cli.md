@@ -87,10 +87,10 @@ Enter the address and code in the app or on the browser sign-in page. Do not pub
 
 ```sh
 hexbot bots list
-hexbot bots create writer --description "Reviews drafts and edits copy"
+hexbot bots create writer --description "Looks after the newsletter and its drafts"
 ```
 
-Creation accepts `--title`, `--description`, `--persona`, `--provider`, `--model`, and `--reasoning-effort`, each followed by its value. The description helps teammates choose whom to ask. Use the app to configure provider credentials before sending a message.
+Creation accepts `--title`, `--description`, `--persona`, `--provider`, `--model`, and `--reasoning-effort`, each followed by its value. The description tells teammates what the bot would know about you and your work. Use the app to configure provider credentials before sending a message.
 
 To remove a bot:
 

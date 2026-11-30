@@ -31,6 +31,8 @@ export interface RowProps {
   trailing?: ReactNode
   /** A chevron at the end, for rows that open another view. */
   chevron?: boolean
+  /** For a row that opens in place: whether it is open. */
+  expanded?: boolean
   onPress?: () => void
   onLongPress?: () => void
   destructive?: boolean
@@ -51,6 +53,7 @@ export function Row({
   chevron,
   destructive,
   disabled,
+  expanded,
   leading,
   meta,
   onLongPress,
@@ -75,7 +78,7 @@ export function Row({
       accessibilityRole={interactive ? 'button' : undefined}
       // A row that is not a button itself lets VoiceOver reach the controls in it.
       accessible={interactive || !trailing}
-      accessibilityState={{ disabled: !!disabled, selected }}
+      accessibilityState={{ disabled: !!disabled, expanded, selected }}
       disabled={disabled || !interactive}
       onLongPress={onLongPress}
       onPress={onPress}
@@ -93,7 +96,7 @@ export function Row({
             style={[
               styles.title,
               // On a page a row that does something, rather than opening, is tinted, as on iOS.
-              page && interactive && !chevron && { color: theme.accent },
+              page && interactive && !chevron && expanded === undefined && { color: theme.accent },
               destructive && { color: theme.danger }
             ]}
             variant={subtitle && !page ? 'headline' : 'body'}
@@ -118,6 +121,13 @@ export function Row({
       </View>
       {trailing}
       {chevron ? <Ionicons color={theme.faint} name="chevron-forward" size={18} /> : null}
+      {expanded === undefined ? null : (
+        <Ionicons
+          color={theme.faint}
+          name={expanded ? 'chevron-up' : 'chevron-down'}
+          size={18}
+        />
+      )}
     </Pressable>
   )
 }

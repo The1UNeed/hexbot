@@ -139,14 +139,22 @@ fn write_values(
     values: &BTreeMap<String, String>,
     clear: &[String],
 ) -> Result<()> {
-    let _lock = credentials_lock().lock().unwrap_or_else(|e| e.into_inner());
     let paths = if let Some(bot) = bot {
         vec![profile(home, bot)?]
     } else {
         targets(home)?
     };
+    write_env(&paths, values, clear)
+}
+/// Saves and removes values in the `.env` of each folder.
+pub(crate) fn write_env(
+    paths: &[PathBuf],
+    values: &BTreeMap<String, String>,
+    clear: &[String],
+) -> Result<()> {
+    let _lock = credentials_lock().lock().unwrap_or_else(|e| e.into_inner());
     for path in paths {
-        let mut env = read_env(&path)?;
+        let mut env = read_env(path)?;
         for key in clear {
             env.remove(key);
         }

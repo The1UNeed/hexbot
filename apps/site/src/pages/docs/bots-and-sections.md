@@ -21,7 +21,7 @@ Use Bot settings to configure how it works:
 | Approvals  | A bot-specific override of the daemon's approval mode.               |
 | Memory     | Durable notes, dreaming controls, and the dream log.                 |
 
-The teammate description tells other bots when to ask this one for help. For example, "Reviews database changes and checks migration safety" is more useful than "Helpful assistant." If you leave it blank, Hexbot derives a description from the soul.
+The teammate description tells other bots what this one would know about you and your work. For example, "Looks after the monthly budget, bills, and subscriptions" is more useful than "Helpful assistant." If you leave it blank, Hexbot derives a description from the soul.
 
 ## Faces and colours
 
@@ -158,9 +158,9 @@ For sections kept from an earlier version, archiving hides the section's own fai
 
 ## Work with other bots
 
-In a [room](/docs/rooms/), everyone sees the shared conversation. With **Message other bots** enabled, a bot can instead ask one of your teammates for help in a private conversation. The bot it asks does the work itself and can't hand the request back. Open the help row under its reply to read that exchange.
+In a [room](/docs/rooms/), everyone sees the shared conversation. With **Message other bots** enabled, a bot can instead ask another of your bots, in a private conversation, for context about you or your work that it can't find itself. It passes on work only when you ask it to. The bot it asks can't hand the request back. Open the row under its reply to read that exchange.
 
-**Delegate** creates an isolated subagent for a subtask and returns the result to the originating conversation. It is a separate capability from asking a named teammate. Both use model tokens and the daemon's usage limits.
+**Delegate** creates an isolated subagent for a subtask and returns the result to the originating conversation. It is how a bot splits up its own work; other bots are not its subagents. Messages between bots and delegated subtasks both use model tokens and count toward the daemon's usage limits.
 
 Saved chat links also resolve the daemon's current chat before you can send.
 When a bot waits on you in a private conversation between bots, every app lists

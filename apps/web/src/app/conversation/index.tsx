@@ -57,6 +57,7 @@ import type {
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'
+import { withSpoken } from '../../lib/voice'
 import { botMissing, useBot, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
@@ -95,7 +96,7 @@ import { useVisuals, visualsActions } from '../../stores/visuals'
 import { AskingRow } from './asking-row'
 import { ClarifyCard } from './clarify-card'
 import { CommentChips } from './comment-chips'
-import { composerFieldClass, ComposerShell } from './composer'
+import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './draft-files'
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
@@ -124,6 +125,7 @@ import { DeliveryMark, NotSent, useLate } from './unsent'
 import { VaultSecretCard } from './vault-secret-card'
 import { visualsOf } from './visual'
 import { Visuals } from './visual-frame'
+import { placeCaret, useVoice } from './voice'
 import { isWorking, LiveStatus } from './work-status'
 
 // The chat's Markdown is drawn in markdown.tsx; callers keep importing it from here.
@@ -1729,6 +1731,22 @@ function Composer({
 
   sendRef.current = () => send(true)
 
+  const voice = useVoice(sectionId ?? sessionId, spoken => {
+    const field = document.getElementById('conversation-composer') as HTMLTextAreaElement | null
+    const now = field?.value ?? text
+    const next = withSpoken(now, spoken, field?.selectionStart, field?.selectionEnd)
+
+    setText(next.text)
+
+    if (sectionId) {
+      draftsActions().set(sectionId, next.text)
+    }
+
+    placeCaret(field, next.caret)
+  })
+
+  const speaking = voice.phase !== 'idle'
+
   // A message sent while the chat opened goes once it is open and any file
   // added meanwhile is up.
   useEffect(() => {
@@ -1751,11 +1769,11 @@ function Composer({
   useEffect(() => {
     const node = document.getElementById('conversation-composer') as HTMLTextAreaElement | null
 
-    if (node) {
-      node.style.height = 'auto'
-      node.style.height = `${Math.min(node.scrollHeight, 8 * 22)}px`
+    // Out of sight behind the recording bar, it would measure 0 tall.
+    if (!speaking) {
+      fitField(node)
     }
-  }, [text])
+  }, [speaking, text])
 
   // A message sent from here that nothing can retry comes back to edit,
   // whole, once the composer is empty: never mixed into a newer draft.
@@ -1879,6 +1897,7 @@ function Composer({
       sending={sending || queued}
       status={status}
       streaming={streaming}
+      voice={voice}
     >
       <input
         className="hidden"

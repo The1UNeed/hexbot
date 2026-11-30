@@ -527,6 +527,11 @@ async fn stop_during_a_fill_types_nothing() {
         ),
     )
     .unwrap();
+    // Whether there is a bots' computer is the daemon's own setting: without
+    // it, only a computer with Cua installed would run this.
+    let mut config = crate::common::read_config(h).unwrap();
+    config["computer_use"]["command"] = json!(cua);
+    crate::common::write_config(h, &config).unwrap();
     db::open(h)
         .unwrap()
         .execute_batch("UPDATE bots SET approval_mode='off'")

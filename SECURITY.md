@@ -539,6 +539,40 @@ a busy server, set a daily token budget for each bot (`bot_daily_token_budget`).
 connected bots and never `@everyone`, roles, other people, or the person
 they answer.
 
+Voice sends what the user records to the one provider they chose. A saved
+key never chooses a provider, and a failure never falls back to another.
+With a local model, audio goes from the app to the daemon and no further; on
+a phone or another computer that is over the LAN, Tailscale or the Hex
+Connect tunnel, like the rest of the chat. The daemon writes it to an
+owner-only folder in `~/.hexbot/voice/audio` while it is transcribed and
+deletes it when that ends, or, if the daemon is killed first, before the
+next local transcription. The engine's log, which repeats what was said, is
+discarded. Recordings and their text are not logged. A cloud service or the
+user's own server receives the audio and handles it under its own terms. The
+daemon follows no redirect with it, and never repeats a service's error
+text, which could hold the key. A server address may be plain HTTP, which
+sends audio and any key unencrypted, so use HTTPS beyond a network you
+trust. Voice's keys are its own, plain text in the daemon's owner-only
+`.env`, and unlike connector keys are never copied to a bot's. Bots' shells
+can't read that file in Manual or Auto; a bot in Bypass can. A server or
+service is tried with what was typed before anything is saved, so a wrong
+one never replaces one that works. A key saved for one server is never sent
+to an address with another scheme, host or port: changing the address drops
+the key unless a new one is given.
+
+The engine (sherpa-onnx) and models are third-party files. Each is pinned by
+version or revision, downloads over HTTPS only from GitHub or Hugging Face,
+and must match its SHA-256 before it is used. Only the engine's transcriber
+and ONNX Runtime are unpacked. The engine runs as the daemon's user without
+a sandbox and without the daemon's environment, and opens no port.
+
+Apps use the microphone only after the user presses the button, and turn it
+off when recording stops, is cancelled, or the user leaves the chat; the
+mobile app also does when it goes to the background. The desktop app gives
+the microphone to Hexbot's own page alone, never to a frame such as a bot's
+visual, and never gives out the camera. Browsers offer the microphone only
+over HTTPS or on the daemon's own computer.
+
 IMAP mail's address, app password and servers are connector fields in
 `.env`, like other connector keys: plain text in an owner-only file. An app
 password can read, change and send all of that mailbox's mail. The daemon

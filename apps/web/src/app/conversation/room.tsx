@@ -17,6 +17,7 @@ import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type { Bot, RoomEvent, RoomMember, RoomTurn } from '../../lib/types'
 import { useHeight } from '../../lib/use-height'
+import { withSpoken } from '../../lib/voice'
 import { phaseLabel } from '../../lib/work-label'
 import { useBots } from '../../stores/bots'
 import { connectorsActions } from '../../stores/connectors'
@@ -29,13 +30,14 @@ import { useUi } from '../../stores/ui'
 
 import { AskRows } from './asking-row'
 import { ClarifyCard } from './clarify-card'
-import { composerFieldClass, ComposerShell } from './composer'
+import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { useNotificationsNotice, useToolsNotice, waitingNotice } from './notices/chat-notices'
 import { NoticeDock } from './notices/notice-dock'
 import { useSearchJump } from './search-jump'
 import { type Ask, liveMood } from './steps'
 import { TagScope } from './tags'
 import { DeliveryMark, NotSent, SEND_TIMEOUT_MS } from './unsent'
+import { placeCaret, useVoice } from './voice'
 import { StatusLine, WorkStatus } from './work-status'
 
 import {
@@ -597,6 +599,25 @@ export function RoomConversation() {
     void deliver(item)
   }
 
+  const field = useRef<HTMLTextAreaElement>(null)
+
+  const voice = useVoice(roomId, spoken => {
+    const node = field.current
+    const next = withSpoken(node?.value ?? text, spoken, node?.selectionStart, node?.selectionEnd)
+
+    setText(next.text)
+    placeCaret(node, next.caret)
+  })
+
+  const speaking = voice.phase !== 'idle'
+
+  useEffect(() => {
+    // Out of sight behind the recording bar, it would measure 0 tall.
+    if (!speaking) {
+      fitField(field.current)
+    }
+  }, [speaking, text])
+
   // Index each bot's settled messages across the full log so a live turn's AskRows
   // shares the exact React key with the settled message.bot row that replaces it.
   const { botMessageTotal, turnIndexBySeq } = useMemo(() => {
@@ -665,6 +686,7 @@ export function RoomConversation() {
               onStop={() => void roomsStop(roomId)}
               status={status}
               streaming={streaming}
+              voice={room.discord ? undefined : voice}
             >
               {room.discord ? (
                 <p
@@ -695,6 +717,7 @@ export function RoomConversation() {
                     }
                   }}
                   placeholder={`Message ${room.name}`}
+                  ref={field}
                   rows={1}
                   value={text}
                 />

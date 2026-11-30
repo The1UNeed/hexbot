@@ -52,7 +52,7 @@ fn entrypoint() -> &'static str {
     }
 }
 
-fn target() -> String {
+pub(crate) fn target() -> String {
     format!(
         "{}-{}",
         if cfg!(target_os = "macos") {

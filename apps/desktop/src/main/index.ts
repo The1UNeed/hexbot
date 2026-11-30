@@ -40,7 +40,7 @@ import { readUsageData, setUsageData, startUsageData, usageAvailable } from './u
 import { errorMessage, log } from './log'
 import { WindowLifecycle } from './window-lifecycle'
 import { handleDaemonUpdateRequest } from './remote-update'
-import { guardWindow, isTrustedSender } from './window-security'
+import { guardMicrophone, guardWindow, isTrustedSender } from './window-security'
 import {
   cancelRemote,
   checkForUpdates,
@@ -211,6 +211,7 @@ async function buildWindow(): Promise<BrowserWindow> {
   })
   reportShown(window)
   guardWindow(window.webContents, url => shell.openExternal(url), webDevUrl)
+  guardMicrophone(window.webContents, webDevUrl)
   window.once('ready-to-show', () => {
     if (lifecycle.exiting) return
     window.show()

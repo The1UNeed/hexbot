@@ -1,9 +1,11 @@
 import { ArrowUp, Plus, Square } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { Spinner } from '../../components/ui/spinner'
 import { cn } from '../../lib/cn'
 import type { BotStatus } from '../../lib/types'
+
+import { focusField, type Voice, VoiceBar, VoiceButton, VoiceError } from './voice'
 
 /** Border colour per bot state; idle and working draw the plain pill. */
 const TONES: Record<BotStatus, { border: string }> = {
@@ -32,11 +34,15 @@ export interface ComposerShellProps {
   /** Colours the pill so the bottom of the chat matches the bot's dot. */
   status?: BotStatus
   streaming: boolean
+  /** The microphone button beside Send. Without it there is none. */
+  voice?: Voice
 }
 
 /**
  * The floating glass pill that wraps a message field: attach on the left,
- * an optional accessory and send on the right. In a room, while bots work,
+ * an optional accessory, the microphone and send on the right. While you
+ * speak, the recording bar takes the whole pill and the field keeps its
+ * draft out of sight. In a room, while bots work,
  * the button is Stop until you type: then it is Send. The 30px buttons sit
  * 8px from the pill's outer edge on every side, so they stay concentric with
  * its 23px corners as the field grows (46px tall for one line). They are
@@ -56,14 +62,28 @@ export function ComposerShell({
   onStop,
   sending = false,
   status = 'idle',
-  streaming
+  streaming,
+  voice
 }: ComposerShellProps) {
   const tone = TONES[status]
+  const speaking = Boolean(voice && voice.phase !== 'idle')
+  const spoke = useRef(false)
+  const field = useRef<HTMLDivElement>(null)
+
+  // Back from the bar, typing goes on where it was.
+  useEffect(() => {
+    if (spoke.current && !speaking) {
+      focusField(field.current?.querySelector('textarea'))
+    }
+
+    spoke.current = speaking
+  }, [speaking])
 
   return (
     <div className={cn('hex-composer-dock relative shrink-0 px-4 pt-2 pb-4', className)}>
       {above}
       {dock}
+      {voice ? <VoiceError voice={voice} /> : null}
       <div
         className={cn(
           'hex-glass hex-glass-field z-[1] flex items-end gap-1.5 rounded-[23px] border border-transparent p-[7px] transition-[border-color,box-shadow] duration-[var(--hex-motion-fast)]',
@@ -71,7 +91,9 @@ export function ComposerShell({
         )}
         data-status={status}
       >
-        {onAttach ? (
+        {speaking ? (
+          <VoiceBar voice={voice!} />
+        ) : onAttach ? (
           <button
             aria-label="Attach files"
             className="hex-glass-press hex-focus grid size-[30px] shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-foreground hover:bg-foreground/10"
@@ -83,9 +105,13 @@ export function ComposerShell({
         ) : (
           <span className="w-2" />
         )}
-        <div className="min-w-0 flex-1 px-1">{children}</div>
-        {accessory}
-        {streaming && onStop && !canSend ? (
+        {/* Always here, so the draft, its cursor and the file picker stay. */}
+        <div className={cn('min-w-0 flex-1 px-1', speaking && 'hidden')} ref={field}>
+          {children}
+        </div>
+        {speaking ? null : accessory}
+        {voice && !speaking ? <VoiceButton voice={voice} /> : null}
+        {speaking ? null : streaming && onStop && !canSend ? (
           <button
             aria-label="Stop"
             className="hex-glass-press hex-focus hex-fade grid size-[30px] shrink-0 place-items-center rounded-full bg-foreground text-background hover:opacity-85"
@@ -113,6 +139,14 @@ export function ComposerShell({
       </div>
     </div>
   )
+}
+
+/** Fits the field to its words: up to 8 lines, then it scrolls. */
+export function fitField(node: HTMLTextAreaElement | null) {
+  if (node) {
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(node.scrollHeight, 8 * 22)}px`
+  }
 }
 
 export const composerFieldClass =

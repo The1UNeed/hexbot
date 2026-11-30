@@ -715,7 +715,7 @@ updated_at, archived_at | null, done_at | null, preview, message_count,
 live_session_id | null, peer_bot | null, purpose | null}`
 
 `peer_bot` is set on a thread: the private conversation in which `peer_bot`
-asked `bot` for help through `message_bot`. `purpose` is set on a section
+messages `bot` through `message_bot`. `purpose` is set on a section
 with its own job, so far only `checkins`, the primary bot's Check-ins from
 before the heartbeat, which no longer adds to it; it is never the bot's chat. Daemons from before one chat per bot leave it out;
 there, `hexbot.checkins.status` names the Check-ins section.
@@ -1546,6 +1546,48 @@ under the bot's reply: a picture, a video or an audio file inline, anything
 else as a file card. The web UI and the Electron app play from an object URL
 (the app's CSP allows `blob:` media, not `data:`); the mobile app keeps one
 copy per path in its cache.
+
+### Voice
+
+Voice turns what the user says into text. It is the user's and no bot's, so
+it is not a connector. Its provider is only the one chosen
+(`voice_input.provider`), never one a saved key implies: `parakeet` or
+`whisper` on the daemon's computer, `server`, `openai`, `groq`,
+`elevenlabs` or `mistral`. Every change emits `hexbot.voice.changed`, but a
+download that moves on or ends does not: read `status` each second while
+one runs.
+
+- `hexbot.voice.status` → `{provider, ready, local, supported, max_seconds,
+  models: [{id, label, description, size, installed}], download: {model,
+  percent, error} | null, server: Provider, services: [Provider]}`.
+  `Provider` is `{id, label, model, keys_url, configured, fields: [{key,
+  label, secret, optional, set, hint, value}]}`; a secret has no `value`,
+  only its last four characters in `hint`. `supported` says the daemon's
+  computer can run the local models (Apple silicon or Intel Mac, or Linux
+  x64).
+- `hexbot.voice.setup {provider, values?: {KEY: value}}` → as `status`. Puts
+  a provider in use. A server or service first transcribes one second of
+  sound with these values and the saved ones; if that fails nothing is saved
+  (5244, or 4202 or 4209 for values that are wrong or missing). Empty values
+  keep what is saved, except that a server address with another origin
+  drops the saved key. A missing model starts downloading and is chosen,
+  unless another provider works: then 4209, and it is downloaded with
+  `install` first.
+- `hexbot.voice.test` → `{ok: true}`, or the error. Transcribes one second of
+  sound with the provider in use, so a local model really runs.
+- `hexbot.voice.clear` → as `status`. Removes Voice's keys, server and
+  choice, and keeps downloaded models.
+- `hexbot.voice.transcribe {audio}` → `{text}`. `audio` is a base64 WAV, 16
+  kHz, mono, 16-bit, up to `max_seconds`. 4202 for another format, a longer
+  one, or no sound, which reaches no provider; 4209 when Voice is not ready;
+  5244 when the provider fails. Local audio is cut at pauses into pieces of
+  up to 28 seconds and runs two pieces at a time, one recording after
+  another, so give the call minutes, not the usual timeout.
+- `hexbot.voice.install {model}` and `hexbot.voice.remove {model}` → as
+  `status`. Install starts a download without choosing the model, or tries a
+  failed one again; 4209 while another model downloads. Remove cancels a
+  download or deletes a model, after any recording it is transcribing; the
+  engine goes with the last one.
 
 ### Connectors and skills
 

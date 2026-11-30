@@ -25,7 +25,7 @@ export const toolGroups: ToolGroup[] = [
       { name: 'Rooms', does: 'Share one chat with people and several bots. Mention a bot to bring it in.' },
       { name: 'Heartbeat', does: 'Work through a checklist every 30 minutes and write only when something needs you.', note: 'Reads only; an empty checklist runs nothing' },
       { name: 'Visuals', does: 'Draw a chart, table, diagram, or mockup above its reply, live and clickable.', note: 'In a bot\'s chat, not in rooms' },
-      { name: 'Message other bots', does: 'Ask the right teammate for help in a private conversation you can open.' },
+      { name: 'Message other bots', does: 'Ask another bot what it knows about you and your work, in a private conversation you can open.' },
       { name: 'Scheduling', does: 'Set reminders and recurring jobs that run while you are away.' },
       { name: 'Look after other bots', does: 'Create, change, and delete bots, rooms, and jobs, and change settings, from its chat.', note: 'Primary bot only; always asks before deleting or changing settings' },
       { name: 'Delegate', does: 'Hand a subtask to a copy of itself and carry on.' },

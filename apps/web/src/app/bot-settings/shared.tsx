@@ -388,12 +388,12 @@ export function IdentityFields({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
           className={cn(rowFieldClass, 'py-2 leading-normal')}
           multiline
           onSave={value => onSave({ description: value })}
-          placeholder="What this bot is for"
+          placeholder="What this bot looks after for you"
           value={bot.description}
         />
         <span className="mb-1 block text-[length:var(--text-meta)] text-muted">
-          Other bots read this to decide when to ask {bot.display_name} for help. Leave it blank and
-          Hexbot writes one for them.
+          Other bots read this to know what {bot.display_name} can tell them about you and your
+          work. Leave it blank and Hexbot writes one for them.
         </span>
       </FieldRow>
     </div>

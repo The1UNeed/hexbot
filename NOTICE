@@ -58,6 +58,20 @@ Google Slides and Google Tasks are trademarks of Google LLC. Microsoft,
 Outlook, OneDrive, Word, Excel, PowerPoint and Microsoft To Do are trademarks
 of the Microsoft group of companies.
 
+Voice's local engine and models are not part of Hexbot's packages. The
+daemon downloads them only when you choose a local model:
+
+  sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx), Apache License 2.0,
+  with ONNX Runtime (https://github.com/microsoft/onnxruntime), MIT License.
+
+  Parakeet TDT 0.6B v3 by NVIDIA
+  (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under
+  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Hexbot uses the
+  sherpa-onnx project's conversion of it to ONNX with 8-bit weights.
+
+  Whisper large-v3-turbo by OpenAI (https://github.com/openai/whisper), MIT
+  License, in the sherpa-onnx project's conversion to ONNX with 8-bit weights.
+
 The licenses and notices of the third-party software each Hexbot package
 includes are in THIRD_PARTY_NOTICES beside this file, in the hexbot-install
 --license output, and in the app under Settings, About, Licenses.

@@ -45,7 +45,7 @@ export const TOOL_GROUPS: { rows: ToolRow[]; title: string }[] = [
   {
     rows: [
       {
-        description: 'Ask your other bots for help, one to one.',
+        description: 'Ask your other bots what they know about you and your work.',
         key: 'message_bots',
         label: 'Message other bots'
       },

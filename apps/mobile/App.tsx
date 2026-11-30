@@ -148,7 +148,8 @@ const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
   providers: 'providers',
   updates: 'updates',
   usage: 'usage',
-  vault: 'vault'
+  vault: 'vault',
+  voice: 'voice'
 }
 /** One empty list, so a chat without comments keeps the same one. */
 const NO_COMMENTS: FileComment[] = []
@@ -1028,6 +1029,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           title: 'You',
           areas: [
             area('about', 'About you', 'person-outline'),
+            area('voice', 'Voice', 'mic-outline', 'Speak instead of typing'),
             area('notifications', 'Notifications', 'notifications-outline'),
             area('settings', 'Daemon settings', 'options-outline', 'Approvals, budgets')
           ]
@@ -1832,6 +1834,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onRetryAttachment: uploadAttachment,
     onApprove: approve,
     rpc: mobile.rpc,
+    voice:
+      route && mobile.active
+        ? {
+            onSetUp: () => setPanels([{ kind: 'voice' }]),
+            rpc: mobile.rpc,
+            scope: `${mobile.active.id}:${route.kind === 'room' ? `room:${route.room.id}` : route.section.id}`
+          }
+        : undefined,
     onOpenVisual: openVisual,
     onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
     onReact: mobile.react,

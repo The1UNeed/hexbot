@@ -81,6 +81,7 @@ import {
 import { BrandSignInButton } from './ui/BrandSignInButton'
 import { PluginIcon } from './ui/PluginIcon'
 import { PluginAccess } from './screens/PluginAccess'
+import { VoiceSettings } from './screens/VoiceSettings'
 import { loadPluginsTable, savePluginsTable } from './core/storage'
 import { botStatusOf, isOpenRoom } from './core/routes'
 import { allowPush, pushPermission, testNotification } from './core/push'
@@ -130,6 +131,7 @@ export type Panel = {
     | 'tools'
     | 'updates'
     | 'usage'
+    | 'voice'
   bot?: Bot
   room?: Room
   data?: Record<string, unknown>
@@ -168,7 +170,7 @@ const TOOLS: { key: string; label: string; description: string }[] = [
   {
     key: 'message_bots',
     label: 'Message other bots',
-    description: 'Ask your other bots for help, one to one.'
+    description: 'Ask your other bots what they know about you and your work.'
   },
   { key: 'delegate', label: 'Delegate', description: 'Hand a subtask to a copy of itself.' },
   { key: 'scheduling', label: 'Scheduling', description: 'Create reminders and recurring jobs.' }
@@ -1486,7 +1488,7 @@ export function Management({
               'description',
               'Description',
               true,
-              'Shown under its name in your bot list.',
+              'Other bots read this to know what this bot can tell them about you and your work. Leave it blank and Hexbot writes one for them.',
               false,
               400
             )}
@@ -2573,6 +2575,15 @@ export function Management({
       )
       break
     }
+    case 'voice':
+      content = (
+        <VoiceSettings
+          changes={mobile.voiceChanges}
+          connected={mobile.connection === 'connected'}
+          rpc={rpc}
+        />
+      )
+      break
     case 'experimental':
       content = (
         <Group footer="Settings, Plugins opens as a table of every bot against every plugin. Bots with the same label and plugins fold into one row, and changes wait until you review them. Plugins are added and connected there too, from Add plugin.">
@@ -3893,6 +3904,7 @@ export function Management({
     plugins: 'Plugins',
     experimental: 'Experimental',
     plugin: str(panel?.data?.name),
+    voice: 'Voice',
     vault: 'Vault',
     'vault-add': 'Add to vault',
     'vault-item': str(panel?.data?.title),
@@ -3912,6 +3924,8 @@ export function Management({
   }
   /** One line under the title saying what the page is for, as on the desktop. */
   const descriptions: Record<string, string> = {
+    voice:
+      'Speak your messages instead of typing them. Press the microphone beside Send, then edit the words before you send them.',
     about: 'About you goes to every bot you own. Each bot keeps its own memory in its profile.',
     activity: 'Messages your bots sent each other.',
     computer: "Where your bots can work. Choose which bots use each computer's terminal and desktop.",
