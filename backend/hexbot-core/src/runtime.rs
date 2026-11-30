@@ -700,6 +700,10 @@ struct Live {
     /// acquiring `dispatch_critical`, to force a concurrent `RoomEngine::stop`.
     #[cfg(test)]
     pub(crate) before_accept_critical: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Told right after `status_for_bot` releases `Runtime::sessions` and right
+    /// before it acquires `Live::state`, so tests synchronize without sleep.
+    #[cfg(test)]
+    pub(crate) status_before_state: tokio::sync::Notify,
 }
 /// Lock-free room generation guard checked atomically with Pi prompt admission.
 pub struct RoomTurnCheck {
@@ -2021,6 +2025,8 @@ impl Runtime {
             replay_stop_pending: tokio::sync::Notify::new(),
             #[cfg(test)]
             before_accept_critical: Mutex::new(None),
+            #[cfg(test)]
+            status_before_state: tokio::sync::Notify::new(),
         });
         {
             let mut sessions = self.sessions.lock().unwrap();
@@ -4766,6 +4772,8 @@ impl Runtime {
         let active = matching
             .into_iter()
             .filter_map(|session| {
+                #[cfg(test)]
+                session.status_before_state.notify_waiters();
                 let state = session.state.lock().unwrap();
                 state.busy.then(|| {
                     (

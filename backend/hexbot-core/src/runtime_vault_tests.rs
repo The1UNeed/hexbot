@@ -3231,17 +3231,17 @@ for raw in sys.stdin:
         // Also park a status/diagnostics caller on `Live::state`: it must drop
         // `self.sessions` BEFORE waiting on `Live::state` so `session.interrupt`
         // can look up the session and publish Stop intent immediately.
-        let (status_entered_tx, status_entered_rx) = std::sync::mpsc::channel::<()>();
+        let status_at_state = s.status_before_state.notified();
+        tokio::pin!(status_at_state);
+        status_at_state.as_mut().enable();
         let runtime_status = runtime.clone();
         let status_thread = std::thread::spawn(move || {
-            let _ = status_entered_tx.send(());
             let _ = runtime_status.status_for_bot("alice", "owl");
             let _ = runtime_status.diagnostic_load();
         });
-        status_entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("status thread did not start");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(5), status_at_state)
+            .await
+            .expect("status_for_bot did not reach Live::state boundary");
         let stop_rpc = {
             let runtime = runtime.clone();
             let session_id = s.id.clone();
