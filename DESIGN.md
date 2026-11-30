@@ -531,6 +531,13 @@ more freedom and more capability than a hosted product can offer.
   change, or an update changes Hexbot's own tools, the chat is rebuilt with
   them at its next message; rooms, threads between bots, jobs and delegates
   keep what they started with. Skill reads use current bodies and grants.
+- A chat of 100,000 tokens or more whose provider cache has expired is
+  summarised when its owner next writes, before the reply, which would
+  otherwise reread all of it uncached. Pi's summary request never reads the
+  cache, so summarising sooner would save nothing, and a chat nobody returns
+  to costs nothing. Stop or Recall ends the summary too, and a failed one
+  never holds up the reply. Rooms, jobs, threads between bots and background
+  results are left alone.
 - Sidebar: one list of bots and rooms, newest message first. A bot moves up
   when you write in its chat and when it posts there; work out of sight
   (threads between bots, rooms, jobs, heartbeat runs, dreams) leaves it in

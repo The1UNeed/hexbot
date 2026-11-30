@@ -69,7 +69,15 @@ impl Runtime {
         if working {
             self.interrupt(s, DEADLINE).await?;
         }
-        let _input = s.input_gate.clone().try_lock_owned().map_err(|_| busy())?;
+        let _input = if working {
+            // Stopped while the chat was being summarised, the message reaches
+            // its run, and gives up the gate, only after Stop returns.
+            tokio::time::timeout(DEADLINE, self.input_slot(s))
+                .await
+                .map_err(|_| busy())??
+        } else {
+            s.input_gate.clone().try_lock_owned().map_err(|_| busy())?
+        };
         let mut ended = s.run_ended.subscribe();
         loop {
             {
@@ -144,12 +152,21 @@ impl Runtime {
                 "The conversation is still being saved. Try again.",
             ));
         }
-        let latest = store::latest_input(&self.home, &s.stored)?;
-        let Some((entry, row)) = latest.filter(|(_, row)| {
+        let named = |row: &Value| {
             row["display_kind"] != "hidden"
                 && ((input_id.is_some() && row["input_id"].as_str() == input_id)
                     || (row_id.is_some() && row["row_id"].as_str() == row_id))
-        }) else {
+        };
+        // Pi never took this one, so only its row goes and Pi stays put.
+        if let Some(row) = store::latest_kept(&self.home, &s.stored)? {
+            if !named(&row) {
+                return Err(latest_only());
+            }
+            store::remove_kept(&self.home, &s.stored, &row)?;
+            return Ok(row);
+        }
+        let latest = store::latest_input(&self.home, &s.stored)?;
+        let Some((entry, row)) = latest.filter(|(_, row)| named(row)) else {
             return Err(latest_only());
         };
         let reply = s

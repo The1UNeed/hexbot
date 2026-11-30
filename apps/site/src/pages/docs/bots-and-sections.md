@@ -82,6 +82,8 @@ Changes reach the chat at different times:
 
 When a chat grows past what the model can hold, Hexbot summarises the older messages so the chat can go on.
 
+It also does this when you come back to a long chat, of about 100,000 tokens or more, after the provider's prompt cache has expired. Without a summary, your message would make the model reread the whole chat at full price. Hexbot summarises first and then answers, so that reply takes longer to start; nothing runs until you write. With Anthropic's API the cache lasts five minutes. For a model whose cache lifetime Hexbot doesn't know, it waits a day. Rooms, scheduled jobs, and threads between bots are summarised only when they fill up.
+
 A summary keeps the thread of the work but not every detail. What lasts goes into the bot's memory and notes, and the bot can search the chat's history from before its latest summary when it needs an exact detail.
 
 ## What a bot is doing

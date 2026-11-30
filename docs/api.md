@@ -31,6 +31,17 @@ data model. The native transport and event projection live in
   finishes. A `/compact` in progress finishes first, and a `/compact` sent
   this way is still refused while the bot works. The web and mobile apps
   send every message from the composer this way.
+  When Pi summarises older messages before it runs the owner's message, the
+  daemon answers `submitted` as the summary starts, since a summary can
+  outlast a client's request timeout, and sends `message.start` so clients
+  show the bot working. The run sends its own `message.start` when it begins.
+  The message is in the history from then on, under its `input_id` and with
+  its attachments, and Pi's message takes over that row. If Pi refuses the
+  message or exits first, the turn ends with one `message.complete` whose
+  `status` is `error`. The row stays, after a restart too, but the bot has not
+  read it unless Pi had saved it. While such a row is the latest message,
+  `session.recall` removes it and leaves Pi where it is. This is for bots'
+  chats only; elsewhere the answer waits for Pi.
   For files without words the apps send "Please review the attached
   files."; the daemon uses the same words when `attachments` names a file
   and `text` is empty or left out, and that prompt never names the chat.
@@ -296,7 +307,8 @@ Successful staged submissions echo a supplied `input_id`; callers that omit
 it retain the original response shape. This is correlation only, with no
 idempotency, retry or automatic resend promise. A refusal from Pi returns
 5201. When the bot's process fails before Pi answers, the reply is 5200:
-Pi may already have taken the message.
+Pi may already have taken the message. Neither follows a `submitted` sent as
+a summary starts (Core methods, Chat): that turn ends as failed instead.
 
 Manual `/compact` is a daemon command, not a Pi user or operation. It sends
 no uploads; staged files stay staged. A supplied `input_id` is reserved
@@ -309,7 +321,10 @@ Pi user. The current producer binds the sole identified `started` operation's
 initial user slot through ordered transport preflight, including transformed
 and image input. A queued or steer ACK, equal text, display matching or a late
 RPC reply cannot establish ownership. Same-text queued and steered inputs
-remain unbound, including a follow-up dequeued before a late steer ACK.
+remain unbound, including a follow-up dequeued before a late steer ACK. The
+exception is a message answered as a summary starts (Core methods, Chat): its
+row has its `input_id` before Pi takes it and keeps it after. If the daemon
+missed Pi taking it, recovery finds it in Pi's log by its text and time.
 
 `turn_id` names each actual Pi agent operation, independently of room turns,
 visible users and input IDs. One operation may consume several users or no new
@@ -317,7 +332,8 @@ user and produce several assistant fragments. Each actual assistant
 `message_start` allocates `message_id`. Its durable assistant `row_id` is that
 same value, retained through SQLite retries and full-raw reconciliation.
 The existing `message.start` timing remains at `agent_start` and carries only
-`turn_id`. Later deltas, reasoning, interims, tool events and completion carry
+`turn_id`. One without it comes first when older messages are summarised
+before an owner's message (Core methods, Chat). Later deltas, reasoning, interims, tool events and completion carry
 the optional IDs when known. There are no extra legacy starts per fragment.
 Tool-event `message_id` names the assistant that actually owns `toolCallId`.
 Unknown, nested or ambiguous owners omit it. An explicit `parentToolCallId`

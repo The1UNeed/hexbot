@@ -248,6 +248,17 @@ it also installs over SSH when nobody is signed in at the screen.
   small built-in model such as `openai/gpt-4` compacts at 6,144 tokens rather
   than on every turn. A running Pi keeps the settings it loaded at start, so
   the daemon leaves an unchanged file alone.
+- The private extension also compacts a large, cold chat before the owner's
+  message runs (`input` in `extension.ts`). Size is Pi's own context estimate
+  (`COLD_CHAT_TOKENS`). The cache has expired when the chosen model's last
+  request in the conversation file that used it, or any model's if that one
+  has not been used there, is older than the model's
+  `promptCache.short`, or than 24 hours when Pi has no lifetime for the model.
+  `chatMessage` in the session settings says the input on its way in is a
+  message the owner sent with `prompt.submit`, not a steer, in a bot's chat.
+  This happens before Pi's run exists, so Pi's abort
+  alone would not stop the message: after a Stop the extension aborts the run
+  as it starts, and Recall waits for that input to give up its gate.
 - A conversation keeps its system prompt, skill catalog and tool definitions
   across turns and daemon restarts. Skill bodies and grants resolve live. Runtime settings outside the prompt may
   resolve live. The one exception follows compaction, automatic or `/compact`:
