@@ -963,12 +963,23 @@ export interface SectionHistory {
   messages: HistoryRow[]
 }
 
-/** A chat's stored history without starting its bot (`section_history` daemons). */
-export function sectionsHistory(id: string, historyCursor?: string): Promise<SectionHistory> {
-  return rpcCall<SectionHistory>('hexbot.sections.history', {
-    id,
-    ...(historyCursor && { history_cursor: historyCursor })
-  })
+/**
+ * A chat's stored history without starting its bot (`section_history`
+ * daemons). A read ahead of time is `background`: on a slow link it arrives
+ * behind every reply and event instead of in front of them.
+ */
+export function sectionsHistory(
+  id: string,
+  historyCursor?: string,
+  background = false
+): Promise<SectionHistory> {
+  const params = { id, ...(historyCursor && { history_cursor: historyCursor }) }
+
+  return background
+    ? rpcCall<SectionHistory>('hexbot.sections.history', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<SectionHistory>('hexbot.sections.history', params)
 }
 
 /** A full durable read; cache synchronization remains compatible with older daemons. */

@@ -33,6 +33,15 @@ struct Replay {
     seq: u64,
     bytes: usize,
     logs: HashMap<(String, String), Log>,
+    /// Per owner, the newest event no longer retained. A client that last
+    /// saw an older one cannot resume and reads everything again.
+    lost: HashMap<String, u64>,
+}
+impl Replay {
+    fn lose(&mut self, owner: &str, seq: u64) {
+        let lost = self.lost.entry(owner.into()).or_default();
+        *lost = (*lost).max(seq);
+    }
 }
 struct Inner {
     epoch: String,
@@ -61,6 +70,12 @@ impl EventHub {
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.0.sender.subscribe()
     }
+    /// Subscribes and names the newest event already emitted, so a connection
+    /// knows exactly where its own stream starts.
+    pub fn subscribe_at(&self) -> (broadcast::Receiver<Event>, u64) {
+        let replay = self.0.replay.lock().unwrap_or_else(|e| e.into_inner());
+        (self.0.sender.subscribe(), replay.seq)
+    }
     pub fn emit(&self, owner: &str, session: Option<&str>, kind: &str, payload: Value) -> Value {
         let mut replay = self.0.replay.lock().unwrap_or_else(|e| e.into_inner());
         // The client requires increasing watermarks, not contiguous numbers.
@@ -80,14 +95,19 @@ impl EventHub {
         log.seq = seq;
         log.frames.push_back((frame.clone(), size));
         log.bytes += size;
+        let mut dropped = None;
         while log.frames.len() > RETAINED || log.bytes > MAX_REPLAY_BYTES {
             if let Some((old, size)) = log.frames.pop_front() {
                 log.bytes -= size;
                 log.discarded = old["params"]["seq"].as_u64().unwrap_or(seq);
+                dropped = Some(log.discarded);
             }
         }
         let retained = log.bytes;
         replay.bytes = replay.bytes - previous + retained;
+        if let Some(dropped) = dropped {
+            replay.lose(owner, dropped);
+        }
         while replay.logs.len() > MAX_LOGS || replay.bytes > MAX_REPLAY_BYTES {
             let oldest = replay
                 .logs
@@ -97,6 +117,9 @@ impl EventHub {
             if let Some(key) = oldest {
                 let old = replay.logs.remove(&key).unwrap();
                 replay.bytes -= old.bytes;
+                if !old.frames.is_empty() {
+                    replay.lose(&key.0, old.seq);
+                }
             } else {
                 break;
             }
@@ -124,10 +147,35 @@ impl EventHub {
         let truncated = log.map_or(last > 0, |log| last < log.discarded || last > log.seq);
         json!({"count":frames.len(),"events":frames,"latest_seq":latest,"truncated":truncated,"epoch":self.epoch()})
     }
+    /// Every retained event of `owner` newer than `last`, oldest first, as
+    /// whole frames. False when an event after `last` is no longer retained,
+    /// or `last` is not a position this process ever reached: the caller then
+    /// cannot continue from `last`.
+    pub fn since_all(&self, owner: &str, last: u64) -> (Vec<Value>, bool) {
+        let replay = self.0.replay.lock().unwrap_or_else(|e| e.into_inner());
+        if last > replay.seq || replay.lost.get(owner).is_some_and(|lost| *lost > last) {
+            return (Vec::new(), false);
+        }
+        let mut frames = replay
+            .logs
+            .iter()
+            .filter(|((log_owner, _), log)| log_owner == owner && log.seq > last)
+            .flat_map(|(_, log)| log.frames.iter())
+            .filter_map(|(frame, _)| {
+                let seq = frame["params"]["seq"].as_u64()?;
+                (seq > last).then(|| (seq, frame.clone()))
+            })
+            .collect::<Vec<_>>();
+        frames.sort_by_key(|(seq, _)| *seq);
+        (frames.into_iter().map(|(_, frame)| frame).collect(), true)
+    }
     pub fn forget(&self, owner: &str, session: &str) {
         let mut replay = self.0.replay.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(log) = replay.logs.remove(&(owner.into(), session.into())) {
             replay.bytes -= log.bytes;
+            if !log.frames.is_empty() {
+                replay.lose(owner, log.seq);
+            }
         }
     }
 }
@@ -167,5 +215,71 @@ mod tests {
         let state = hub.0.replay.lock().unwrap();
         assert!(state.logs.len() <= MAX_LOGS);
         assert!(state.bytes <= MAX_REPLAY_BYTES);
+    }
+    fn seq(frame: &Value) -> u64 {
+        frame["params"]["seq"].as_u64().unwrap()
+    }
+    #[test]
+    fn a_connection_resumes_with_every_event_it_missed_in_order() {
+        let hub = EventHub::new();
+        let seen = seq(&hub.emit("a", Some("s"), "message.delta", json!({"text":"1"})));
+        hub.emit("a", Some("s"), "message.delta", json!({"text":"2"}));
+        hub.emit(
+            "b",
+            Some("s"),
+            "message.delta",
+            json!({"text":"other owner"}),
+        );
+        hub.emit("a", None, "hexbot.bots.changed", json!({}));
+        hub.emit("a", Some("t"), "message.start", json!({}));
+        let (frames, complete) = hub.since_all("a", seen);
+        assert!(complete);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|f| f["params"]["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["message.delta", "hexbot.bots.changed", "message.start"]
+        );
+        assert!(frames.windows(2).all(|pair| seq(&pair[0]) < seq(&pair[1])));
+        // Nothing new is an empty, complete answer.
+        let newest = seq(frames.last().unwrap());
+        assert_eq!(hub.since_all("a", newest), (Vec::new(), true));
+        // A position from another process is never continued from.
+        assert!(!hub.since_all("a", newest + 100).1);
+    }
+    #[test]
+    fn a_connection_that_missed_dropped_events_cannot_resume() {
+        let hub = EventHub::new();
+        let seen = seq(&hub.emit("a", Some("s"), "message.start", json!({})));
+        for n in 0..RETAINED + 10 {
+            hub.emit(
+                "a",
+                Some("s"),
+                "message.delta",
+                json!({"text":n.to_string()}),
+            );
+        }
+        assert!(!hub.since_all("a", seen).1);
+        // Another owner lost nothing.
+        assert!(hub.since_all("b", seen).1);
+        // Events dropped before the caller's position do not matter to it.
+        let recent = seq(&hub.emit("a", Some("s"), "message.complete", json!({})));
+        hub.emit("a", Some("s"), "message.start", json!({}));
+        let (frames, complete) = hub.since_all("a", recent);
+        assert!(complete);
+        assert_eq!(frames.len(), 1);
+        // A session that ended took events the caller never saw.
+        hub.forget("a", "s");
+        assert!(!hub.since_all("a", recent).1);
+    }
+    #[test]
+    fn a_subscription_knows_where_it_starts() {
+        let hub = EventHub::new();
+        let before = seq(&hub.emit("a", Some("s"), "message.start", json!({})));
+        let (mut events, at) = hub.subscribe_at();
+        assert_eq!(at, before);
+        let after = seq(&hub.emit("a", Some("s"), "message.complete", json!({})));
+        assert_eq!(seq(&events.try_recv().unwrap().frame), after);
     }
 }

@@ -25,25 +25,61 @@ A connection target is one of:
 
 Connect sequence:
 
-1. `GET http://host:port/` to reach the daemon; the bundle carries only
-   `__HERMES_AUTH_REQUIRED__ = true`.
-2. `POST /api/auth/ws-ticket` with `Authorization: Bearer <deviceToken>`
+1. `POST /api/auth/ws-ticket` with `Authorization: Bearer <deviceToken>`
    (same-origin cookie in a browser), then open `/api/ws?ticket=<ticket>`
-   within 30 seconds.
-3. Wait for the `gateway.ready` event; keep its `replay_epoch`.
-4. Call `hexbot.info`, `hexbot.settings.get`, `hexbot.bots.list`.
+   within 30 seconds. Nothing is fetched first: every round trip before the
+   socket is one more wait on a far link.
+2. Wait for the `gateway.ready` event; keep its `replay_epoch`.
+3. Call `hexbot.info`, `hexbot.settings.get`, `hexbot.bots.list`.
+
+The reads every connection starts with (`FIRST_READS` in
+`src/lib/connection.ts`: info, settings, About you, bots, rooms, the user
+and sections) go out the moment the socket opens, before `gateway.ready` is
+even read. The stores still ask in their own order, info first and the lists
+after it; each call takes the answer that is already there, once, unless an
+event arrived after it, in which case it asks as usual. On a far link that
+is two round trips less before the first chat shows.
 
 Daemon capabilities belong to the current target and replay epoch. Clear them
 when that connection ends or changes, and publish `hexbot.info` independently
 of other hydration RPCs. If info is unavailable, chat selection waits for a
 successful info request before deciding whether create is safe on that daemon.
 
-Reconnect with exponential backoff from 1 s to 16 s, forever, reset after
-30 s stable. On reconnect, for every open live session call
-`session.events.since {session_id, last_seen}`; if the returned epoch
-differs from the stored one, drop live ids and reopen sections lazily.
-A 401 on ws-ticket means the device was revoked: clear the target and show
-the connect screen.
+### A bad link
+
+A lost socket is not a lost connection (`docs/api.md`, "Connection"). The
+shared client (`@hermes/shared`, `JsonRpcGatewayClient`) is given a way to
+reopen (`reopen`, another ticket) and then rides out a drop by itself: it
+opens a new socket with `resume=<epoch>.<seq>`, the daemon sends every event
+since the last one seen, and the client sends its unanswered calls again
+under the keys they went out with, so none runs twice. While that happens the
+connection status stays `connected` and the stores are not touched: the page
+keeps what it shows, calls made meanwhile wait for the new socket, and the
+store's `link` is `down`. What the daemon ties to one socket starts again when
+the link is back: this computer is offered again, the app reports itself, and
+`connects` moves on so media links are read again.
+
+The client decides a socket is dead when a ping has gone 10 seconds with
+nothing arriving after it (pings go every 4; a slow timer in a hidden tab
+never counts against the socket), or sooner when asked to check (`probe`,
+4 seconds): the supervisor
+asks when the browser reports the network back and when the page returns to
+the front. A ticket for a replacement socket gets 2.5, then 4, then 8 seconds;
+after a first try that went nowhere two requests go out together, because
+what killed the socket often killed the idle connections a request would
+reuse, and such a request never fails by itself.
+
+Only when no socket comes back for 30 seconds, the daemon restarted (another
+`replay_epoch`), or it no longer holds the missed events, does the connection
+end. Then the supervisor reconnects with exponential backoff from 1 s to 16 s,
+forever, reset after 30 s stable, and everything is read again as after a
+first connect; a new epoch drops live ids and reopens sections lazily. A 401
+on ws-ticket means the device was revoked: clear the target and show the
+connect screen.
+
+Large answers arrive in compressed pieces, and chats read ahead of time
+(`prefetchChats`) are asked for with `background`, so on a slow link they
+come behind every reply and event instead of in front of them.
 
 Without a saved target, a remembered chat or a direct app-page link returns
 to connection setup before mounting that page. Full offers the local daemon
@@ -51,12 +87,20 @@ or another device; Client and browsers open the connect screen. Remembered
 chat selection stays intact for reconnection. Revoked devices always return
 to pairing, including Full.
 
-While the status is `reconnecting` (or `offline` on an app page)
-`src/app/connection-lost.tsx` locks the window: the page underneath is
-`inert` behind a full-window overlay with "Reconnect now" and "Connect to
-another daemon". The connect and onboarding screens handle first contact
-themselves, so `offline` never covers them; `reconnecting` covers everything
-except the connect screen.
+A dropped connection never takes the app away. While the link is `down`, or
+the status is `reconnecting`, the page stays in use and
+`src/app/connection-notice.tsx` shows a small notice at the top: "Reconnecting
+to <daemon>…" once a replaced socket has taken longer than 1.5 seconds, or
+"Connection lost. Reconnecting, attempt N…" with "Reconnect now" and "Connect
+to another daemon" once the connection itself ended. Chats already loaded
+stay readable, and a message sent while the link is down goes out when it is
+back: its bubble keeps its spinner meanwhile, and the 15 seconds before
+"Delivery unconfirmed" start when the link returns. While the status is `reconnecting` a destructive confirmation is
+cancelled rather than answered. Only a daemon that never answered (`offline`
+on an app page) gets the full-window card in `src/app/connection-lost.tsx`,
+with the page `inert` behind it: there is nothing of that daemon to show
+yet. The connect and onboarding screens handle first contact themselves, so
+neither covers them.
 
 The RPC client is `@hermes/shared`'s `JsonRpcGatewayClient` wrapped in
 `src/lib/rpc.ts`. Events arrive as notifications with method `event`;
@@ -132,7 +176,8 @@ network loading in place.
 ## Stores (zustand)
 
 - `connection`: target, status (`idle | connecting | connected |
-  reconnecting | unauthorized | offline`), attempt count, daemon info.
+  reconnecting | unauthorized | offline`), `link` (`up | down`, the socket
+  under a connected app), attempt count, daemon info.
 - `bots`: map by name, from `hexbot.bots.list`; refreshed on
   `hexbot.bots.changed`.
 - `sections`: map by id, per bot; refreshed on `hexbot.sections.changed`;
@@ -301,6 +346,13 @@ modern capability never accepts a stale ordinary chooser row as canonical.
 Closing settings for a deleted bot clears only that bot's remembered chat and
 leaves through the normal Home route. A later navigation or daemon change
 cancels that exit, including while chat selection is waiting.
+
+The mobile app rides out a dropped socket the same way (`MobileSession`
+gives the shared client its `reopen`): the session stays `connected`, nothing
+is read again, and after 1.5 seconds the list's banner says "Reconnecting to
+<daemon>…". Coming back to the front checks the socket at once. Its chats
+read ahead of time are asked for with `background` too. Only a connection
+that really ended goes `offline` and reconnects.
 
 Mobile reconnect resolves an ordinary owner route through the daemon before
 restoring history or enabling input, even when its old row still exists. A

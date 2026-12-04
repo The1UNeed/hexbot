@@ -71,9 +71,40 @@ export class JsonRpcGatewayError extends Error {
 
 export type WebSocketLike = WebSocket
 
+/**
+ * Whether the socket under an open connection is there. A client that can
+ * reopen it keeps `connectionState` at `open` while the link is `down`: calls
+ * wait, and events continue where they stopped once it is `up` again.
+ */
+export type LinkState = 'up' | 'down'
+
+export interface RequestOptions {
+  /**
+   * The answer may arrive behind everything else. For reads nobody is
+   * waiting on, such as a chat read ahead of time, so they never hold back a
+   * reply or an event on a slow link.
+   */
+  background?: boolean
+}
+
 type PendingCall = {
+  /** The request as sent, to send again on the next socket. */
+  frame: string
   reject: (error: Error) => void
   resolve: (value: unknown) => void
+  timer?: ReturnType<typeof setTimeout>
+}
+
+interface Resume {
+  attempt: number
+  deadline: number
+  /** Why the socket went, for callers if it never comes back. */
+  error: Error
+  /** Set when trying again cannot help: another daemon process, or a refusal. */
+  fatal: boolean
+  run: number
+  /** Settles the attempt waiting for the new socket's `gateway.ready`. */
+  settle?: (error?: Error) => void
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -82,12 +113,39 @@ export interface GatewayClientOptions {
   connectErrorMessage?: string
   connectTimeoutMs?: number
   createRequestId?: (nextId: number) => GatewayRequestId
+  /**
+   * Whether the daemon may compress large answers. Defaults to yes when
+   * `inflate` is given and the daemon is on another computer.
+   */
+  compress?: boolean
   heartbeatDeadlineMs?: number
   heartbeatIntervalMs?: number
+  /**
+   * Reads the app is about to make, sent the moment the socket opens instead
+   * of one after another as each answer arrives. The app's own call for the
+   * same method and params then takes that answer, once, if no event came in
+   * after it; otherwise it asks as usual. On a far link this saves a round
+   * trip for every step it covers. Only for reads without side effects.
+   */
+  anticipate?: readonly { method: string; params?: Record<string, unknown> }[]
+  /** Unpacks gzip. Without it the daemon is never asked to compress. */
+  inflate?: (bytes: Uint8Array) => Uint8Array
   /** Return true to intercept the default closed-state transition. */
   onSocketClose?: (event: CloseEvent) => boolean | void
+  /**
+   * A fresh address for the same daemon, or null to give up. With it, a
+   * socket that drops is replaced underneath the connection: unanswered
+   * calls are sent again and events continue from the last one seen. Only
+   * when that fails for `resumeWindowMs`, or the daemon is another process,
+   * does the connection report `closed`. `attempt` counts from 1, so the
+   * owner can give the first tries less time: what killed the socket often
+   * killed the connections its requests would reuse.
+   */
+  reopen?: (attempt: number) => Promise<null | string>
   requestIdPrefix?: string
   requestTimeoutMs?: number
+  /** How long a dropped socket may take to come back. */
+  resumeWindowMs?: number
   socketFactory?: (url: string) => WebSocketLike
   notConnectedErrorMessage?: string
 }
@@ -97,8 +155,102 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 // Replay fetch after reconnect: bounded so a wedged backend can't hold the
 // guard open; generous enough for a 512-frame ring to drain.
 const REPLAY_REQUEST_TIMEOUT_MS = 10_000
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
-const DEFAULT_HEARTBEAT_DEADLINE_MS = 45_000
+// A daemon that sends large answers in pieces is heard from every few
+// seconds on any link that works, so a silent socket is a dead one. An older
+// daemon sends each answer whole, and a large one on a slow link is silence
+// for as long as it takes: it keeps the longer deadline.
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 4_000
+const DEFAULT_HEARTBEAT_DEADLINE_MS = 10_000
+const LEGACY_HEARTBEAT_INTERVAL_MS = 15_000
+const LEGACY_HEARTBEAT_DEADLINE_MS = 45_000
+const DEFAULT_RESUME_WINDOW_MS = 30_000
+/** One try at a new socket: its address, the handshake, and `gateway.ready`. */
+const RESUME_ATTEMPT_MS = 10_000
+/** The wait before each further try. Short: a try that fails costs one small request. */
+const RESUME_BACKOFF_MS = [0, 300, 1_000, 2_000]
+/** Close codes that say a new socket to the same address is not the answer. */
+const NO_RESUME = new Set([1012, 4401, 4403])
+// Binary messages carry one piece of a large frame (`server_link.rs`).
+const PIECE = 1
+const PIECE_LAST = 1
+const PIECE_GZIP = 2
+const PIECE_BACKGROUND = 4
+/** Tell the daemon how much of its background answers arrived this often. */
+const RECEIVED_EVERY = 64 * 1024
+/** An answer asked for ahead of time is offered to the app for this long. */
+const ANTICIPATED_FOR_MS = 30_000
+
+/** One call, however its params were written. */
+function signature(method: string, params: Record<string, unknown>): string {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([key, item]) => [key, ordered(item)])
+          )
+        : value
+
+  return `${method}\n${JSON.stringify(ordered(params))}`
+}
+
+class ResumeRefused extends Error {}
+
+function randomKey(): string {
+  const bytes = new Uint8Array(9)
+
+  const source = (globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => unknown } })
+    .crypto
+
+  if (source?.getRandomValues) {
+    source.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function isLoopback(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '[::1]' ||
+    hostname === '::1' ||
+    /^127(\.\d{1,3}){3}$/.test(hostname)
+  )
+}
+
+/** UTF-8 to text, for runtimes without TextDecoder. */
+function decodeUtf8(bytes: Uint8Array): string {
+  if (typeof TextDecoder !== 'undefined') {
+    return new TextDecoder().decode(bytes)
+  }
+
+  let text = ''
+  let i = 0
+
+  while (i < bytes.length) {
+    const lead = bytes[i++] ?? 0
+    let point = lead
+
+    if (lead >= 0xf0) {
+      point = ((lead & 0x07) << 18) | ((bytes[i++]! & 0x3f) << 12) | ((bytes[i++]! & 0x3f) << 6) | (bytes[i++]! & 0x3f)
+    } else if (lead >= 0xe0) {
+      point = ((lead & 0x0f) << 12) | ((bytes[i++]! & 0x3f) << 6) | (bytes[i++]! & 0x3f)
+    } else if (lead >= 0xc0) {
+      point = ((lead & 0x1f) << 6) | (bytes[i++]! & 0x3f)
+    }
+
+    text += String.fromCodePoint(point)
+  }
+
+  return text
+}
+
 // A reconnect after sleep/wake must not hang forever in 'connecting' (which
 // keeps the composer disabled and stuck on "Starting Hexbot..."). If the open
 // handshake doesn't land in this window, fail to 'error' so callers can retry.
@@ -112,6 +264,33 @@ export class JsonRpcGatewayClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatSequence = 0
   private lastInboundAt = 0
+  /** Bytes still leaving at the last heartbeat: an upload moving is a link working. */
+  private lastBuffered = 0
+  /**
+   * When the oldest ping still without anything after it went out. A socket
+   * is dead when that is too long ago, not when the clock says it was quiet:
+   * a hidden tab runs its timers once a minute, and a computer that slept
+   * ran none, and neither says anything about the socket.
+   */
+  private awaitingSince: null | number = null
+  /** Tells this client's requests apart from any other's, so one sent twice runs once. */
+  private readonly nonce = randomKey()
+  /** The daemon said it resumes: keys, pieces, and events from a position. */
+  private resumable = false
+  /** The newest event seen from this daemon process, whichever session it was for. */
+  private lastSeq = 0
+  private link: LinkState = 'up'
+  private resume: null | Resume = null
+  private resumeRuns = 0
+  /** Counts sockets; an answer owed to one socket never goes out on the next. */
+  private sockets = 0
+  private readonly linkHandlers = new Set<(link: LinkState) => void>()
+  /** Pieces of large frames still arriving, by stream. */
+  private readonly pieces = new Map<number, Uint8Array[]>()
+  private backgroundReceived = 0
+  private backgroundReported = 0
+  /** Answers asked for when the socket opened, each for the app's first matching call. */
+  private readonly anticipated = new Map<string, { asked: number; answer: Promise<unknown> }>()
   /** Last observed event seq per session_id — drives lossless reconnect replay. */
   private lastSeenSeq = new Map<string, number>()
   /** Set while a post-reconnect replay fetch is in flight (dedup guard). */
@@ -134,23 +313,65 @@ export class JsonRpcGatewayClient {
   private replayEpoch: string | null = null
   private readonly eventHandlers = new Map<string, Set<(event: GatewayEvent) => void>>()
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
-  private readonly options: Required<Omit<GatewayClientOptions, 'socketFactory'>> &
-    Pick<GatewayClientOptions, 'socketFactory'>
+  private readonly options: Required<
+    Omit<
+      GatewayClientOptions,
+      | 'anticipate'
+      | 'compress'
+      | 'heartbeatDeadlineMs'
+      | 'heartbeatIntervalMs'
+      | 'inflate'
+      | 'reopen'
+      | 'socketFactory'
+    >
+  > &
+    Pick<
+      GatewayClientOptions,
+      | 'anticipate'
+      | 'compress'
+      | 'heartbeatDeadlineMs'
+      | 'heartbeatIntervalMs'
+      | 'inflate'
+      | 'reopen'
+      | 'socketFactory'
+    >
 
   constructor(options: GatewayClientOptions = {}) {
     this.options = {
+      anticipate: options.anticipate,
       closedErrorMessage: options.closedErrorMessage ?? 'WebSocket closed',
+      compress: options.compress,
       connectErrorMessage: options.connectErrorMessage ?? 'WebSocket connection failed',
       connectTimeoutMs: options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
-      heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
-      heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
+      heartbeatDeadlineMs: options.heartbeatDeadlineMs,
+      heartbeatIntervalMs: options.heartbeatIntervalMs,
+      inflate: options.inflate,
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
+      reopen: options.reopen,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      resumeWindowMs: options.resumeWindowMs ?? DEFAULT_RESUME_WINDOW_MS,
       socketFactory: options.socketFactory
     }
+  }
+
+  /** `down` while an open connection waits for a new socket. */
+  get linkState(): LinkState {
+    return this.link
+  }
+
+  /** Which socket this connection is on now: it moves on each time one is replaced. */
+  get socketId(): number {
+    return this.sockets
+  }
+
+  /** Hears the link go down and come back; never called for the first connect. */
+  onLink(handler: (link: LinkState) => void): () => void {
+    this.linkHandlers.add(handler)
+
+    return () => this.linkHandlers.delete(handler)
   }
 
   get connectionState(): ConnectionState {
@@ -182,15 +403,57 @@ export class JsonRpcGatewayClient {
       throw invalidUrl()
     }
 
-    if (this.socket?.readyState === WebSocket.OPEN || this.state === 'connecting') {
+    if (this.socket?.readyState === WebSocket.OPEN || this.state === 'connecting' || this.resume) {
       return
     }
 
     this.setState('connecting')
+    this.resumable = false
 
-    const socket = this.options.socketFactory?.(wsUrl) ?? new WebSocket(wsUrl)
+    await this.openSocket(wsUrl, false)
+  }
+
+  /**
+   * What this client understands, said in the socket's address so the daemon
+   * knows before its first frame. An older daemon ignores all of it.
+   */
+  private address(wsUrl: string, resuming: boolean): string {
+    const url = new URL(wsUrl)
+
+    url.searchParams.set('v', '2')
+
+    if (this.options.inflate && (this.options.compress ?? !isLoopback(url.hostname))) {
+      url.searchParams.set('gz', '1')
+    }
+
+    if (resuming && this.replayEpoch) {
+      url.searchParams.set('resume', `${this.replayEpoch}.${this.lastSeq}`)
+    }
+
+    return url.href
+  }
+
+  /**
+   * Opens a socket and makes it this connection's. A first connect resolves
+   * when it opens; a resume resolves only once the daemon confirms that
+   * events continue from where the last socket stopped.
+   */
+  private async openSocket(wsUrl: string, resuming: boolean): Promise<void> {
+    const address = this.address(wsUrl, resuming)
+    const socket = this.options.socketFactory?.(address) ?? new WebSocket(address)
+
+    try {
+      socket.binaryType = 'arraybuffer'
+    } catch {
+      // A runtime without binary frames never asked for pieces it cannot read.
+    }
+
     this.socket = socket
+    this.sockets += 1
     this.stopHeartbeat()
+    this.pieces.clear()
+    this.backgroundReceived = 0
+    this.backgroundReported = 0
 
     socket.addEventListener('message', message => {
       if (this.socket !== socket) {
@@ -198,6 +461,7 @@ export class JsonRpcGatewayClient {
       }
 
       this.lastInboundAt = Date.now()
+      this.awaitingSince = null
       this.handleMessage(message.data)
     })
 
@@ -210,10 +474,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      this.socket = null
-      this.stopHeartbeat()
-      this.setState('closed')
-      this.rejectAllPending(new Error(this.options.closedErrorMessage))
+      this.socketLost(socket, new Error(this.options.closedErrorMessage), event.code)
     })
 
     await new Promise<void>((resolve, reject) => {
@@ -229,14 +490,45 @@ export class JsonRpcGatewayClient {
         socket.removeEventListener('error', onError)
       }
 
+      const fail = (error = new Error(this.options.connectErrorMessage)) => {
+        settled = true
+        cleanup()
+
+        if (resuming) {
+          if (this.resume) {
+            this.resume.settle = undefined
+          }
+
+          if (this.socket === socket) {
+            this.socket = null
+
+            try {
+              socket.close()
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        reject(error)
+      }
+
       const onOpen = () => {
         if (settled || this.socket !== socket) {
+          return
+        }
+
+        if (resuming) {
+          // Open is not enough: wait for the daemon to say events continue.
+          socket.removeEventListener('open', onOpen)
+
           return
         }
 
         settled = true
         cleanup()
         this.setState('open')
+        this.askAhead()
         resolve()
         // Lossless resume: drain events emitted while we were disconnected.
         // Fire-and-forget so connect() latency is unaffected; only runs when
@@ -249,18 +541,50 @@ export class JsonRpcGatewayClient {
           return
         }
 
+        if (resuming) {
+          fail()
+
+          return
+        }
+
         settled = true
         cleanup()
         this.setState('error')
         reject(new Error(this.options.connectErrorMessage))
       }
 
+      if (resuming && this.resume) {
+        this.resume.settle = error => {
+          if (settled) {
+            return
+          }
+
+          if (error) {
+            fail(error)
+
+            return
+          }
+
+          settled = true
+          cleanup()
+          resolve()
+        }
+      }
+
       socket.addEventListener('open', onOpen, { once: true })
       socket.addEventListener('error', onError, { once: true })
 
-      if (this.options.connectTimeoutMs > 0) {
+      const timeout = resuming ? RESUME_ATTEMPT_MS : this.options.connectTimeoutMs
+
+      if (timeout > 0) {
         timer = setTimeout(() => {
           if (settled) {
+            return
+          }
+
+          if (resuming) {
+            fail()
+
             return
           }
 
@@ -281,26 +605,75 @@ export class JsonRpcGatewayClient {
           }
 
           reject(new Error(this.options.connectErrorMessage))
-        }, this.options.connectTimeoutMs)
+        }, timeout)
       }
     })
   }
 
   close(): void {
     const socket = this.socket
+    const resuming = this.resume
 
-    if (!socket) {
+    if (!socket && !resuming) {
       return
     }
 
+    this.endResume()
+
     try {
-      socket.close()
+      socket?.close()
     } finally {
       this.socket = null
       this.stopHeartbeat()
       this.setState('closed')
       this.rejectAllPending(new Error(this.options.closedErrorMessage))
     }
+  }
+
+  /**
+   * Find out now whether the link still works, instead of at the next
+   * heartbeat: when the network changes, the computer wakes, or the app comes
+   * back to the front. A socket that does not answer in `deadlineMs` is
+   * replaced; a resume waiting to try again tries at once.
+   */
+  probe(deadlineMs = 4_000): void {
+    const resume = this.resume
+
+    if (resume) {
+      if (resume.timer !== undefined) {
+        clearTimeout(resume.timer)
+        resume.timer = undefined
+        void this.attemptResume(resume.run)
+      }
+
+      return
+    }
+
+    const socket = this.socket
+
+    // Against a daemon that cannot resume, a wrong guess costs a whole
+    // reconnect: there the heartbeat decides, as it always did.
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      this.state !== 'open' ||
+      !this.resumable ||
+      !this.options.reopen
+    ) {
+      return
+    }
+
+    const asked = Date.now()
+
+    if (!this.ping(socket)) {
+      return
+    }
+
+    setTimeout(() => {
+      if (this.socket === socket && this.lastInboundAt < asked) {
+        this.socketLost(socket, new Error('WebSocket did not answer'))
+      }
+    }, deadlineMs)
   }
 
   /**
@@ -314,7 +687,7 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    this.invalidateSocket(socket, new Error(message))
+    this.socketLost(socket, new Error(message))
   }
 
   on<P = unknown>(type: GatewayEventName, handler: (event: GatewayEvent<P>) => void): () => void {
@@ -354,16 +727,33 @@ export class JsonRpcGatewayClient {
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: RequestOptions = {}
   ): Promise<T> {
     const socket = this.socket
+    // While the link is down the call waits for the next socket.
+    const waiting = this.resume !== null && this.state === 'open'
 
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!waiting && (!socket || socket.readyState !== WebSocket.OPEN)) {
       return Promise.reject(new Error(this.options.notConnectedErrorMessage))
     }
 
     if (signal?.aborted) {
       return Promise.reject(new DOMException('Aborted', 'AbortError'))
+    }
+
+    if (this.anticipated.size && !signal && !options.background && timeoutMs === this.options.requestTimeoutMs) {
+      const key = signature(method, params)
+      const early = this.anticipated.get(key)
+
+      if (early) {
+        // Once: the next call for the same thing is a deliberate fresh read.
+        this.anticipated.delete(key)
+
+        if (Date.now() - early.asked < ANTICIPATED_FOR_MS) {
+          return early.answer.catch(() => this.request<T>(method, params)) as Promise<T>
+        }
+      }
     }
 
     const id = this.options.createRequestId(++this.nextId)
@@ -377,7 +767,19 @@ export class JsonRpcGatewayClient {
         }
       }
 
+      // The key names this call across sockets: sent again after a drop, the
+      // daemon answers what it answered the first time instead of running it twice.
+      const frame = JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        method,
+        params,
+        key: `${this.nonce}:${id}`,
+        ...(options.background && { background: true })
+      })
+
       const pending: PendingCall = {
+        frame,
         resolve: value => {
           detach()
           resolve(value as T)
@@ -421,15 +823,12 @@ export class JsonRpcGatewayClient {
 
       this.pending.set(id, pending)
 
+      if (waiting || !socket) {
+        return
+      }
+
       try {
-        socket.send(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            method,
-            params
-          })
-        )
+        socket.send(frame)
       } catch (error) {
         this.clearPending(id)
         detach()
@@ -439,7 +838,124 @@ export class JsonRpcGatewayClient {
   }
 
   private handleMessage(raw: unknown): void {
-    const text = typeof raw === 'string' ? raw : String(raw)
+    if (typeof raw !== 'string' && raw !== null && typeof raw === 'object') {
+      this.handlePiece(raw as ArrayBuffer | ArrayBufferView)
+
+      return
+    }
+
+    this.handleFrame(typeof raw === 'string' ? raw : String(raw))
+  }
+
+  /**
+   * One piece of a large frame. Each is a sign of life while the whole is
+   * still on its way, and the frame takes its place among the others when
+   * its last piece arrives.
+   */
+  private handlePiece(data: ArrayBuffer | ArrayBufferView): void {
+    const bytes =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+
+    if (bytes.length < 6 || bytes[0] !== PIECE) {
+      return
+    }
+
+    const flags = bytes[1] ?? 0
+    const id = (((bytes[2] ?? 0) << 24) | ((bytes[3] ?? 0) << 16) | ((bytes[4] ?? 0) << 8) | (bytes[5] ?? 0)) >>> 0
+    const part = bytes.subarray(6)
+    const last = (flags & PIECE_LAST) !== 0
+
+    if (flags & PIECE_BACKGROUND) {
+      // The daemon sends only so much of a background answer ahead of this.
+      this.backgroundReceived += part.length
+
+      if (last || this.backgroundReceived - this.backgroundReported >= RECEIVED_EVERY) {
+        this.backgroundReported = this.backgroundReceived
+        this.send({
+          jsonrpc: '2.0',
+          method: 'gateway.received',
+          params: { background: this.backgroundReceived }
+        })
+      }
+    }
+
+    const parts = this.pieces.get(id) ?? []
+
+    parts.push(part)
+
+    if (!last) {
+      this.pieces.set(id, parts)
+
+      return
+    }
+
+    this.pieces.delete(id)
+
+    let whole = parts[0] ?? new Uint8Array(0)
+
+    if (parts.length > 1) {
+      whole = new Uint8Array(parts.reduce((size, piece) => size + piece.length, 0))
+
+      let offset = 0
+
+      for (const piece of parts) {
+        whole.set(piece, offset)
+        offset += piece.length
+      }
+    }
+
+    let text: string
+
+    try {
+      text = decodeUtf8(flags & PIECE_GZIP ? this.inflate(whole) : whole)
+    } catch {
+      return
+    }
+
+    this.handleFrame(text)
+  }
+
+  private inflate(bytes: Uint8Array): Uint8Array {
+    if (!this.options.inflate) {
+      throw new Error('gzip frame without an inflater')
+    }
+
+    return this.options.inflate(bytes)
+  }
+
+  /** Sends the reads the app is about to make, without waiting to be asked. */
+  private askAhead(): void {
+    this.anticipated.clear()
+
+    for (const { method, params = {} } of this.options.anticipate ?? []) {
+      const answer = this.request(method, params)
+
+      // Nobody may ever take it; a failure then is nobody's.
+      answer.catch(() => undefined)
+      this.anticipated.set(signature(method, params), { asked: Date.now(), answer })
+    }
+  }
+
+  /** Writes one frame if the socket is open; a lost one is made up for on resume. */
+  private send(frame: unknown): boolean {
+    const socket = this.socket
+
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return false
+    }
+
+    try {
+      socket.send(JSON.stringify(frame))
+
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private handleFrame(text: string): void {
     let frame: JsonRpcFrame
 
     try {
@@ -473,7 +989,34 @@ export class JsonRpcGatewayClient {
 
     if (frame.method === 'event' && frame.params?.type) {
       if (frame.params.type === 'gateway.ready') {
-        if (this.gatewayReadyAdvertisesHeartbeat(frame.params.payload)) {
+        const ready = (frame.params.payload ?? {}) as {
+          replay_epoch?: unknown
+          resume?: unknown
+          resumed?: { complete?: unknown }
+          seq?: unknown
+        }
+
+        const epoch = typeof ready.replay_epoch === 'string' ? ready.replay_epoch : ''
+        const resume = this.resume
+
+        if (resume) {
+          // The new socket of a connection that never closed. It continues
+          // only if this is the same daemon process and nothing was missed;
+          // the app is never told a connection started.
+          const continues = ready.resumed?.complete === true && epoch !== '' && epoch === this.replayEpoch
+
+          if (continues && this.gatewayReadyAdvertisesHeartbeat(ready) && this.socket) {
+            this.startHeartbeat(this.socket)
+          }
+
+          resume.settle?.(continues ? undefined : new ResumeRefused('The daemon cannot continue this connection'))
+
+          return
+        }
+
+        this.resumable = ready.resume === true
+
+        if (this.gatewayReadyAdvertisesHeartbeat(ready)) {
           const socket = this.socket
 
           if (socket) {
@@ -481,11 +1024,21 @@ export class JsonRpcGatewayClient {
           }
         }
 
-        const epoch = (frame.params.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch
-
-        if (typeof epoch === 'string' && epoch) {
+        if (epoch) {
           this.adoptReplayEpoch(epoch)
         }
+
+        // Where this connection's events start: a resume before any event
+        // arrived continues from here, not from the daemon's whole history.
+        if (typeof ready.seq === 'number' && ready.seq > this.lastSeq) {
+          this.lastSeq = ready.seq
+        }
+      }
+
+      // Something changed on the daemon: an answer asked for before it may be
+      // out of date, so the app's own call asks again.
+      if (frame.params.type !== 'gateway.ready' && this.anticipated.size) {
+        this.anticipated.clear()
       }
 
       const sid = frame.params.session_id
@@ -511,6 +1064,10 @@ export class JsonRpcGatewayClient {
   private recordSeq(event: GatewayEvent): void {
     const sid = event.session_id
     const seq = (event as { seq?: unknown }).seq
+
+    if (typeof seq === 'number' && Number.isFinite(seq) && seq > this.lastSeq) {
+      this.lastSeq = seq
+    }
 
     if (!sid || typeof seq !== 'number' || !Number.isFinite(seq)) {
       return
@@ -618,6 +1175,10 @@ export class JsonRpcGatewayClient {
       }
 
       this.lastSeenSeq.set(sid, seq)
+
+      if (seq > this.lastSeq) {
+        this.lastSeq = seq
+      }
     }
 
     this.dispatchEvent(event)
@@ -635,6 +1196,7 @@ export class JsonRpcGatewayClient {
 
     if (this.replayEpoch !== null) {
       this.lastSeenSeq.clear()
+      this.lastSeq = 0
     }
 
     this.replayEpoch = epoch
@@ -663,8 +1225,18 @@ export class JsonRpcGatewayClient {
   private startHeartbeat(socket: WebSocketLike): void {
     this.stopHeartbeat()
     this.lastInboundAt = Date.now()
+    this.lastBuffered = 0
+    this.awaitingSince = null
 
-    if (this.options.heartbeatIntervalMs <= 0 || this.options.heartbeatDeadlineMs <= 0) {
+    const interval =
+      this.options.heartbeatIntervalMs ??
+      (this.resumable ? DEFAULT_HEARTBEAT_INTERVAL_MS : LEGACY_HEARTBEAT_INTERVAL_MS)
+
+    const deadline =
+      this.options.heartbeatDeadlineMs ??
+      (this.resumable ? DEFAULT_HEARTBEAT_DEADLINE_MS : LEGACY_HEARTBEAT_DEADLINE_MS)
+
+    if (interval <= 0 || deadline <= 0) {
       return
     }
 
@@ -673,25 +1245,48 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      if (Date.now() - this.lastInboundAt >= this.options.heartbeatDeadlineMs) {
-        this.invalidateSocket(socket, new Error('WebSocket heartbeat acknowledgement timed out'))
+      const now = Date.now()
+      // An upload still leaving is a link still working, even with nothing coming back.
+      const buffered = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
+
+      if (buffered < this.lastBuffered) {
+        this.awaitingSince = null
+      }
+
+      this.lastBuffered = buffered
+
+      // A ping went out and nothing at all came back for the whole deadline.
+      if (this.awaitingSince !== null && now - this.awaitingSince >= deadline) {
+        this.socketLost(socket, new Error('WebSocket heartbeat acknowledgement timed out'))
 
         return
       }
 
-      try {
-        socket.send(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: `heartbeat-${++this.heartbeatSequence}`,
-            method: 'gateway.ping',
-            params: {}
-          })
-        )
-      } catch (error) {
-        this.invalidateSocket(socket, error instanceof Error ? error : new Error(String(error)))
+      if (!this.ping(socket)) {
+        this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
+
+        return
       }
-    }, this.options.heartbeatIntervalMs)
+
+      this.awaitingSince ??= now
+    }, interval)
+  }
+
+  private ping(socket: WebSocketLike): boolean {
+    try {
+      socket.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `heartbeat-${++this.heartbeatSequence}`,
+          method: 'gateway.ping',
+          params: {}
+        })
+      )
+
+      return true
+    } catch {
+      return false
+    }
   }
 
   private stopHeartbeat(): void {
@@ -701,13 +1296,19 @@ export class JsonRpcGatewayClient {
     }
   }
 
-  private invalidateSocket(socket: WebSocketLike, error: Error): void {
+  /**
+   * This connection's socket is gone. If the daemon resumes and the caller
+   * gave a way to reopen, the connection stays open and gets a new socket;
+   * otherwise it closes and every waiting call fails, as it always did.
+   */
+  private socketLost(socket: WebSocketLike, error: Error, code?: number): void {
     if (this.socket !== socket) {
       return
     }
 
     this.socket = null
     this.stopHeartbeat()
+    this.pieces.clear()
 
     try {
       socket.close()
@@ -715,8 +1316,167 @@ export class JsonRpcGatewayClient {
       // The generation was already invalidated; the reconnect owner can redial.
     }
 
+    const resume = this.resume
+
+    if (resume) {
+      // The socket of a resume in progress: that attempt failed.
+      if (code !== undefined && NO_RESUME.has(code)) {
+        resume.fatal = true
+      }
+
+      resume.settle?.(error)
+
+      return
+    }
+
+    if (
+      this.state === 'open' &&
+      this.resumable &&
+      this.options.reopen &&
+      this.options.resumeWindowMs > 0 &&
+      !(code !== undefined && NO_RESUME.has(code))
+    ) {
+      this.resume = {
+        attempt: 0,
+        deadline: Date.now() + this.options.resumeWindowMs,
+        error,
+        fatal: false,
+        run: ++this.resumeRuns
+      }
+      this.setLink('down')
+      void this.attemptResume(this.resume.run)
+
+      return
+    }
+
     this.setState('closed')
     this.rejectAllPending(error)
+  }
+
+  private async attemptResume(run: number): Promise<void> {
+    const resume = this.resume
+    const current = () => this.resume === resume && resume?.run === run
+
+    if (!resume || !current()) {
+      return
+    }
+
+    resume.attempt += 1
+
+    try {
+      const address = await new Promise<null | string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('reopen timed out')), RESUME_ATTEMPT_MS)
+
+        this.options.reopen!(resume.attempt).then(
+          value => {
+            clearTimeout(timer)
+            resolve(value)
+          },
+          reason => {
+            clearTimeout(timer)
+            reject(reason instanceof Error ? reason : new Error(String(reason)))
+          }
+        )
+      })
+
+      if (!current()) {
+        return
+      }
+
+      if (!address) {
+        throw new ResumeRefused('The connection owner gave up')
+      }
+
+      await this.openSocket(address, true)
+
+      if (!current()) {
+        return
+      }
+    } catch (error) {
+      if (!current()) {
+        return
+      }
+
+      const socket = this.socket
+
+      if (socket) {
+        this.socket = null
+
+        try {
+          socket.close()
+        } catch {
+          // ignore
+        }
+      }
+
+      const left = resume.deadline - Date.now()
+
+      if (resume.fatal || error instanceof ResumeRefused || left <= 0) {
+        this.endResume()
+        this.setState('closed')
+        this.rejectAllPending(resume.error)
+
+        return
+      }
+
+      const backoff =
+        RESUME_BACKOFF_MS[Math.min(resume.attempt, RESUME_BACKOFF_MS.length - 1)] ?? 2_000
+
+      resume.timer = setTimeout(
+        () => {
+          resume.timer = undefined
+          void this.attemptResume(run)
+        },
+        Math.min(left, backoff * (0.75 + Math.random() / 2))
+      )
+
+      return
+    }
+
+    // Same daemon process, nothing missed: the events it kept follow this
+    // frame in order, and every call still waiting goes out again under its key.
+    this.resume = null
+
+    const socket = this.socket
+
+    for (const call of this.pending.values()) {
+      try {
+        socket?.send(call.frame)
+      } catch {
+        break
+      }
+    }
+
+    this.setLink('up')
+  }
+
+  private endResume(): void {
+    const resume = this.resume
+
+    if (!resume) {
+      return
+    }
+
+    if (resume.timer !== undefined) {
+      clearTimeout(resume.timer)
+    }
+
+    this.resume = null
+    this.resumeRuns += 1
+    resume.settle?.(new Error(this.options.closedErrorMessage))
+    this.link = 'up'
+  }
+
+  private setLink(link: LinkState): void {
+    if (this.link === link) {
+      return
+    }
+
+    this.link = link
+
+    for (const handler of this.linkHandlers) {
+      handler(link)
+    }
   }
 
   private clearPending(id: GatewayRequestId): void {

@@ -1,0 +1,682 @@
+import { gunzipSync, gzipSync, strToU8 } from 'fflate'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { JsonRpcGatewayClient, type LinkState } from './json-rpc-gateway'
+
+/** A WebSocket stand-in the test drives as the daemon would. */
+class FakeWebSocket extends EventTarget {
+  static OPEN = 1
+  static instances: FakeWebSocket[] = []
+
+  binaryType = 'blob'
+  bufferedAmount = 0
+  readyState = 0
+  sent: string[] = []
+  url: string
+
+  constructor(url: string) {
+    super()
+    this.url = url
+    FakeWebSocket.instances.push(this)
+  }
+
+  send(data: string): void {
+    this.sent.push(data)
+  }
+
+  close(): void {
+    if (this.readyState === 3) {
+      return
+    }
+
+    this.readyState = 3
+    this.dispatchEvent(new CloseEvent('close'))
+  }
+
+  open(): void {
+    this.readyState = 1
+    this.dispatchEvent(new Event('open'))
+  }
+
+  /** The other end went away, with a close code. */
+  drop(code = 1006): void {
+    this.readyState = 3
+    this.dispatchEvent(new CloseEvent('close', { code }))
+  }
+
+  frame(value: unknown): void {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) }))
+  }
+
+  bytes(data: Uint8Array): void {
+    this.dispatchEvent(new MessageEvent('message', { data: data.buffer }))
+  }
+
+  ready(payload: Record<string, unknown> = {}): void {
+    this.frame({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        type: 'gateway.ready',
+        payload: { heartbeat: true, replay_epoch: 'epoch-1', resume: true, ...payload }
+      }
+    })
+  }
+
+  event(type: string, seq: number, payload: unknown = {}, session = 's1'): void {
+    this.frame({ jsonrpc: '2.0', method: 'event', params: { type, session_id: session, seq, payload } })
+  }
+
+  requests(): { background?: boolean; id: string; key?: string; method: string; params: Record<string, unknown> }[] {
+    return this.sent.map(data => JSON.parse(data)).filter(request => request.method !== 'gateway.ping')
+  }
+
+  param(name: string): null | string {
+    return new URL(this.url).searchParams.get(name)
+  }
+}
+
+let sockets: FakeWebSocket[]
+let addresses: string[]
+
+/** One piece of a large frame, as `server_link.rs` writes it. */
+function piece(id: number, payload: Uint8Array, flags: number): Uint8Array {
+  const message = new Uint8Array(6 + payload.length)
+
+  message[0] = 1
+  message[1] = flags
+  new DataView(message.buffer).setUint32(2, id)
+  message.set(payload, 6)
+
+  return message
+}
+
+function pieces(id: number, body: Uint8Array, flags: number, size = 1000): Uint8Array[] {
+  const out: Uint8Array[] = []
+
+  for (let offset = 0; offset < body.length; offset += size) {
+    const last = offset + size >= body.length
+
+    out.push(piece(id, body.subarray(offset, offset + size), flags | (last ? 1 : 0)))
+  }
+
+  return out
+}
+
+function makeClient(options: ConstructorParameters<typeof JsonRpcGatewayClient>[0] = {}) {
+  return new JsonRpcGatewayClient({
+    connectTimeoutMs: 1000,
+    heartbeatDeadlineMs: 0,
+    heartbeatIntervalMs: 0,
+    inflate: gunzipSync,
+    reopen: () => {
+      const address = `ws://daemon.test/api/ws?ticket=t${addresses.length + 1}`
+
+      addresses.push(address)
+
+      return Promise.resolve(address)
+    },
+    socketFactory: url => new FakeWebSocket(url) as unknown as WebSocket,
+    ...options
+  })
+}
+
+async function connected(client: JsonRpcGatewayClient, ready: Record<string, unknown> = {}) {
+  const opening = client.connect('ws://daemon.test/api/ws?ticket=t0')
+  const socket = sockets.at(-1)!
+
+  socket.open()
+  await opening
+  socket.ready(ready)
+
+  return socket
+}
+
+/** Lets the client's own promises settle; no timer moves. */
+const settle = async () => {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve()
+  }
+}
+
+/** The socket of a resume in progress, opened and confirmed by the daemon. */
+async function resumeOn(resumed: Record<string, unknown> = { complete: true, events: 0 }) {
+  await settle()
+
+  const socket = sockets.at(-1)!
+
+  socket.open()
+  socket.ready({ resumed })
+  await settle()
+
+  return socket
+}
+
+describe('a connection that outlives its socket', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    sockets = FakeWebSocket.instances
+    addresses = []
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('says what it understands in the address', async () => {
+    const client = makeClient()
+    const socket = await connected(client)
+
+    expect(socket.param('ticket')).toBe('t0')
+    expect(socket.param('v')).toBe('2')
+    expect(socket.param('gz')).toBe('1')
+    expect(socket.param('resume')).toBeNull()
+    expect(socket.binaryType).toBe('arraybuffer')
+    client.close()
+  })
+
+  it('never asks a daemon on this computer, or without an inflater, to compress', async () => {
+    const local = makeClient()
+    const opening = local.connect('ws://127.0.0.1:9119/api/ws?ticket=t0')
+
+    sockets.at(-1)!.open()
+    await opening
+    expect(sockets.at(-1)!.param('gz')).toBeNull()
+    local.close()
+
+    const plain = makeClient({ inflate: undefined })
+
+    expect((await connected(plain)).param('gz')).toBeNull()
+    plain.close()
+  })
+
+  it('replaces a dropped socket without closing, and continues from the last event', async () => {
+    const client = makeClient()
+    const states: string[] = []
+    const links: LinkState[] = []
+    const seen: string[] = []
+
+    client.onState(state => states.push(state))
+    client.onLink(link => links.push(link))
+    client.onEvent(event => seen.push(event.type))
+
+    const first = await connected(client, { seq: 40 })
+
+    first.event('message.start', 41)
+    first.event('message.delta', 42)
+    first.drop()
+
+    expect(client.connectionState).toBe('open')
+    expect(client.linkState).toBe('down')
+
+    const second = await resumeOn({ complete: true, events: 2 })
+
+    // The daemon is told the process and the position, and sends the rest.
+    expect(second.param('resume')).toBe('epoch-1.42')
+    expect(second.param('ticket')).toBe('t1')
+    second.event('message.delta', 43)
+    second.event('message.complete', 44)
+
+    expect(client.linkState).toBe('up')
+    expect(links).toEqual(['down', 'up'])
+    // The app never hears of a second connection.
+    expect(states).toEqual(['idle', 'connecting', 'open'])
+    expect(seen).toEqual([
+      'gateway.ready',
+      'message.start',
+      'message.delta',
+      'message.delta',
+      'message.complete'
+    ])
+    expect(client.socketId).toBe(2)
+    client.close()
+  })
+
+  it('continues from where the connection started when no event arrived yet', async () => {
+    const client = makeClient()
+    const first = await connected(client, { seq: 900 })
+
+    first.drop()
+
+    expect((await resumeOn()).param('resume')).toBe('epoch-1.900')
+    client.close()
+  })
+
+  it('sends calls still waiting again under the same key, and answers them once', async () => {
+    const client = makeClient()
+    const first = await connected(client)
+    const rename = client.request<{ ok: boolean }>('hexbot.bots.update', { name: 'owl' })
+    const [asked] = first.requests()
+
+    expect(asked?.key).toMatch(/^[0-9a-f]{18}:r1$/)
+    first.drop()
+
+    // A call made while the link is down waits for the next socket.
+    const list = client.request<{ bots: string[] }>('hexbot.bots.list')
+    const second = await resumeOn()
+
+    expect(second.requests().map(request => [request.method, request.id, request.key])).toEqual([
+      ['hexbot.bots.update', asked?.id, asked?.key],
+      ['hexbot.bots.list', 'r2', asked?.key?.replace(':r1', ':r2')]
+    ])
+    second.frame({ jsonrpc: '2.0', id: 'r1', result: { ok: true } })
+    second.frame({ jsonrpc: '2.0', id: 'r2', result: { bots: ['owl'] } })
+
+    await expect(rename).resolves.toEqual({ ok: true })
+    await expect(list).resolves.toEqual({ bots: ['owl'] })
+    client.close()
+  })
+
+  it('keeps trying while the daemon cannot be reached, then gives up as a closed connection', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ resumeWindowMs: 5000 })
+    const states: string[] = []
+
+    client.onState(state => states.push(state))
+
+    const first = await connected(client)
+    const call = client.request('hexbot.bots.list')
+    const failed = call.catch((error: Error) => error.message)
+
+    first.drop()
+
+    // Every new socket fails to open.
+    for (let i = 0; i < 12 && client.connectionState === 'open'; i++) {
+      await vi.advanceTimersByTimeAsync(0)
+      sockets.at(-1)!.dispatchEvent(new Event('error'))
+      await vi.advanceTimersByTimeAsync(1500)
+    }
+
+    expect(sockets.length).toBeGreaterThan(2)
+    expect(client.connectionState).toBe('closed')
+    expect(states.at(-1)).toBe('closed')
+    await expect(failed).resolves.toBe('WebSocket closed')
+  })
+
+  it('does not resume into another daemon process or past events it missed', async () => {
+    for (const refusal of [
+      { replay_epoch: 'epoch-2', resumed: { complete: false, events: 0 } },
+      { resumed: { complete: false, events: 0 } }
+    ]) {
+      const client = makeClient()
+      const first = await connected(client)
+      const call = client.request('hexbot.bots.list').catch((error: Error) => error.message)
+
+      first.drop()
+      await settle()
+
+      const second = sockets.at(-1)!
+
+      second.open()
+      second.ready(refusal)
+      await settle()
+
+      // The owner reconnects from scratch and reads everything again.
+      expect(client.connectionState).toBe('closed')
+      await expect(call).resolves.toBe('WebSocket closed')
+      expect(second.readyState).toBe(3)
+    }
+  })
+
+  it.each([1012, 4401, 4403])('closes at once on close code %i', async code => {
+    const client = makeClient()
+    const first = await connected(client)
+    const before = sockets.length
+
+    first.drop(code)
+    await settle()
+
+    expect(client.connectionState).toBe('closed')
+    expect(sockets.length).toBe(before)
+  })
+
+  it('closes as before when the daemon is older or nobody can reopen', async () => {
+    const old = makeClient()
+    const first = await connected(old, { resume: undefined })
+
+    first.drop()
+    expect(old.connectionState).toBe('closed')
+
+    const alone = makeClient({ reopen: undefined })
+    const second = await connected(alone)
+
+    second.drop()
+    expect(alone.connectionState).toBe('closed')
+  })
+
+  it('gives up when the owner has no address to offer', async () => {
+    const client = makeClient({ reopen: () => Promise.resolve(null) })
+    const first = await connected(client)
+
+    first.drop()
+    await settle()
+
+    expect(client.connectionState).toBe('closed')
+  })
+
+  it('stops resuming when it is closed', async () => {
+    const client = makeClient()
+    const first = await connected(client)
+
+    first.drop()
+    client.close()
+    await settle()
+
+    expect(client.connectionState).toBe('closed')
+    // A socket that opens late is dropped, not adopted.
+    sockets.at(-1)!.open()
+    sockets.at(-1)!.ready({ resumed: { complete: true, events: 0 } })
+    await settle()
+    expect(client.connectionState).toBe('closed')
+  })
+
+  it('replaces a socket that went silent, and one that does not answer a probe', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+    const first = await connected(client)
+
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(client.linkState).toBe('up')
+    // Something arrived: every ping before it is answered.
+    first.event('message.delta', 5)
+    // A ping goes out at 12 s; ten seconds without anything after it is too long.
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(client.linkState).toBe('up')
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(client.linkState).toBe('down')
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    const second = sockets.at(-1)!
+
+    second.open()
+    second.ready({ resumed: { complete: true, events: 0 } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.linkState).toBe('up')
+
+    // The network changed: ask now instead of waiting for the heartbeat.
+    client.probe(3000)
+    await vi.advanceTimersByTimeAsync(2000)
+    second.frame({ jsonrpc: '2.0', id: 'heartbeat-x', result: { pong: true } })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(client.linkState).toBe('up')
+
+    client.probe(3000)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(client.linkState).toBe('down')
+    client.close()
+  })
+
+  it('never takes a slow clock for a dead socket', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+    const socket = await connected(client)
+    const pings = () => socket.sent.filter(data => data.includes('gateway.ping')).length
+
+    // A hidden tab: its timers run once a minute, and the daemon answers
+    // each ping the moment it is sent.
+    for (let minute = 0; minute < 5; minute++) {
+      await vi.advanceTimersByTimeAsync(4000)
+      socket.frame({ jsonrpc: '2.0', id: `heartbeat-${pings()}`, result: { pong: true } })
+      vi.setSystemTime(Date.now() + 60_000)
+    }
+
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(client.linkState).toBe('up')
+    expect(client.connectionState).toBe('open')
+
+    // A computer that slept: the ping from before went unanswered all night.
+    vi.setSystemTime(Date.now() + 8 * 3600_000)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(client.linkState).toBe('down')
+    client.close()
+  })
+
+  it('takes an upload still leaving as a sign of life', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+    const socket = await connected(client)
+
+    socket.bufferedAmount = 700_000
+
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(4000)
+      socket.bufferedAmount -= 100_000
+    }
+
+    expect(client.linkState).toBe('up')
+    client.close()
+  })
+
+  it('keeps the long deadline for a daemon that sends large answers whole', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ heartbeatDeadlineMs: undefined, heartbeatIntervalMs: undefined })
+    const states: string[] = []
+
+    client.onState(state => states.push(state))
+    await connected(client, { resume: undefined })
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(states.at(-1)).toBe('open')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(states.at(-1)).toBe('closed')
+  })
+})
+
+describe('large frames in pieces', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    sockets = FakeWebSocket.instances
+    addresses = []
+  })
+
+  const answer = (id: string, text: string) => strToU8(`${JSON.stringify({ jsonrpc: '2.0', id, result: { text } })}\n`)
+
+  it('puts a compressed answer back together', async () => {
+    const client = makeClient()
+    const socket = await connected(client)
+    const read = client.request<{ text: string }>('hexbot.sections.open', { id: 'chat' })
+    const text = 'Grüße, 世界 — and a long history. '.repeat(400)
+
+    for (const part of pieces(7, gzipSync(answer('r1', text)), 2, 300)) {
+      socket.bytes(part)
+    }
+
+    await expect(read).resolves.toEqual({ text })
+    client.close()
+  })
+
+  it('keeps frames in the order their last piece arrived', async () => {
+    const client = makeClient()
+    const socket = await connected(client)
+    const order: string[] = []
+
+    client.onEvent(event => event.type !== 'gateway.ready' && order.push(event.type))
+
+    const read = client.request<{ text: string }>('hexbot.sections.open', { id: 'chat' }).then(() => order.push('answer'))
+    const parts = pieces(1, answer('r1', 'x'.repeat(5000)), 0, 1000)
+
+    socket.event('before', 1)
+    parts.slice(0, -1).forEach(part => socket.bytes(part))
+    socket.bytes(parts.at(-1)!)
+    socket.event('after', 2)
+    await read
+
+    expect(order).toEqual(['before', 'after', 'answer'])
+    client.close()
+  })
+
+  it('lets two answers arrive interleaved', async () => {
+    const client = makeClient()
+    const socket = await connected(client)
+    const a = client.request<{ text: string }>('a')
+    const b = client.request<{ text: string }>('b')
+    const first = pieces(1, answer('r1', 'a'.repeat(3000)), 0, 1000)
+    const second = pieces(2, answer('r2', 'b'.repeat(3000)), 0, 1000)
+
+    for (let i = 0; i < Math.max(first.length, second.length); i++) {
+      first[i] && socket.bytes(first[i])
+      second[i] && socket.bytes(second[i])
+    }
+
+    await expect(a).resolves.toEqual({ text: 'a'.repeat(3000) })
+    await expect(b).resolves.toEqual({ text: 'b'.repeat(3000) })
+    client.close()
+  })
+
+  it('tells the daemon how much of a background answer has arrived', async () => {
+    const client = makeClient()
+    const socket = await connected(client)
+
+    const read = client.request<{ text: string }>('hexbot.sections.history', { id: 'chat' }, undefined, undefined, {
+      background: true
+    })
+
+    expect(socket.requests().at(-1)?.background).toBe(true)
+
+    const body = answer('r1', 'h'.repeat(200_000))
+    const parts = pieces(3, body, 4, 16_384)
+
+    parts.forEach(part => socket.bytes(part))
+    await read
+
+    const reports = socket
+      .requests()
+      .filter(request => request.method === 'gateway.received')
+      .map(request => request.params.background)
+
+    // Every 64 KB, and at the end.
+    expect(reports).toEqual([65_536, 131_072, 196_608, body.length])
+    // A report is not a request: it has no id and nothing answers it.
+    expect(socket.requests().find(request => request.method === 'gateway.received')?.id).toBeUndefined()
+    client.close()
+  })
+
+  it('drops half an answer with its socket and gets it again on the next', async () => {
+    const client = makeClient()
+    const first = await connected(client)
+    const read = client.request<{ text: string }>('hexbot.sections.open', { id: 'chat' })
+    const parts = pieces(1, answer('r1', 'x'.repeat(5000)), 0, 1000)
+
+    first.bytes(parts[0]!)
+    first.drop()
+
+    const second = await resumeOn()
+
+    expect(second.requests().map(request => request.method)).toEqual(['hexbot.sections.open'])
+    // The same stream number on a new socket is a new stream.
+    parts.forEach(part => second.bytes(part))
+    await expect(read).resolves.toEqual({ text: 'x'.repeat(5000) })
+    client.close()
+  })
+})
+
+describe('reads sent ahead of being asked', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    sockets = FakeWebSocket.instances
+    addresses = []
+  })
+
+  const ahead = [
+    { method: 'hexbot.info' },
+    { method: 'hexbot.rooms.list', params: { include_archived: true, kind: 'all' } }
+  ]
+
+  async function opened(client: JsonRpcGatewayClient) {
+    const opening = client.connect('ws://daemon.test/api/ws?ticket=t0')
+    const socket = sockets.at(-1)!
+
+    socket.open()
+    await opening
+
+    return socket
+  }
+
+  it('go out the moment the socket opens, and the app\'s own call takes the answer', async () => {
+    const client = makeClient({ anticipate: ahead })
+    const socket = await opened(client)
+
+    // Before gateway.ready, before anything was asked.
+    expect(socket.requests().map(request => request.method)).toEqual([
+      'hexbot.info',
+      'hexbot.rooms.list'
+    ])
+    socket.ready()
+    socket.frame({ jsonrpc: '2.0', id: 'r1', result: { version: '1' } })
+    socket.frame({ jsonrpc: '2.0', id: 'r2', result: { rooms: [] } })
+
+    // However the params are written.
+    await expect(client.request('hexbot.rooms.list', { kind: 'all', include_archived: true })).resolves.toEqual({ rooms: [] })
+    await expect(client.request('hexbot.info')).resolves.toEqual({ version: '1' })
+    expect(socket.requests()).toHaveLength(2)
+
+    // Once: asking again is a fresh read.
+    const again = client.request('hexbot.info')
+
+    expect(socket.requests()).toHaveLength(3)
+    socket.frame({ jsonrpc: '2.0', id: 'r3', result: { version: '2' } })
+    await expect(again).resolves.toEqual({ version: '2' })
+    client.close()
+  })
+
+  it('a call made before the answer arrived waits for that answer', async () => {
+    const client = makeClient({ anticipate: ahead })
+    const socket = await opened(client)
+    const info = client.request('hexbot.info')
+
+    expect(socket.requests()).toHaveLength(2)
+    socket.frame({ jsonrpc: '2.0', id: 'r1', result: { version: '1' } })
+    await expect(info).resolves.toEqual({ version: '1' })
+    client.close()
+  })
+
+  it('an event after the answer makes the app ask again', async () => {
+    const client = makeClient({ anticipate: ahead })
+    const socket = await opened(client)
+
+    socket.ready()
+    socket.frame({ jsonrpc: '2.0', id: 'r1', result: { version: '1' } })
+    socket.frame({ jsonrpc: '2.0', id: 'r2', result: { rooms: [] } })
+    socket.event('hexbot.rooms.changed', 12, {}, '')
+
+    const rooms = client.request('hexbot.rooms.list', { include_archived: true, kind: 'all' })
+
+    expect(socket.requests().at(-1)?.id).toBe('r3')
+    socket.frame({ jsonrpc: '2.0', id: 'r3', result: { rooms: ['new'] } })
+    await expect(rooms).resolves.toEqual({ rooms: ['new'] })
+    client.close()
+  })
+
+  it('a different call, or one with its own timeout, is never answered early', async () => {
+    const client = makeClient({ anticipate: ahead })
+    const socket = await opened(client)
+
+    socket.frame({ jsonrpc: '2.0', id: 'r1', result: { version: '1' } })
+    socket.frame({ jsonrpc: '2.0', id: 'r2', result: { rooms: [] } })
+    void client.request('hexbot.rooms.list', { include_archived: false, kind: 'all' }).catch(() => {})
+    void client.request('hexbot.info', {}, 5000).catch(() => {})
+
+    expect(socket.requests().map(request => request.id)).toEqual(['r1', 'r2', 'r3', 'r4'])
+    client.close()
+  })
+
+  it('a failed early answer falls back to asking', async () => {
+    const client = makeClient({ anticipate: ahead })
+    const socket = await opened(client)
+
+    socket.frame({ jsonrpc: '2.0', id: 'r1', error: { code: 5000, message: 'not yet' } })
+
+    const info = client.request('hexbot.info')
+
+    await settle()
+    expect(socket.requests().at(-1)).toMatchObject({ id: 'r3', method: 'hexbot.info' })
+    socket.frame({ jsonrpc: '2.0', id: 'r3', result: { version: '1' } })
+    await expect(info).resolves.toEqual({ version: '1' })
+    client.close()
+  })
+})

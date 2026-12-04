@@ -1044,10 +1044,17 @@ describe('switching to a bot read ahead', () => {
     const missed = pause('hexbot.sections.history', params => params.id === 'owl-chat')
     await act(async () => { await hook.result.current.openRoom(room) })
     await missed.called
-    expect(state.request).toHaveBeenCalledWith('hexbot.sections.history', {
-      id: 'owl-chat',
-      history_cursor: 'first-daemon:1'
-    })
+    // Read in the background, so it never arrives in front of a reply.
+    expect(state.request).toHaveBeenCalledWith(
+      'hexbot.sections.history',
+      {
+        id: 'owl-chat',
+        history_cursor: 'first-daemon:1'
+      },
+      undefined,
+      undefined,
+      { background: true }
+    )
     // Back before that read lands: the held rows lack the answer, so none are drawn.
     const opened = pause('hexbot.sections.open')
     let opening!: Promise<void>

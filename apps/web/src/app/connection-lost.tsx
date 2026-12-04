@@ -1,8 +1,11 @@
 /**
- * Full-window lock shown when the daemon connection is lost. It sits above
- * every route and the page underneath is made `inert` until the supervisor
- * reconnects. It borrows the welcome and connect screens' card and `hex-rise`
- * entrance so a lost connection reads as "back at the door", not as a crash.
+ * Full-window card for a daemon that never answered: the app has nothing of
+ * that daemon to show yet, so its pages wait behind this, `inert`, until the
+ * supervisor connects. It borrows the welcome and connect screens' card and
+ * `hex-rise` entrance so it reads as "back at the door", not as a crash.
+ *
+ * A connection that was there and dropped never comes here: the page stays
+ * and `connection-notice.tsx` says what is happening.
  */
 
 import { useNavigate, useRouterState } from '@tanstack/react-router'
@@ -26,20 +29,29 @@ export function useConnectionLost(): boolean {
     return false
   }
 
-  // A dropped connection locks every page. A daemon that never answered only
-  // locks the app pages: the starting pages handle first contact themselves.
-  return (
-    status === 'reconnecting' || (status === 'offline' && !STARTING_PAGES.includes(pathname))
-  )
+  // Only the app pages wait: the starting pages handle first contact themselves.
+  return status === 'offline' && !STARTING_PAGES.includes(pathname)
+}
+
+/** Try again now. The full package owns its daemon: bring it back first. */
+export async function reconnectNow(): Promise<void> {
+  const target = useConnection.getState().target
+
+  if (target?.kind === 'local' && !target.origin && hasLocalRuntime()) {
+    await getBridge()!
+      .daemon.start()
+      .then(result => setLocalDaemonPort(result.port))
+      .catch(() => undefined)
+  }
+
+  await getSupervisor().retryNow()
 }
 
 export function ConnectionLost() {
   const navigate = useNavigate()
-  const status = useConnection(state => state.status)
   const attempt = useConnection(state => state.attempt)
   const proofError = useConnection(state => state.proofError)
   const daemon = useConnection(state => state.daemon)
-  const target = useConnection(state => state.target)
   const [busy, setBusy] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
 
@@ -49,15 +61,7 @@ export function ConnectionLost() {
     setBusy(true)
 
     try {
-      // The full package owns its daemon: bring it back before retrying.
-      if (target?.kind === 'local' && !target.origin && hasLocalRuntime()) {
-        await getBridge()!
-          .daemon.start()
-          .then(result => setLocalDaemonPort(result.port))
-          .catch(() => undefined)
-      }
-
-      await getSupervisor().retryNow()
+      await reconnectNow()
     } finally {
       setBusy(false)
     }
@@ -86,9 +90,7 @@ export function ConnectionLost() {
             Connection lost
           </h1>
           <p className="mt-1 text-secondary text-muted">
-            {proofError?.message || (status === 'reconnecting'
-              ? `Hexbot lost its connection to ${name}.`
-              : `Hexbot cannot reach ${name}.`)}
+            {proofError?.message || `Hexbot cannot reach ${name}.`}
           </p>
         </div>
         <p className="text-secondary text-muted" role="status">

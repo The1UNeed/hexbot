@@ -549,6 +549,18 @@ more freedom and more capability than a hosted product can offer.
 - Talks directly to the daemon's JSON-RPC WebSocket at `/api/ws`, extended by
   `hexbot.*` methods (bots, sections, rooms add-member, memory, pairing).
   No middle server.
+- One socket, made for a bad link. The daemon is reached over a LAN,
+  Tailscale or a Connect tunnel, from an Electron page that cannot fetch
+  from it, a browser and a phone, and it also asks the app for work (the
+  user's computers): a WebSocket is the one transport all of them have. What
+  chat products get from separate HTTP requests and a resumable stream,
+  Hexbot gets on that socket. A request carries a key and runs once however
+  often it is sent. Events have a position, and a new socket continues from
+  the last one seen. A large answer arrives in compressed pieces, and one
+  nobody waits for arrives behind everything else. Losing the socket never
+  takes the page away: the app keeps what it shows, waits, and carries on
+  (`docs/api.md`, "Connection"). What a single TCP connection cannot do is
+  outrun lost packets; nothing above it can.
 - The same bundle is served to LAN browsers by the daemon with a cookie
   session.
 - Grok Bot's layout and interactions are reproduced as patterns with

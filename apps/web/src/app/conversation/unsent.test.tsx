@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Bot } from '../../lib/types'
+import { useConnection } from '../../stores/connection'
 import type { TranscriptMessage } from '../../stores/transcripts'
 
 import { SEND_TIMEOUT_MS } from './unsent'
@@ -58,6 +59,33 @@ describe('a bubble before the daemon takes it', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     fireEvent.click(screen.getByRole('button', { name: 'Retry sending' }))
     expect(onResend).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps sending while the app waits for a new socket, and counts from when it is back', () => {
+    vi.useFakeTimers()
+    useConnection.setState({ link: 'down', status: 'connected' })
+
+    try {
+      row(sent('sending'))
+      // The message has not gone anywhere yet; the notice at the top says why.
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS * 3))
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+      expect(screen.queryByText('Delivery unconfirmed')).toBeNull()
+
+      // Back: it goes out now, and gets its whole time.
+      act(() => useConnection.setState({ link: 'up' }))
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS - 1))
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByText('Delivery unconfirmed')).toBeInTheDocument()
+
+      // A link that goes again takes the mark back: nothing is known either way.
+      act(() => useConnection.setState({ link: 'down' }))
+      expect(screen.queryByText('Delivery unconfirmed')).toBeNull()
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+    } finally {
+      useConnection.setState({ link: 'up', status: 'idle' })
+    }
   })
 
   it('marks a refused send and leaves its line and Retry to its card', () => {

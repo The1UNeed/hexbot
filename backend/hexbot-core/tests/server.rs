@@ -682,6 +682,323 @@ async fn websocket_mutation_events_owner_isolation_and_flat_replay() {
     fixture.shutdown().await;
 }
 
+/// One frame from a client that takes pieces: text as it is, or the pieces of
+/// a large frame put back together. Answers how many pieces it came in and
+/// the flags of the last.
+async fn whole_frame(socket: &mut Socket) -> (Value, usize, u8) {
+    let mut parts: std::collections::HashMap<u32, (Vec<u8>, usize)> = Default::default();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Text(text) => return (serde_json::from_str(text.trim()).unwrap(), 0, 0),
+                Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.unwrap(),
+                Message::Binary(bytes) => {
+                    assert_eq!(bytes[0], 1, "a binary message is one piece of a frame");
+                    assert!(bytes.len() <= 6 + 16 * 1024);
+                    let id = u32::from_be_bytes(bytes[2..6].try_into().unwrap());
+                    let (data, count) = parts.entry(id).or_default();
+                    data.extend_from_slice(&bytes[6..]);
+                    *count += 1;
+                    if bytes[1] & 1 != 0 {
+                        let (data, count) = parts.remove(&id).unwrap();
+                        let text = if bytes[1] & 2 != 0 {
+                            let mut text = String::new();
+                            std::io::Read::read_to_string(
+                                &mut flate2::read::GzDecoder::new(data.as_slice()),
+                                &mut text,
+                            )
+                            .unwrap();
+                            text
+                        } else {
+                            String::from_utf8(data).unwrap()
+                        };
+                        return (serde_json::from_str(text.trim()).unwrap(), count, bytes[1]);
+                    }
+                }
+                other => panic!("expected a frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn a_dropped_socket_continues_where_it_stopped_and_requests_run_once() {
+    let fixture = Fixture::new(false).await;
+    let address = |more: &str| format!("{}?token={}&v=2{more}", fixture.ws(), fixture.token);
+    let (mut first, _) = connect_async(address("")).await.unwrap();
+    let ready = frame(&mut first).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let payload = &ready["params"]["payload"];
+    assert_eq!(payload["resume"], true);
+    assert!(payload.get("resumed").is_none());
+    let epoch = payload["replay_epoch"].as_str().unwrap().to_owned();
+    // Where this connection's events start: nothing older is ever replayed.
+    fixture.app.events.emit(
+        "local",
+        Some("old"),
+        "message.delta",
+        json!({"text":"before"}),
+    );
+    let (mut fresh, _) = connect_async(address("")).await.unwrap();
+    let started = frame(&mut fresh).await["params"]["payload"]["seq"]
+        .as_u64()
+        .unwrap();
+    let (mut nothing, _) = connect_async(address(&format!("&resume={epoch}.{started}")))
+        .await
+        .unwrap();
+    assert_eq!(
+        frame(&mut nothing).await["params"]["payload"]["resumed"],
+        json!({"complete":true,"events":0})
+    );
+    drop((fresh, nothing));
+
+    // The connection sees an event, and then its socket goes while the bot
+    // keeps writing.
+    let seen = fixture.app.events.emit(
+        "local",
+        Some("live"),
+        "message.start",
+        json!({"turn_id":"t1"}),
+    )["params"]["seq"]
+        .as_u64()
+        .unwrap();
+    while frame(&mut first).await["params"]["seq"] != seen {}
+    assert!(seen > started);
+    drop(first);
+    let delta = |text: &str| json!({"text":text,"message_id":"m1","turn_id":"t1"});
+    for text in ["Hel", "lo ", "there"] {
+        fixture
+            .app
+            .events
+            .emit("local", Some("live"), "message.delta", delta(text));
+    }
+    fixture.app.events.emit(
+        "local",
+        Some("live"),
+        "message.complete",
+        json!({"text":"Hello there"}),
+    );
+    fixture.app.events.emit(
+        "local",
+        None,
+        "hexbot.bots.changed",
+        json!({"name":"scout"}),
+    );
+    let (mut second, _) = connect_async(address(&format!("&resume={epoch}.{seen}")))
+        .await
+        .unwrap();
+    let ready = frame(&mut second).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    assert_eq!(
+        ready["params"]["payload"]["resumed"],
+        json!({"complete":true,"events":5})
+    );
+    // Every event since, in order, before anything else. Text that waited
+    // together arrives as one frame.
+    let missed = [
+        frame(&mut second).await,
+        frame(&mut second).await,
+        frame(&mut second).await,
+    ]
+    .map(|frame| frame["params"].clone());
+    assert_eq!(missed[0]["type"], "message.delta");
+    assert_eq!(missed[0]["payload"], delta("Hello there"));
+    assert_eq!(missed[1]["type"], "message.complete");
+    assert_eq!(missed[2]["type"], "hexbot.bots.changed");
+    assert!(seen < missed[0]["seq"].as_u64().unwrap());
+    assert!(
+        missed
+            .windows(2)
+            .all(|pair| pair[0]["seq"].as_u64() < pair[1]["seq"].as_u64())
+    );
+
+    // A request with a key runs. Its socket goes before the client has read
+    // the answer, so the client asks again on the next one, under the same key.
+    let create = json!({"jsonrpc":"2.0","id":"r1","key":"client:r1","method":"hexbot.bots.create","params":{"name":"scout","tools":[]}});
+    second
+        .send(Message::Text(create.to_string().into()))
+        .await
+        .unwrap();
+    let created = response(&mut second, "r1").await;
+    assert!(created.get("error").is_none(), "{created}");
+    drop(second);
+    let mut second = fixture.socket(&fixture.token).await;
+    second
+        .send(Message::Text(create.to_string().into()))
+        .await
+        .unwrap();
+    // What it answered then, not a second bot.
+    let again = response(&mut second, "r1").await;
+    assert_eq!(again["result"], created["result"], "{again}");
+    // Without the key it is a new request, and the name is taken.
+    let mut unkeyed = create.clone();
+    unkeyed.as_object_mut().unwrap().remove("key");
+    unkeyed["id"] = json!("r2");
+    second
+        .send(Message::Text(unkeyed.to_string().into()))
+        .await
+        .unwrap();
+    assert!(response(&mut second, "r2").await.get("error").is_some());
+    // Another device's key is another request too.
+    let other = support::mint_device(&fixture.home, "Laptop", "test", "local").unwrap();
+    let mut laptop = fixture
+        .socket(other["device_token"].as_str().unwrap())
+        .await;
+    laptop
+        .send(Message::Text(create.to_string().into()))
+        .await
+        .unwrap();
+    assert!(response(&mut laptop, "r1").await.get("error").is_some());
+
+    // Another process, or a position this one never reached, is not continued.
+    for stale in [
+        format!("someone-else.{seen}"),
+        format!("{epoch}.{}", seen + 100_000),
+    ] {
+        let (mut refused, _) = connect_async(address(&format!("&resume={stale}")))
+            .await
+            .unwrap();
+        let ready = frame(&mut refused).await;
+        assert_eq!(
+            ready["params"]["payload"]["resumed"],
+            json!({"complete":false,"events":0}),
+            "{stale}"
+        );
+        assert_eq!(ready["params"]["payload"]["replay_epoch"], epoch);
+    }
+    // An app from before all this gets no replay and no pieces, whatever it sends.
+    let (mut old, _) = connect_async(format!(
+        "{}?token={}&resume={epoch}.0",
+        fixture.ws(),
+        fixture.token
+    ))
+    .await
+    .unwrap();
+    assert!(
+        frame(&mut old).await["params"]["payload"]
+            .get("resumed")
+            .is_none()
+    );
+    second.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+#[tokio::test]
+async fn large_answers_arrive_as_compressed_pieces_and_background_ones_last() {
+    let fixture = Fixture::new(false).await;
+    // About a megabyte of text to read back.
+    let text = "The bot reads a page and keeps what matters. ".repeat(24_000);
+    let about = fixture.home.join("users/local");
+    fs::create_dir_all(&about).unwrap();
+    fs::write(about.join("user.md"), &text).unwrap();
+    let mut plain = fixture.socket(&fixture.token).await;
+    // An app from before pieces gets the answer whole, as text.
+    let whole = request(&mut plain, "get", "hexbot.memory.user.get", json!({})).await;
+    assert_eq!(whole["result"]["text"], text);
+
+    let (mut socket, _) =
+        connect_async(format!("{}?token={}&v=2&gz=1", fixture.ws(), fixture.token))
+            .await
+            .unwrap();
+    assert_eq!(
+        whole_frame(&mut socket).await.0["params"]["type"],
+        "gateway.ready"
+    );
+    let ask = |id: &str, background: bool| {
+        let mut request =
+            json!({"jsonrpc":"2.0","id":id,"method":"hexbot.memory.user.get","params":{}});
+        if background {
+            request["background"] = json!(true);
+        }
+        Message::Text(request.to_string().into())
+    };
+    socket.send(ask("big", false)).await.unwrap();
+    let (answer, pieces, flags) = loop {
+        let got = whole_frame(&mut socket).await;
+        if got.0["id"] == "big" {
+            break got;
+        }
+    };
+    assert_eq!(answer["result"]["text"], text);
+    // Compressed: a megabyte of prose in a handful of 16 KiB pieces.
+    assert!((1..8).contains(&pieces), "{pieces} pieces");
+    assert_eq!(flags & 2, 2, "gzip");
+    assert_eq!(flags & 4, 0, "not background");
+
+    // A background answer is flagged, so the client reports what arrived...
+    socket.send(ask("later", true)).await.unwrap();
+    let (answer, _, flags) = loop {
+        let got = whole_frame(&mut socket).await;
+        if got.0["id"] == "later" {
+            break got;
+        }
+    };
+    assert_eq!(answer["result"]["text"], text);
+    assert_eq!(flags & 4, 4, "background");
+    // ...and a small answer asked after it does not wait behind it.
+    let (mut raw, _) = connect_async(format!("{}?token={}&v=2", fixture.ws(), fixture.token))
+        .await
+        .unwrap();
+    assert_eq!(
+        whole_frame(&mut raw).await.0["params"]["type"],
+        "gateway.ready"
+    );
+    // Without gzip the megabyte is more than one window: the daemon stops
+    // until the client says the pieces arrived, and this client says nothing.
+    raw.send(ask("held", true)).await.unwrap();
+    let mut received = 0;
+    let mut stalled = false;
+    while !stalled {
+        match tokio::time::timeout(Duration::from_millis(600), raw.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => {
+                assert_eq!(bytes[1] & 4, 4);
+                received += bytes.len() - 6;
+            }
+            Ok(Some(Ok(Message::Ping(_) | Message::Text(_)))) => {}
+            Err(_) => stalled = true,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!((256 * 1024..300 * 1024).contains(&received), "{received}");
+    // Meanwhile a small request is answered at once.
+    raw.send(Message::Text(
+        json!({"jsonrpc":"2.0","id":"quick","method":"gateway.ping","params":{}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(whole_frame(&mut raw).await.0["id"], "quick");
+    // Told that the pieces arrived, the daemon sends the rest.
+    let mut parts = received;
+    let held = loop {
+        raw.send(Message::Text(
+            json!({"jsonrpc":"2.0","method":"gateway.received","params":{"background":parts}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        match tokio::time::timeout(Duration::from_secs(8), raw.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+        {
+            Message::Binary(bytes) => {
+                parts += bytes.len() - 6;
+                if bytes[1] & 1 != 0 {
+                    break parts;
+                }
+            }
+            Message::Ping(_) | Message::Text(_) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(held > text.len(), "{held}");
+    socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
 #[tokio::test]
 async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
     let fixture = Fixture::new(false).await;

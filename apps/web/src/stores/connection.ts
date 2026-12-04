@@ -3,7 +3,7 @@
  * writes here; components only read.
  */
 
-import type { DeviceProofError } from '@hermes/shared'
+import type { DeviceProofError, LinkState } from '@hermes/shared'
 import { create } from 'zustand'
 
 import type { ConnectionStatus, ConnectionTarget, DaemonInfo } from '../lib/types'
@@ -20,6 +20,15 @@ export interface ConnectionState {
   proofError: DeviceProofError | null
   /** `replay_epoch` from the last `gateway.ready`. */
   epoch: null | string
+  /**
+   * `down` while a connected app waits for a new socket to the same daemon.
+   * Nothing else changes: the page keeps what it shows, calls wait, and
+   * events continue where they stopped.
+   */
+  link: LinkState
+  /** The socket was replaced: what belongs to one socket, such as media links, is read again. */
+  resumed: () => void
+  setLink: (link: LinkState) => void
   setDaemon: (daemon: DaemonInfo | null) => void
   setEpoch: (epoch: null | string) => void
   setStatus: (
@@ -121,9 +130,18 @@ export const useConnection = create<ConnectionState>(set => ({
   daemon: null,
   epoch: null,
   error: null,
+  link: 'up',
   proofError: null,
   status: 'idle',
   target: readStoredTarget(),
+
+  setLink(link) {
+    set({ link })
+  },
+
+  resumed() {
+    set(state => ({ connects: state.connects + 1, link: 'up' }))
+  },
 
   setStatus(status, options = {}) {
     set(state => ({
@@ -132,6 +150,8 @@ export const useConnection = create<ConnectionState>(set => ({
         status === 'connected' && state.status !== 'connected' ? state.connects + 1 : state.connects,
       error:
         options.error === undefined ? (status === 'connected' ? null : state.error) : options.error,
+      // Any other status is its own story: the link only matters while connected.
+      link: status === 'connected' ? state.link : 'up',
       proofError: options.proofError ?? null,
       status
     }))

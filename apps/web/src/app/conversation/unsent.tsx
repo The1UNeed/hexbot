@@ -1,32 +1,48 @@
 import { CircleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Spinner } from '../../components/ui/spinner'
 import { cn } from '../../lib/cn'
+import { useConnection } from '../../stores/connection'
 
 /** How long a message may wait for the daemon before its bubble offers Retry. */
 export const SEND_TIMEOUT_MS = 15_000
 
-/** True once `SEND_TIMEOUT_MS` has passed since `since`; false while unset. */
+/**
+ * True once `SEND_TIMEOUT_MS` has passed since `since`; false while unset.
+ *
+ * While the app waits for a new socket the message has not gone anywhere
+ * yet: it goes out when the link is back, and its time starts then. The
+ * notice at the top says why it is still sending.
+ */
 export function useLate(since: number | undefined): boolean {
+  const waiting = useConnection(state => state.status === 'connected' && state.link === 'down')
   // Remembers which attempt ran late, so a new attempt starts on time and a
   // row with nothing in flight never renders again for it.
   const [lateFor, setLateFor] = useState<number>()
+  const held = useRef(false)
 
   useEffect(() => {
     if (since === undefined) {
+      held.current = false
+
       return
     }
 
-    const timer = setTimeout(
-      () => setLateFor(since),
-      Math.max(0, since + SEND_TIMEOUT_MS - Date.now())
-    )
+    if (waiting) {
+      held.current = true
+      setLateFor(undefined)
+
+      return
+    }
+
+    const from = held.current ? Date.now() : since
+    const timer = setTimeout(() => setLateFor(since), Math.max(0, from + SEND_TIMEOUT_MS - Date.now()))
 
     return () => clearTimeout(timer)
-  }, [since])
+  }, [since, waiting])
 
-  return since !== undefined && lateFor === since
+  return since !== undefined && !waiting && lateFor === since
 }
 
 /**

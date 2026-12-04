@@ -56,7 +56,8 @@ describe('switching to a bot', () => {
     })
     await useSections.getState().prefetch('s')
 
-    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined)
+    // Read ahead in the background: it never holds back a reply on a slow link.
+    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined, true)
     expect(sectionsOpen).not.toHaveBeenCalled()
     expect(texts(useSections.getState().cachedMessages.s)).toEqual(['One', 'Two'])
 
@@ -67,7 +68,7 @@ describe('switching to a bot', () => {
     })
     await useSections.getState().prefetch('s')
 
-    expect(sectionsHistory).toHaveBeenLastCalledWith('s', 'c1')
+    expect(sectionsHistory).toHaveBeenLastCalledWith('s', 'c1', true)
     expect(texts(useSections.getState().cachedMessages.s)).toEqual(['One', 'Two', 'Three'])
     // The disk keeps the cursor with the rows, for the next start.
     await vi.waitFor(async () =>

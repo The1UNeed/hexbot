@@ -28,6 +28,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "server_link.rs"]
+mod link;
 #[path = "server_media.rs"]
 mod media;
 
@@ -42,6 +44,8 @@ pub struct App {
     pub discord: Arc<crate::discord::Discord>,
     memory: MemoryStore,
     tickets: Mutex<HashMap<String, (String, f64)>>,
+    /// Answers kept for a client that lost its socket and asks again.
+    replies: Arc<link::Replies>,
     media: media::Links,
     proofs: Arc<dpop::Proofs>,
     logins: Mutex<HashMap<String, BrowserLogin>>,
@@ -156,6 +160,7 @@ impl App {
             dreaming,
             discord,
             tickets: Mutex::new(HashMap::new()),
+            replies: Arc::default(),
             media: Default::default(),
             proofs: Arc::new(dpop::Proofs::default()),
             logins: Mutex::new(HashMap::new()),
@@ -190,6 +195,7 @@ impl App {
             dreaming: self.dreaming.clone(),
             discord: self.discord.clone(),
             tickets: Mutex::new(std::mem::take(&mut *self.tickets.lock().unwrap())),
+            replies: self.replies.clone(),
             media: Default::default(),
             proofs: self.proofs.clone(),
             logins: Mutex::new(std::mem::take(&mut *self.logins.lock().unwrap())),
@@ -2051,9 +2057,13 @@ async fn upgrade(
     let is_app = headers
         .get("origin")
         .is_some_and(|origin| origin == "hexbot-app://app");
+    let link = link::Link::from_query(&p);
     ws.max_message_size(WS_MESSAGE_LIMIT)
         .max_frame_size(WS_MESSAGE_LIMIT)
-        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app))
+        // Every frame goes to the socket at once, so a slow link is felt
+        // here, where waiting text can still join into fewer frames.
+        .write_buffer_size(0)
+        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app, link))
 }
 #[derive(Debug)]
 enum ComputerFrameAction {
@@ -2253,29 +2263,73 @@ where
     })
     .await
 }
+/// How often the daemon pings a connection, and how long one may stay
+/// silent before it is taken for dead. Apps answer pings without being asked.
+const PING_EVERY: Duration = Duration::from_secs(20);
+const SILENT_FOR: Duration = Duration::from_secs(75);
+/// A close frame is a courtesy: a socket that cannot take it is dropped.
+async fn close<S>(sink: &mut S, code: u16, reason: &'static str)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    use futures_util::SinkExt;
+    let frame = Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    let _ = tokio::time::timeout(Duration::from_secs(2), sink.send(frame)).await;
+}
 async fn connection(
     app: Arc<App>,
-    mut socket: WebSocket,
+    socket: WebSocket,
     owner: String,
     device_id: String,
     token: String,
     is_app: bool,
+    link: link::Link,
 ) {
+    use futures_util::StreamExt;
     let _counted = crate::diagnostics::get().socket();
-    let mut events = app.events.subscribe();
+    let (mut events, started) = app.events.subscribe_at();
     let mut stop = app.stop.subscribe();
     if *stop.borrow() {
         return;
     }
-    let ready = json!({"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"change_events":true,"heartbeat":true,"replay_epoch":app.events.epoch()}}});
-    if socket
-        .send(Message::Text(format!("{ready}\n").into()))
-        .await
-        .is_err()
-    {
-        return;
+    let (mut sink, mut stream) = socket.split();
+    let mut out = link::Outbox::new(link.clone());
+    // The newest event this connection has queued; older ones are never sent twice.
+    let mut forwarded = started;
+    // `seq` is where this connection's events start: a client that resumes
+    // before any event arrived continues from there.
+    let mut ready = json!({"change_events":true,"heartbeat":true,"resume":true,"seq":started,"replay_epoch":app.events.epoch()});
+    let mut missed = Vec::new();
+    if let Some((epoch, last)) = &link.resume {
+        // A client that lost its socket continues where it stopped, when this
+        // is the same process and every event since is still held.
+        let (frames, complete) = if epoch == app.events.epoch() {
+            app.events.since_all(&owner, *last)
+        } else {
+            (Vec::new(), false)
+        };
+        ready["resumed"] = json!({"complete":complete,"events":frames.len()});
+        if complete {
+            forwarded = frames
+                .last()
+                .and_then(|frame| frame["params"]["seq"].as_u64())
+                .unwrap_or(started);
+            missed = frames;
+        }
     }
+    let ready =
+        json!({"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":ready}});
+    out.urgent(Message::Text(format!("{ready}\n").into()));
+    for frame in &missed {
+        out.event(frame);
+    }
+    drop(missed);
     let mut verify = tokio::time::interval(Duration::from_secs(1));
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut heard = tokio::time::Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
     let bytes = Arc::new(tokio::sync::Semaphore::new(WS_MESSAGE_LIMIT));
     // Work for this app's own computer, once it attaches (machines.rs).
@@ -2309,12 +2363,7 @@ async fn connection(
     'connection: loop {
         tokio::select! {
             _ = &mut revoked_rx => {
-                let _ = socket
-                    .send(Message::Close(Some(CloseFrame {
-                        code: 4401,
-                        reason: "Device revoked".into(),
-                    })))
-                    .await;
+                close(&mut sink, 4401, "Device revoked").await;
                 break;
             }
             Some(frame) = computer_rx.recv() => {
@@ -2323,12 +2372,7 @@ async fn connection(
                 // stale/cancelled/timed-out terminal/desktop requests.
                 let cancel_notify = match check_computer_frame(&app, &token, &device_id, connection_id, &frame) {
                     ComputerFrameAction::CloseRevoked => {
-                        let _ = socket
-                            .send(Message::Close(Some(CloseFrame {
-                                code: 4401,
-                                reason: "Device revoked".into(),
-                            })))
-                            .await;
+                        close(&mut sink, 4401, "Device revoked").await;
                         break;
                     }
                     ComputerFrameAction::Drop => {
@@ -2364,13 +2408,15 @@ async fn connection(
                 let tracked = cancel_notify.is_some();
                 let text = format!("{frame}\n");
                 // If revocation OR per-request cancellation (Stop, grant removal,
-                // approval-mode change) fires while `socket.send` is backpressured,
+                // approval-mode change) fires while the send is backpressured,
                 // drop the socket immediately instead of sending a Close frame
                 // through the same Tungstenite sink (which could flush buffered
-                // request bytes first).
+                // request bytes first). It goes straight to the socket, ahead of
+                // what the outbox still holds: a request to this computer has no
+                // place in the order of events.
                 match send_or_abort_on_cancel(
                     &app.home,
-                    &mut socket,
+                    &mut sink,
                     Message::Text(text.into()),
                     &mut revoked_rx,
                     cancel_notify,
@@ -2409,85 +2455,90 @@ async fn connection(
                 }
             }
             _ = stop.changed() => {
-                let _ = socket
-                    .send(Message::Close(Some(CloseFrame {
-                        code: 1012,
-                        reason: "Reconnect to continue".into(),
-                    })))
-                    .await;
+                close(&mut sink, 1012, "Reconnect to continue").await;
                 break;
             }
             _ = verify.tick() => {
                 if is_token_revoked_periodic(&app, &token) {
-                    let _ = socket
-                        .send(Message::Close(Some(CloseFrame {
-                            code: 4401,
-                            reason: "Device revoked".into(),
-                        })))
-                        .await;
+                    close(&mut sink, 4401, "Device revoked").await;
                     break;
                 }
             }
+            _ = ping.tick() => {
+                // A connection that died without a word would otherwise keep
+                // its place, and this app's computer, until the next write failed.
+                if !out.takes_requests() {
+                    // Not listening is not silence.
+                    heard = tokio::time::Instant::now();
+                } else if heard.elapsed() > SILENT_FOR {
+                    break;
+                }
+                out.urgent(Message::Ping(Vec::new().into()));
+            }
             result = events.recv() => match result {
                 Ok(event) => {
-                    if let Some(frame) = event.frame_for(&owner)
-                        && socket
-                            .send(Message::Text(format!("{frame}\n").into()))
-                            .await
-                            .is_err()
-                    {
-                        break;
+                    if let Some(frame) = event.frame_for(&owner) {
+                        let seq = frame["params"]["seq"].as_u64().unwrap_or(0);
+                        if seq > forwarded {
+                            forwarded = seq;
+                            out.event(frame);
+                        }
                     }
                 }
-                Err(_) => {
-                    let _ = socket
-                        .send(Message::Close(Some(CloseFrame {
-                            code: 1013,
-                            reason: "Reconnect to recover missed events".into(),
-                        })))
-                        .await;
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // This connection fell behind the others: what it skipped
+                    // is still in the event log, unless too much happened.
+                    let (frames, complete) = app.events.since_all(&owner, forwarded);
+                    if !complete {
+                        close(&mut sink, 1013, "Reconnect to recover missed events").await;
+                        break;
+                    }
+                    for frame in &frames {
+                        forwarded = frame["params"]["seq"].as_u64().unwrap_or(forwarded);
+                        out.event(frame);
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    close(&mut sink, 1013, "Reconnect to recover missed events").await;
                     break;
                 }
             },
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Ok(Some(response)) = result
-                    && socket
-                        .send(Message::Text(format!("{response}\n").into()))
-                        .await
-                        .is_err()
-                {
+                if let Ok(Some((encoded, background))) = result {
+                    out.reply(encoded, background);
+                }
+            }
+            result = out.drive(&mut sink), if out.pending() => {
+                if result.is_err() {
                     break;
                 }
             }
-            incoming = socket.recv() => match incoming {
+            // While too much of answers waits to be written, nothing more is
+            // read, so a client that asks without reading feels it.
+            incoming = stream.next(), if out.takes_requests() => match incoming {
                 Some(Ok(Message::Text(text))) => {
+                    heard = tokio::time::Instant::now();
                     if tasks.len() >= 64 {
-                        let _ = socket
-                            .send(Message::Close(Some(CloseFrame {
-                                code: 1013,
-                                reason: "Too many requests".into(),
-                            })))
-                            .await;
+                        close(&mut sink, 1013, "Too many requests").await;
                         break;
                     }
                     for line in text.split('\n').filter(|s| !s.trim().is_empty()) {
                         let Ok(permit) = bytes.clone().try_acquire_many_owned(line.len() as u32) else {
-                            let _ = socket
-                                .send(Message::Close(Some(CloseFrame {
-                                    code: 1013,
-                                    reason: "Too many request bytes".into(),
-                                })))
-                                .await;
+                            close(&mut sink, 1013, "Too many request bytes").await;
                             break 'connection;
                         };
                         let request = serde_json::from_str::<Value>(line);
+                        // How much of the background answers has arrived; it
+                        // is not a request and takes no place among them.
+                        if let Ok(note) = &request
+                            && note["method"] == "gateway.received"
+                            && note.get("id").is_none()
+                        {
+                            out.received(note["params"]["background"].as_u64().unwrap_or(0));
+                            continue;
+                        }
                         if tasks.len() >= 64 {
-                            let _ = socket
-                                .send(Message::Close(Some(CloseFrame {
-                                    code: 1013,
-                                    reason: "Too many requests".into(),
-                                })))
-                                .await;
+                            close(&mut sink, 1013, "Too many requests").await;
                             break 'connection;
                         }
                         let app = app.clone();
@@ -2495,20 +2546,30 @@ async fn connection(
                         let device_id = device_id.clone();
                         let token = token.clone();
                         let computer = (computer_tx.clone(), connection_id);
+                        let link = link.clone();
                         tasks.spawn(async move {
                             let _permit = permit;
-                            handle_request(app, owner, device_id, token, computer, request).await
+                            let background = request
+                                .as_ref()
+                                .is_ok_and(|request| request["background"] == true);
+                            let response =
+                                answer(app, owner, device_id, token, computer, request).await?;
+                            Some((link::encode(response, link).await, background))
                         });
                     }
                 }
                 Some(Ok(Message::Ping(data))) => {
-                    if socket.send(Message::Pong(data)).await.is_err() {
-                        break;
-                    }
+                    heard = tokio::time::Instant::now();
+                    out.urgent(Message::Pong(data));
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                _ => {}
+                Some(Ok(_)) => heard = tokio::time::Instant::now(),
             },
+        }
+        if out.overloaded() {
+            // The client resumes from the event log rather than from here.
+            close(&mut sink, 1013, "Reconnect to recover missed events").await;
+            break;
         }
     }
     // Runtime RPCs own their command tasks. One-shot requests still cancel
@@ -2518,6 +2579,74 @@ async fn connection(
     app.media.disconnect(connection_id);
     crate::machines::detach(&app.home, &device_id, connection_id);
     crate::app_updates::detach(&app.home, connection_id);
+}
+/// One request, run at most once however often a client sends it. A request
+/// with a `key` that already ran answers what it answered then; one still
+/// running for a connection that dropped is waited for. Without a key, or
+/// from an app that sends none, every request runs.
+async fn answer(
+    app: Arc<App>,
+    owner: String,
+    device_id: String,
+    token: String,
+    computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
+    request: std::result::Result<Value, serde_json::Error>,
+) -> Option<Value> {
+    let keyed = request.as_ref().ok().and_then(|request| {
+        let key = request["key"].as_str()?;
+        let method = request["method"].as_str()?;
+        let id = request.get("id")?;
+        ((1..=128).contains(&key.len())
+            && (id.is_string() || id.is_number())
+            && !link::connection_scoped(method))
+        .then(|| (key.to_owned(), id.clone()))
+    });
+    let Some((key, id)) = keyed else {
+        return handle_request(app, owner, device_id, token, computer, request).await;
+    };
+    let kept = |reply: &Value| {
+        let mut reply = reply.clone();
+        reply["id"] = id.clone();
+        reply
+    };
+    loop {
+        match app.replies.begin(&device_id, &key) {
+            // A revoked device is refused by the request itself.
+            link::Begin::Done(reply)
+                if auth::verify_token(&app.home, &token)
+                    .ok()
+                    .flatten()
+                    .is_some() =>
+            {
+                return Some(kept(&reply));
+            }
+            link::Begin::Done(_) => {
+                return handle_request(app, owner, device_id, token, computer, request).await;
+            }
+            link::Begin::Wait(mut running) => {
+                loop {
+                    if let Some(reply) = running.borrow_and_update().as_deref() {
+                        return Some(kept(reply));
+                    }
+                    if running.changed().await.is_err() {
+                        break;
+                    }
+                }
+                if let Some(reply) = running.borrow().as_deref() {
+                    return Some(kept(reply));
+                }
+                // It was cancelled with its connection: this one runs it.
+            }
+            link::Begin::Run(running) => {
+                let response =
+                    handle_request(app, owner, device_id, token, computer, request).await;
+                if let Some(response) = &response {
+                    running.finish(response);
+                }
+                return response;
+            }
+        }
+    }
 }
 async fn handle_request(
     app: Arc<App>,
