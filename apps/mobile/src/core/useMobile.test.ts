@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   request: vi.fn(),
   revoked: () => {},
   event: (_event: unknown) => {},
+  link: (_link: 'up' | 'down') => {},
   ready: async () => {},
   connectionState: 'open' as 'open' | 'closed',
   session: null as null | { client: { connectionState: string } }
@@ -46,10 +47,18 @@ vi.mock('./session', () => ({
   MobileSession: class {
     client = { connectionState: 'open', request: state.request }
     #ready: () => Promise<void>
-    constructor(_daemon: unknown, _token: string, changed: (state: string) => void, ready: () => Promise<void>, event: (event: unknown) => void) {
+    constructor(
+      _daemon: unknown,
+      _token: string,
+      changed: (state: string) => void,
+      ready: () => Promise<void>,
+      event: (event: unknown) => void,
+      link?: (link: 'up' | 'down') => void
+    ) {
       this.#ready = ready
       state.ready = ready
       state.event = event
+      state.link = link ?? (() => {})
       state.revoked = () => changed('revoked')
       state.session = this
     }
@@ -126,6 +135,20 @@ beforeEach(() => {
   state.request.mockReset().mockImplementation(reply)
 })
 afterEach(cleanup)
+
+describe('a socket replaced without a new connection', () => {
+  it('asks for new media links and reads nothing else again', async () => {
+    const hook = await connected()
+    const before = hook.result.current.connects
+    const asked = state.request.mock.calls.length
+
+    act(() => state.link('down'))
+    act(() => state.link('up'))
+    // The daemon let go of the old socket's media links; the chat stays as it is.
+    expect(hook.result.current.connects).toBe(before + 1)
+    expect(state.request.mock.calls.length).toBe(asked)
+  })
+})
 
 describe('mobile navigation while a bot lookup waits', () => {
   it('keeps a chat opening until its history arrives', async () => {

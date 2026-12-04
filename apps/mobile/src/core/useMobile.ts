@@ -1283,7 +1283,11 @@ export function useMobile() {
         },
         onEvent,
         link => {
-          if (session.current === next && mounted.current) linkChanged(link)
+          if (session.current !== next || !mounted.current) return
+          linkChanged(link)
+          // A new socket: the daemon let go of the old one's media links, so an
+          // open player asks for new ones. Nothing else is read again.
+          if (link === 'up') setConnects(count => count + 1)
         }
       )
       session.current = next
