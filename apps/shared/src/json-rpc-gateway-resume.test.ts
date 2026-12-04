@@ -242,6 +242,56 @@ describe('a connection that outlives its socket', () => {
     client.close()
   })
 
+  it('resumes after the events held back during a reconnect, so none shows twice', async () => {
+    const client = makeClient()
+    const text: string[] = []
+
+    client.on('message.delta', event => text.push(String((event.payload as { text?: string }).text)))
+
+    const first = await connected(client, { seq: 0 })
+
+    first.event('message.delta', 1, { text: 'a' })
+    // The daemon cannot continue this connection, so the owner reconnects
+    // from scratch and asks for the missed events up to where the new
+    // socket's live events start.
+    first.drop()
+    await settle()
+    sockets.at(-1)!.open()
+    sockets.at(-1)!.ready({ resumed: { complete: false, events: 0 } })
+    await settle()
+    expect(client.connectionState).toBe('closed')
+    const opening = client.connect('ws://daemon.test/api/ws?ticket=t9')
+    const second = sockets.at(-1)!
+
+    second.open()
+    await opening
+    second.ready({ seq: 2 })
+    await settle()
+    expect(second.requests().find(request => request.method === 'session.events.since')?.params).toEqual({
+      last_seen: 1,
+      session_id: 's1',
+      until: 2
+    })
+    // Live text waits behind that answer, and then this socket goes too.
+    second.event('message.delta', 3, { text: 'c' })
+    second.drop()
+
+    const third = await resumeOn()
+
+    // The daemon is not asked again for what the client already holds.
+    expect(third.param('resume')).toBe('epoch-1.3')
+    third.event('message.delta', 4, { text: 'd' })
+    const replay = third.requests().find(request => request.method === 'session.events.since')
+
+    third.frame({
+      jsonrpc: '2.0',
+      id: replay?.id,
+      result: { events: [{ type: 'message.delta', session_id: 's1', seq: 2, payload: { text: 'b' } }] }
+    })
+    await vi.waitFor(() => expect(text.join('')).toBe('abcd'))
+    client.close()
+  })
+
   it('sends calls still waiting again under the same key, and answers them once', async () => {
     const client = makeClient()
     const first = await connected(client)

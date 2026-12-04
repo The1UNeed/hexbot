@@ -1091,8 +1091,14 @@ export class JsonRpcGatewayClient {
 
       if (this.replayHold && sid && typeof seqValue === 'number' && this.replayHold.has(sid)) {
         // Replay in flight for this session: park the frame; flushReplayHold
-        // dispatches it after the replayed gap, gated on seq.
+        // dispatches it after the replayed gap, gated on seq. The client
+        // holds it now, so a resume continues after it; the session's own
+        // watermark waits for the replay.
         this.replayHold.get(sid)?.push(frame.params)
+
+        if (seqValue > this.lastSeq) {
+          this.lastSeq = seqValue
+        }
 
         return
       }

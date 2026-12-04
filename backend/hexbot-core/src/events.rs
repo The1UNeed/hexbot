@@ -165,12 +165,15 @@ impl EventHub {
         let previous = log.bytes;
         log.seq = seq;
         let text = delta_text(&frame);
+        // The first merge keeps two offsets: where each delta starts.
+        let parts = |last: &Entry| if last.parts.is_empty() { 2 } else { 1 } * PART_SIZE;
         match (text, log.frames.back_mut()) {
             (Some(text), Some(last))
                 if previous_of_owner == Some(last.seq())
-                    && last.size + text.len() + PART_SIZE <= MERGED_ENTRY
+                    && last.size + text.len() + parts(last) <= MERGED_ENTRY
                     && same_message(&last.frame, &frame) =>
             {
+                let size = text.len() + parts(last);
                 let start = last.seq();
                 let params = &mut last.frame["params"];
                 if let Some(Value::String(held)) = params["payload"].get_mut("text") {
@@ -181,8 +184,6 @@ impl EventHub {
                     held.push_str(text);
                 }
                 params["seq"] = json!(seq);
-                // The offset is retained too.
-                let size = text.len() + PART_SIZE;
                 last.size += size;
                 log.bytes += size;
             }
