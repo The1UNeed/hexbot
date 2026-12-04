@@ -792,10 +792,10 @@ async fn a_dropped_socket_continues_where_it_stopped_and_requests_run_once() {
     assert_eq!(ready["params"]["type"], "gateway.ready");
     assert_eq!(
         ready["params"]["payload"]["resumed"],
-        json!({"complete":true,"events":5})
+        json!({"complete":true,"events":3})
     );
-    // Every event since, in order, before anything else. Text that waited
-    // together arrives as one frame.
+    // Every event since, in order, before anything else. The event log holds
+    // a reply's text as one entry, so it arrives as one frame.
     let missed = [
         frame(&mut second).await,
         frame(&mut second).await,
@@ -1288,10 +1288,52 @@ async fn app_shutdown_closes_connected_clients_for_reconnect() {
 }
 
 #[tokio::test]
+async fn many_requests_at_once_wait_and_every_one_is_answered() {
+    let fixture = Fixture::new(false).await;
+    let mut socket = fixture.socket(&fixture.token).await;
+    // More than a connection runs at once, in one message and in many.
+    let frame = (0..150)
+        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}}).to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    socket.send(Message::Text(frame.into())).await.unwrap();
+    for id in 150..300 {
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}});
+        socket
+            .send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let mut answered = std::collections::HashSet::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while answered.len() < 300 {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    for line in text.lines() {
+                        let value: Value = serde_json::from_str(line).unwrap();
+                        if let Some(id) = value["id"].as_u64() {
+                            assert_eq!(value["result"]["pong"], true, "{value}");
+                            answered.insert(id);
+                        }
+                    }
+                }
+                Some(Ok(Message::Close(frame))) => panic!("closed: {frame:?}"),
+                Some(Ok(_)) => {}
+                other => panic!("socket ended: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn multiline_overload_closes_instead_of_silently_dropping_requests() {
     let fixture = Fixture::new(false).await;
     let mut socket = fixture.socket(&fixture.token).await;
-    let frame = (0..65)
+    // Only far more than any app sends in one message closes the connection.
+    let frame = (0..1025)
         .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}}).to_string())
         .collect::<Vec<_>>()
         .join("\n");

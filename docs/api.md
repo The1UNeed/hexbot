@@ -31,16 +31,36 @@ ticket:
 | `seq` | Where this connection's events start. A client that resumes before any event arrived continues from here. |
 | `heartbeat` | `gateway.ping` is answered. |
 | `resume` | The daemon takes `key`, `background` and `resume=` (below). Absent on older daemons. |
+| `flow` | The daemon reads `gateway.ack` (below). Absent on older daemons. |
 | `resumed` | Only with `resume=`: `{complete, events}`. `complete: true` means the same process and every event since `seq` is still held; those `events` follow at once, in order, before anything newer. `false` means the client reads everything again, as after a first connect. |
 
 **Events never wait for a slow client.** The daemon queues what a connection
 has to write and goes on reading its requests. While frames wait, consecutive
 `message.delta` (or `reasoning.delta`) events for the same message join into
-one, with the texts appended and the newest `seq`; on a fast link nothing
-waits and each goes out as it was emitted. A connection that falls behind the
-event broadcast is caught up from the event log (512 events per session);
+one, with the texts appended and the newest `seq`. A lone delta waits 50 ms
+for the next tokens to join it. A connection that falls behind the event
+broadcast is caught up from the event log (512 entries per session, where a
+reply's deltas share one entry, so a resume never fails on a long reply);
 only when that no longer reaches is it closed with 1013, and the client
 resumes or reconnects.
+
+**Read reports.** Frames rarely wait in the daemon by themselves: the
+kernel's buffers, a proxy or a Connect tunnel take everything at once and
+hold it for the slow part of the path, so a reply would still go one token
+per frame. After a `gateway.ready` with `flow`, a client sends the
+notification `gateway.ack {n: <data messages read on this socket>}`, counting
+every text and binary message from `gateway.ready` on, at once after 8 KiB
+and otherwise 25 ms after the last message. From those reports the daemon
+learns the round trip and the rate the client reads at, and keeps about half
+a second of data in flight beyond the round trip (64 KiB until it knows);
+the rest waits, where streamed text merges. Pings and their answers never
+wait. A client that sends no reports is never held back, and while the
+daemon is not reading (below) it does not wait for them.
+
+**Too many requests wait.** A connection runs 64 requests at once. More wait
+in the socket: the daemon stops reading until one finishes, so the client
+never loses its connection for asking too much at once. Only more than 1024
+in one message closes it with 1013.
 
 **Large frames arrive in pieces.** For a `v=2` client, a frame of 32 KiB or
 more, an answer or an event, goes as binary messages of at most 16 KiB:

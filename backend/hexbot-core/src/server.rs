@@ -34,6 +34,12 @@ mod link;
 mod media;
 
 pub(crate) const WS_MESSAGE_LIMIT: usize = 64 * 1024 * 1024;
+/// Requests one connection runs at once. More wait in the socket: the
+/// connection stops reading until one finishes, and the client never loses
+/// its connection for asking too much at once.
+const WS_REQUESTS: usize = 64;
+/// More than this in one message is not an app talking.
+const WS_REQUESTS_HARD: usize = 1024;
 
 pub struct App {
     pub home: PathBuf,
@@ -2301,7 +2307,8 @@ async fn connection(
     let mut forwarded = started;
     // `seq` is where this connection's events start: a client that resumes
     // before any event arrived continues from there.
-    let mut ready = json!({"change_events":true,"heartbeat":true,"resume":true,"seq":started,"replay_epoch":app.events.epoch()});
+    // `flow`: the client may report what it has read (`gateway.ack`).
+    let mut ready = json!({"change_events":true,"heartbeat":true,"resume":true,"flow":true,"seq":started,"replay_epoch":app.events.epoch()});
     let mut missed = Vec::new();
     if let Some((epoch, last)) = &link.resume {
         // A client that lost its socket continues where it stopped, when this
@@ -2361,6 +2368,7 @@ async fn connection(
         crate::app_updates::connected(&app.home, &owner, &device_id, connection_id);
     }
     'connection: loop {
+        let held = out.held_until();
         tokio::select! {
             _ = &mut revoked_rx => {
                 close(&mut sink, 4401, "Device revoked").await;
@@ -2407,6 +2415,7 @@ async fn connection(
                     .unwrap_or("");
                 let tracked = cancel_notify.is_some();
                 let text = format!("{frame}\n");
+                let length = text.len();
                 // If revocation OR per-request cancellation (Stop, grant removal,
                 // approval-mode change) fires while the send is backpressured,
                 // drop the socket immediately instead of sending a Close frame
@@ -2431,7 +2440,8 @@ async fn connection(
                 )
                 .await
                 {
-                    SendOutcome::Sent => {}
+                    // The client counts it among what it read.
+                    SendOutcome::Sent => out.sent_elsewhere(length),
                     SendOutcome::DroppedBeforeBuffer => {
                         if tracked && !request_id.is_empty() {
                             crate::machines::fail_dropped_request(
@@ -2467,7 +2477,7 @@ async fn connection(
             _ = ping.tick() => {
                 // A connection that died without a word would otherwise keep
                 // its place, and this app's computer, until the next write failed.
-                if !out.takes_requests() {
+                if !out.takes_requests() || tasks.len() >= WS_REQUESTS {
                     // Not listening is not silence.
                     heard = tokio::time::Instant::now();
                 } else if heard.elapsed() > SILENT_FOR {
@@ -2513,15 +2523,16 @@ async fn connection(
                     break;
                 }
             }
-            // While too much of answers waits to be written, nothing more is
-            // read, so a client that asks without reading feels it.
-            incoming = stream.next(), if out.takes_requests() => match incoming {
+            // A lone streamed delta waits briefly for the next tokens.
+            _ = tokio::time::sleep_until(
+                held.unwrap_or_else(std::time::Instant::now).into()
+            ), if held.is_some() => {}
+            // While too much of answers waits to be written, or every request
+            // slot is busy, nothing more is read: a client that asks faster
+            // than the daemon answers waits instead of losing its connection.
+            incoming = stream.next(), if out.takes_requests() && tasks.len() < WS_REQUESTS => match incoming {
                 Some(Ok(Message::Text(text))) => {
                     heard = tokio::time::Instant::now();
-                    if tasks.len() >= 64 {
-                        close(&mut sink, 1013, "Too many requests").await;
-                        break;
-                    }
                     for line in text.split('\n').filter(|s| !s.trim().is_empty()) {
                         let Ok(permit) = bytes.clone().try_acquire_many_owned(line.len() as u32) else {
                             close(&mut sink, 1013, "Too many request bytes").await;
@@ -2537,7 +2548,17 @@ async fn connection(
                             out.received(note["params"]["background"].as_u64().unwrap_or(0));
                             continue;
                         }
-                        if tasks.len() >= 64 {
+                        // How many messages the client has read (`flow`).
+                        if let Ok(note) = &request
+                            && note["method"] == "gateway.ack"
+                            && note.get("id").is_none()
+                        {
+                            if let Some(count) = note["params"]["n"].as_u64() {
+                                out.ack(count);
+                            }
+                            continue;
+                        }
+                        if tasks.len() >= WS_REQUESTS_HARD {
                             close(&mut sink, 1013, "Too many requests").await;
                             break 'connection;
                         }
@@ -2566,6 +2587,7 @@ async fn connection(
                 Some(Ok(_)) => heard = tokio::time::Instant::now(),
             },
         }
+        out.set_paused(!out.takes_requests() || tasks.len() >= WS_REQUESTS);
         if out.overloaded() {
             // The client resumes from the event log rather than from here.
             close(&mut sink, 1013, "Reconnect to recover missed events").await;

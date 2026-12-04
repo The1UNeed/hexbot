@@ -186,11 +186,12 @@ it.each(['live event', 'cached roster log'] as const)(
       useRooms.getState().restore([room], { x: tail }, { x: 1 })
       refreshing = useRooms.getState().refresh()
       await waitFor(() =>
-        expect(call).toHaveBeenCalledWith('hexbot.rooms.log', {
-          id: 'x',
-          after_seq: 50,
-          limit: 1000
-        })
+        expect(call).toHaveBeenCalledWith(
+          'hexbot.rooms.log',
+          { id: 'x', after_seq: 50, limit: 1000 },
+          undefined,
+          { background: true }
+        )
       )
     }
 

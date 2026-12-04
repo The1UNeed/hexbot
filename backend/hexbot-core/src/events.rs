@@ -21,12 +21,69 @@ impl Event {
         self.visible_to(user).then_some(&self.frame)
     }
 }
+/// One retained frame. Consecutive text deltas of one message share an
+/// entry, so a reply of thousands of tokens is one entry and a reconnect
+/// still replays all of it; `parts` keeps where each delta started, so a
+/// client that saw part of it gets only the rest.
+struct Entry {
+    frame: Value,
+    size: usize,
+    /// (seq, byte offset in the text) of each merged delta; empty otherwise.
+    parts: Vec<(u64, usize)>,
+}
+impl Entry {
+    fn seq(&self) -> u64 {
+        self.frame["params"]["seq"].as_u64().unwrap_or(0)
+    }
+    /// The frame as a client that last saw `last` still needs it.
+    fn after(&self, last: u64) -> Value {
+        let mut frame = self.frame.clone();
+        let seen = self
+            .parts
+            .iter()
+            .find(|(seq, _)| *seq > last)
+            .map_or(0, |(_, offset)| *offset);
+        if seen > 0
+            && let Some(Value::String(text)) = frame["params"]["payload"].get_mut("text")
+        {
+            text.replace_range(..seen, "");
+        }
+        frame
+    }
+}
+/// A merged entry stops taking text at this size; the next delta starts another.
+const MERGED_ENTRY: usize = 1024 * 1024;
 #[derive(Default)]
 struct Log {
     seq: u64,
     discarded: u64,
     bytes: usize,
-    frames: VecDeque<(Value, usize)>,
+    frames: VecDeque<Entry>,
+}
+/// The text of a streamed delta (`message.delta`, `reasoning.delta`).
+pub(crate) fn delta_text(frame: &Value) -> Option<&str> {
+    let params = &frame["params"];
+    match params["type"].as_str() {
+        Some("message.delta" | "reasoning.delta") => params["payload"]["text"].as_str(),
+        _ => None,
+    }
+}
+/// Two deltas of one message: the same kind in the same session, with every
+/// field but the text equal. Appending the second's text to the first's is
+/// what a client does with both.
+pub(crate) fn same_message(a: &Value, b: &Value) -> bool {
+    let (a, b) = (&a["params"], &b["params"]);
+    if a["type"] != b["type"] || a["session_id"] != b["session_id"] {
+        return false;
+    }
+    match (a["payload"].as_object(), b["payload"].as_object()) {
+        (Some(a), Some(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| key == "text" || b.get(key) == Some(value))
+        }
+        _ => false,
+    }
 }
 #[derive(Default)]
 struct Replay {
@@ -83,7 +140,6 @@ impl EventHub {
         replay.seq += 1;
         let seq = replay.seq;
         let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":kind,"session_id":session,"seq":seq,"payload":payload}});
-        let size = frame.to_string().len();
         let log = replay
             .logs
             .entry((owner.into(), session.unwrap_or("").into()))
@@ -93,13 +149,39 @@ impl EventHub {
             });
         let previous = log.bytes;
         log.seq = seq;
-        log.frames.push_back((frame.clone(), size));
-        log.bytes += size;
+        let text = delta_text(&frame);
+        match (text, log.frames.back_mut()) {
+            (Some(text), Some(last))
+                if last.size + text.len() <= MERGED_ENTRY && same_message(&last.frame, &frame) =>
+            {
+                let start = last.seq();
+                let params = &mut last.frame["params"];
+                if let Some(Value::String(held)) = params["payload"].get_mut("text") {
+                    if last.parts.is_empty() {
+                        last.parts.push((start, 0));
+                    }
+                    last.parts.push((seq, held.len()));
+                    held.push_str(text);
+                }
+                params["seq"] = json!(seq);
+                last.size += text.len();
+                log.bytes += text.len();
+            }
+            _ => {
+                let size = frame.to_string().len();
+                log.frames.push_back(Entry {
+                    frame: frame.clone(),
+                    size,
+                    parts: Vec::new(),
+                });
+                log.bytes += size;
+            }
+        }
         let mut dropped = None;
         while log.frames.len() > RETAINED || log.bytes > MAX_REPLAY_BYTES {
-            if let Some((old, size)) = log.frames.pop_front() {
-                log.bytes -= size;
-                log.discarded = old["params"]["seq"].as_u64().unwrap_or(seq);
+            if let Some(old) = log.frames.pop_front() {
+                log.bytes -= old.size;
+                log.discarded = old.frame["params"]["seq"].as_u64().unwrap_or(seq);
                 dropped = Some(log.discarded);
             }
         }
@@ -139,8 +221,8 @@ impl EventHub {
             .map(|log| {
                 log.frames
                     .iter()
-                    .filter(|(f, _)| f["params"]["seq"].as_u64().unwrap_or(0) > last)
-                    .map(|(f, _)| f["params"].clone())
+                    .filter(|entry| entry.seq() > last)
+                    .map(|entry| entry.after(last)["params"].take())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -161,10 +243,8 @@ impl EventHub {
             .iter()
             .filter(|((log_owner, _), log)| log_owner == owner && log.seq > last)
             .flat_map(|(_, log)| log.frames.iter())
-            .filter_map(|(frame, _)| {
-                let seq = frame["params"]["seq"].as_u64()?;
-                (seq > last).then(|| (seq, frame.clone()))
-            })
+            .filter(|entry| entry.seq() > last)
+            .map(|entry| (entry.seq(), entry.after(last)))
             .collect::<Vec<_>>();
         frames.sort_by_key(|(seq, _)| *seq);
         (frames.into_iter().map(|(_, frame)| frame).collect(), true)
@@ -189,7 +269,7 @@ mod tests {
             hub.emit(
                 "a",
                 Some("s"),
-                "message.delta",
+                "tool.progress",
                 json!({"text":n.to_string()}),
             );
         }
@@ -249,6 +329,48 @@ mod tests {
         assert!(!hub.since_all("a", newest + 100).1);
     }
     #[test]
+    fn a_long_reply_replays_whole_and_from_where_the_client_stopped() {
+        let hub = EventHub::new();
+        let delta = |text: &str, message: &str| {
+            seq(&hub.emit(
+                "a",
+                Some("s"),
+                "message.delta",
+                json!({"text":text,"message_id":message}),
+            ))
+        };
+        let start = seq(&hub.emit("a", Some("s"), "message.start", json!({})));
+        let mut seqs = Vec::new();
+        for n in 0..5000 {
+            seqs.push(delta(&format!("t{n} "), "m"));
+        }
+        let tool = seq(&hub.emit("a", Some("s"), "tool.start", json!({})));
+        delta("after", "m");
+        let whole: String = (0..5000).map(|n| format!("t{n} ")).collect();
+        let replay = hub.since("a", "s", start);
+        assert_eq!(replay["truncated"], false, "5000 deltas fit in the log");
+        assert_eq!(replay["count"], 3);
+        assert_eq!(replay["events"][0]["payload"]["text"], whole);
+        assert_eq!(replay["events"][0]["payload"]["message_id"], "m");
+        assert_eq!(replay["events"][0]["seq"], seqs[4999]);
+        assert_eq!(replay["events"][1]["seq"], tool);
+        assert_eq!(replay["events"][2]["payload"]["text"], "after");
+        // A client that saw the first 1000 deltas gets exactly the rest.
+        let rest = hub.since("a", "s", seqs[999]);
+        let tail: String = (1000..5000).map(|n| format!("t{n} ")).collect();
+        assert_eq!(rest["events"][0]["payload"]["text"], tail);
+        assert_eq!(hub.since("a", "s", seqs[4999])["count"], 2);
+        // A resumed socket gets the same, as whole frames.
+        let (frames, complete) = hub.since_all("a", seqs[999]);
+        assert!(complete, "a long reply never makes a resume impossible");
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["params"]["payload"]["text"], tail);
+        assert_eq!(frames[0]["jsonrpc"], "2.0");
+        // Another message's deltas stay apart.
+        delta("x", "m2");
+        assert_eq!(hub.since("a", "s", start)["count"], 4);
+    }
+    #[test]
     fn a_connection_that_missed_dropped_events_cannot_resume() {
         let hub = EventHub::new();
         let seen = seq(&hub.emit("a", Some("s"), "message.start", json!({})));
@@ -256,7 +378,7 @@ mod tests {
             hub.emit(
                 "a",
                 Some("s"),
-                "message.delta",
+                "tool.progress",
                 json!({"text":n.to_string()}),
             );
         }

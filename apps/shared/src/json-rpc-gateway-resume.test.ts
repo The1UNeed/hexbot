@@ -679,4 +679,67 @@ describe('reads sent ahead of being asked', () => {
     await expect(info).resolves.toEqual({ version: '1' })
     client.close()
   })
+
+  describe('read reports', () => {
+    const acks = (socket: FakeWebSocket) =>
+      socket.sent.map(data => JSON.parse(data)).filter(frame => frame.method === 'gateway.ack')
+
+    it('tells a daemon that reads reports how many messages arrived, pieces included', async () => {
+      vi.useFakeTimers()
+
+      const client = makeClient()
+      const socket = await connected(client, { flow: true })
+
+      // gateway.ready is the first message; the report waits a moment for more.
+      expect(acks(socket)).toEqual([])
+      vi.advanceTimersByTime(25)
+      expect(acks(socket).map(ack => ack.params.n)).toEqual([1])
+      expect(acks(socket)[0].id).toBeUndefined()
+
+      socket.event('message.delta', 1, { text: 'a' })
+
+      for (const part of pieces(7, strToU8('"' + 'x'.repeat(3000) + '"'), 0)) {
+        socket.bytes(part)
+      }
+
+      vi.advanceTimersByTime(25)
+      expect(acks(socket).at(-1).params.n).toBe(1 + 1 + 4)
+
+      // A burst reports at once, without waiting for the timer.
+      socket.event('message.delta', 2, { text: 'y'.repeat(9000) })
+      expect(acks(socket).at(-1).params.n).toBe(7)
+      client.close()
+    })
+
+    it('never reports to a daemon that does not read them', async () => {
+      vi.useFakeTimers()
+
+      const client = makeClient()
+      const socket = await connected(client)
+
+      socket.event('message.delta', 1, { text: 'y'.repeat(9000) })
+      vi.advanceTimersByTime(100)
+      expect(acks(socket)).toEqual([])
+      client.close()
+    })
+
+    it('counts again from the start on a new socket', async () => {
+      vi.useFakeTimers()
+
+      const client = makeClient()
+      const first = await connected(client, { flow: true })
+
+      first.event('message.delta', 1, { text: 'a' })
+      first.drop()
+      vi.advanceTimersByTime(25)
+      expect(acks(first)).toEqual([])
+
+      const second = await resumeOn()
+
+      second.ready({ flow: true, resumed: { complete: true, events: 0 } })
+      vi.advanceTimersByTime(25)
+      expect(acks(second).at(-1).params.n).toBe(2)
+      client.close()
+    })
+  })
 })

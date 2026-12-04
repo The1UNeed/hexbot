@@ -52,6 +52,108 @@ const LAST: u8 = 1;
 const GZIP: u8 = 2;
 /// A piece the client counts and reports back (`gateway.received`).
 const BACKGROUND: u8 = 4;
+/// Bytes in flight before the client's read rate is known: enough to start
+/// quickly on a fast link, little enough to sit behind on a slow one.
+const WINDOW_START: usize = 64 * 1024;
+/// Bytes in flight however slow the link: a few frames.
+const WINDOW_MIN: usize = 16 * 1024;
+const WINDOW_MAX: usize = 16 * 1024 * 1024;
+/// The least free window worth sending into.
+const WINDOW_GAP: usize = 8 * 1024;
+/// How much queue beyond the round trip the window allows.
+const QUEUE_TIME: Duration = Duration::from_millis(500);
+/// How long one rate sample spans.
+const RATE_SPAN: Duration = Duration::from_millis(1000);
+/// The shortest round trip is forgotten this often, so a changed route counts.
+const RTT_SPAN: Duration = Duration::from_secs(10);
+/// How long a lone streamed delta waits for the next tokens to join it. A
+/// frame's envelope is fifty times a token; this is too short for a reader to see.
+const DELTA_HOLD: Duration = Duration::from_millis(50);
+
+/// What the client's read reports (`gateway.ack`) say about the link.
+///
+/// The socket alone cannot say the link is slow: the kernel's buffers, a
+/// proxy or Hex Connect's tunnel take everything at once and hold it for
+/// the slow part of the path, so nothing waits in the outbox and streamed
+/// text goes one token per frame. A client that reports how many messages
+/// it has read lets the daemon keep about half a second in flight beyond the
+/// round trip, from the rate the client reads at; the rest waits here, where
+/// text merges. A client that never reports is never held back.
+#[derive(Default)]
+struct Flow {
+    enabled: bool,
+    /// Data messages (text and binary) handed to the socket so far.
+    sent: u64,
+    /// (message number, bytes, when) of each message not yet acknowledged.
+    unacked: VecDeque<(u64, usize, Instant)>,
+    unacked_bytes: usize,
+    /// Bytes acknowledged since `rate_since`, and the last full span's rate.
+    delivered: usize,
+    rate_since: Option<Instant>,
+    rate: f64,
+    min_rtt: Option<(Duration, Instant)>,
+}
+impl Flow {
+    fn window(&self) -> usize {
+        if self.rate == 0.0 {
+            return WINDOW_START;
+        }
+        let rtt = self.min_rtt.map_or(Duration::ZERO, |(rtt, _)| rtt);
+        let bytes = self.rate * (rtt + QUEUE_TIME).as_secs_f64();
+        (bytes as usize).clamp(WINDOW_MIN, WINDOW_MAX)
+    }
+    /// One message may always be in flight, however large. Otherwise send
+    /// only once a useful part of the window is free: sending into every gap
+    /// an acknowledgement frees would send each token on its own again.
+    fn open(&self) -> bool {
+        let window = self.window();
+        !self.enabled
+            || self.unacked.is_empty()
+            || window.saturating_sub(self.unacked_bytes) >= (window / 2).min(WINDOW_GAP)
+    }
+    fn sent(&mut self, bytes: usize, now: Instant) {
+        self.sent += 1;
+        self.unacked.push_back((self.sent, bytes, now));
+        self.unacked_bytes += bytes;
+        // A client that never reports keeps only a short record.
+        while !self.enabled && self.unacked.len() > 1024 {
+            if let Some((_, old, _)) = self.unacked.pop_front() {
+                self.unacked_bytes -= old;
+            }
+        }
+    }
+    /// The client has read `count` messages.
+    fn ack(&mut self, count: u64, now: Instant) {
+        self.enabled = true;
+        let since = *self.rate_since.get_or_insert(now);
+        while let Some(&(number, bytes, at)) = self.unacked.front() {
+            if number > count {
+                break;
+            }
+            self.unacked.pop_front();
+            self.unacked_bytes -= bytes;
+            self.delivered += bytes;
+            let rtt = now - at;
+            match self.min_rtt {
+                Some((best, measured)) if best <= rtt && now - measured < RTT_SPAN => {}
+                _ => self.min_rtt = Some((rtt, now)),
+            }
+        }
+        let span = now - since;
+        if span >= RATE_SPAN {
+            let rate = self.delivered as f64 / span.as_secs_f64();
+            // A busy link shows its rate; a quiet one only shows how little
+            // there was to send, so the window shrinks slowly.
+            self.rate = if rate >= self.rate {
+                rate
+            } else {
+                self.rate * 0.5 + rate * 0.5
+            };
+            self.delivered = 0;
+            self.rate_since = Some(now);
+        }
+    }
+}
 
 /// What the client said it understands, from the socket's address.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,8 +259,9 @@ impl Pieces {
     }
 }
 enum Item {
-    /// An event still waiting, so later text for the same message can join it.
-    Event(Value, usize),
+    /// An event still waiting, so later text for the same message can join
+    /// it, and when it was queued.
+    Event(Value, usize, Instant),
     Text(String),
     Pieces(Pieces),
 }
@@ -182,6 +285,11 @@ pub(super) struct Outbox {
     /// When the last background piece went out or the last report came in.
     background_moved: Instant,
     flushing: bool,
+    flow: Flow,
+    hold: Duration,
+    /// The connection stopped reading, so read reports cannot arrive: the
+    /// window must not wait for them.
+    paused: bool,
 }
 impl Outbox {
     pub fn new(link: Link) -> Self {
@@ -197,6 +305,9 @@ impl Outbox {
             background_received: 0,
             background_moved: Instant::now(),
             flushing: false,
+            flow: Flow::default(),
+            hold: DELTA_HOLD,
+            paused: false,
         }
     }
     pub fn urgent(&mut self, message: Message) {
@@ -206,7 +317,7 @@ impl Outbox {
     /// still waits: on a fast link nothing waits and nothing changes, on a
     /// slow one a hundred words go as one frame.
     pub fn event(&mut self, frame: &Value) {
-        if let Some(Item::Event(waiting, size)) = self.main.back_mut()
+        if let Some(Item::Event(waiting, size, _)) = self.main.back_mut()
             && let Some(added) = merge(waiting, frame)
         {
             *size += added;
@@ -217,7 +328,42 @@ impl Outbox {
             .as_str()
             .map_or(512, |text| text.len() + 256);
         self.events_waiting += size;
-        self.main.push_back(Item::Event(frame.clone(), size));
+        self.main
+            .push_back(Item::Event(frame.clone(), size, Instant::now()));
+    }
+    /// `gateway.ack`: the client has read `count` data messages.
+    pub fn ack(&mut self, count: u64) {
+        self.flow.ack(count, Instant::now());
+    }
+    /// A data message went to the socket another way (a request to this
+    /// app's computer), so the client's count includes it.
+    pub fn sent_elsewhere(&mut self, bytes: usize) {
+        self.flow.sent(bytes, Instant::now());
+    }
+    /// Whether the connection has stopped reading from the client.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+    /// When a lone streamed delta, held for the next tokens, is due to go.
+    pub fn held_until(&self) -> Option<Instant> {
+        match (self.urgent.is_empty(), self.main.len(), self.main.front()) {
+            (true, 1, Some(Item::Event(frame, _, since)))
+                if crate::events::delta_text(frame).is_some() =>
+            {
+                Some(*since + self.hold)
+            }
+            _ => None,
+        }
+    }
+    fn window_open(&self) -> bool {
+        self.paused || self.flow.open()
+    }
+    fn main_open(&self) -> bool {
+        !self.main.is_empty()
+            && self.window_open()
+            && self
+                .held_until()
+                .is_none_or(|due| due <= Instant::now())
     }
     /// An answer to a request. One asked for in the background never holds
     /// back an event or another answer.
@@ -275,22 +421,39 @@ impl Outbox {
     }
     fn background_open(&self) -> bool {
         !self.background.is_empty()
+            && self.window_open()
             && (self.background_sent - self.background_received < BACKGROUND_WINDOW
                 || self.background_moved.elapsed() > BACKGROUND_PATIENCE)
     }
     fn has_next(&self) -> bool {
-        !self.urgent.is_empty() || !self.main.is_empty() || self.background_open()
+        !self.urgent.is_empty() || self.main_open() || self.background_open()
     }
+    /// The next message to write, counted when the client counts it.
     fn next(&mut self) -> Option<Message> {
+        let message = self.take()?;
+        let bytes = match &message {
+            Message::Text(text) => Some(text.len()),
+            Message::Binary(bytes) => Some(bytes.len()),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            self.flow.sent(bytes, Instant::now());
+        }
+        Some(message)
+    }
+    fn take(&mut self) -> Option<Message> {
         if let Some(message) = self.urgent.pop_front() {
             return Some(message);
+        }
+        if !self.main_open() {
+            return self.take_background();
         }
         match self.main.pop_front() {
             Some(Item::Text(text)) => {
                 self.written(text.len(), false);
                 return Some(Message::Text(text.into()));
             }
-            Some(Item::Event(frame, size)) => {
+            Some(Item::Event(frame, size, _)) => {
                 self.written(size, true);
                 return match encode_text(format!("{frame}\n"), &self.link) {
                     Encoded::Text(text) => Some(Message::Text(text.into())),
@@ -299,7 +462,7 @@ impl Outbox {
                         self.events_waiting += bytes.len();
                         let pieces = self.pieces(bytes, gzip, false, true);
                         self.main.push_front(Item::Pieces(pieces));
-                        self.next()
+                        self.take()
                     }
                 };
             }
@@ -313,6 +476,9 @@ impl Outbox {
             }
             None => {}
         }
+        self.take_background()
+    }
+    fn take_background(&mut self) -> Option<Message> {
         if !self.background_open() {
             return None;
         }
@@ -549,6 +715,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// An outbox that sends a lone delta at once, for tests about order.
+    fn unheld(link: Link) -> Outbox {
+        let mut outbox = Outbox::new(link);
+        outbox.hold = Duration::ZERO;
+        outbox
+    }
+
     fn delta(seq: u64, text: &str, message: &str) -> Value {
         json!({"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"s","seq":seq,"payload":{"text":text,"message_id":message}}})
     }
@@ -623,7 +796,7 @@ mod tests {
     }
     #[test]
     fn streamed_text_waiting_on_a_slow_link_goes_as_one_frame() {
-        let mut outbox = Outbox::new(link(false, false));
+        let mut outbox = unheld(link(false, false));
         outbox.event(&delta(1, "Hel", "m1"));
         outbox.event(&delta(2, "lo ", "m1"));
         outbox.event(&delta(3, "there", "m1"));
@@ -644,7 +817,7 @@ mod tests {
     }
     #[test]
     fn text_already_handed_to_the_socket_is_never_changed() {
-        let mut outbox = Outbox::new(link(false, false));
+        let mut outbox = unheld(link(false, false));
         outbox.event(&delta(1, "a", "m1"));
         let first = texts(&mut outbox);
         outbox.event(&delta(2, "b", "m1"));
@@ -670,7 +843,7 @@ mod tests {
         };
         assert!(gzip);
         assert!(bytes.len() * 4 < text.len());
-        let mut outbox = Outbox::new(link(true, true));
+        let mut outbox = unheld(link(true, true));
         outbox.reply(Encoded::Pieces { bytes, gzip }, false);
         let whole = assemble(std::iter::from_fn(|| outbox.next()).collect());
         assert_eq!(whole.len(), 1);
@@ -684,7 +857,7 @@ mod tests {
     }
     #[test]
     fn a_background_answer_never_holds_back_events_or_other_answers() {
-        let mut outbox = Outbox::new(link(true, false));
+        let mut outbox = unheld(link(true, false));
         let big = |id: &str| Encoded::Pieces {
             bytes: format!("{}\n", json!({"id":id,"result":"x".repeat(100_000)})).into_bytes(),
             gzip: false,
@@ -718,7 +891,7 @@ mod tests {
     }
     #[test]
     fn background_answers_wait_for_the_client_and_take_turns() {
-        let mut outbox = Outbox::new(link(true, false));
+        let mut outbox = unheld(link(true, false));
         let bytes = |fill: &str, size: usize| format!("\"{}\"\n", fill.repeat(size)).into_bytes();
         outbox.reply(
             Encoded::Pieces {
@@ -761,7 +934,7 @@ mod tests {
     }
     #[test]
     fn a_large_answer_is_not_a_slow_client_but_unread_answers_stop_new_requests() {
-        let mut outbox = Outbox::new(link(false, false));
+        let mut outbox = unheld(link(false, false));
         // One answer larger than any backlog of events may be.
         outbox.reply(Encoded::Text("x".repeat(EVENT_BACKLOG + 1)), false);
         assert!(!outbox.overloaded());
@@ -782,7 +955,7 @@ mod tests {
     }
     #[test]
     fn a_client_that_reports_nothing_still_gets_its_answer() {
-        let mut outbox = Outbox::new(link(true, false));
+        let mut outbox = unheld(link(true, false));
         outbox.reply(
             Encoded::Pieces {
                 bytes: vec![b'x'; 600_000],
@@ -836,7 +1009,7 @@ mod tests {
                 Poll::Ready(Ok(()))
             }
         }
-        let mut outbox = Outbox::new(link(false, false));
+        let mut outbox = unheld(link(false, false));
         outbox.reply(Encoded::Text("one\n".into()), false);
         outbox.reply(Encoded::Text("two\n".into()), false);
         let mut sink = Busy(Vec::new(), false);
@@ -924,5 +1097,99 @@ mod tests {
         assert!(fits(&value, &mut budget));
         assert!(1000 - budget >= value.to_string().len());
         assert!(!fits(&json!("x".repeat(100)), &mut 50));
+    }
+    /// Every data message `next` hands out now, as frames.
+    fn sendable(outbox: &mut Outbox) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while outbox.has_next() {
+            if let Some(Message::Text(text)) = outbox.next() {
+                frames.push(serde_json::from_str(text.as_str().trim_end()).unwrap());
+            }
+        }
+        frames
+    }
+    #[test]
+    fn streamed_text_waits_for_the_client_to_read_and_merges_meanwhile() {
+        // Without pieces, so the large frame stays one text message.
+        let mut outbox = unheld(link(false, false));
+        // gateway.ready went out, and the client reported reading it.
+        outbox.urgent(Message::Text("{\"ready\":true}\n".into()));
+        assert_eq!(sendable(&mut outbox).len(), 1);
+        outbox.ack(1);
+        // A frame as large as the window fills it until the client reads it.
+        outbox.event(&delta(1, &"x".repeat(WINDOW_START), "m1"));
+        assert_eq!(sendable(&mut outbox).len(), 1);
+        for seq in 2..50 {
+            outbox.event(&delta(seq, "y", "m1"));
+            assert!(sendable(&mut outbox).is_empty(), "the window is full");
+        }
+        // Pings never wait.
+        outbox.urgent(Message::Ping(Vec::new().into()));
+        assert!(matches!(outbox.next(), Some(Message::Ping(_))));
+        outbox.ack(2);
+        let frames = sendable(&mut outbox);
+        assert_eq!(frames.len(), 1, "48 tokens went as one frame");
+        assert_eq!(frames[0]["params"]["payload"]["text"], "y".repeat(48));
+        assert_eq!(frames[0]["params"]["seq"], 49);
+    }
+    #[test]
+    fn a_client_that_never_reports_is_not_held_back() {
+        let mut outbox = unheld(link(true, true));
+        for id in 0..40 {
+            outbox.reply(
+                Encoded::Text(format!("{{\"id\":{id},\"pad\":\"{}\"}}\n", "z".repeat(WINDOW_START))),
+                false,
+            );
+        }
+        assert_eq!(sendable(&mut outbox).len(), 40);
+        assert!(outbox.flow.unacked.len() <= 1024);
+    }
+    #[test]
+    fn a_connection_that_stopped_reading_never_waits_for_reports() {
+        let mut outbox = unheld(link(true, true));
+        outbox.ack(0);
+        outbox.reply(Encoded::Text(format!("\"{}\"\n", "a".repeat(WINDOW_START))), false);
+        outbox.reply(Encoded::Text("{\"id\":2}\n".into()), false);
+        assert_eq!(sendable(&mut outbox).len(), 1);
+        // Reports cannot arrive while nothing is read: the rest must still go.
+        outbox.set_paused(true);
+        assert_eq!(sendable(&mut outbox).len(), 1);
+    }
+    #[test]
+    fn a_lone_delta_waits_briefly_for_the_next_tokens() {
+        let mut outbox = Outbox::new(link(true, true));
+        outbox.event(&delta(1, "a", "m1"));
+        let due = outbox.held_until().expect("held");
+        assert!(due > Instant::now());
+        assert!(sendable(&mut outbox).is_empty());
+        outbox.event(&delta(2, "b", "m1"));
+        // Anything behind it sends both at once.
+        outbox.reply(Encoded::Text("{\"id\":1}\n".into()), false);
+        assert_eq!(outbox.held_until(), None);
+        let frames = sendable(&mut outbox);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["params"]["payload"]["text"], "ab");
+        // And a held delta goes once its time is up.
+        outbox.event(&delta(3, "c", "m1"));
+        std::thread::sleep(DELTA_HOLD);
+        assert_eq!(sendable(&mut outbox).len(), 1);
+    }
+    #[test]
+    fn the_window_grows_with_the_rate_the_client_reads_at() {
+        let mut flow = Flow::default();
+        let mut now = Instant::now();
+        flow.ack(0, now);
+        assert_eq!(flow.window(), WINDOW_START);
+        // 1 MB a second read back after 100 ms: a fast link.
+        for _ in 0..20 {
+            for _ in 0..10 {
+                flow.sent(10_000, now);
+            }
+            now += Duration::from_millis(100);
+            flow.ack(flow.sent, now);
+        }
+        let window = flow.window();
+        assert!(window > 400_000, "{window}");
+        assert!(window < 1_000_000, "{window}");
     }
 }

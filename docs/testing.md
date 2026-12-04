@@ -237,9 +237,11 @@ route and composer checked before continuing.
 - A bad connection, the same way: `node scripts/dev/net-bench.mjs` puts a
   proxy between the browser and the daemon that adds delay, a bandwidth cap,
   stalls and drops, on three networks (`lan`; `far`, a 300 ms round trip;
-  `poor`, 700 ms at 1.5 Mbit/s with a stall every nine seconds). For each it
-  reports how long the app takes to become usable on a device that holds
-  nothing, how far behind the daemon a reply shows, and what the person sees
+  `poor`, 700 ms at 1.5 Mbit/s with a stall every nine seconds), and on
+  request `bad`, 600 ms at 200 kbit/s, where a reply's frames fill the link.
+  For each it reports how long the app takes to become usable on a device
+  that holds nothing, how far behind the daemon a reply shows and in how many
+  frames it came, and what the person sees
   when the link stalls, is reset, dies without a word, or is gone for 20 and
   for 45 seconds: whether the window locked, whether a cached chat still
   opens, and whether a message sent meanwhile arrives. `PROFILES` and

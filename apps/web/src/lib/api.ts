@@ -668,11 +668,22 @@ export function roomsSend(
   return rpcCall<{ event: RoomEvent }>('hexbot.rooms.send', { attachments, id, text })
 }
 
+/**
+ * A page of a room's log. A read ahead of time is `background`: on a slow
+ * link it arrives behind every reply and event instead of in front of them.
+ */
 export function roomsLog(
   id: string,
-  options: { after_seq?: number; before_seq?: number; limit?: number } = {}
+  options: { after_seq?: number; before_seq?: number; limit?: number } = {},
+  background = false
 ): Promise<{ events: RoomEvent[] }> {
-  return rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', { id, ...options })
+  const params = { id, ...options }
+
+  return background
+    ? rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params)
 }
 
 export function roomsStop(id: string): Promise<{ stopped: boolean }> {

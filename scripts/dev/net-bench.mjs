@@ -5,7 +5,7 @@
 //
 // Build the daemon and web bundle, then run: node scripts/dev/net-bench.mjs
 //
-//   PROFILES=lan,far,poor  networks to measure (see `profiles` below)
+//   PROFILES=lan,far,poor  networks to measure (see `profiles` below; also `bad`)
 //   BOTS=6                 bots; every chat but the first is seeded with history
 //   TURNS=25  ROW_KB=12    size of each seeded chat (about 1 MB)
 //   TOKENS=300 TOKEN_MS=25 the streamed reply: words, and the gap between them
@@ -47,7 +47,9 @@ const SCENARIOS = (process.env.SCENARIOS ?? 'start,send,stall,cut,silent,offline
 const profiles = {
   lan: { delay: 1, jitter: 0, down: 0, up: 0 },
   far: { delay: 150, jitter: 30, down: 8_000_000, up: 2_000_000 },
-  poor: { delay: 350, jitter: 120, down: 1_500_000, up: 500_000, hiccup: { every: 9000, ms: 1500 } }
+  poor: { delay: 350, jitter: 120, down: 1_500_000, up: 500_000, hiccup: { every: 9000, ms: 1500 } },
+  // A phone on one bar: here a streamed reply's frames, not its text, fill the link.
+  bad: { delay: 300, jitter: 30, down: 200_000, up: 100_000 }
 }
 const PROFILES = (process.env.PROFILES ?? 'lan,far,poor').split(',')
 
@@ -409,6 +411,9 @@ try {
   await context.addInitScript(recorder)
   let page
   let sockets = 0
+  // Messages the page's socket received: a reply sent a token at a time is
+  // hundreds of them, one merged while the link is slow a few.
+  let framesDown = 0
   const openPage = async () => {
     await page?.close()
     page = await context.newPage()
@@ -416,6 +421,7 @@ try {
     page.on('pageerror', error => errors.push(error.message))
     page.on('websocket', ws => {
       sockets++
+      ws.on('framereceived', () => framesDown++)
       if (!process.env.FRAMES) return
       const at = () => String(Date.now() % 1000000).padStart(6)
       console.log(at(), 'socket', ws.url().replace(/ticket=[^&]+/, 'ticket=…'))
@@ -445,6 +451,7 @@ try {
   }
   let sentAt = 0
   let downAtSend = 0
+  let framesAtSend = 0
   const watch = tag =>
     page.evaluate(tag => {
       Object.assign(window.__bench, { tag, samples: [], lockedMs: 0, lockedSpans: 0, noticeMs: 0 })
@@ -457,6 +464,7 @@ try {
     await composer.fill(`run:${tag}`)
     sentAt = Date.now()
     downAtSend = proxy.counters().down
+    framesAtSend = framesDown
     await composer.press('Enter')
   }
   const shown = () => page.evaluate(() => window.__bench.samples.at(-1)?.[1] ?? 0)
@@ -486,7 +494,8 @@ try {
       windowLockedMs: bench.lockedMs,
       timesLocked: bench.lockedSpans,
       noticeMs: bench.noticeMs,
-      kilobytesDown: (proxy.counters().down - downAtSend) / 1024
+      kilobytesDown: (proxy.counters().down - downAtSend) / 1024,
+      framesDown: framesDown - framesAtSend
     }
     return Object.fromEntries(Object.entries(result).map(([key, value]) => [key, round(value)]))
   }

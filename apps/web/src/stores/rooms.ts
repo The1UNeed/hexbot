@@ -328,19 +328,23 @@ interface LogUpdate {
 async function fetchLog(
   id: string,
   current: RoomEvent[],
-  baseline: number | undefined
+  baseline: number | undefined,
+  background = false
 ): Promise<LogUpdate> {
   const after = !baseline ? 0 : syncedSeq(current.filter(event => event.seq >= baseline))
 
+  const read = (page: { after_seq?: number; before_seq?: number; limit: number }) =>
+    background ? roomsLog(id, page, true) : roomsLog(id, page)
+
   if (after) {
-    const { events } = await roomsLog(id, { after_seq: after, limit: LOG_PAGE })
+    const { events } = await read({ after_seq: after, limit: LOG_PAGE })
 
     if (events.length < LOG_PAGE) {
       return { events, latest: false }
     }
   }
 
-  const { events } = await roomsLog(id, { before_seq: Number.MAX_SAFE_INTEGER, limit: LOG_PAGE })
+  const { events } = await read({ before_seq: Number.MAX_SAFE_INTEGER, limit: LOG_PAGE })
 
   return { events, latest: true }
 }
@@ -570,10 +574,12 @@ export const useRooms = create<RoomsState>((set, get) => ({
           const valid = () => currentRead() && currentRoom() && Boolean(get().byId[room.id])
 
           try {
+            // Read ahead for rooms the user may open: never in front of what they do now.
             const update = await fetchLog(
               room.id,
               get().eventsByRoom[room.id] ?? [],
-              get().logBaseline[room.id]
+              get().logBaseline[room.id],
+              true
             )
 
             if (!valid()) {

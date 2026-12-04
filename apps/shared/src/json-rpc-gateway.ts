@@ -179,6 +179,12 @@ const PIECE_BACKGROUND = 4
 const RECEIVED_EVERY = 64 * 1024
 /** An answer asked for ahead of time is offered to the app for this long. */
 const ANTICIPATED_FOR_MS = 30_000
+// Read reports (`gateway.ready` with `flow`): the daemon keeps about half a
+// second in flight from the rate this client reads at, and merges streamed
+// text while the rest waits. It learns that rate from these reports: at once
+// after this much, otherwise soon after the last message.
+const ACK_BYTES = 8 * 1024
+const ACK_DELAY_MS = 25
 
 /** One call, however its params were written. */
 function signature(method: string, params: Record<string, unknown>): string {
@@ -197,6 +203,23 @@ function signature(method: string, params: Record<string, unknown>): string {
 }
 
 class ResumeRefused extends Error {}
+
+/** A message's size on the wire, near enough for read reports. */
+function messageSize(data: unknown): number {
+  if (typeof data === 'string') {
+    return data.length
+  }
+
+  if (data instanceof ArrayBuffer) {
+    return data.byteLength
+  }
+
+  if (ArrayBuffer.isView(data)) {
+    return data.byteLength
+  }
+
+  return 0
+}
 
 function randomKey(): string {
   const bytes = new Uint8Array(9)
@@ -264,6 +287,12 @@ export class JsonRpcGatewayClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatSequence = 0
   private lastInboundAt = 0
+  /** Data messages this socket received, for `gateway.ack`. */
+  private received = 0
+  private receivedSinceAck = 0
+  private ackTimer: ReturnType<typeof setTimeout> | null = null
+  /** The daemon reads `gateway.ack` on this socket. */
+  private flow = false
   /** Bytes still leaving at the last heartbeat: an upload moving is a link working. */
   private lastBuffered = 0
   /**
@@ -454,6 +483,10 @@ export class JsonRpcGatewayClient {
     this.pieces.clear()
     this.backgroundReceived = 0
     this.backgroundReported = 0
+    this.received = 0
+    this.receivedSinceAck = 0
+    this.flow = false
+    this.clearAckTimer()
 
     socket.addEventListener('message', message => {
       if (this.socket !== socket) {
@@ -462,7 +495,10 @@ export class JsonRpcGatewayClient {
 
       this.lastInboundAt = Date.now()
       this.awaitingSince = null
+      this.received += 1
+      this.receivedSinceAck += messageSize(message.data)
       this.handleMessage(message.data)
+      this.acknowledge(socket)
     })
 
     socket.addEventListener('close', event => {
@@ -625,6 +661,7 @@ export class JsonRpcGatewayClient {
     } finally {
       this.socket = null
       this.stopHeartbeat()
+      this.clearAckTimer()
       this.setState('closed')
       this.rejectAllPending(new Error(this.options.closedErrorMessage))
     }
@@ -990,6 +1027,7 @@ export class JsonRpcGatewayClient {
     if (frame.method === 'event' && frame.params?.type) {
       if (frame.params.type === 'gateway.ready') {
         const ready = (frame.params.payload ?? {}) as {
+          flow?: unknown
           replay_epoch?: unknown
           resume?: unknown
           resumed?: { complete?: unknown }
@@ -998,6 +1036,8 @@ export class JsonRpcGatewayClient {
 
         const epoch = typeof ready.replay_epoch === 'string' ? ready.replay_epoch : ''
         const resume = this.resume
+
+        this.flow = ready.flow === true
 
         if (resume) {
           // The new socket of a connection that never closed. It continues
@@ -1296,6 +1336,42 @@ export class JsonRpcGatewayClient {
     }
   }
 
+  /** Tells a daemon that reads reports how many messages this socket has read. */
+  private acknowledge(socket: WebSocketLike): void {
+    if (!this.flow || this.socket !== socket) {
+      return
+    }
+
+    if (this.receivedSinceAck >= ACK_BYTES) {
+      this.sendAck(socket)
+    } else if (this.ackTimer === null) {
+      this.ackTimer = setTimeout(() => this.sendAck(socket), ACK_DELAY_MS)
+    }
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer)
+      this.ackTimer = null
+    }
+  }
+
+  private sendAck(socket: WebSocketLike): void {
+    this.clearAckTimer()
+
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+      return
+    }
+
+    this.receivedSinceAck = 0
+
+    try {
+      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'gateway.ack', params: { n: this.received } }))
+    } catch {
+      // The close handler takes over.
+    }
+  }
+
   /**
    * This connection's socket is gone. If the daemon resumes and the caller
    * gave a way to reopen, the connection stays open and gets a new socket;
@@ -1308,6 +1384,7 @@ export class JsonRpcGatewayClient {
 
     this.socket = null
     this.stopHeartbeat()
+    this.clearAckTimer()
     this.pieces.clear()
 
     try {
