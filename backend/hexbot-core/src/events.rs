@@ -35,24 +35,33 @@ impl Entry {
     fn seq(&self) -> u64 {
         self.frame["params"]["seq"].as_u64().unwrap_or(0)
     }
-    /// The frame as a client that last saw `last` still needs it.
-    fn after(&self, last: u64) -> Value {
-        let mut frame = self.frame.clone();
-        let seen = self
-            .parts
-            .iter()
-            .find(|(seq, _)| *seq > last)
-            .map_or(0, |(_, offset)| *offset);
-        if seen > 0
-            && let Some(Value::String(text)) = frame["params"]["payload"].get_mut("text")
-        {
-            text.replace_range(..seen, "");
+    /// The frame as a client that last saw `last` still needs it, holding
+    /// only the deltas up to `until`; none when it holds nothing in between.
+    fn between(&self, last: u64, until: u64) -> Option<Value> {
+        if self.parts.is_empty() {
+            let seq = self.seq();
+            return (last < seq && seq <= until).then(|| self.frame.clone());
         }
-        frame
+        let inside = |seq: u64| last < seq && seq <= until;
+        let first = self.parts.iter().position(|(seq, _)| inside(*seq))?;
+        let end = self.parts.iter().position(|(seq, _)| *seq > until);
+        let newest = self.parts[end.unwrap_or(self.parts.len()) - 1].0;
+        let mut frame = self.frame.clone();
+        let params = &mut frame["params"];
+        if let Some(Value::String(text)) = params["payload"].get_mut("text") {
+            if let Some(end) = end {
+                text.truncate(self.parts[end].1);
+            }
+            text.replace_range(..self.parts[first].1, "");
+        }
+        params["seq"] = json!(newest);
+        Some(frame)
     }
 }
 /// A merged entry stops taking text at this size; the next delta starts another.
 const MERGED_ENTRY: usize = 1024 * 1024;
+/// What one merged delta's offset costs, counted toward the replay's limits.
+const PART_SIZE: usize = std::mem::size_of::<(u64, usize)>();
 #[derive(Default)]
 struct Log {
     seq: u64,
@@ -159,7 +168,7 @@ impl EventHub {
         match (text, log.frames.back_mut()) {
             (Some(text), Some(last))
                 if previous_of_owner == Some(last.seq())
-                    && last.size + text.len() <= MERGED_ENTRY
+                    && last.size + text.len() + PART_SIZE <= MERGED_ENTRY
                     && same_message(&last.frame, &frame) =>
             {
                 let start = last.seq();
@@ -172,8 +181,10 @@ impl EventHub {
                     held.push_str(text);
                 }
                 params["seq"] = json!(seq);
-                last.size += text.len();
-                log.bytes += text.len();
+                // The offset is retained too.
+                let size = text.len() + PART_SIZE;
+                last.size += size;
+                log.bytes += size;
             }
             _ => {
                 let size = frame.to_string().len();
@@ -222,6 +233,12 @@ impl EventHub {
         frame
     }
     pub fn since(&self, owner: &str, session: &str, last: u64) -> Value {
+        self.since_until(owner, session, last, None)
+    }
+    /// `until`, when given, is where the caller's live events begin
+    /// (`gateway.ready`'s `seq`): text after it comes live, never twice.
+    pub fn since_until(&self, owner: &str, session: &str, last: u64, until: Option<u64>) -> Value {
+        let until = until.unwrap_or(u64::MAX);
         let replay = self.0.replay.lock().unwrap_or_else(|e| e.into_inner());
         let log = replay.logs.get(&(owner.into(), session.into()));
         let latest = log.map_or(last, |log| log.seq);
@@ -229,8 +246,7 @@ impl EventHub {
             .map(|log| {
                 log.frames
                     .iter()
-                    .filter(|entry| entry.seq() > last)
-                    .map(|entry| entry.after(last)["params"].take())
+                    .filter_map(|entry| Some(entry.between(last, until)?["params"].take()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -251,8 +267,7 @@ impl EventHub {
             .iter()
             .filter(|((log_owner, _), log)| log_owner == owner && log.seq > last)
             .flat_map(|(_, log)| log.frames.iter())
-            .filter(|entry| entry.seq() > last)
-            .map(|entry| (entry.seq(), entry.after(last)))
+            .filter_map(|entry| Some((entry.seq(), entry.between(last, u64::MAX)?)))
             .collect::<Vec<_>>();
         frames.sort_by_key(|(seq, _)| *seq);
         (frames.into_iter().map(|(_, frame)| frame).collect(), true)
@@ -368,6 +383,18 @@ mod tests {
         let tail: String = (1000..5000).map(|n| format!("t{n} ")).collect();
         assert_eq!(rest["events"][0]["payload"]["text"], tail);
         assert_eq!(hub.since("a", "s", seqs[4999])["count"], 2);
+        // A new socket whose live events began at delta 3000 gets only the
+        // text before it: the rest comes live, never twice.
+        let until = hub.since_until("a", "s", seqs[999], Some(seqs[2999]));
+        let middle: String = (1000..3000).map(|n| format!("t{n} ")).collect();
+        assert_eq!(until["count"], 1);
+        assert_eq!(until["events"][0]["payload"]["text"], middle);
+        assert_eq!(until["events"][0]["seq"], seqs[2999]);
+        assert_eq!(hub.since_until("a", "s", start, Some(start))["count"], 0);
+        assert_eq!(
+            hub.since_until("a", "s", seqs[2999], Some(seqs[2999]))["count"],
+            0
+        );
         // A resumed socket gets the same, as whole frames.
         let (frames, complete) = hub.since_all("a", seqs[999]);
         assert!(complete, "a long reply never makes a resume impossible");

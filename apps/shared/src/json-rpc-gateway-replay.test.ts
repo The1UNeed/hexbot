@@ -30,9 +30,11 @@ class FakeWebSocket extends EventTarget {
   }
 
   // Test drivers
-  open(): void {
+  /** Opens, then says hello as the daemon does: `gateway.ready` comes first. */
+  open(ready: Record<string, unknown> = {}): void {
     this.readyState = 1
     this.dispatchEvent(new Event('open'))
+    this.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: ready } })
   }
 
   serverFrame(obj: unknown): void {
@@ -105,6 +107,43 @@ describe('JsonRpcGatewayClient event-seq tracking + replay resume', () => {
       expect(req.params).toMatchObject({ session_id: 's1', last_seen: 5 })
     })
 
+    client.close()
+  })
+
+  it('asks only for what came before the new socket, so streamed text never shows twice', async () => {
+    const client = makeClient()
+    const text: string[] = []
+    client.on('message.delta', e => text.push(String((e.payload as { text?: string }).text)))
+
+    const first = client.connect('ws://x')
+    let sock = sockets[sockets.length - 1]
+    sock.open({ seq: 0 })
+    await first
+    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 1, payload: { text: 'a' } } })
+
+    client.invalidate('drop')
+    const second = client.connect('ws://x')
+    sock = sockets[sockets.length - 1]
+    // Live events on this socket start after seq 3.
+    sock.open({ seq: 3 })
+    await second
+
+    await vi.waitFor(() => {
+      expect(sock.lastRequest().method).toBe('session.events.since')
+    })
+    const req = sock.lastRequest()
+    expect(req.params).toEqual({ session_id: 's1', last_seen: 1, until: 3 })
+    // A live frame that merged seqs 4 and 5 arrives during the replay.
+    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 5, payload: { text: 'de' } } })
+    sock.serverFrame({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { events: [{ type: 'message.delta', session_id: 's1', seq: 3, payload: { text: 'bc' } }] }
+    })
+
+    await vi.waitFor(() => {
+      expect(text.join('')).toBe('abcde')
+    })
     client.close()
   })
 

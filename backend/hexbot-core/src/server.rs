@@ -452,10 +452,11 @@ impl App {
             "gateway.capabilities" => Ok(
                 json!({"heartbeat":true,"change_events":true,"replay_epoch":self.events.epoch()}),
             ),
-            "session.events.since" => Ok(self.events.since(
+            "session.events.since" => Ok(self.events.since_until(
                 owner,
                 common::required(p, "session_id")?,
                 p["last_seen"].as_u64().unwrap_or(0),
+                p["until"].as_u64(),
             )),
             "hexbot.info" => Ok(json!({
                 "transcript_identity": true,
@@ -2369,8 +2370,10 @@ async fn connection(
         crate::app_updates::connected(&app.home, &owner, &device_id, connection_id);
     }
     'connection: loop {
-        // Requests that waited for a free slot start, oldest first.
-        while tasks.len() < WS_REQUESTS
+        // Requests that waited for a free slot start, oldest first, unless
+        // answers are piling up unread.
+        while out.takes_requests()
+            && tasks.len() < WS_REQUESTS
             && let Some((permit, request)) = waiting.pop_front()
         {
             run_request(
@@ -2582,7 +2585,10 @@ async fn connection(
                         let ping = request
                             .as_ref()
                             .is_ok_and(|request| request["method"] == "gateway.ping");
-                        if ping || (tasks.len() < WS_REQUESTS && waiting.is_empty()) {
+                        if tasks.len() + waiting.len() >= WS_REQUESTS_HARD {
+                            close(&mut sink, 1013, "Too many requests").await;
+                            break 'connection;
+                        } else if ping || (tasks.len() < WS_REQUESTS && waiting.is_empty()) {
                             run_request(
                                 &mut tasks,
                                 &app,
@@ -2594,9 +2600,6 @@ async fn connection(
                                 permit,
                                 request,
                             );
-                        } else if tasks.len() + waiting.len() >= WS_REQUESTS_HARD {
-                            close(&mut sink, 1013, "Too many requests").await;
-                            break 'connection;
                         } else {
                             waiting.push_back((permit, request));
                         }

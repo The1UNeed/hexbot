@@ -150,7 +150,10 @@ function impairedProxy(target) {
     state,
     use: profile => (state.profile = profile),
     /** Nothing moves for `ms`; connections stay open. */
-    stall: ms => (state.stallUntil = performance.now() + ms),
+    stall: ms => {
+      if (process.env.CONNS) console.log(String(Date.now() % 1000000).padStart(6), `stall ${ms} ms`)
+      state.stallUntil = performance.now() + ms
+    },
     /** Every open connection is reset, as when the network changes and says so. */
     cut: () => {
       for (const link of state.links) {

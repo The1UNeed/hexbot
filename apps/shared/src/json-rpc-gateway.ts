@@ -566,10 +566,8 @@ export class JsonRpcGatewayClient {
         this.setState('open')
         this.askAhead()
         resolve()
-        // Lossless resume: drain events emitted while we were disconnected.
-        // Fire-and-forget so connect() latency is unaffected; only runs when
-        // we actually observed seq'd events before the drop.
-        void this.fetchReplay()
+        // Events missed while disconnected are fetched once `gateway.ready`
+        // says where this socket's live events begin.
       }
 
       const onError = () => {
@@ -1073,6 +1071,13 @@ export class JsonRpcGatewayClient {
         if (typeof ready.seq === 'number' && ready.seq > this.lastSeq) {
           this.lastSeq = ready.seq
         }
+
+        // Lossless reconnect: drain events emitted while we were disconnected,
+        // up to where this socket's live events begin, so streamed text that
+        // also comes live is never shown twice. Fire-and-forget so connect()
+        // latency is unaffected; only runs when we actually observed seq'd
+        // events before the drop.
+        void this.fetchReplay(typeof ready.seq === 'number' ? ready.seq : undefined)
       }
 
       // Something changed on the daemon: an answer asked for before it may be
@@ -1132,7 +1137,7 @@ export class JsonRpcGatewayClient {
    * non-increasing seqs and downstream stores key on event identity.
    * Best-effort: failures are swallowed (the next reconnect retries).
    */
-  private async fetchReplay(): Promise<void> {
+  private async fetchReplay(until?: number): Promise<void> {
     if (this.replayInFlight || this.lastSeenSeq.size === 0) {
       return
     }
@@ -1157,7 +1162,7 @@ export class JsonRpcGatewayClient {
         entries.map(([sid, lastSeen]) =>
           this.request<{ events?: Array<{ type: string; session_id?: string; seq?: number; payload?: unknown }> }>(
             'session.events.since',
-            { session_id: sid, last_seen: lastSeen },
+            until === undefined ? { session_id: sid, last_seen: lastSeen } : { session_id: sid, last_seen: lastSeen, until },
             REPLAY_REQUEST_TIMEOUT_MS
           )
         )
