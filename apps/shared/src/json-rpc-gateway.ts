@@ -614,7 +614,7 @@ export class JsonRpcGatewayClient {
       socket.addEventListener('open', onOpen, { once: true })
       socket.addEventListener('error', onError, { once: true })
 
-      const timeout = resuming ? RESUME_ATTEMPT_MS : this.options.connectTimeoutMs
+      const timeout = resuming ? this.resumeAttemptMs() : this.options.connectTimeoutMs
 
       if (timeout > 0) {
         timer = setTimeout(() => {
@@ -705,15 +705,26 @@ export class JsonRpcGatewayClient {
     }
 
     const asked = Date.now()
+    const buffered = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
 
     if (!this.ping(socket)) {
       return
     }
 
     setTimeout(() => {
-      if (this.socket === socket && this.lastInboundAt < asked) {
-        this.socketLost(socket, new Error('WebSocket did not answer'))
+      if (this.socket !== socket || this.lastInboundAt >= asked) {
+        return
       }
+
+      // The ping waits behind an upload that is still leaving: the link
+      // works, and the heartbeat goes on judging it.
+      const left = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
+
+      if (left < buffered) {
+        return
+      }
+
+      this.socketLost(socket, new Error('WebSocket did not answer'))
     }, deadlineMs)
   }
 
@@ -1479,7 +1490,7 @@ export class JsonRpcGatewayClient {
 
     try {
       const address = await new Promise<null | string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('reopen timed out')), RESUME_ATTEMPT_MS)
+        const timer = setTimeout(() => reject(new Error('reopen timed out')), this.resumeAttemptMs())
 
         this.options.reopen!(resume.attempt).then(
           value => {
@@ -1570,6 +1581,13 @@ export class JsonRpcGatewayClient {
     }
 
     this.setLink('up')
+  }
+
+  /** How long one step of a resume may take: never past the resume window. */
+  private resumeAttemptMs(): number {
+    const left = (this.resume?.deadline ?? Infinity) - Date.now()
+
+    return Math.max(1, Math.min(RESUME_ATTEMPT_MS, left))
   }
 
   private endResume(): void {

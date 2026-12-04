@@ -520,6 +520,40 @@ describe('a connection that outlives its socket', () => {
     client.close()
   })
 
+  it('never takes a probe waiting behind an upload for a dead socket', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient()
+    const first = await connected(client)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    // An upload is leaving; the probe's ping waits behind it.
+    first.bufferedAmount = 500_000
+    client.probe(3000)
+    first.bufferedAmount = 200_000
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(client.linkState).toBe('up')
+
+    // One that does not move is no sign of life.
+    client.probe(3000)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(client.linkState).toBe('down')
+    client.close()
+  })
+
+  it('gives up within the resume window even when a new socket never opens', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ resumeWindowMs: 4000 })
+    const first = await connected(client)
+
+    first.drop()
+    // The new socket stalls in its handshake: no open, no error.
+    await vi.advanceTimersByTimeAsync(4001)
+    expect(client.connectionState).toBe('closed')
+    client.close()
+  })
+
   it('never takes a slow clock for a dead socket', async () => {
     vi.useFakeTimers()
 
