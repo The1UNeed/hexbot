@@ -26,6 +26,8 @@ export interface ConnectionState {
    * events continue where they stopped.
    */
   link: LinkState
+  /** When the link last came back up; 0 if it never went down. */
+  linkUpAt: number
   /** The socket was replaced: what belongs to one socket, such as media links, is read again. */
   resumed: () => void
   setLink: (link: LinkState) => void
@@ -131,16 +133,21 @@ export const useConnection = create<ConnectionState>(set => ({
   epoch: null,
   error: null,
   link: 'up',
+  linkUpAt: 0,
   proofError: null,
   status: 'idle',
   target: readStoredTarget(),
 
   setLink(link) {
-    set({ link })
+    set(state => ({ link, linkUpAt: link === 'up' && state.link === 'down' ? Date.now() : state.linkUpAt }))
   },
 
   resumed() {
-    set(state => ({ connects: state.connects + 1, link: 'up' }))
+    set(state => ({
+      connects: state.connects + 1,
+      link: 'up',
+      linkUpAt: state.link === 'down' ? Date.now() : state.linkUpAt
+    }))
   },
 
   setStatus(status, options = {}) {

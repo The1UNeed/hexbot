@@ -767,10 +767,11 @@ export class JsonRpcGatewayClient {
   request<T>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs = this.options.requestTimeoutMs,
+    timeout?: number,
     signal?: AbortSignal,
     options: RequestOptions = {}
   ): Promise<T> {
+    const timeoutMs = timeout ?? this.options.requestTimeoutMs
     const socket = this.socket
     // While the link is down the call waits for the next socket.
     const waiting = this.resume !== null && this.state === 'open'
@@ -845,7 +846,7 @@ export class JsonRpcGatewayClient {
           }, timeoutMs)
         }
 
-        if (timeoutMs === this.options.requestTimeoutMs) {
+        if (timeout === undefined) {
           pending.restart = start
         }
 
@@ -1505,6 +1506,20 @@ export class JsonRpcGatewayClient {
       if (!current()) {
         return
       }
+
+      // Same daemon process, nothing missed: the events it kept follow this
+      // frame in order, and every call still waiting goes out again under its
+      // key. A socket that went in the meantime, or a call that cannot go
+      // out, makes this attempt fail like any other.
+      const socket = this.socket
+
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        throw new Error(this.options.closedErrorMessage)
+      }
+
+      for (const call of this.pending.values()) {
+        socket.send(call.frame)
+      }
     } catch (error) {
       if (!current()) {
         return
@@ -1546,19 +1561,9 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    // Same daemon process, nothing missed: the events it kept follow this
-    // frame in order, and every call still waiting goes out again under its key.
     this.resume = null
 
-    const socket = this.socket
-
     for (const call of this.pending.values()) {
-      try {
-        socket?.send(call.frame)
-      } catch {
-        break
-      }
-
       if (call.restart && call.timer === undefined) {
         call.restart()
       }

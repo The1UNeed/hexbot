@@ -73,7 +73,7 @@ describe('a bubble before the daemon takes it', () => {
       expect(screen.queryByText('Delivery unconfirmed')).toBeNull()
 
       // Back: it goes out now, and gets its whole time.
-      act(() => useConnection.setState({ link: 'up' }))
+      act(() => useConnection.getState().setLink('up'))
       act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS - 1))
       expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
       act(() => vi.advanceTimersByTime(1))
@@ -84,7 +84,29 @@ describe('a bubble before the daemon takes it', () => {
       expect(screen.queryByText('Delivery unconfirmed')).toBeNull()
       expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
     } finally {
-      useConnection.setState({ link: 'up', status: 'idle' })
+      useConnection.setState({ link: 'up', linkUpAt: 0, status: 'idle' })
+    }
+  })
+
+  it('counts from when the link came back even in a bubble shown again since', () => {
+    vi.useFakeTimers()
+    useConnection.setState({ link: 'up', status: 'connected' })
+
+    try {
+      const message = sent('sending')
+
+      act(() => useConnection.getState().setLink('down'))
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS * 2))
+      act(() => useConnection.getState().setLink('up'))
+      // Another chat was open while the link came back; this one is shown again now.
+      row(message)
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS - 1))
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByText('Delivery unconfirmed')).toBeInTheDocument()
+    } finally {
+      useConnection.setState({ link: 'up', linkUpAt: 0, status: 'idle' })
     }
   })
 

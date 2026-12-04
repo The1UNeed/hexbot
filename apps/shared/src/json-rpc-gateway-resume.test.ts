@@ -326,8 +326,8 @@ describe('a connection that outlives its socket', () => {
       () => 'answered',
       (error: Error) => error.message
     )
-    // Its own timeout runs on through a drop.
-    const quick = client.request('session.events.since', {}, 5_000).catch((error: Error) => error.message)
+    // A timeout the caller chose runs on through a drop, even one as long as the default.
+    const own = client.request('hexbot.bots.list', {}, 30_000).catch((error: Error) => error.message)
 
     await vi.advanceTimersByTimeAsync(25_000)
     first.drop()
@@ -339,13 +339,42 @@ describe('a connection that outlives its socket', () => {
       await vi.advanceTimersByTimeAsync(1500)
     }
 
-    await expect(quick).resolves.toBe('request timed out after 5s: session.events.since')
+    await expect(own).resolves.toBe('request timed out after 30s: hexbot.bots.list')
     const second = await resumeOn()
 
     expect(second.requests().map(request => request.method)).toEqual(['prompt.submit'])
     await vi.advanceTimersByTimeAsync(29_000)
     second.frame({ jsonrpc: '2.0', id: second.requests()[0]?.id, result: { ok: true } })
     await expect(outcome).resolves.toBe('answered')
+    client.close()
+  })
+
+  it('keeps the link down when the new socket goes as soon as it is confirmed', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient()
+    const first = await connected(client)
+    const call = client.request<{ ok: boolean }>('hexbot.bots.update', { name: 'owl' })
+
+    first.drop()
+    await settle()
+    const second = sockets.at(-1)!
+
+    second.open()
+    second.ready({ resumed: { complete: true, events: 0 } })
+    second.drop()
+    await settle()
+
+    // Not up on a socket that is gone: it tries again, and the call goes out there.
+    expect(client.linkState).toBe('down')
+    expect(client.connectionState).toBe('open')
+    await vi.advanceTimersByTimeAsync(5_000)
+    const third = await resumeOn()
+
+    expect(client.linkState).toBe('up')
+    expect(third.requests().map(request => request.method)).toEqual(['hexbot.bots.update'])
+    third.frame({ jsonrpc: '2.0', id: third.requests()[0]?.id, result: { ok: true } })
+    await expect(call).resolves.toEqual({ ok: true })
     client.close()
   })
 

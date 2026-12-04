@@ -1103,11 +1103,13 @@ describe('sending in a room', () => {
       expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
       expect(screen.queryByText('Not sent')).toBeNull()
       // Back: it gets its whole time from now.
-      act(() => useConnection.setState({ link: 'up' }))
-      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS))
+      act(() => useConnection.getState().setLink('up'))
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS - 1))
+      expect(screen.queryByText('Not sent')).toBeNull()
+      act(() => vi.advanceTimersByTime(1))
       expect(await screen.findByText('Not sent')).toBeVisible()
     } finally {
-      useConnection.setState({ link: 'up', status: 'idle' })
+      useConnection.setState({ link: 'up', linkUpAt: 0, status: 'idle' })
       vi.useRealTimers()
     }
   })
