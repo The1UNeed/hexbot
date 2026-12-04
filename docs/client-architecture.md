@@ -230,9 +230,10 @@ when multiple preserved owner conversations make its source uncertain.
 Sending: `prompt.submit {session_id, text, attachments}`. Each file is
 staged the moment it is dropped, picked or pasted, with `image.attach_bytes`
 (images), `file.attach {data_url, name}` (other files) or `pdf.attach`, one
-at a time (`app/conversation/draft-files.tsx`), in 768 KiB
+at a time (`app/conversation/draft-files.tsx`), in 192 KiB
 `attachments.part` calls, so the chip's percentage is what the daemon has
-confirmed; the attach call then names the upload. A daemon without parts
+confirmed and one part arrives well inside the daemon's 75 s silence limit
+even at 100 kbit/s; the attach call then names the upload. A daemon without parts
 cannot take a file back either: there the file stays on this device (`kept`)
 and goes whole with Send, as before; only media and PDFs preview from the
 local copy. A file taken out while it is on its

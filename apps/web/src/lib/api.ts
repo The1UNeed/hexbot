@@ -1416,8 +1416,13 @@ export function attachmentKind(mime: string, name: string): 'file' | 'image' | '
   return 'file'
 }
 
-/** How much of a file each `attachments.part` carries. */
-export const PART_BYTES = 768 * 1024
+/**
+ * How much of a file each `attachments.part` carries. Small enough that one
+ * part (about 256 KiB as base64) arrives in about 20 s even at 100 kbit/s: the
+ * daemon hears nothing while a message is still arriving, and takes a
+ * connection silent for 75 s for dead.
+ */
+export const PART_BYTES = 192 * 1024
 
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()

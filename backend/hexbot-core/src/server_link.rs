@@ -39,6 +39,10 @@ const BACKGROUND_WINDOW: u64 = 256 * 1024;
 /// A client that says nothing for this long gets the next window anyway: a
 /// lost report must not leave an answer waiting forever.
 const BACKGROUND_PATIENCE: Duration = Duration::from_secs(15);
+/// While background answers wait, they get one piece for every this much
+/// the main lane sends, so a read the app is now waiting on, such as a chat
+/// opened while it was being fetched ahead, never stalls behind a busy link.
+const BACKGROUND_SHARE: usize = 4 * PIECE;
 /// A client this far behind on events is closed and resumes from the event log.
 const EVENT_BACKLOG: usize = 32 * 1024 * 1024;
 /// While this much of answers waits to be written, no further request is
@@ -284,6 +288,8 @@ pub(super) struct Outbox {
     background_received: u64,
     /// When the last background piece went out or the last report came in.
     background_moved: Instant,
+    /// Bytes the main lane sent since the last background piece.
+    main_since_background: usize,
     flushing: bool,
     flow: Flow,
     hold: Duration,
@@ -304,6 +310,7 @@ impl Outbox {
             background_sent: 0,
             background_received: 0,
             background_moved: Instant::now(),
+            main_since_background: 0,
             flushing: false,
             flow: Flow::default(),
             hold: DELTA_HOLD,
@@ -446,16 +453,20 @@ impl Outbox {
         if let Some(message) = self.urgent.pop_front() {
             return Some(message);
         }
-        if !self.main_open() {
+        if !self.main_open()
+            || (self.main_since_background >= BACKGROUND_SHARE && self.background_open())
+        {
             return self.take_background();
         }
         match self.main.pop_front() {
             Some(Item::Text(text)) => {
                 self.written(text.len(), false);
+                self.main_sent(text.len());
                 return Some(Message::Text(text.into()));
             }
             Some(Item::Event(frame, size, _)) => {
                 self.written(size, true);
+                self.main_sent(size);
                 return match encode_text(format!("{frame}\n"), &self.link) {
                     Encoded::Text(text) => Some(Message::Text(text.into())),
                     // An event with a large payload, such as a tool's output.
@@ -470,6 +481,7 @@ impl Outbox {
             Some(Item::Pieces(mut pieces)) => {
                 let (message, size) = pieces.next();
                 self.written(size, pieces.event);
+                self.main_sent(size);
                 if !pieces.done() {
                     self.main.push_front(Item::Pieces(pieces));
                 }
@@ -479,10 +491,17 @@ impl Outbox {
         }
         self.take_background()
     }
+    /// Counts what the main lane sent while background answers wait.
+    fn main_sent(&mut self, size: usize) {
+        if !self.background.is_empty() {
+            self.main_since_background += size;
+        }
+    }
     fn take_background(&mut self) -> Option<Message> {
         if !self.background_open() {
             return None;
         }
+        self.main_since_background = 0;
         // Background answers take turns, so a short one is not stuck behind a long one.
         let mut pieces = self.background.pop_front()?;
         if self.background_sent - self.background_received >= BACKGROUND_WINDOW {
@@ -1171,6 +1190,33 @@ mod tests {
         // Reports cannot arrive while nothing is read: the rest must still go.
         outbox.set_paused(true);
         assert_eq!(sendable(&mut outbox).len(), 1);
+    }
+    #[test]
+    fn a_background_answer_moves_while_the_main_lane_stays_busy() {
+        let mut outbox = unheld(link(true, false));
+        outbox.reply(
+            Encoded::Pieces {
+                bytes: format!("\"{}\"\n", "b".repeat(100_000)).into_bytes(),
+                gzip: false,
+            },
+            true,
+        );
+        // Answers keep coming on the main lane, 8 KiB each.
+        let mut background = 0;
+        for n in 0..40 {
+            outbox.reply(
+                Encoded::Text(format!(
+                    "{{\"id\":{n},\"x\":\"{}\"}}\n",
+                    "m".repeat(8 * 1024)
+                )),
+                false,
+            );
+            if let Some(Message::Binary(_)) = outbox.next() {
+                background += 1;
+            }
+        }
+        // About one piece for every 64 KiB of the main lane, never more.
+        assert!((4..=6).contains(&background), "{background}");
     }
     #[test]
     fn background_answers_go_on_while_nothing_is_read() {
