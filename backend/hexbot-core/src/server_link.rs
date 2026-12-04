@@ -361,9 +361,7 @@ impl Outbox {
     fn main_open(&self) -> bool {
         !self.main.is_empty()
             && self.window_open()
-            && self
-                .held_until()
-                .is_none_or(|due| due <= Instant::now())
+            && self.held_until().is_none_or(|due| due <= Instant::now())
     }
     /// An answer to a request. One asked for in the background never holds
     /// back an event or another answer.
@@ -1137,7 +1135,10 @@ mod tests {
         let mut outbox = unheld(link(true, true));
         for id in 0..40 {
             outbox.reply(
-                Encoded::Text(format!("{{\"id\":{id},\"pad\":\"{}\"}}\n", "z".repeat(WINDOW_START))),
+                Encoded::Text(format!(
+                    "{{\"id\":{id},\"pad\":\"{}\"}}\n",
+                    "z".repeat(WINDOW_START)
+                )),
                 false,
             );
         }
@@ -1148,7 +1149,10 @@ mod tests {
     fn a_connection_that_stopped_reading_never_waits_for_reports() {
         let mut outbox = unheld(link(true, true));
         outbox.ack(0);
-        outbox.reply(Encoded::Text(format!("\"{}\"\n", "a".repeat(WINDOW_START))), false);
+        outbox.reply(
+            Encoded::Text(format!("\"{}\"\n", "a".repeat(WINDOW_START))),
+            false,
+        );
         outbox.reply(Encoded::Text("{\"id\":2}\n".into()), false);
         assert_eq!(sendable(&mut outbox).len(), 1);
         // Reports cannot arrive while nothing is read: the rest must still go.
