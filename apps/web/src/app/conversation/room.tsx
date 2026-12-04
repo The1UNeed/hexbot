@@ -36,7 +36,7 @@ import { NoticeDock } from './notices/notice-dock'
 import { useSearchJump } from './search-jump'
 import { type Ask, liveMood } from './steps'
 import { TagScope } from './tags'
-import { DeliveryMark, NotSent, SEND_TIMEOUT_MS } from './unsent'
+import { DeliveryMark, NotSent, useLate } from './unsent'
 import { placeCaret, useVoice } from './voice'
 import { StatusLine, WorkStatus } from './work-status'
 
@@ -63,6 +63,8 @@ interface Unsent {
   roomId: string
   /** When it was first sent: a matching message of yours from then on is this one. */
   sentAt: number
+  /** When this attempt went out, while it is sending. */
+  since?: number
   text: string
 }
 
@@ -519,7 +521,7 @@ export function RoomConversation() {
     const earlier = inflight.current.get(item.id)
 
     if (earlier) {
-      patch(item.id, { delivery: 'sending', reason: undefined })
+      patch(item.id, { delivery: 'sending', reason: undefined, since: Date.now() })
 
       if ((await earlier) || !current()) {
         return
@@ -539,13 +541,9 @@ export function RoomConversation() {
       return
     }
 
-    patch(item.id, { delivery: 'sending', reason: undefined })
-
-    const timer = setTimeout(() => {
-      if (current()) {
-        patch(item.id, { delivery: 'failed', reason: 'The daemon has not answered yet.' })
-      }
-    }, SEND_TIMEOUT_MS)
+    // How long it may take is the bubble's to judge (`useLate`): the time
+    // stops while the app waits for a new socket.
+    patch(item.id, { delivery: 'sending', reason: undefined, since: Date.now() })
 
     const request = roomsSend(item.roomId, item.text).then(
       ({ event }) => {
@@ -571,7 +569,6 @@ export function RoomConversation() {
 
     inflight.current.set(item.id, request)
     await request
-    clearTimeout(timer)
 
     if (inflight.current.get(item.id) === request) {
       inflight.current.delete(item.id)
@@ -807,37 +804,7 @@ export function RoomConversation() {
               ]
             }),
             ...unsentHere.map(item => (
-              <article
-                className="flex flex-col items-end gap-1 py-1"
-                data-testid="room-unsent"
-                key={`unsent:${item.id}`}
-              >
-                <div className="flex max-w-[80%] flex-row-reverse gap-1">
-                  <div
-                    className={cn(
-                      'min-w-0 max-w-full',
-                      item.delivery === 'sending' && 'hex-pending'
-                    )}
-                  >
-                    <div className={cn(userBubbleClass, 'hex-message hex-message-mine')}>
-                      <div className="hex-prose">
-                        <Markdown text={item.text} />
-                      </div>
-                    </div>
-                  </div>
-                  <DeliveryMark
-                    delivery={item.delivery}
-                    onRetry={item.delivery === 'failed' ? () => void deliver(item) : undefined}
-                  />
-                </div>
-                {item.delivery === 'failed' ? (
-                  <NotSent
-                    label="Not sent"
-                    onRetry={() => void deliver(item)}
-                    reason={item.reason}
-                  />
-                ) : null}
-              </article>
+              <UnsentBubble item={item} key={`unsent:${item.id}`} onRetry={() => void deliver(item)} />
             )),
             ...Object.values(turns).flatMap(turn => {
               const transcript = turn.live_session_id
@@ -944,5 +911,28 @@ export function RoomConversation() {
         </div>
       </ScrollArea>
     </div>
+  )
+}
+
+/** Your room message until the room takes it: greyed while it goes, with Retry once late or refused. */
+function UnsentBubble({ item, onRetry }: { item: Unsent; onRetry: () => void }) {
+  const late = useLate(item.delivery === 'sending' ? item.since : undefined)
+  const failed = item.delivery === 'failed' || late
+  const reason = late ? 'The daemon has not answered yet.' : item.reason
+
+  return (
+    <article className="flex flex-col items-end gap-1 py-1" data-testid="room-unsent">
+      <div className="flex max-w-[80%] flex-row-reverse gap-1">
+        <div className={cn('min-w-0 max-w-full', !failed && 'hex-pending')}>
+          <div className={cn(userBubbleClass, 'hex-message hex-message-mine')}>
+            <div className="hex-prose">
+              <Markdown text={item.text} />
+            </div>
+          </div>
+        </div>
+        <DeliveryMark delivery={failed ? 'failed' : 'sending'} onRetry={failed ? onRetry : undefined} />
+      </div>
+      {failed ? <NotSent label="Not sent" onRetry={onRetry} reason={reason} /> : null}
+    </article>
   )
 }

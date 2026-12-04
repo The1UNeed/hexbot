@@ -92,6 +92,12 @@ type PendingCall = {
   frame: string
   reject: (error: Error) => void
   resolve: (value: unknown) => void
+  /**
+   * Starts the default timeout again. That time is for the daemon to answer
+   * over a working link, so it stops while the link is down and starts over
+   * when the call goes out on the next socket. A call's own timeout runs on.
+   */
+  restart?: () => void
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -826,16 +832,27 @@ export class JsonRpcGatewayClient {
       }
 
       if (timeoutMs > 0) {
-        pending.timer = setTimeout(() => {
-          if (this.pending.delete(id)) {
-            detach()
-            // Include the configured timeout so a caller (or a user looking
-            // at an error toast) can tell whether the default 30s window
-            // fired or a per-call override — e.g. /compress opts into 120s.
-            const seconds = Math.round(timeoutMs / 1000)
-            reject(new Error(`request timed out after ${seconds}s: ${method}`))
-          }
-        }, timeoutMs)
+        const start = () => {
+          pending.timer = setTimeout(() => {
+            if (this.pending.delete(id)) {
+              detach()
+              // Include the configured timeout so a caller (or a user looking
+              // at an error toast) can tell whether the default 30s window
+              // fired or a per-call override — e.g. /compress opts into 120s.
+              const seconds = Math.round(timeoutMs / 1000)
+              reject(new Error(`request timed out after ${seconds}s: ${method}`))
+            }
+          }, timeoutMs)
+        }
+
+        if (timeoutMs === this.options.requestTimeoutMs) {
+          pending.restart = start
+        }
+
+        // A default timeout made while the link is down starts when it goes out.
+        if (!waiting || !pending.restart) {
+          start()
+        }
       }
 
       // Abort drops the pending call immediately (no dangling resolver/timer);
@@ -1432,6 +1449,14 @@ export class JsonRpcGatewayClient {
         run: ++this.resumeRuns
       }
       this.setLink('down')
+
+      for (const call of this.pending.values()) {
+        if (call.restart && call.timer !== undefined) {
+          clearTimeout(call.timer)
+          call.timer = undefined
+        }
+      }
+
       void this.attemptResume(this.resume.run)
 
       return
@@ -1532,6 +1557,10 @@ export class JsonRpcGatewayClient {
         socket?.send(call.frame)
       } catch {
         break
+      }
+
+      if (call.restart && call.timer === undefined) {
+        call.restart()
       }
     }
 

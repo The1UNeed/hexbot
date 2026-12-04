@@ -324,9 +324,10 @@ impl Outbox {
             self.events_waiting += added;
             return;
         }
-        let size = frame["params"]["payload"]["text"]
-            .as_str()
-            .map_or(512, |text| text.len() + 256);
+        // Streamed text is counted by its text, as merges add to it; anything
+        // else, a tool's result say, by all of it.
+        let size = crate::events::delta_text(frame)
+            .map_or_else(|| frame.to_string().len(), |text| text.len() + 256);
         self.events_waiting += size;
         self.main
             .push_back(Item::Event(frame.clone(), size, Instant::now()));
@@ -931,6 +932,16 @@ mod tests {
         assert_eq!(whole[1].1.as_str().unwrap().len(), 600_000);
         assert_eq!(outbox.answers_waiting, 0);
         assert!(outbox.takes_requests());
+    }
+    #[test]
+    fn a_large_tool_result_counts_whole_toward_the_backlog() {
+        let mut outbox = unheld(link(false, false));
+        let result = "r".repeat(EVENT_BACKLOG / 2 + 1);
+        let tool = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"tool.complete","seq":1,"payload":{"result":{"output":result}}}});
+        outbox.event(&tool);
+        assert!(!outbox.overloaded());
+        outbox.event(&tool);
+        assert!(outbox.overloaded());
     }
     #[test]
     fn a_large_answer_is_not_a_slow_client_but_unread_answers_stop_new_requests() {

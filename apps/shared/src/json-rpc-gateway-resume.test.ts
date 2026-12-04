@@ -317,6 +317,38 @@ describe('a connection that outlives its socket', () => {
     client.close()
   })
 
+  it("stops a call's time while the link is down, and gives it all again once it goes out", async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ requestTimeoutMs: 30_000 })
+    const first = await connected(client)
+    const outcome = client.request('prompt.submit', { text: 'hi' }).then(
+      () => 'answered',
+      (error: Error) => error.message
+    )
+    // Its own timeout runs on through a drop.
+    const quick = client.request('session.events.since', {}, 5_000).catch((error: Error) => error.message)
+
+    await vi.advanceTimersByTimeAsync(25_000)
+    first.drop()
+
+    // Six seconds without a socket: every new one fails to open.
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(0)
+      sockets.at(-1)!.dispatchEvent(new Event('error'))
+      await vi.advanceTimersByTimeAsync(1500)
+    }
+
+    await expect(quick).resolves.toBe('request timed out after 5s: session.events.since')
+    const second = await resumeOn()
+
+    expect(second.requests().map(request => request.method)).toEqual(['prompt.submit'])
+    await vi.advanceTimersByTimeAsync(29_000)
+    second.frame({ jsonrpc: '2.0', id: second.requests()[0]?.id, result: { ok: true } })
+    await expect(outcome).resolves.toBe('answered')
+    client.close()
+  })
+
   it('keeps trying while the daemon cannot be reached, then gives up as a closed connection', async () => {
     vi.useFakeTimers()
 
