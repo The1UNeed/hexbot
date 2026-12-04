@@ -60,8 +60,9 @@ daemon is not reading (below) it does not wait for them.
 **Too many requests wait.** A connection runs 64 requests at once. More wait
 their turn in the daemon, in the order they came, so the client never loses
 its connection for asking too much at once. `gateway.ping` never waits, so
-the heartbeat keeps working while requests queue. Only more than 1024
-running and waiting at once closes the connection with 1013.
+the heartbeat keeps working while requests queue. While answers wait unread
+(over 64 MiB), no waiting request starts. Only more than 1024 requests
+running and waiting at once, pings included, closes the connection with 1013.
 
 **Large frames arrive in pieces.** For a `v=2` client, a frame of 32 KiB or
 more, an answer or an event, goes as binary messages of at most 16 KiB:
@@ -185,8 +186,11 @@ delay, a bandwidth cap, stalls and drops (`docs/testing.md`).
   `hexbot.info.recall: true` advertises the method.
 - History: `session.history {session_id, history_cursor?}` → `{messages,
   history_cursor: string, history_delta: boolean}`, using the same cursor
-  rules as `hexbot.sections.open`; `session.events.since` on reconnect, for
-  clients that do not resume (see Connection).
+  rules as `hexbot.sections.open`; `session.events.since {session_id,
+  last_seen, until?}` on reconnect, for clients that do not resume (see
+  Connection). A client sends `until` as the new socket's `gateway.ready`
+  `seq`: the replay then stops where that socket's live events start, so a
+  delta merged into a live frame is never shown twice.
 - Attachments: `image.attach_bytes {session_id, content_base64, filename}`,
   `file.attach {session_id, data_url, name}`, `pdf.attach {session_id, content_base64}`.
   `attachments.clear {session_id}` clears all unsubmitted attachments and removes
