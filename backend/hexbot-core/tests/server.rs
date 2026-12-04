@@ -1291,14 +1291,17 @@ async fn app_shutdown_closes_connected_clients_for_reconnect() {
 async fn many_requests_at_once_wait_and_every_one_is_answered() {
     let fixture = Fixture::new(false).await;
     let mut socket = fixture.socket(&fixture.token).await;
-    // More than a connection runs at once, in one message and in many.
+    // More than a connection runs at once, in one message and in many. Not
+    // pings, which never wait their turn.
     let frame = (0..150)
-        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}}).to_string())
+        .map(|id| {
+            json!({"jsonrpc":"2.0","id":id,"method":"gateway.capabilities","params":{}}).to_string()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     socket.send(Message::Text(frame.into())).await.unwrap();
     for id in 150..300 {
-        let request = json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}});
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"gateway.capabilities","params":{}});
         socket
             .send(Message::Text(request.to_string().into()))
             .await
@@ -1312,7 +1315,7 @@ async fn many_requests_at_once_wait_and_every_one_is_answered() {
                     for line in text.lines() {
                         let value: Value = serde_json::from_str(line).unwrap();
                         if let Some(id) = value["id"].as_u64() {
-                            assert_eq!(value["result"]["pong"], true, "{value}");
+                            assert_eq!(value["result"]["heartbeat"], true, "{value}");
                             answered.insert(id);
                         }
                     }
@@ -1334,7 +1337,9 @@ async fn multiline_overload_closes_instead_of_silently_dropping_requests() {
     let mut socket = fixture.socket(&fixture.token).await;
     // Only far more than any app sends in one message closes the connection.
     let frame = (0..1025)
-        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"gateway.ping","params":{}}).to_string())
+        .map(|id| {
+            json!({"jsonrpc":"2.0","id":id,"method":"gateway.capabilities","params":{}}).to_string()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     socket.send(Message::Text(frame.into())).await.unwrap();
@@ -1528,7 +1533,12 @@ if(c.type==='steer'){emit({type:'message_end',message:{role:'user',content:c.mes
     .await;
     let live = &opened["result"]["section"]["live_session_id"];
     assert!(live.is_string(), "{opened}");
-    socket.send(Message::Text(json!({"jsonrpc":"2.0","id":"prompt","method":"prompt.submit","params":{"session_id":live,"text":"long request"}}).to_string().into())).await.unwrap();
+    // Sent with a key, as the apps send it, so the client can ask again.
+    let prompt = json!({"jsonrpc":"2.0","id":"prompt","key":"client:prompt","method":"prompt.submit","params":{"session_id":live,"text":"long request","input_id":"4a7e1c9e-2f6b-4d1a-9c3e-8b5f0a1d2e3c"}});
+    socket
+        .send(Message::Text(prompt.to_string().into()))
+        .await
+        .unwrap();
     let (control, _) = tokio::time::timeout(Duration::from_secs(8), control.accept())
         .await
         .unwrap()
@@ -1565,6 +1575,15 @@ if(c.type==='steer'){emit({type:'message_end',message:{role:'user',content:c.mes
             .as_deref(),
         Some("started")
     );
+    // The client never read its answer, so it asks again under the same key.
+    // The run outlived its socket: this is its answer, not a second run that
+    // finds its input already taken.
+    reconnected
+        .send(Message::Text(prompt.to_string().into()))
+        .await
+        .unwrap();
+    let again = response(&mut reconnected, "prompt").await;
+    assert!(again.get("error").is_none(), "{again}");
     let reply = request(
         &mut reconnected,
         "finish",

@@ -93,6 +93,11 @@ struct Replay {
     /// Per owner, the newest event no longer retained. A client that last
     /// saw an older one cannot resume and reads everything again.
     lost: HashMap<String, u64>,
+    /// Per owner, the newest event emitted. Deltas merge in the log only when
+    /// nothing of that owner came between them: a replay sends a merged entry
+    /// at its newest position, and a client that saw an event in between
+    /// would lose the text before it.
+    newest: HashMap<String, u64>,
 }
 impl Replay {
     fn lose(&mut self, owner: &str, seq: u64) {
@@ -140,6 +145,7 @@ impl EventHub {
         replay.seq += 1;
         let seq = replay.seq;
         let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":kind,"session_id":session,"seq":seq,"payload":payload}});
+        let previous_of_owner = replay.newest.insert(owner.into(), seq);
         let log = replay
             .logs
             .entry((owner.into(), session.unwrap_or("").into()))
@@ -152,7 +158,9 @@ impl EventHub {
         let text = delta_text(&frame);
         match (text, log.frames.back_mut()) {
             (Some(text), Some(last))
-                if last.size + text.len() <= MERGED_ENTRY && same_message(&last.frame, &frame) =>
+                if previous_of_owner == Some(last.seq())
+                    && last.size + text.len() <= MERGED_ENTRY
+                    && same_message(&last.frame, &frame) =>
             {
                 let start = last.seq();
                 let params = &mut last.frame["params"];
@@ -369,6 +377,40 @@ mod tests {
         // Another message's deltas stay apart.
         delta("x", "m2");
         assert_eq!(hub.since("a", "s", start)["count"], 4);
+    }
+    #[test]
+    fn deltas_with_another_event_between_them_stay_apart_for_a_resume() {
+        let hub = EventHub::new();
+        let delta = |text: &str| {
+            seq(&hub.emit(
+                "a",
+                Some("s"),
+                "message.delta",
+                json!({"text":text,"message_id":"m"}),
+            ))
+        };
+        let start = delta("one ");
+        let between = seq(&hub.emit("a", None, "hexbot.bots.changed", json!({})));
+        delta("two");
+        // Another owner's event between them changes nothing for this one.
+        hub.emit("b", None, "hexbot.bots.changed", json!({}));
+        delta(" three");
+        let (frames, complete) = hub.since_all("a", start - 1);
+        assert!(complete);
+        let texts: Vec<_> = frames
+            .iter()
+            .map(|f| {
+                f["params"]["payload"]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(texts, ["one ", "", "two three"]);
+        // A client that saw the event in between still gets everything after it.
+        let (frames, _) = hub.since_all("a", between);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["params"]["payload"]["text"], "two three");
     }
     #[test]
     fn a_connection_that_missed_dropped_events_cannot_resume() {

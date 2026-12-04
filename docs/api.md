@@ -58,9 +58,10 @@ wait. A client that sends no reports is never held back, and while the
 daemon is not reading (below) it does not wait for them.
 
 **Too many requests wait.** A connection runs 64 requests at once. More wait
-in the socket: the daemon stops reading until one finishes, so the client
-never loses its connection for asking too much at once. Only more than 1024
-in one message closes it with 1013.
+their turn in the daemon, in the order they came, so the client never loses
+its connection for asking too much at once. `gateway.ping` never waits, so
+the heartbeat keeps working while requests queue. Only more than 1024
+running and waiting at once closes the connection with 1013.
 
 **Large frames arrive in pieces.** For a `v=2` client, a frame of 32 KiB or
 more, an answer or an event, goes as binary messages of at most 16 KiB:

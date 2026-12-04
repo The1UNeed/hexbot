@@ -34,11 +34,10 @@ mod link;
 mod media;
 
 pub(crate) const WS_MESSAGE_LIMIT: usize = 64 * 1024 * 1024;
-/// Requests one connection runs at once. More wait in the socket: the
-/// connection stops reading until one finishes, and the client never loses
-/// its connection for asking too much at once.
+/// Requests one connection runs at once. More wait their turn, so a client
+/// never loses its connection for asking too much at once.
 const WS_REQUESTS: usize = 64;
-/// More than this in one message is not an app talking.
+/// More than this running and waiting at once is not an app talking.
 const WS_REQUESTS_HARD: usize = 1024;
 
 pub struct App {
@@ -2338,6 +2337,8 @@ async fn connection(
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = tokio::time::Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
+    // Requests beyond `WS_REQUESTS`, in the order they came, with their bytes.
+    let mut waiting = std::collections::VecDeque::new();
     let bytes = Arc::new(tokio::sync::Semaphore::new(WS_MESSAGE_LIMIT));
     // Work for this app's own computer, once it attaches (machines.rs).
     let (computer_tx, mut computer_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -2368,7 +2369,27 @@ async fn connection(
         crate::app_updates::connected(&app.home, &owner, &device_id, connection_id);
     }
     'connection: loop {
-        let held = out.held_until();
+        // Requests that waited for a free slot start, oldest first.
+        while tasks.len() < WS_REQUESTS
+            && let Some((permit, request)) = waiting.pop_front()
+        {
+            run_request(
+                &mut tasks,
+                &app,
+                &owner,
+                &device_id,
+                &token,
+                (computer_tx.clone(), connection_id),
+                &link,
+                permit,
+                request,
+            );
+        }
+        // Once due, a held delta goes when the window and the socket allow;
+        // a deadline already past must not keep waking the loop.
+        let held = out
+            .held_until()
+            .filter(|due| *due > std::time::Instant::now());
         tokio::select! {
             _ = &mut revoked_rx => {
                 close(&mut sink, 4401, "Device revoked").await;
@@ -2477,7 +2498,7 @@ async fn connection(
             _ = ping.tick() => {
                 // A connection that died without a word would otherwise keep
                 // its place, and this app's computer, until the next write failed.
-                if !out.takes_requests() || tasks.len() >= WS_REQUESTS {
+                if !out.takes_requests() {
                     // Not listening is not silence.
                     heard = tokio::time::Instant::now();
                 } else if heard.elapsed() > SILENT_FOR {
@@ -2527,10 +2548,9 @@ async fn connection(
             _ = tokio::time::sleep_until(
                 held.unwrap_or_else(std::time::Instant::now).into()
             ), if held.is_some() => {}
-            // While too much of answers waits to be written, or every request
-            // slot is busy, nothing more is read: a client that asks faster
-            // than the daemon answers waits instead of losing its connection.
-            incoming = stream.next(), if out.takes_requests() && tasks.len() < WS_REQUESTS => match incoming {
+            // While too much of answers waits to be written, nothing more is
+            // read, so a client that asks without reading feels it.
+            incoming = stream.next(), if out.takes_requests() => match incoming {
                 Some(Ok(Message::Text(text))) => {
                     heard = tokio::time::Instant::now();
                     for line in text.split('\n').filter(|s| !s.trim().is_empty()) {
@@ -2558,25 +2578,28 @@ async fn connection(
                             }
                             continue;
                         }
-                        if tasks.len() >= WS_REQUESTS_HARD {
+                        // A ping says whether the link works: it never waits its turn.
+                        let ping = request
+                            .as_ref()
+                            .is_ok_and(|request| request["method"] == "gateway.ping");
+                        if ping || (tasks.len() < WS_REQUESTS && waiting.is_empty()) {
+                            run_request(
+                                &mut tasks,
+                                &app,
+                                &owner,
+                                &device_id,
+                                &token,
+                                (computer_tx.clone(), connection_id),
+                                &link,
+                                permit,
+                                request,
+                            );
+                        } else if tasks.len() + waiting.len() >= WS_REQUESTS_HARD {
                             close(&mut sink, 1013, "Too many requests").await;
                             break 'connection;
+                        } else {
+                            waiting.push_back((permit, request));
                         }
-                        let app = app.clone();
-                        let owner = owner.clone();
-                        let device_id = device_id.clone();
-                        let token = token.clone();
-                        let computer = (computer_tx.clone(), connection_id);
-                        let link = link.clone();
-                        tasks.spawn(async move {
-                            let _permit = permit;
-                            let background = request
-                                .as_ref()
-                                .is_ok_and(|request| request["background"] == true);
-                            let response =
-                                answer(app, owner, device_id, token, computer, request).await?;
-                            Some((link::encode(response, link).await, background))
-                        });
                     }
                 }
                 Some(Ok(Message::Ping(data))) => {
@@ -2587,7 +2610,7 @@ async fn connection(
                 Some(Ok(_)) => heard = tokio::time::Instant::now(),
             },
         }
-        out.set_paused(!out.takes_requests() || tasks.len() >= WS_REQUESTS);
+        out.set_paused(!out.takes_requests());
         if out.overloaded() {
             // The client resumes from the event log rather than from here.
             close(&mut sink, 1013, "Reconnect to recover missed events").await;
@@ -2601,6 +2624,33 @@ async fn connection(
     app.media.disconnect(connection_id);
     crate::machines::detach(&app.home, &device_id, connection_id);
     crate::app_updates::detach(&app.home, connection_id);
+}
+/// Starts one request of this connection; its answer goes to the outbox.
+#[allow(clippy::too_many_arguments)]
+fn run_request(
+    tasks: &mut tokio::task::JoinSet<Option<(link::Encoded, bool)>>,
+    app: &Arc<App>,
+    owner: &str,
+    device_id: &str,
+    token: &str,
+    computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
+    link: &link::Link,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    request: std::result::Result<Value, serde_json::Error>,
+) {
+    let app = app.clone();
+    let owner = owner.to_owned();
+    let device_id = device_id.to_owned();
+    let token = token.to_owned();
+    let link = link.clone();
+    tasks.spawn(async move {
+        let _permit = permit;
+        let background = request
+            .as_ref()
+            .is_ok_and(|request| request["background"] == true);
+        let response = answer(app, owner, device_id, token, computer, request).await?;
+        Some((link::encode(response, link).await, background))
+    });
 }
 /// One request, run at most once however often a client sends it. A request
 /// with a `key` that already ran answers what it answered then; one still
@@ -2660,12 +2710,18 @@ async fn answer(
                 // It was cancelled with its connection: this one runs it.
             }
             link::Begin::Run(running) => {
-                let response =
-                    handle_request(app, owner, device_id, token, computer, request).await;
-                if let Some(response) = &response {
-                    running.finish(response);
-                }
-                return response;
+                // It finishes even if this connection goes first: the client
+                // asks again on its next socket under the same key and must
+                // get this answer, not a second run of half of it.
+                let run = tokio::spawn(async move {
+                    let response =
+                        handle_request(app, owner, device_id, token, computer, request).await;
+                    if let Some(response) = &response {
+                        running.finish(response);
+                    }
+                    response
+                });
+                return run.await.ok().flatten();
             }
         }
     }

@@ -420,7 +420,9 @@ impl Outbox {
     fn background_open(&self) -> bool {
         !self.background.is_empty()
             && self.window_open()
-            && (self.background_sent - self.background_received < BACKGROUND_WINDOW
+            // Nor do background reports arrive while nothing is read.
+            && (self.paused
+                || self.background_sent - self.background_received < BACKGROUND_WINDOW
                 || self.background_moved.elapsed() > BACKGROUND_PATIENCE)
     }
     fn has_next(&self) -> bool {
@@ -1158,6 +1160,23 @@ mod tests {
         // Reports cannot arrive while nothing is read: the rest must still go.
         outbox.set_paused(true);
         assert_eq!(sendable(&mut outbox).len(), 1);
+    }
+    #[test]
+    fn background_answers_go_on_while_nothing_is_read() {
+        let mut outbox = unheld(link(true, false));
+        outbox.reply(
+            Encoded::Pieces {
+                bytes: format!("\"{}\"\n", "a".repeat(600_000)).into_bytes(),
+                gzip: false,
+            },
+            true,
+        );
+        while outbox.next().is_some() {}
+        assert!(!outbox.background.is_empty());
+        // The client's reports wait behind requests the daemon is not reading.
+        outbox.set_paused(true);
+        while outbox.next().is_some() {}
+        assert!(outbox.background.is_empty());
     }
     #[test]
     fn a_lone_delta_waits_briefly_for_the_next_tokens() {
