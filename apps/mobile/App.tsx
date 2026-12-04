@@ -980,7 +980,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
           name: mobile.info?.daemon_name || mobile.active.name,
           address: new URL(mobile.active.origin).host,
           via: mobile.active.kind === 'connect' ? ('connect' as const) : ('lan' as const),
-          state: mobile.connection === 'revoked' ? ('unauthorized' as const) : mobile.connection,
+          state:
+            mobile.connection === 'revoked'
+              ? ('unauthorized' as const)
+              : mobile.reconnecting
+                ? // Still connected: the list says so and nothing is taken away.
+                  ('reconnecting' as const)
+                : mobile.connection,
           version: mobile.info?.version,
           platform: mobile.info?.platform
         }

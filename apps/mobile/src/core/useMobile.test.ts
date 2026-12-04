@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   request: vi.fn(),
   revoked: () => {},
   event: (_event: unknown) => {},
+  link: (_link: 'up' | 'down') => {},
   ready: async () => {},
   connectionState: 'open' as 'open' | 'closed',
   session: null as null | { client: { connectionState: string } }
@@ -46,10 +47,18 @@ vi.mock('./session', () => ({
   MobileSession: class {
     client = { connectionState: 'open', request: state.request }
     #ready: () => Promise<void>
-    constructor(_daemon: unknown, _token: string, changed: (state: string) => void, ready: () => Promise<void>, event: (event: unknown) => void) {
+    constructor(
+      _daemon: unknown,
+      _token: string,
+      changed: (state: string) => void,
+      ready: () => Promise<void>,
+      event: (event: unknown) => void,
+      link?: (link: 'up' | 'down') => void
+    ) {
       this.#ready = ready
       state.ready = ready
       state.event = event
+      state.link = link ?? (() => {})
       state.revoked = () => changed('revoked')
       state.session = this
     }
@@ -126,6 +135,20 @@ beforeEach(() => {
   state.request.mockReset().mockImplementation(reply)
 })
 afterEach(cleanup)
+
+describe('a socket replaced without a new connection', () => {
+  it('asks for new media links and reads nothing else again', async () => {
+    const hook = await connected()
+    const before = hook.result.current.connects
+    const asked = state.request.mock.calls.length
+
+    act(() => state.link('down'))
+    act(() => state.link('up'))
+    // The daemon let go of the old socket's media links; the chat stays as it is.
+    expect(hook.result.current.connects).toBe(before + 1)
+    expect(state.request.mock.calls.length).toBe(asked)
+  })
+})
 
 describe('mobile navigation while a bot lookup waits', () => {
   it('keeps a chat opening until its history arrives', async () => {
@@ -1044,10 +1067,17 @@ describe('switching to a bot read ahead', () => {
     const missed = pause('hexbot.sections.history', params => params.id === 'owl-chat')
     await act(async () => { await hook.result.current.openRoom(room) })
     await missed.called
-    expect(state.request).toHaveBeenCalledWith('hexbot.sections.history', {
-      id: 'owl-chat',
-      history_cursor: 'first-daemon:1'
-    })
+    // Read in the background, so it never arrives in front of a reply.
+    expect(state.request).toHaveBeenCalledWith(
+      'hexbot.sections.history',
+      {
+        id: 'owl-chat',
+        history_cursor: 'first-daemon:1'
+      },
+      undefined,
+      undefined,
+      { background: true }
+    )
     // Back before that read lands: the held rows lack the answer, so none are drawn.
     const opened = pause('hexbot.sections.open')
     let opening!: Promise<void>

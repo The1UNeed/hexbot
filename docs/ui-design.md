@@ -683,9 +683,11 @@ starts with your name, the one Get Started asked for.
 
 ## States
 
-- Connecting, connected, reconnecting (with attempt count), unauthorised
-  (device token revoked: return to the connect screen with a message),
-  daemon offline (full-panel message with retry).
+- Connecting, connected, reconnecting (a small notice at the top with the
+  attempt count, Reconnect now and Connect to another daemon; the page stays
+  in use and nothing is covered), unauthorised (device token revoked: return
+  to the connect screen with a message), daemon offline (a daemon that never
+  answered: full-panel message with retry).
 - Empty roster: a single centred call to action to create a bot.
 - New bot: a dialog with a face and a name, nothing else (provider and
   model come from the defaults; "Change" reveals them). The bot then asks

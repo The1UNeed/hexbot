@@ -7,6 +7,125 @@ methods are used as-is for chat. Hexbot adds `hexbot.*` methods for its own
 data model. The native transport and event projection live in
 `backend/hexbot-core/src/server.rs` and `events.rs`.
 
+## Connection
+
+One WebSocket carries every call and every event, to the app, the browser and
+the phone alike, through a LAN, Tailscale or a Connect tunnel. It is built to
+keep working on a slow or lossy link, and a client that says nothing of what
+follows gets the plain protocol above, frame for frame, as before.
+
+A client says what it understands in the socket's address, next to its
+ticket:
+
+- `v=2`: large frames may arrive as pieces.
+- `gz=1`: pieces may be gzip. Clients ask for it only when the daemon is on
+  another computer.
+- `resume=<replay_epoch>.<seq>`: this socket replaces one that dropped; `seq`
+  is the last event the client saw.
+
+`gateway.ready` is always the first frame. Its payload:
+
+| field | meaning |
+|---|---|
+| `replay_epoch` | This daemon process. Event positions mean nothing across a restart. |
+| `seq` | Where this connection's events start. A client that resumes before any event arrived continues from here. |
+| `heartbeat` | `gateway.ping` is answered. |
+| `resume` | The daemon takes `key`, `background` and `resume=` (below). Absent on older daemons. |
+| `flow` | The daemon reads `gateway.ack` (below). Absent on older daemons. |
+| `resumed` | Only with `resume=`: `{complete, events}`. `complete: true` means the same process and every event since `seq` is still held; those `events` follow at once, in order, before anything newer. `false` means the client reads everything again, as after a first connect. |
+
+**Events never wait for a slow client.** The daemon queues what a connection
+has to write and goes on reading its requests. While frames wait, consecutive
+`message.delta` (or `reasoning.delta`) events for the same message join into
+one, with the texts appended and the newest `seq`. A lone delta waits 50 ms
+for the next tokens to join it. A connection that falls behind the event
+broadcast is caught up from the event log (512 entries per session, where a
+reply's deltas share one entry, so a resume never fails on a long reply);
+only when that no longer reaches is it closed with 1013, and the client
+resumes or reconnects.
+
+**Read reports.** Frames rarely wait in the daemon by themselves: the
+kernel's buffers, a proxy or a Connect tunnel take everything at once and
+hold it for the slow part of the path, so a reply would still go one token
+per frame. After a `gateway.ready` with `flow`, a client sends the
+notification `gateway.ack {n: <data messages read on this socket>}`, counting
+every text and binary message from `gateway.ready` on, at once after 8 KiB
+and otherwise 25 ms after the last message. From those reports the daemon
+learns the round trip and the rate the client reads at, and keeps about half
+a second of data in flight beyond the round trip (64 KiB until it knows);
+the rest waits, where streamed text merges. Pings and their answers never
+wait. A client that sends no reports is never held back, and while the
+daemon is not reading (below) it does not wait for them.
+
+**Too many requests wait.** A connection runs 64 requests at once. More wait
+their turn in the daemon, in the order they came, so the client never loses
+its connection for asking too much at once. `gateway.ping` never waits, so
+the heartbeat keeps working while requests queue. While answers wait unread
+(over 64 MiB), no waiting request starts. Only more than 1024 requests
+running and waiting at once, pings included, closes the connection with 1013.
+
+**Large frames arrive in pieces.** For a `v=2` client, a frame of 32 KiB or
+more, an answer or an event, goes as binary messages of at most 16 KiB:
+
+```
+byte 0     1 (a piece)
+byte 1     flags: 1 last, 2 gzip, 4 background
+bytes 2-5  stream number, big-endian
+bytes 6-   the next part of the frame
+```
+
+A client collects the parts of a stream and, at the piece marked last, treats
+the whole (gunzipped when flagged) as one text frame, in that place among the
+others. Every piece is a sign of life, so a 2 MB history on a slow link no
+longer looks like a dead socket; and gzip takes a history to about a fifth.
+
+**Background answers.** A request may carry `"background": true` beside its
+`id`: a read nobody is waiting on, such as a chat read ahead of time. Its
+answer, when large, goes a piece at a time only while nothing else waits, so
+it never holds back an event or another answer. The daemon sends at most 256
+KiB of such pieces beyond what the client has reported with the notification
+`gateway.received {background: <bytes so far on this socket>}`, sent every 64
+KiB and at the end of each background answer; that bounds what can sit in
+buffers along the way. A client that reports nothing still gets the next
+window after 15 seconds.
+
+**A request runs once, however often it is sent.** A request may carry a
+`"key"` beside its `id`, unique to that call (the apps use a random client id
+and the request id). A client whose socket dropped sends its unanswered
+requests again under the same keys: one that already ran answers what it
+answered then, one still running for the old connection is waited for, and
+only one the daemon never saw runs. Answers of up to 256 KiB are kept for 3
+minutes per device; a larger one is a read and runs again. A request
+cancelled with its connection runs again from the start. Requests whose
+answer belongs to one connection (`hexbot.files.read`, `hexbot.computers.*`,
+`hexbot.apps.*`, `hexbot.devices.list`) always run.
+
+**Replacing a socket.** A client that loses its socket mints another ticket
+and opens `/api/ws?ticket=…&v=2&resume=<epoch>.<seq>`. With `resumed.complete`
+it carries on: the missed events arrive, it sends its waiting requests again,
+and the connection never closed as far as the rest of the app is concerned.
+What the daemon ties to one socket starts again on the new one: the app's own
+computer (`hexbot.computers.attach`, whose running requests failed with the
+old socket), its update report, and links from `hexbot.files.read
+{stream_media}`. Close codes 1012 (the daemon is moving or restarting), 4401
+and 4403 (the device is revoked) are never resumed.
+
+**Liveness.** Clients ping with `gateway.ping` every 4 seconds and take a
+socket as dead once a ping has gone 10 seconds with nothing at all arriving
+after it (15 and 45 seconds against a daemon without `resume`, whose large
+answers arrive whole). It is the unanswered ping that counts, not the clock:
+a hidden browser tab runs its timers once a minute, and that says nothing
+about the socket. The
+daemon sends a WebSocket ping every 20 seconds and drops a connection it has
+not heard from in 75. Sockets are opened with `TCP_NODELAY`, so a small frame
+never waits for the one before it to be acknowledged.
+
+Requests may be sent as soon as the socket opens, before `gateway.ready`
+arrives; the apps send their first reads then.
+
+`scripts/dev/net-bench.mjs` measures all of this through a proxy that adds
+delay, a bandwidth cap, stalls and drops (`docs/testing.md`).
+
 ## Mapping
 
 | Hexbot | Core |
@@ -67,7 +186,11 @@ data model. The native transport and event projection live in
   `hexbot.info.recall: true` advertises the method.
 - History: `session.history {session_id, history_cursor?}` → `{messages,
   history_cursor: string, history_delta: boolean}`, using the same cursor
-  rules as `hexbot.sections.open`; `session.events.since` on reconnect.
+  rules as `hexbot.sections.open`; `session.events.since {session_id,
+  last_seen, until?}` on reconnect, for clients that do not resume (see
+  Connection). A client sends `until` as the new socket's `gateway.ready`
+  `seq`: the replay then stops where that socket's live events start, so a
+  delta merged into a live frame is never shown twice.
 - Attachments: `image.attach_bytes {session_id, content_base64, filename}`,
   `file.attach {session_id, data_url, name}`, `pdf.attach {session_id, content_base64}`.
   `attachments.clear {session_id}` clears all unsubmitted attachments and removes

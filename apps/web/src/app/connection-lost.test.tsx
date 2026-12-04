@@ -51,7 +51,7 @@ describe('ConnectionLost', () => {
     expect(screen.queryByTestId('connection-lost')).not.toBeInTheDocument()
   })
 
-  it('locks the window when the connection drops', () => {
+  it('leaves the page in use when a connection it had drops', () => {
     useConnection.setState({
       attempt: 3,
       daemon: { daemon_name: 'Studio' } as never,
@@ -59,19 +59,20 @@ describe('ConnectionLost', () => {
     })
     render(<Harness />)
 
-    const dialog = screen.getByRole('alertdialog', { name: 'Connection lost' })
-
-    expect(dialog).toHaveFocus()
-    expect(dialog).toHaveTextContent('Hexbot lost its connection to Studio.')
-    expect(screen.getByRole('status')).toHaveTextContent('Reconnecting, attempt 3…')
-    expect(screen.queryByText('app')).not.toBeInTheDocument()
+    expect(screen.getByText('app')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
   it('locks the app pages when the daemon never answered', () => {
-    useConnection.setState({ status: 'offline' })
+    useConnection.setState({ attempt: 3, status: 'offline' })
     render(<Harness />)
 
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('Hexbot cannot reach the daemon.')
+    const dialog = screen.getByRole('alertdialog', { name: 'Connection lost' })
+
+    expect(dialog).toHaveFocus()
+    expect(dialog).toHaveTextContent('Hexbot cannot reach the daemon.')
+    expect(screen.getByRole('status')).toHaveTextContent('Reconnecting, attempt 3…')
+    expect(screen.queryByText('app')).not.toBeInTheDocument()
   })
 
   it.each(['/connect', '/onboarding'])('leaves %s to its own first contact', page => {
@@ -82,17 +83,9 @@ describe('ConnectionLost', () => {
     expect(screen.getByText('app')).toBeInTheDocument()
   })
 
-  it('covers onboarding once a connection it had drops', () => {
-    pathname = '/onboarding'
-    useConnection.setState({ status: 'reconnecting' })
-    render(<Harness />)
-
-    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
-  })
-
   it('never covers the connect screen', () => {
     pathname = '/connect'
-    useConnection.setState({ status: 'reconnecting' })
+    useConnection.setState({ status: 'offline' })
     render(<Harness />)
 
     expect(screen.getByText('app')).toBeInTheDocument()
@@ -122,7 +115,7 @@ describe('ConnectionLost', () => {
   })
 
   it('retries now and offers another daemon', () => {
-    useConnection.setState({ status: 'reconnecting' })
+    useConnection.setState({ status: 'offline' })
     render(<Harness />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect now' }))

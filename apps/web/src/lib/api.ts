@@ -668,11 +668,22 @@ export function roomsSend(
   return rpcCall<{ event: RoomEvent }>('hexbot.rooms.send', { attachments, id, text })
 }
 
+/**
+ * A page of a room's log. A read ahead of time is `background`: on a slow
+ * link it arrives behind every reply and event instead of in front of them.
+ */
 export function roomsLog(
   id: string,
-  options: { after_seq?: number; before_seq?: number; limit?: number } = {}
+  options: { after_seq?: number; before_seq?: number; limit?: number } = {},
+  background = false
 ): Promise<{ events: RoomEvent[] }> {
-  return rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', { id, ...options })
+  const params = { id, ...options }
+
+  return background
+    ? rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params)
 }
 
 export function roomsStop(id: string): Promise<{ stopped: boolean }> {
@@ -963,12 +974,23 @@ export interface SectionHistory {
   messages: HistoryRow[]
 }
 
-/** A chat's stored history without starting its bot (`section_history` daemons). */
-export function sectionsHistory(id: string, historyCursor?: string): Promise<SectionHistory> {
-  return rpcCall<SectionHistory>('hexbot.sections.history', {
-    id,
-    ...(historyCursor && { history_cursor: historyCursor })
-  })
+/**
+ * A chat's stored history without starting its bot (`section_history`
+ * daemons). A read ahead of time is `background`: on a slow link it arrives
+ * behind every reply and event instead of in front of them.
+ */
+export function sectionsHistory(
+  id: string,
+  historyCursor?: string,
+  background = false
+): Promise<SectionHistory> {
+  const params = { id, ...(historyCursor && { history_cursor: historyCursor }) }
+
+  return background
+    ? rpcCall<SectionHistory>('hexbot.sections.history', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<SectionHistory>('hexbot.sections.history', params)
 }
 
 /** A full durable read; cache synchronization remains compatible with older daemons. */
@@ -1394,8 +1416,13 @@ export function attachmentKind(mime: string, name: string): 'file' | 'image' | '
   return 'file'
 }
 
-/** How much of a file each `attachments.part` carries. */
-export const PART_BYTES = 768 * 1024
+/**
+ * How much of a file each `attachments.part` carries. Small enough that one
+ * part (about 256 KiB as base64) arrives in about 20 s even at 100 kbit/s: the
+ * daemon hears nothing while a message is still arriving, and takes a
+ * connection silent for 75 s for dead.
+ */
+export const PART_BYTES = 192 * 1024
 
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()

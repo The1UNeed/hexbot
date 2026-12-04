@@ -1,7 +1,12 @@
 import type { Rpc } from './types'
 
-/** One part of a file as base64: 768 KiB in whole groups of four, so each part decodes alone. */
-export const PART_CHARS = 1024 * 1024
+/**
+ * One part of a file as base64: 192 KiB in whole groups of four, so each part
+ * decodes alone. Small enough to arrive in about 20 s even at 100 kbit/s: the
+ * daemon takes a connection silent for 75 s for dead, and hears nothing while
+ * a message is still arriving.
+ */
+export const PART_CHARS = 256 * 1024
 
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()

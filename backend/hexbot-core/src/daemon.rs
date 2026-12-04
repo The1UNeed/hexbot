@@ -425,8 +425,14 @@ async fn serve(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let router = server::router(app.clone());
         let mut serving = tokio::spawn(async move {
+            use axum::serve::ListenerExt;
             axum::serve(
-                listener,
+                // Small frames leave at once. Without this each waits for the
+                // one before it to be acknowledged, a whole round trip on a
+                // far link.
+                listener.tap_io(|socket| {
+                    let _ = socket.set_nodelay(true);
+                }),
                 router.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .with_graceful_shutdown(async {

@@ -335,6 +335,7 @@ clear, close and deletion cleanup apply to retained uploads.
 | Module | Responsibility |
 | --- | --- |
 | `server`, `daemon`, `cli`, `auth`, `events` | Transport, process lifecycle, CLI, users, pairing, replay |
+| `server_link` | What one connection writes on a slow link: its outbox, large frames in compressed pieces, background answers, and the answers kept so a request sent again runs once ([API](../../docs/api.md#connection)) |
 | `db`, `catalog`, `memory`, `runtime_store` | Existing data, bots, sections, skills, memory, transcripts |
 | `runtime`, `pi`, `runtime_delegation` | Pi sessions, streaming, attachments, approvals, clarification, delegation |
 | `rooms` | Concurrent responders, mentions, main-bot collection, limits, interruption |

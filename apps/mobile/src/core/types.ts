@@ -203,5 +203,7 @@ export type Rpc = <T = Record<string, unknown>>(
   method: string,
   params?: Record<string, unknown>,
   /** For a call that takes longer than most. */
-  timeoutMs?: number
+  timeoutMs?: number,
+  /** `background`: a read nobody waits on, which never holds back a reply on a slow link. */
+  options?: { background?: boolean }
 ) => Promise<T>

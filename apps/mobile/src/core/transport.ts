@@ -156,20 +156,30 @@ export async function connectGrant(
     token: login.device_token
   }
 }
+/** The socket's address with a one-time ticket: every socket needs a new one. */
+export async function gatewayAddress(
+  daemon: SavedDaemon,
+  token: string,
+  timeoutMs?: number
+): Promise<string> {
+  const url = `${daemon.origin}/api/auth/ws-ticket`
+  const { ticket } = await request<{ ticket: string }>(
+    url,
+    { method: 'POST', headers: await proofHeaders('POST', url, token) },
+    timeoutMs
+  )
+  if (!ticket) throw new Error('The daemon did not return a connection ticket.')
+  const ws = new URL('/api/ws', daemon.origin)
+  ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:'
+  ws.searchParams.set('ticket', ticket)
+  return ws.href
+}
 export async function openGateway(
   client: JsonRpcGatewayClient,
   daemon: SavedDaemon,
   token: string
 ): Promise<void> {
-  const url = `${daemon.origin}/api/auth/ws-ticket`
-  const { ticket } = await request<{ ticket: string }>(url, {
-    method: 'POST',
-    headers: await proofHeaders('POST', url, token)
-  })
-  if (!ticket) throw new Error('The daemon did not return a connection ticket.')
-  const ws = new URL('/api/ws', daemon.origin)
-  ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:'
-  ws.searchParams.set('ticket', ticket)
+  const address = await gatewayAddress(daemon, token)
   let unsubscribe = () => {}
   let timer: ReturnType<typeof setTimeout> | undefined
   const ready = new Promise<void>((resolve, reject) => {
@@ -180,7 +190,7 @@ export async function openGateway(
     )
   })
   try {
-    await Promise.all([client.connect(ws.href), ready])
+    await Promise.all([client.connect(address), ready])
   } finally {
     unsubscribe()
     clearTimeout(timer)

@@ -94,6 +94,16 @@ export function useMobile() {
   const [saved, setSaved] = useState<SavedDaemon[]>([])
   const [active, setActive] = useState<SavedDaemon | null>(null)
   const [connection, setConnection] = useState<MobileConnectionState>('offline')
+  // The socket under a connected session is being replaced. Said only after
+  // a moment: most of these are over before anyone would read about them.
+  const [linkDown, setLinkDown] = useState(false)
+  const linkTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const linkChanged = useCallback((link: 'up' | 'down') => {
+    if (linkTimer.current) clearTimeout(linkTimer.current)
+    linkTimer.current = null
+    if (link === 'down') linkTimer.current = setTimeout(() => setLinkDown(true), 1500)
+    else setLinkDown(false)
+  }, [])
   const [error, setError] = useState<string | null>(null)
   const [bots, setBots] = useState<Bot[]>([])
   const botsRef = useRef(bots)
@@ -274,15 +284,17 @@ export function useMobile() {
     setChoosing(null)
     setLoading(false)
   }, [])
-  const rpc: Rpc = useCallback(async (method, params = {}, timeoutMs) => {
+  const rpc: Rpc = useCallback(async (method, params = {}, timeoutMs, options) => {
     const current = session.current
     if (!current || current.client.connectionState !== 'open')
       throw new Error('Connect to a daemon first.')
     let value: unknown
     try {
-      value = await (timeoutMs === undefined
-        ? current.client.request(method, params)
-        : current.client.request(method, params, timeoutMs))
+      value = await (options
+        ? current.client.request(method, params, timeoutMs, undefined, options)
+        : timeoutMs === undefined
+          ? current.client.request(method, params)
+          : current.client.request(method, params, timeoutMs))
     } catch (error) {
       if (
         (method === 'attachments.clear' ||
@@ -818,10 +830,14 @@ export function useMobile() {
             if (open(chat.id)) continue
             const kept = heldRows(chat.id)
             const cursor = cursorFor(kept, true)
-            const read = await rpc<HistoryRead>('hexbot.sections.history', {
-              id: chat.id,
-              ...(cursor && { history_cursor: cursor })
-            })
+            // Read ahead in the background: on mobile data it must never
+            // arrive in front of a reply the person is waiting for.
+            const read = await rpc<HistoryRead>(
+              'hexbot.sections.history',
+              { id: chat.id, ...(cursor && { history_cursor: cursor }) },
+              undefined,
+              { background: true }
+            )
             // An open read, or the chat opening, holds newer rows than these.
             if (stale() || open(chat.id) || heldRows(chat.id) !== kept) continue
             const touched = kept?.touched ?? -(rank.get(bot.name) ?? 0)
@@ -847,7 +863,12 @@ export function useMobile() {
       return
     }
     const cursor = cursorFor(kept, true)
-    void rpc<HistoryRead>('hexbot.sections.history', { id, ...(cursor && { history_cursor: cursor }) })
+    void rpc<HistoryRead>(
+      'hexbot.sections.history',
+      { id, ...(cursor && { history_cursor: cursor }) },
+      undefined,
+      { background: true }
+    )
       .then(read => {
         const open = routeRef.current?.kind === 'section' && routeRef.current.section.id === id
         // An open of it since holds newer rows than these.
@@ -1192,6 +1213,8 @@ export function useMobile() {
         token,
         (state, failure) => {
           if (session.current !== next || !mounted.current) return
+          // Any other state is its own story: the link matters only while connected.
+          if (state !== 'connected') linkChanged('up')
           setConnection(state)
           if (failure) setError(failure.message)
           if (state === 'connected') setError(null)
@@ -1258,7 +1281,14 @@ export function useMobile() {
             if (current()) setLoading(false)
           }
         },
-        onEvent
+        onEvent,
+        link => {
+          if (session.current !== next || !mounted.current) return
+          linkChanged(link)
+          // A new socket: the daemon let go of the old one's media links, so an
+          // open player asks for new ones. Nothing else is read again.
+          if (link === 'up') setConnects(count => count + 1)
+        }
       )
       session.current = next
       clearModels()
@@ -1834,6 +1864,8 @@ export function useMobile() {
     saved,
     active,
     connection,
+    /** True while a connected session waits for a new socket; calls made then wait with it. */
+    reconnecting: connection === 'connected' && linkDown,
     error,
     setError,
     bots,

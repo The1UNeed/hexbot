@@ -100,25 +100,32 @@ it.each(['reconnect', 'install'] as const)(
     await expect(answer).resolves.toBe(false)
     expect(destroy).not.toHaveBeenCalled()
 
-    const overlay = screen.getByRole('alertdialog', {
-      name: kind === 'reconnect' ? 'Connection lost' : 'Installing update'
-    })
-
-    expect(
-      screen.getByRole('button', { name: 'App content', hidden: true }).parentElement
-    ).toHaveAttribute('inert')
-
-    // The old portalled modal must not pull keyboard focus behind the lock.
-    overlay.tabIndex = -1
-    act(() => overlay.focus())
-    await waitFor(() => expect(overlay).toHaveFocus())
-
     if (kind === 'reconnect') {
-      const retry = within(overlay).getByRole('button', { name: 'Reconnect now' })
+      // A dropped connection leaves the page in use; a notice says so.
+      const notice = screen.getByTestId('connection-notice')
+
+      expect(notice).toHaveTextContent('Connection lost.')
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(screen.getByRole('button', { name: 'App content' }).parentElement).not.toHaveAttribute(
+        'inert'
+      )
+
+      const retry = within(notice).getByRole('button', { name: 'Reconnect now' })
       act(() => retry.focus())
       await waitFor(() => expect(retry).toHaveFocus())
       fireEvent.click(retry)
       expect(retryNow).toHaveBeenCalledOnce()
+    } else {
+      const overlay = screen.getByRole('alertdialog', { name: 'Installing update' })
+
+      expect(
+        screen.getByRole('button', { name: 'App content', hidden: true }).parentElement
+      ).toHaveAttribute('inert')
+
+      // The old portalled modal must not pull keyboard focus behind the lock.
+      overlay.tabIndex = -1
+      act(() => overlay.focus())
+      await waitFor(() => expect(overlay).toHaveFocus())
     }
 
     // Even a late request during a lock is cancelled, and never reappears.
@@ -132,9 +139,54 @@ it.each(['reconnect', 'install'] as const)(
       useUpdates.setState({ app: null })
     })
     expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.queryByTestId('connection-notice')).toBeNull()
     expect(destroy).not.toHaveBeenCalled()
   }
 )
+
+it('a daemon that never answered still takes the whole window', async () => {
+  await mount()
+  act(() => useConnection.setState({ status: 'offline' }))
+
+  expect(screen.getByRole('alertdialog', { name: 'Connection lost' })).toBeInTheDocument()
+  expect(screen.queryByTestId('connection-notice')).toBeNull()
+  expect(
+    screen.getByRole('button', { name: 'App content', hidden: true }).parentElement
+  ).toHaveAttribute('inert')
+})
+
+it('a socket being replaced changes nothing on the page, and is mentioned only if it takes a while', async () => {
+  await mount()
+
+  let answer!: Promise<boolean>
+  act(() => {
+    answer = confirm({ title: 'Delete the bot?' })
+  })
+  await screen.findByRole('alertdialog', { name: 'Delete the bot?' })
+  vi.useFakeTimers()
+
+  try {
+    act(() => useConnection.setState({ link: 'down' }))
+
+    // Nothing is taken away: the question stays, and nothing is said yet.
+    expect(screen.getByRole('alertdialog', { name: 'Delete the bot?' })).toBeInTheDocument()
+    expect(screen.queryByTestId('connection-notice')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(screen.getByTestId('connection-notice')).toHaveTextContent('Reconnecting to the daemon…')
+    expect(screen.queryByRole('button', { name: 'Reconnect now' })).toBeNull()
+
+    act(() => useConnection.setState({ link: 'up' }))
+    expect(screen.queryByTestId('connection-notice')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'Yes' }))
+  await expect(answer).resolves.toBe(true)
+})
 
 it.each(['bot', 'page', 'target', 'epoch'] as const)(
   '%s changes cancel the old page action',

@@ -956,7 +956,7 @@ export const useSections = create<SectionsState>((set, get) => ({
         return
       }
 
-      const result = await sectionsHistory(id, known?.cursor)
+      const result = await sectionsHistory(id, known?.cursor, true)
 
       if (!current()) {
         return
