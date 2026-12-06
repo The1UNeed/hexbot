@@ -34,6 +34,7 @@ vi.mock('../ui', async () => {
   return {
     ...format,
     Text: view, Screen: view, Glass: view, TopBar: () => null,
+    EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, RoomFace: () => null, LoadingFace: () => null,
     Button: () => null, IconButton: () => null, Banner: () => null,
     useKeyboardVisible: () => false, useTheme: () => ({}),
