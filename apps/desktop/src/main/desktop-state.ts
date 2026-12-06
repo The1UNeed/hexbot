@@ -28,6 +28,8 @@ export interface DesktopState {
   width?: number
   x?: number
   y?: number
+  /** Chromium zoom level of the page, 0 is actual size (application-menu.ts). */
+  zoomLevel?: number
 }
 
 export const desktopStateFile = (): string => join(hexbotHome(), 'desktop-state.json')

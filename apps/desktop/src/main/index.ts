@@ -15,7 +15,12 @@ import {
   type Rectangle,
   type Tray
 } from 'electron'
-import { applicationMenuTemplate } from './application-menu'
+import {
+  applicationMenuTemplate,
+  nextZoomLevel,
+  savedZoomLevel,
+  type ZoomDirection
+} from './application-menu'
 import {
   APP_ORIGIN,
   frameAncestors,
@@ -166,6 +171,24 @@ async function loadBounds(): Promise<Partial<Rectangle>> {
     return {}
   }
 }
+// The page's zoom, kept across restarts (View > Zoom In, Zoom Out, Actual Size).
+let zoomLevel = 0
+async function loadZoomLevel(): Promise<number> {
+  try {
+    return savedZoomLevel((await readDesktopState()).zoomLevel)
+  } catch {
+    return 0
+  }
+}
+function zoom(direction: ZoomDirection): void {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return
+  zoomLevel = nextZoomLevel(window.webContents.getZoomLevel(), direction)
+  window.webContents.setZoomLevel(zoomLevel)
+  void updateDesktopState({ zoomLevel }).catch(error =>
+    log.warn(`zoom level: ${errorMessage(error)}`)
+  )
+}
 async function saveBounds(window: BrowserWindow): Promise<void> {
   if (window.isDestroyed() || window.isMaximized() || window.isFullScreen()) return
   await updateDesktopState(window.getBounds())
@@ -177,6 +200,7 @@ function createWindow(): Promise<BrowserWindow> {
   }))
 }
 async function buildWindow(): Promise<BrowserWindow> {
+  zoomLevel = await loadZoomLevel()
   const window = new BrowserWindow({
     icon: devIcon,
     width: 1280,
@@ -196,6 +220,8 @@ async function buildWindow(): Promise<BrowserWindow> {
       preload: join(currentDirectory, '../preload/index.js')
     }
   })
+  // Every page load, the first and reloads, opens at the zoom chosen last.
+  window.webContents.on('did-navigate', () => window.webContents.setZoomLevel(zoomLevel))
   if (!app.isPackaged) {
     window.setTitle(app.name)
     window.on('page-title-updated', event => event.preventDefault())
@@ -508,7 +534,8 @@ else {
               navigate('/settings/updates')
               void checkForUpdates('menu')
             },
-            quit: () => app.quit()
+            quit: () => app.quit(),
+            zoom
           },
           app.name
         )
