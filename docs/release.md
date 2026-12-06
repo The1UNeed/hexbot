@@ -69,7 +69,8 @@ nonzero on failure; read the reason on that link or with
   `apps/desktop/package.json` (a manual stable run takes the version from
   that file and refuses one that is already tagged), computes the nightly
   version, refuses an empty `HEXBOT_UPDATE_SIGNING_KEY` before builds or tag
-  creation, and stops a scheduled nightly when `main` has not moved.
+  creation, and stops a scheduled nightly when no commit since the last one changes a
+  file that ships (`scripts/desktop/nightly-changes.mjs`).
 - `check` runs `ci.yml`: Rust/Pi, Rust installer tests and clippy on macOS and
   Linux, POSIX bootstrap syntax and ShellCheck, service handoff, web, desktop,
   site, Connect, and the desktop script tests. Windowed installer typecheck

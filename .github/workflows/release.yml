@@ -7,8 +7,8 @@
 #            Plain X.Y.Z is the repository's "latest" release; a suffix such as
 #            -alpha.1 makes a GitHub prerelease. The finalize job then commits
 #            the website downloads manifest and the Homebrew casks to main.
-#   nightly  09:00 UTC daily, or dispatch by hand. Skipped when main has not
-#            moved since the last nightly. Version <base>-nightly.<date>.<run>.
+#   nightly  09:00 UTC daily, or dispatch by hand. Skipped when nothing that
+#            ships changed since the last nightly. Version <base>-nightly.<date>.<run>.
 #            Always a prerelease; the last 14 are kept.
 #
 # Both channels: six packages (full and client, for macOS arm64, macOS x64,
@@ -89,13 +89,15 @@ jobs:
             channel=nightly
             previous=$(gh release list --limit 200 --json tagName,isDraft \
               -q '[.[] | select(.isDraft | not) | select(.tagName | test("-nightly\\."))][0].tagName // empty')
-            # A scheduled nightly needs new commits since the last one. A
-            # manual dispatch always builds. The compare API works even when
-            # the last nightly's tag has since been pruned from the clone.
+            # A scheduled nightly needs new commits since the last one that
+            # change a package (scripts/desktop/nightly-changes.mjs). A manual
+            # dispatch always builds. The compare API works even when the last
+            # nightly's tag has since been pruned from the clone.
             if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$previous" ]; then
-              status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_SHA" --jq .status || echo unknown)
-              if [ "$status" != ahead ]; then
-                echo "main is '$status' relative to $previous; nothing to build"
+              gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_SHA" > compare.json || echo '{}' > compare.json
+              changes=$(node scripts/desktop/nightly-changes.mjs < compare.json)
+              if [ "$changes" != build=true ]; then
+                echo "Nothing new to ship since $previous; skipping the nightly" | tee -a "$GITHUB_STEP_SUMMARY"
                 echo "build=false" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
