@@ -240,7 +240,8 @@ nightly, and a finalize step that commits bookkeeping back to `main`.
   `updates.hexbot.app`, creates the GitHub release (prerelease while the
   version has a suffix, "latest" for a plain `X.Y.Z`), then `finalize`
   commits the website manifest and the Homebrew casks to `main`.
-- A **nightly** is built by the same workflow every day `main` moved, as
+- A **nightly** is built by the same workflow every day `main` changed
+  something that ships (`scripts/desktop/nightly-changes.mjs`), as
   `<next>-nightly.<YYYYMMDD>.<run>`, published as a prerelease and to the
   nightly feed. Nightly versions are never committed. The last 14 are kept.
 - iOS nightlies build on the release run's macOS runner with
