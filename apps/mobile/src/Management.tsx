@@ -55,8 +55,8 @@ import {
   canGive,
   CONNECTOR_SHELVES,
   discordBotText,
-  isConnected,
   isDiscord,
+  onShelf,
   pluginRows,
   shelfOf,
   shownBots,
@@ -2554,7 +2554,7 @@ export function Management({
       // Connectors as on the web: what is connected first, then what each
       // account, and each kind of service, still offers.
       const connectors = plugins.filter(p => p.kind === 'connector' && p.category !== 'mcp')
-      const connected = connectors.filter(isConnected)
+      const connected = connectors.filter(p => !onShelf(p))
       const offer = (p: Plugin) => (
         <Row
           key={keyOf(p)}
@@ -2587,7 +2587,7 @@ export function Management({
             </Group>
           ) : null}
           {CONNECTOR_SHELVES.map(shelf => {
-            const waiting = connectors.filter(p => !isConnected(p) && shelfOf(p) === shelf.id)
+            const waiting = connectors.filter(p => onShelf(p) && shelfOf(p) === shelf.id)
             return waiting.length ? (
               <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
                 {waiting.map(offer)}

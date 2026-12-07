@@ -199,7 +199,8 @@ describe('email draft card', () => {
       service: 'messages',
       service_name: 'Messages on MacBook',
       subject: '',
-      to: ['Ana']
+      // A group with an Apple ID: never split at its commas.
+      to: ['Ana (ana@icloud.com, +6421000000)']
     }
 
     useTranscripts.getState().approvalRequest('s-1', {
@@ -210,7 +211,9 @@ describe('email draft card', () => {
     })
     const asked = { ...card, command: 'Message to Ana', form: message, requestId: 'ap-2' }
     const { rerender } = render(<ApprovalCard approval={asked} />)
-    expect(screen.getByRole('group', { name: 'Message draft to Ana' })).toBeVisible()
+    expect(
+      screen.getByRole('group', { name: 'Message draft to Ana (ana@icloud.com, +6421000000)' })
+    ).toBeVisible()
     expect(screen.queryByLabelText('To')).toBeNull()
     expect(screen.queryByLabelText('Subject')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save draft' })).toBeNull()
@@ -225,14 +228,17 @@ describe('email draft card', () => {
         'ap-2',
         'once',
         expect.objectContaining({
-          draft: expect.objectContaining({ body: 'Running 10 minutes late' }),
+          draft: expect.objectContaining({
+            body: 'Running 10 minutes late',
+            to: ['Ana (ana@icloud.com, +6421000000)']
+          }),
           mail_action: 'send'
         })
       )
     )
     const settled = useTranscripts.getState().bySession['s-1']!.approvals.find(a => a.requestId === 'ap-2')!
     rerender(<ApprovalCard approval={settled} />)
-    expect(screen.getByText('Message to Ana')).toBeVisible()
+    expect(screen.getByText('Message to Ana (ana@icloud.com, +6421000000)')).toBeVisible()
     expect(screen.getByText('Sent')).toBeVisible()
   })
 })

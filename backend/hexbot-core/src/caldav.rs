@@ -1666,9 +1666,15 @@ async fn fetch(
         || url.fragment().is_some()
         || !url.path().starts_with(prefix.path())
         || url.path() == prefix.path()
+        || id.contains('\\')
+        || ["%2f", "%5c"]
+            .iter()
+            .any(|s| id.to_ascii_lowercase().contains(s))
         || id
+            .to_ascii_lowercase()
+            .replace("%2e", ".")
             .split('/')
-            .any(|part| part == ".." || part == "." || part.eq_ignore_ascii_case("%2e%2e"))
+            .any(|part| part == ".." || part == ".")
     {
         return Err(Error::new(
             4215,

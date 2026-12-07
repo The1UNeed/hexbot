@@ -18,6 +18,7 @@ import {
   isConnected,
   isDiscord,
   namedPlugin,
+  onShelf,
   shelfOf
 } from '../../lib/plugin-rows'
 import { skillContent, skillFileName } from '../../lib/skill-file'
@@ -180,7 +181,7 @@ function PluginsToday(): React.JSX.Element {
   const skills = visible.filter(item => item.kind === 'skill')
   const builtIn = skills.filter(item => item.source === 'bundled')
   const added = skills.filter(item => item.source !== 'bundled')
-  const connected = visible.filter(isConnected)
+  const connected = visible.filter(item => !onShelf(item))
   const opened = plugins.find(item => keyOf(item) === open)
 
   const row = (plugin: Plugin) => (
@@ -311,7 +312,7 @@ function PluginsToday(): React.JSX.Element {
               ) : null}
               {CONNECTOR_SHELVES.map(shelf => {
                 const rows = visible.filter(
-                  item => !isConnected(item) && shelfOf(item) === shelf.id
+                  item => onShelf(item) && shelfOf(item) === shelf.id
                 )
 
                 return rows.length ? (

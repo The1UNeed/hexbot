@@ -1128,13 +1128,12 @@ const messagesApp = {
     return scripted('Messages', Messages => {
       const found = Messages.chats.whose({ id: chat })
       let target = found.length ? found[0] : null
-      if (!target) {
+      const semi = chat.indexOf(';')
+      if (!target && semi >= 0) {
         // Newer macOS names a chat "any;-;+1555..." where chat.db says
-        // "iMessage;-;+1555...": the same chat after the service.
-        const tail = chat.slice(chat.indexOf(';') + 1)
-        const ids = Messages.chats.id()
-        const at = ids.findIndex(id => String(id).slice(String(id).indexOf(';') + 1) === tail)
-        if (at >= 0) target = Messages.chats[at]
+        // "iMessage;-;+1555...": only that same chat, never another service's.
+        const any = Messages.chats.whose({ id: `any;${chat.slice(semi + 1)}` })
+        if (any.length) target = any[0]
       }
       if (!target) fail('Messages has no such chat on this Mac any more.')
       Messages.send(body, { to: target })

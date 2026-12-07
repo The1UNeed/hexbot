@@ -25,7 +25,7 @@ When Hexbot runs on a Mac, or the app is open on one of your Macs, that Mac can 
 
 | App | What a bot can do |
 | --- | --- |
-| **Calendar** | See and change events in every calendar the Mac shows. |
+| **Calendar** | See and change events in every calendar the Mac shows. A repeating event's time changes only in Calendar. |
 | **Reminders** | See, add, complete and delete reminders. |
 | **Contacts** | Look people up. Bots only read. |
 | **Notes** | Find, read and write notes. Locked notes stay closed. |

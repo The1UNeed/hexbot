@@ -257,7 +257,21 @@ fn message_answer(form: &Value, p: &Value) -> Result<Value> {
         _ => false,
     };
     let draft = &p["draft"];
-    if (!draft["to"].is_null() && draft["to"] != form["to"])
+    // As one line: an app that splits it at commas still names the same.
+    let line = |v: &Value| -> String {
+        let parts: Vec<&str> = match v {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            Value::String(s) => vec![s.as_str()],
+            _ => vec![],
+        };
+        parts
+            .join(",")
+            .split([',', ';'])
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if (!draft["to"].is_null() && line(&draft["to"]) != line(&form["to"]))
         || !blank(&draft["cc"])
         || !blank(&draft["bcc"])
         || !blank(&draft["subject"])
@@ -607,7 +621,8 @@ impl Runtime {
             .as_array()
             .map(|p| p.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        let shown = if people.len() > 1 && !people.iter().any(|p| *p == name) {
+        let members = people.join(", ");
+        let shown = if people.len() > 1 && name != members && !people.iter().any(|p| *p == name) {
             format!("{name} ({})", people.join(", "))
         } else {
             name.clone()
@@ -892,5 +907,33 @@ impl Runtime {
             );
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod message_answer_tests {
+    use super::*;
+
+    fn send(draft: Value) -> Value {
+        json!({"mail_action": "send", "draft": draft})
+    }
+
+    #[test]
+    fn a_group_with_email_handles_sends_from_any_app_but_a_changed_one_never() {
+        let form = json!({"to": ["Family (ana@icloud.com, +15552222222)"]});
+        // This app sends the card's own line.
+        assert!(message_answer(&form, &send(json!({"to": form["to"], "body": "Hi"}))).is_ok());
+        // An older app splits it at the comma: still the same people.
+        let split = json!({"to": ["Family (ana@icloud.com", "+15552222222)"], "cc": [], "subject": "", "body": "Hi"});
+        let sent = message_answer(&form, &send(split)).unwrap();
+        assert_eq!(sent["draft"]["to"], form["to"]);
+        // Another recipient, a copy or a subject is refused, never sent elsewhere.
+        for changed in [
+            json!({"to": ["dad@example.com"], "body": "Hi"}),
+            json!({"to": form["to"], "cc": ["dad@example.com"], "body": "Hi"}),
+            json!({"to": form["to"], "subject": "Hello", "body": "Hi"}),
+        ] {
+            assert!(message_answer(&form, &send(changed)).is_err());
+        }
     }
 }

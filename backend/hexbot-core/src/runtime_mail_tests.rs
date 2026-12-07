@@ -860,7 +860,7 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
     let h = home.path();
     fs::write(
         h.join("profiles/owl/config.yaml"),
-        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [apple_messages, apple_mail, location]\n",
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [apple_messages, apple_mail, location, apple_calendar, apple_reminders, apple_contacts, apple_notes]\n",
     )
     .unwrap();
     db::open(h)
@@ -870,7 +870,16 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
     let asked = paired_devices(h);
     let id = open(&runtime).await;
     let s = runtime.sessions.lock().unwrap()["first"].clone();
-    for tool in ["hexbot_messages", "hexbot_mail", "hexbot_location"] {
+    // Each Mac app's connector alone brings its tool: none needs setting up.
+    for tool in [
+        "hexbot_messages",
+        "hexbot_mail",
+        "hexbot_location",
+        "hexbot_calendar",
+        "hexbot_tasks",
+        "hexbot_contacts",
+        "hexbot_apple_notes",
+    ] {
         assert!(s.tools.iter().any(|t| t["name"] == tool), "{tool}");
     }
 

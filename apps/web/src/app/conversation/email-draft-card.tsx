@@ -61,7 +61,8 @@ export function EmailDraftCard({
     cc: splitAddresses(cc),
     reply_to: form.reply_to ?? null,
     subject: subject.trim(),
-    to: splitAddresses(to)
+    // A message goes to the conversation on its card, sent back as it came.
+    to: form.service === 'messages' ? form.to : splitAddresses(to)
   }
 
   const message = form.service === 'messages'

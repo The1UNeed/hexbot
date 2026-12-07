@@ -386,9 +386,12 @@ export function useMobile() {
   }
   const setPhoneShare = useCallback(
     async (what: keyof PhoneShares, on: boolean) => {
-      // From what was saved, even before it reached the screen.
-      const next = await setShare(what, on, await (phoneLoaded.current ?? loadShares()))
-      phoneLoaded.current = Promise.resolve(next)
+      // From what was saved, even before it reached the screen, and after
+      // any change still being made, so two quick ones both count.
+      const before = phoneLoaded.current ?? loadShares()
+      const change = before.then(saved => setShare(what, on, saved))
+      phoneLoaded.current = change.catch(() => before)
+      const next = await change
       phoneSharesRef.current = next
       setPhoneShares(next)
       if (session.current?.client.connectionState === 'open')

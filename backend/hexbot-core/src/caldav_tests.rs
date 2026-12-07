@@ -569,6 +569,9 @@ async fn a_change_stays_in_its_calendar_zone_and_series() {
     for wrong in [
         "/cal/work/../../secret.ics",
         "/cal/work/%2e%2e/%2e%2e/secret.ics",
+        "/cal/work/.%2e/other/secret.ics",
+        "/cal/work/%2e%2e%2fother%2fsecret.ics",
+        "/cal/work/..%5csecret.ics",
         "/cal/work/x.ics?y=1",
         "//evil.example/cal/work/x.ics",
         "/cal/work/",

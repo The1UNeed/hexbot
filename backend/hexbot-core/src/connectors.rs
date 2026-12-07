@@ -277,6 +277,11 @@ fn set_up_for(home: &Path, bot: Option<&str>, spec: &Value) -> Result<bool> {
     if spec["id"] == crate::machines::COMPUTER_USE {
         return Ok(true);
     }
+    // Neither does a Mac app or a phone's: each device shares it or not, and
+    // a call says when none does (apple.rs, phone.rs).
+    if spec["group"] == "devices" {
+        return Ok(true);
+    }
     // A Google or Microsoft connector is set up once the user signs in to
     // it (accounts.rs).
     if spec["account"].is_string() {
@@ -1135,6 +1140,46 @@ fn without_values(message: &str, entry: &Value, env: &BTreeMap<String, String>) 
         text.replace(secret.as_str(), "…")
     })
 }
+/// A Mac app's or a phone's connector has no key to test: say which of the
+/// user's devices share it now, without saving it, so a phone that is closed
+/// never marks it broken.
+fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
+    let mut names = vec![];
+    if let Some(app) = crate::apple::by_connector(id) {
+        names.extend(
+            crate::apple::macs(home, owner, app)?
+                .into_iter()
+                .map(|(_, n)| n),
+        );
+    }
+    let phone_app = match id {
+        "phone_calendar" => Some("calendar"),
+        "location" => Some("location"),
+        _ => None,
+    };
+    if let Some(app) = phone_app {
+        names.extend(
+            crate::phone::phones(home, owner, app)?
+                .into_iter()
+                .map(|(_, n)| {
+                    if n.trim().is_empty() {
+                        "your phone".into()
+                    } else {
+                        n
+                    }
+                }),
+        );
+    }
+    Ok(if names.is_empty() {
+        json!({
+            "ok": false,
+            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Computers; a phone shares in Hexbot's own settings there. Each shares only while Hexbot is open on it."
+        })
+    } else {
+        json!({"ok": true, "message": format!("Shared now by {}.", names.join(", "))})
+    })
+}
+
 async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
     if let Some(server) = id.strip_prefix("mcp:") {
         let root = read_config(home)?["mcp_servers"].clone();
@@ -1606,6 +1651,9 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
     let bot_only = p["bot_only"] == true;
     match method {
         "hexbot.connectors.list" => list(home, bot),
+        "hexbot.connectors.test" if spec(id).is_ok_and(|s| s["group"] == "devices") => {
+            devices_probe(home, caller, required(p, "id")?)
+        }
         "hexbot.connectors.test" => probe(home, required(p, "id")?, bot).await,
         "hexbot.connectors.set_for_bot" => {
             let bot = required(p, "bot")?;

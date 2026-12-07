@@ -74,6 +74,15 @@ export function isConnected(plugin: Plugin): boolean {
 }
 
 /**
+ * Whether a connector waits on its shelf rather than among the connected:
+ * one not set up, or one on your devices that no bot has yet, which needs no
+ * setup but isn't connected to anything until a bot gets it.
+ */
+export function onShelf(plugin: Plugin): boolean {
+  return !isConnected(plugin) || (plugin.category === 'devices' && !plugin.bots.length)
+}
+
+/**
  * The other connectors of `plugin`'s account that still wait for a sign-in:
  * the ones one sign-in can connect along with it.
  */

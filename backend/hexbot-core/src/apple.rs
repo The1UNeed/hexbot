@@ -278,7 +278,11 @@ async fn run_here(app: &App, action: &str, args: Value) -> Result<Value> {
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
     let work = async {
-        stdin.write_all(request.as_bytes()).await?;
+        // A script that exits before reading answers on stdout instead.
+        match stdin.write_all(request.as_bytes()).await {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e),
+            _ => {}
+        }
         drop(stdin);
         let mut out = vec![];
         let mut err = vec![];
