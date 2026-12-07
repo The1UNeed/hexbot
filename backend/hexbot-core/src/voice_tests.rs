@@ -862,7 +862,11 @@ async fn voice_installs_from_plugins_and_uninstall_takes_everything() {
         ("hexbot.voice.install", json!({"model":"parakeet"})),
     ] {
         let error = rpc(h, method, p).await.unwrap_err();
-        assert!(error.message.contains("Plugins"), "{method}: {}", error.message);
+        assert!(
+            error.message.contains("Plugins"),
+            "{method}: {}",
+            error.message
+        );
     }
     let added = rpc(h, "hexbot.voice.add", json!({})).await.unwrap();
     assert_eq!(added["installed"], true);
