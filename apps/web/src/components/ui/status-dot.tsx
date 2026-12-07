@@ -83,3 +83,22 @@ export function StatusTag({ className, status }: { className?: string; status?: 
     </span>
   )
 }
+
+/** Messages you have not seen, as a messaging app counts them. Nothing at zero. */
+export function UnreadCount({ className, count }: { className?: string; count: number }) {
+  if (count <= 0) {
+    return null
+  }
+
+  return (
+    <span
+      className={cn(
+        'inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] leading-none font-semibold text-accent-fg tabular-nums',
+        className
+      )}
+    >
+      <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
+      <span className="sr-only">{`${count} unread ${count === 1 ? 'message' : 'messages'}`}</span>
+    </span>
+  )
+}

@@ -226,6 +226,8 @@ export interface TranscriptsState {
   bySession: Record<string, Transcript>
   drop: (sessionId: string) => void
   dropAll: () => void
+  /** Older messages, from Load earlier messages, go in front of what is shown. */
+  prepend: (sessionId: string, messages: Message[]) => void
   /**
    * Merge asks from a running room-turn snapshot into an existing or cold live
    * transcript without regressing settled live calls or dropping live deltas.
@@ -1263,6 +1265,28 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
     dropAll() {
       set({ bySession: {}, warnings: {} })
+    },
+
+    prepend(sessionId, older) {
+      set(state => {
+        const transcript = state.bySession[sessionId]
+
+        if (!transcript) {
+          return state
+        }
+
+        const shown = new Set(transcript.messages.map(message => message.id))
+        const added = older.filter(message => !shown.has(message.id))
+
+        return added.length
+          ? {
+              bySession: {
+                ...state.bySession,
+                [sessionId]: { ...transcript, messages: [...added, ...transcript.messages] }
+              }
+            }
+          : state
+      })
     },
 
     appendUserMessage(sessionId, text, attachments = []) {

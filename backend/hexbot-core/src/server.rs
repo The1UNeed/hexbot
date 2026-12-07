@@ -493,6 +493,9 @@ impl App {
                 "recall": true,
                 // `hexbot.sections.history` reads a chat without starting its bot.
                 "section_history": true,
+                // The history methods take `history_limit` and `history_before`:
+                // a long chat opens on its newest rows and pages back.
+                "history_pages": true,
                 // `hexbot.reactions.*`: an emoji on a message in a bot's chat.
                 "reactions": true,
                 "home": self.home

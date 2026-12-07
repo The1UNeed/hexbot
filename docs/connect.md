@@ -232,11 +232,13 @@ per minute per running app instance, when a registration is created.
    status` shows only that Connect answered, not that the registration is
    still valid.
 6. Bot message push: `POST /api/daemons/{id}/push {targets: [{token, device}],
-   section}` with the daemon token, when a bot's heartbeat posts in its chat.
-   Connect relays it to Expo's push service in its own words,
+   section, badge?}` with the daemon token, when a bot's heartbeat posts in
+   its chat, a reply is still unread 4 seconds after it finished, or a card
+   still waits after 30. Connect relays it to Expo's push service in its own words,
    "Hexbot: One of your bots has a message for you.", with `section` and
    `device` (the phone's paired device id, so it opens the right saved daemon)
-   as data. A daemon sends only ids and tokens: the message never reaches
+   as data, and `badge`, the owner's unread message count (0 to 9999), on the
+   app's icon. A daemon sends only ids, tokens and that count: the message never reaches
    Connect, and no daemon can put its own text in a push. Connect stores
    nothing. At most 20 targets per call and ten calls a minute per daemon. The
    reply is `{gone, failed, tickets}`: tokens Expo no longer knows, which the

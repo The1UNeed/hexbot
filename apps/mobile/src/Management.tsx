@@ -2087,7 +2087,7 @@ export function Management({
             )}
           </Group>
           <Group
-            footer="A reply still unread 30 seconds after it finished, or a bot waiting on you, wakes these phones through Hex Connect. The push names no bot and holds no message."
+            footer="A reply nobody has seen within a few seconds, or a bot waiting on you, wakes these phones through Hex Connect. The push names no bot and holds no message; the icon shows how many are unread. With the app open, it shows the bot and its words at once."
             title="Phones"
           >
             {rows.length ? (

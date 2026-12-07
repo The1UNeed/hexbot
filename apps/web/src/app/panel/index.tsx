@@ -17,7 +17,7 @@ import {
   Sparkles,
   Wrench
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { Switch } from '../../components/ui/switch'
@@ -26,7 +26,7 @@ import { useBrowserNotifications } from '../../lib/notify'
 import type { Attachment, Bot } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { searchActions, useSearch } from '../../stores/search'
-import { useLiveSessionId } from '../../stores/sections'
+import { useLiveSessionId, useSections } from '../../stores/sections'
 import { type TranscriptMessage, useTranscript } from '../../stores/transcripts'
 import { type PanelTab, useUi } from '../../stores/ui'
 import { visualsActions } from '../../stores/visuals'
@@ -328,6 +328,9 @@ const memoryWrites = (messages: TranscriptMessage[]) =>
     0
   )
 
+/** Rows a search reads at a time from a long chat, the most the daemon sends at once. */
+const SEARCH_ROWS = 2000
+
 /**
  * The side panel, opened from the name pill above the chat: the bot's face,
  * name and label, then four tabs. Details holds the description, the model,
@@ -354,6 +357,32 @@ export function ProfilePanel(): React.JSX.Element {
 
   const running = messages.at(-1)?.toolCalls.findLast(call => call.status === 'running')
   const searching = useSearch(state => state.open)
+  // A long chat holds only its newest messages; a search reads the rest, so it finds them.
+  const section = selected?.section ?? null
+
+  const searchReads = useSections(state =>
+    Boolean(searching && section && state.earlierById[section])
+  )
+
+  useEffect(() => {
+    if (!searchReads || !section) {
+      return
+    }
+
+    let stopped = false
+
+    void (async () => {
+      while (!stopped && useSections.getState().earlierById[section]) {
+        if (!(await useSections.getState().loadEarlier(section, SEARCH_ROWS))) {
+          break
+        }
+      }
+    })().catch(() => undefined)
+
+    return () => {
+      stopped = true
+    }
+  }, [searchReads, section])
   // The open file, and the bot it belongs to: opening another bot's chat closes it.
   const [opened, setOpened] = useState<{ bot: string; file: FingerprintFile } | null>(null)
   const editing = opened && opened.bot === bot?.name ? opened.file : null

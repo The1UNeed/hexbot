@@ -42,10 +42,19 @@ vi.mock('./pickFile', () => ({ pickFile: vi.fn(), pickAttachments: vi.fn() }))
 vi.mock('../screens/MediaAttachment', () => ({ MediaAttachment: () => null }))
 vi.mock('./media', () => ({ mediaUri: vi.fn() }))
 // Push registration needs the native notifications module.
+vi.mock('./chat-disk', () => ({
+  loadIndex: vi.fn(async () => null),
+  loadChat: vi.fn(async () => null),
+  saveChat: vi.fn(async () => undefined),
+  forgetChat: vi.fn(async () => undefined),
+  forgetChats: vi.fn(async () => undefined)
+}))
 vi.mock('./push', () => ({
   registerPush: vi.fn(async () => undefined),
   pushPermission: vi.fn(async () => ({ status: 'unavailable', canAsk: false })),
-  allowPush: vi.fn(async () => 'unavailable')
+  allowPush: vi.fn(async () => 'unavailable'),
+  presentNotice: vi.fn(async () => undefined),
+  setAppBadge: vi.fn(async () => undefined)
 }))
 vi.mock('./transport', () => ({ pair: vi.fn(), connectGrant: vi.fn(), request: vi.fn(), RevokedError: class extends Error {} }))
 vi.mock('./storage', () => ({

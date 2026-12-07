@@ -49,7 +49,17 @@ fn get_with_conn(conn: &rusqlite::Connection, caller: &str, room: &str) -> Resul
     if row["owner_id"] != caller {
         return Err(Error::new(4302, "not the owner"));
     }
+    row["unread_count"] = json!(unread_count(conn, caller, room)?);
     Ok(row)
+}
+
+/// Messages in `room` after the last one `caller` read, other than their own.
+pub(crate) fn unread_count(conn: &rusqlite::Connection, caller: &str, room: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM room_events e WHERE e.room_id=?1 AND e.kind IN ('message.bot','message.user') AND e.seq>COALESCE((SELECT last_read_seq FROM room_members WHERE room_id=?1 AND member_kind='human' AND member_id=?2),0) AND NOT (e.actor_kind IS 'human' AND e.actor_id IS ?2)",
+        params![room, caller],
+        |r| r.get(0),
+    )?)
 }
 
 /// Events after `after` in order; with `before`, the newest events before it, still in order.

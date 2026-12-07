@@ -228,6 +228,130 @@ pub fn history_since(
         after.is_some(),
     ))
 }
+/// The fewest rows a page read returns, the most, and how many more it may
+/// grow by to reach the start of an exchange.
+const PAGE_MIN: i64 = 20;
+const PAGE_MAX: i64 = 2000;
+const PAGE_REACH: usize = 2000;
+
+/// A chat's history as `p` asks for it, for the three history methods. With
+/// `history_limit`, a read that would send the whole history sends only its
+/// newest rows, from the start of an exchange, so a long chat opens without
+/// sending years of tool output; `history_before` then names where the rows
+/// before them end, or is null when there are none. A read with a cursor
+/// still appends, unless more than the limit came since: then it sends the
+/// newest rows the same way. `history_before` in `p` reads the page before
+/// that point instead: `{messages, history_before}`, oldest first, to put in
+/// front of the rows held. 4247 when the chat changed since that point.
+pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
+    let limit = p["history_limit"]
+        .as_i64()
+        .map(|n| n.clamp(PAGE_MIN, PAGE_MAX) as usize);
+    if let Some(before) = p["history_before"].as_str() {
+        let conn = open(home)?;
+        let tx = conn.unchecked_transaction()?;
+        let rewrites = rewrites_on(&tx, stored)?;
+        let seq = before
+            .strip_prefix(&format!("b1:{stored}:"))
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(count, seq)| Some((count.parse::<i64>().ok()?, seq.parse::<i64>().ok()?)))
+            .filter(|(count, _)| *count == rewrites)
+            .map(|(_, seq)| seq)
+            .ok_or_else(|| {
+                crate::Error::new(4247, "The chat changed since it was read; read it again.")
+            })?;
+        let (messages, earlier) = newest_rows(&tx, stored, 0, seq, limit.unwrap_or(200))?;
+        return Ok(json!({
+            "messages": messages,
+            "history_before": earlier.map(|seq| format!("b1:{stored}:{rewrites}:{seq}")),
+        }));
+    }
+    let cursor = p["history_cursor"].as_str();
+    let Some(limit) = limit else {
+        let (messages, cursor, delta) = history_since(home, stored, cursor)?;
+        return Ok(json!({"messages":messages,"history_cursor":cursor,"history_delta":delta}));
+    };
+    let conn = open(home)?;
+    // One read transaction, so the rows and both cursors describe the same moment.
+    let tx = conn.unchecked_transaction()?;
+    let rewrites = rewrites_on(&tx, stored)?;
+    let last: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq),0) FROM native_messages WHERE session_id=?",
+        [stored],
+        |r| r.get(0),
+    )?;
+    let next = format!("v1:{stored}:{rewrites}:{last}");
+    if let Some(after) = valid_cursor(cursor, stored, rewrites, last) {
+        let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit)?;
+        // Within the limit since the cursor: the rows after it, to append.
+        if more.is_none() {
+            return Ok(json!({"messages":messages,"history_cursor":next,"history_delta":true}));
+        }
+    }
+    let (messages, earlier) = newest_rows(&tx, stored, 0, i64::MAX, limit)?;
+    Ok(json!({
+        "messages": messages,
+        "history_cursor": next,
+        "history_delta": false,
+        "history_before": earlier.map(|seq| format!("b1:{stored}:{rewrites}:{seq}")),
+    }))
+}
+
+fn rewrites_on(conn: &Connection, stored: &str) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT count FROM native_history_rewrites WHERE session_id=?",
+            [stored],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn valid_cursor(cursor: Option<&str>, stored: &str, rewrites: i64, last: i64) -> Option<i64> {
+    cursor
+        .and_then(|cursor| cursor.strip_prefix(&format!("v1:{stored}:")))
+        .and_then(|cursor| cursor.split_once(':'))
+        .and_then(|(count, seq)| Some((count.parse::<i64>().ok()?, seq.parse::<i64>().ok()?)))
+        .filter(|(count, seq)| *count == rewrites && *seq >= 0 && *seq <= last)
+        .map(|(_, seq)| seq)
+}
+
+/// The newest shown rows after `after` and before `before`, oldest first: at
+/// least `limit` of them, then on back to the start of an exchange (a user
+/// row), so no tool result is parted from the call that made it. Also the seq
+/// the rows start at when older rows remain there.
+fn newest_rows(
+    conn: &Connection,
+    stored: &str,
+    after: i64,
+    before: i64,
+    limit: usize,
+) -> Result<(Vec<Value>, Option<i64>)> {
+    let mut stmt = conn.prepare(
+        "SELECT m.seq,m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq WHERE m.session_id=? AND m.seq>? AND m.seq<? AND (p.active IS NULL OR p.active=1) ORDER BY m.seq DESC",
+    )?;
+    let mut rows = stmt.query(params![stored, after, before])?;
+    let mut kept: Vec<Value> = vec![];
+    let mut first = None;
+    while let Some(row) = rows.next()? {
+        let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
+        // Enough rows, and the last one kept starts an exchange: the rest stay.
+        if kept.len() >= limit
+            && (kept.last().is_some_and(|m| m["role"] == "user")
+                || kept.len() >= limit + PAGE_REACH)
+        {
+            kept.reverse();
+            return Ok((kept, first));
+        }
+        let message =
+            serde_json::from_str(&json).map_err(|e| crate::Error::new(5200, e.to_string()))?;
+        kept.push(for_apps(message));
+        first = Some(seq);
+    }
+    kept.reverse();
+    Ok((kept, None))
+}
 /// A row as the apps read it. They show a row's words, never the bytes of an
 /// image in it, such as a screenshot from the bots' computer or a picture you
 /// pasted; one chat's screenshots can reach tens of megabytes, which every

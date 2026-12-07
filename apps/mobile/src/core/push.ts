@@ -1,6 +1,7 @@
 import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
 import { Linking, Platform } from 'react-native'
+import type { Notice } from './notices'
 import type { Rpc } from './types'
 
 /**
@@ -46,15 +47,58 @@ export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   }
 }
 
-/** What a tapped bot message notification opens: a section, on the saved daemon this phone is `device` of. */
+/**
+ * What a tapped notification opens: a bot's chat (`section`), or a room for
+ * one shown while the app was open, on the saved daemon this phone is `device` of.
+ */
 export interface PushTarget {
   section: string
+  room?: string
   device: string | null
 }
 export function notificationTarget(data: unknown): PushTarget | null {
-  const { section, device } = (data ?? {}) as { section?: unknown; device?: unknown }
-  if (typeof section !== 'string' || !section) return null
-  return { section, device: typeof device === 'string' && device ? device : null }
+  const { section, room, device } = (data ?? {}) as {
+    section?: unknown
+    room?: unknown
+    device?: unknown
+  }
+  const named = (value: unknown) => (typeof value === 'string' && value ? value : null)
+  if (!named(section) && !named(room)) return null
+  return {
+    section: named(section) ?? '',
+    ...(named(room) && { room: named(room)! }),
+    device: named(device)
+  }
+}
+
+/**
+ * Shows a notice now, while the app is open (notices.ts). It stays on the
+ * phone: the system shows it, nothing sends it anywhere.
+ */
+export async function presentNotice(notice: Notice, device: string | null): Promise<void> {
+  if (!pushProject()) return
+  const { status } = await Notifications.getPermissionsAsync()
+  if (status !== 'granted') return
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: notice.title,
+      body: notice.body,
+      data: {
+        ...(notice.section && { section: notice.section }),
+        ...(notice.room && { room: notice.room }),
+        ...(device && { device }),
+        local: true
+      }
+    },
+    // Android takes the channel from the trigger; iOS shows it now either way.
+    trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null
+  })
+}
+
+/** The number on the app's icon: everything unread on the daemon in use. */
+export function setAppBadge(count: number): void {
+  if (!pushProject()) return
+  void Notifications.setBadgeCountAsync(Math.max(0, count)).catch(() => undefined)
 }
 
 /**

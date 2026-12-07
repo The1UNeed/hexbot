@@ -8,7 +8,8 @@ const mock = vi.hoisted(() => ({
   schedule: vi.fn(),
   openSettings: vi.fn(),
   token: vi.fn(),
-  channel: vi.fn()
+  channel: vi.fn(),
+  badge: vi.fn()
 }))
 vi.mock('react-native', () => ({
   Linking: { openSettings: mock.openSettings },
@@ -32,9 +33,18 @@ vi.mock('expo-notifications', () => ({
   requestPermissionsAsync: mock.request,
   getExpoPushTokenAsync: mock.token,
   setNotificationChannelAsync: mock.channel,
+  setBadgeCountAsync: mock.badge,
   AndroidImportance: { HIGH: 4 }
 }))
-import { allowPush, notificationTarget, pushPermission, registerPush, testNotification } from './push'
+import {
+  allowPush,
+  notificationTarget,
+  presentNotice,
+  pushPermission,
+  registerPush,
+  setAppBadge,
+  testNotification
+} from './push'
 
 beforeEach(() => {
   mock.os = 'ios'
@@ -96,6 +106,35 @@ describe('check-in push', () => {
     expect(notificationTarget({ section: 's1' })).toEqual({ section: 's1', device: null })
     expect(notificationTarget({})).toBeNull()
     expect(notificationTarget(null)).toBeNull()
+    // A notice shown while the app was open can open a room.
+    expect(notificationTarget({ room: 'r1', device: 'd1', local: true })).toEqual({
+      section: '',
+      room: 'r1',
+      device: 'd1'
+    })
+  })
+})
+describe('notices while the app is open', () => {
+  it('shows the bot and its words on this phone only, and opens that chat', async () => {
+    await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')
+    expect(mock.schedule).toHaveBeenCalledWith({
+      content: { title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
+      trigger: null
+    })
+  })
+  it('shows nothing the system would not, and none in a build without pushes', async () => {
+    mock.status = 'denied'
+    await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, null)
+    mock.status = 'granted'
+    mock.projectId = undefined
+    await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, null)
+    expect(mock.schedule).not.toHaveBeenCalled()
+  })
+  it('puts the unread count on the icon', () => {
+    mock.badge.mockReset().mockResolvedValue(true)
+    setAppBadge(4)
+    setAppBadge(-1)
+    expect(mock.badge.mock.calls).toEqual([[4], [0]])
   })
 })
 describe('turning notifications on', () => {

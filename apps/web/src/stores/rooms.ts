@@ -257,11 +257,7 @@ function roomTurnCalls(turn: RoomTurn): ToolCall[] {
   }))
 }
 
-function hydrateRoomTurn(
-  turn: RoomTurn,
-  pending: string[] | undefined,
-  readAt: number
-): void {
+function hydrateRoomTurn(turn: RoomTurn, pending: string[] | undefined, readAt: number): void {
   if (!turn.live_session_id) {
     return
   }
@@ -837,6 +833,8 @@ export const useRooms = create<RoomsState>((set, get) => ({
           ...state.byId,
           [id]: {
             ...current,
+            // What came after `seq` is counted again from the events held.
+            unread_count: 0,
             members: current.members.map(member =>
               yours(member) ? { ...member, last_read_seq: seq } : member
             )
@@ -1050,6 +1048,14 @@ export const useRooms = create<RoomsState>((set, get) => ({
         delete turns[event.actor_id]
       }
 
+      // A message newer than any held adds to the daemon's count from the list.
+      const unread =
+        room?.unread_count !== undefined &&
+        event.seq > (current.at(-1)?.seq ?? 0) &&
+        countsAsUnread(room, event, useMe.getState().me?.id)
+          ? room.unread_count + 1
+          : room?.unread_count
+
       return {
         byId: room
           ? {
@@ -1057,6 +1063,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
               [roomId]: {
                 ...room,
                 last_activity_at: event.created_at,
+                unread_count: unread,
                 updated_at: event.created_at
               }
             }
@@ -1270,6 +1277,34 @@ export function roomFailure(events: RoomEvent[]): null | string {
   return typeof latest.payload.error === 'string' && latest.payload.error
     ? latest.payload.error
     : 'The turn did not finish.'
+}
+
+/**
+ * How many messages in `room` came since `currentId` last read it, other than
+ * theirs: the daemon's count from the list, or more once events held here
+ * show more since.
+ */
+export function roomUnreadCount(room: Room, events: RoomEvent[], currentId?: string): number {
+  const counted = events.filter(event => countsAsUnread(room, event, currentId)).length
+
+  return Math.max(counted, room.unread_count ?? 0)
+}
+
+/** A message `currentId` has not read yet and did not write. */
+function countsAsUnread(room: Room, event: RoomEvent, currentId?: string): boolean {
+  const human = room.members.find(
+    member =>
+      member.member_kind === 'human' &&
+      !member.left_at &&
+      (!currentId || member.member_id === currentId)
+  )
+
+  return (
+    event.seq > (human?.last_read_seq ?? 0) &&
+    (event.kind === 'message.bot' ||
+      (event.kind === 'message.user' &&
+        !(event.actor_kind === 'human' && event.actor_id === human?.member_id)))
+  )
 }
 
 /** Unread for `currentId`; without user accounts, for the one human member. */

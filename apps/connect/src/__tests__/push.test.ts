@@ -28,6 +28,20 @@ describe("bot push", () => {
     const [url, init] = send.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(EXPO_PUSH_URL);
     expect(JSON.parse(String(init.body))[0]).toEqual(expect.objectContaining({ to: phone, title: "Hexbot", body: "One of your bots has a message for you.", data: { section: "s1", device: "d1" } }));
+    expect(JSON.parse(String(init.body))[0]).not.toHaveProperty("badge");
+  });
+
+  it("puts the daemon's unread count on the icon, and nothing but a count", async () => {
+    const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
+    await sendBotPush({ targets: [{ token: phone, device: "d1" }], section: "s1", badge: 3 }, send as typeof fetch);
+    const [, init] = send.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))[0]).toEqual(expect.objectContaining({ badge: 3, body: "One of your bots has a message for you." }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ data: [{ status: "ok" }] })));
+    const id = store.daemons[0].id;
+    const ok = { targets: [{ token: phone, device: "d1" }], section: "s1" };
+    expect((await call(id, { ...ok, badge: 0 })).status).toBe(200);
+    for (const badge of [-1, 1.5, "3", 10_000]) expect((await call(id, { ...ok, badge })).status).toBe(400);
+    fetchMock.mockRestore();
   });
 
   it("refuses another daemon's id, an unknown token, and anything but Expo tokens", async () => {

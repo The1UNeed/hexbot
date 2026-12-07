@@ -958,13 +958,35 @@ export interface SectionOpened {
   history_cursor?: string
   /** True when `messages` follow the rows the cursor was sent with; false means the whole history. */
   history_delta?: boolean
+  /**
+   * With `history_limit` (`history_pages` daemons), the token for the rows
+   * before `messages` when the history goes back further; absent when
+   * `messages` reach its start.
+   */
+  history_before?: null | string
 }
 
-/** With the cursor of the rows this app holds, the daemon sends only the rows after them. */
-export function sectionsOpen(id: string, historyCursor?: string): Promise<SectionOpened> {
+/**
+ * How many rows a chat's first read asks for. Most of a long chat's bytes are
+ * tool output nobody scrolls back to; Load earlier messages asks for the rest.
+ */
+export const HISTORY_PAGE = 100
+
+const pageOf = (limit?: number) => (limit ? { history_limit: limit } : {})
+
+/**
+ * With the cursor of the rows this app holds, the daemon sends only the rows
+ * after them. With a `limit`, a chat with nothing held sends its newest rows.
+ */
+export function sectionsOpen(
+  id: string,
+  historyCursor?: string,
+  limit?: number
+): Promise<SectionOpened> {
   return rpcCall<SectionOpened>('hexbot.sections.open', {
     id,
-    ...(historyCursor && { history_cursor: historyCursor })
+    ...(historyCursor && { history_cursor: historyCursor }),
+    ...pageOf(limit)
   })
 }
 
@@ -972,6 +994,7 @@ export interface SectionHistory {
   history_cursor: string
   history_delta: boolean
   messages: HistoryRow[]
+  history_before?: null | string
 }
 
 /**
@@ -982,9 +1005,10 @@ export interface SectionHistory {
 export function sectionsHistory(
   id: string,
   historyCursor?: string,
-  background = false
+  background = false,
+  limit?: number
 ): Promise<SectionHistory> {
-  const params = { id, ...(historyCursor && { history_cursor: historyCursor }) }
+  const params = { id, ...(historyCursor && { history_cursor: historyCursor }), ...pageOf(limit) }
 
   return background
     ? rpcCall<SectionHistory>('hexbot.sections.history', params, undefined, undefined, {
@@ -993,14 +1017,33 @@ export function sectionsHistory(
     : rpcCall<SectionHistory>('hexbot.sections.history', params)
 }
 
+/**
+ * The rows before a `history_before` token, newest `limit` of them. Fails
+ * with 4247 when the chat changed since the token, and the next read starts over.
+ */
+export function sectionsEarlier(
+  id: string,
+  before: string,
+  limit = HISTORY_PAGE
+): Promise<{ history_before?: null | string; messages: HistoryRow[] }> {
+  return rpcCall('hexbot.sections.history', { id, history_before: before, history_limit: limit })
+}
+
 /** A full durable read; cache synchronization remains compatible with older daemons. */
 export function sessionHistory(
   sessionId: string,
-  historyCursor?: string
-): Promise<{ history_cursor?: string; history_delta?: boolean; messages: HistoryRow[] }> {
+  historyCursor?: string,
+  limit?: number
+): Promise<{
+  history_before?: null | string
+  history_cursor?: string
+  history_delta?: boolean
+  messages: HistoryRow[]
+}> {
   return rpcCall('session.history', {
     session_id: sessionId,
-    ...(historyCursor && { history_cursor: historyCursor })
+    ...(historyCursor && { history_cursor: historyCursor }),
+    ...pageOf(limit)
   })
 }
 

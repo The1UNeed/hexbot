@@ -128,9 +128,7 @@ fn section_row(home: &Path, caller: &str, id: &str) -> Result<Value> {
 pub fn section_history(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     let id = required(p, "id")?;
     section_row(home, caller, id)?;
-    let (messages, cursor, delta) =
-        crate::runtime_store::history_since(home, id, p["history_cursor"].as_str())?;
-    Ok(json!({"messages":messages,"history_cursor":cursor,"history_delta":delta}))
+    crate::runtime_store::history_page(home, id, p)
 }
 /// A bot's place in the list is the last message in its chat with you, yours
 /// or its own. Threads between bots, rooms, jobs, heartbeat runs and dreams
@@ -445,6 +443,8 @@ fn shape_section(home: &Path, row: Value) -> Result<Value> {
         "updated_at": row["updated_at"],
         "archived_at": row["archived_at"],
         "done_at": row["done_at"],
+        // Messages that came since you last read it; null rows predate the count.
+        "unread_count": row["unread_count"].as_i64().unwrap_or(0),
         "live_session_id": row["last_live_session_id"],
         "preview": preview,
         "message_count": count
@@ -3068,7 +3068,10 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                     )?;
                 }
                 _ => {
-                    tx.execute("UPDATE sections SET done_at=NULL WHERE id=?", [id])?;
+                    tx.execute(
+                        "UPDATE sections SET done_at=NULL,unread_count=0 WHERE id=?",
+                        [id],
+                    )?;
                 }
             }
             // None of these is a message: the bot keeps its place in the list.
@@ -3603,6 +3606,28 @@ mod parity_tests {
         .unwrap();
         assert!(section(home.path(), "alice", "first").unwrap()["title_by"].is_null());
         assert!(!adopt_section_title(home.path(), "first", "Overwrite user title").unwrap());
+        // Unread messages show as a count until the chat is read on any app.
+        db::open(home.path())
+            .unwrap()
+            .execute(
+                "UPDATE sections SET done_at=1,unread_count=3 WHERE id='first'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            section(home.path(), "alice", "first").unwrap()["unread_count"],
+            3
+        );
+        let read = call(
+            home.path(),
+            "alice",
+            "hexbot.sections.mark_read",
+            &json!({"id":"first"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(read["section"]["unread_count"], 0);
+        assert!(read["section"]["done_at"].is_null());
         assert_eq!(clean_title(&"x".repeat(100)).len(), 60);
         runtime_store::open(home.path()).unwrap().execute("INSERT INTO native_sessions(stored_id,owner,bot,prompt) VALUES('first','alice','owl','')",[]).unwrap();
         for (seq, message) in [

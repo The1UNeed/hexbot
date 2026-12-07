@@ -1,7 +1,13 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
 import type * as api from '../lib/api'
-import { sectionsHistory, sectionsOpen, sessionHistory } from '../lib/api'
+import {
+  HISTORY_PAGE,
+  sectionsEarlier,
+  sectionsHistory,
+  sectionsOpen,
+  sessionHistory
+} from '../lib/api'
 import { authorizeCache, cachedHistory, resetDeviceCacheForTests } from '../lib/device-cache'
 import type { DaemonInfo, Section } from '../lib/types'
 
@@ -11,6 +17,7 @@ import { resetTranscriptEffects, setTranscriptEffects, useTranscripts } from './
 
 vi.mock('../lib/api', async original => ({
   ...(await original<typeof api>()),
+  sectionsEarlier: vi.fn(),
   sectionsHistory: vi.fn(),
   sectionsOpen: vi.fn(),
   sessionHistory: vi.fn()
@@ -23,7 +30,13 @@ const texts = (messages?: { text: string }[]) => messages?.map(message => messag
 const shown = () => useTranscripts.getState().bySession.live
 
 const daemon = (info: Partial<DaemonInfo> = {}) =>
-  ({ install_id: 'daemon', one_chat: true, section_history: true, transcript_identity: true, ...info }) as DaemonInfo
+  ({
+    install_id: 'daemon',
+    one_chat: true,
+    section_history: true,
+    transcript_identity: true,
+    ...info
+  }) as DaemonInfo
 
 beforeEach(async () => {
   await resetDeviceCacheForTests()
@@ -57,7 +70,7 @@ describe('switching to a bot', () => {
     await useSections.getState().prefetch('s')
 
     // Read ahead in the background: it never holds back a reply on a slow link.
-    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined, true)
+    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined, true, undefined)
     expect(sectionsOpen).not.toHaveBeenCalled()
     expect(texts(useSections.getState().cachedMessages.s)).toEqual(['One', 'Two'])
 
@@ -68,7 +81,7 @@ describe('switching to a bot', () => {
     })
     await useSections.getState().prefetch('s')
 
-    expect(sectionsHistory).toHaveBeenLastCalledWith('s', 'c1', true)
+    expect(sectionsHistory).toHaveBeenLastCalledWith('s', 'c1', true, undefined)
     expect(texts(useSections.getState().cachedMessages.s)).toEqual(['One', 'Two', 'Three'])
     // The disk keeps the cursor with the rows, for the next start.
     await vi.waitFor(async () =>
@@ -93,7 +106,7 @@ describe('switching to a bot', () => {
 
     await useSections.getState().open('s')
 
-    expect(sectionsOpen).toHaveBeenCalledWith('s', 'c1')
+    expect(sectionsOpen).toHaveBeenCalledWith('s', 'c1', undefined)
     expect(texts(shown()?.messages)).toEqual(['One', 'Two'])
     expect(useSections.getState().cachedMessages.s).toBeUndefined()
   })
@@ -122,7 +135,7 @@ describe('switching to a bot', () => {
 
     await useSections.getState().open('s')
 
-    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1')
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1', undefined)
     expect(before).toBe(messages)
     // Ending the turn settles its last message; every message stays the one drawn.
     expect(shown()!.messages[0]).toBe(messages[0])
@@ -194,7 +207,7 @@ describe('switching to a bot', () => {
       messages: []
     })
     await useSections.getState().open('s')
-    expect(sectionsOpen).toHaveBeenCalledWith('s', 'c1')
+    expect(sectionsOpen).toHaveBeenCalledWith('s', 'c1', undefined)
     expect(shown()?.messages).toHaveLength(900)
   })
 
@@ -219,7 +232,7 @@ describe('switching to a bot', () => {
     vi.useRealTimers()
 
     // Only the turn's rows come over, and the next open asks only for what follows them.
-    await vi.waitFor(() => expect(sessionHistory).toHaveBeenCalledWith('live', 'c1'))
+    await vi.waitFor(() => expect(sessionHistory).toHaveBeenCalledWith('live', 'c1', undefined))
     await vi.waitFor(async () =>
       expect(await cachedHistory(scope, 's')).toMatchObject({ complete: true, cursor: 'c2' })
     )
@@ -230,7 +243,7 @@ describe('switching to a bot', () => {
       messages: []
     })
     await useSections.getState().open('s')
-    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c2')
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c2', undefined)
     expect(texts(shown()?.messages)).toEqual(['One', 'Two'])
   })
 
@@ -242,6 +255,126 @@ describe('switching to a bot', () => {
     // No cursor from an older daemon: the next open reads everything.
     vi.mocked(sectionsOpen).mockResolvedValueOnce({ section, messages: [said('One')] })
     await useSections.getState().open('s')
-    expect(sectionsOpen).toHaveBeenLastCalledWith('s', undefined)
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', undefined, undefined)
+  })
+})
+
+describe('a long chat', () => {
+  beforeEach(() => useConnection.setState({ daemon: daemon({ history_pages: true }) }))
+
+  const firstPage = async () => {
+    vi.mocked(sectionsHistory).mockResolvedValueOnce({
+      history_before: 'b1',
+      history_cursor: 'c1',
+      history_delta: false,
+      messages: [said('Three'), said('Four')]
+    })
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      history_cursor: 'c1',
+      history_delta: true,
+      messages: []
+    })
+    await useSections.getState().open('s')
+  }
+
+  it('opens on its newest messages and keeps where the rest begin, on disk too', async () => {
+    await firstPage()
+
+    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined, false, HISTORY_PAGE)
+    // The newest rows take the rows after them, like a whole history.
+    expect(sectionsOpen).toHaveBeenCalledWith('s', 'c1', HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['Three', 'Four'])
+    expect(useSections.getState().earlierById).toEqual({ s: true })
+    await vi.waitFor(async () =>
+      expect(await cachedHistory(scope, 's')).toMatchObject({ before: 'b1', cursor: 'c1' })
+    )
+
+    // The next start sends the cursor of the rows on disk, not a fresh read.
+    useSections.getState().reset()
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      history_cursor: 'c2',
+      history_delta: true,
+      messages: [said('Five')]
+    })
+    await useSections.getState().open('s')
+    expect(sectionsHistory).toHaveBeenCalledTimes(1)
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1', HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['Three', 'Four', 'Five'])
+    expect(useSections.getState().earlierById).toEqual({ s: true })
+  })
+
+  it('puts the earlier messages in front, until it reaches the start', async () => {
+    await firstPage()
+    vi.mocked(sectionsEarlier).mockResolvedValueOnce({
+      history_before: 'b0',
+      messages: [said('Two')]
+    })
+
+    expect(await useSections.getState().loadEarlier('s')).toBe(true)
+    expect(sectionsEarlier).toHaveBeenCalledWith('s', 'b1', HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['Two', 'Three', 'Four'])
+
+    vi.mocked(sectionsEarlier).mockResolvedValueOnce({
+      history_before: null,
+      messages: [said('One')]
+    })
+    expect(await useSections.getState().loadEarlier('s')).toBe(true)
+    expect(sectionsEarlier).toHaveBeenLastCalledWith('s', 'b0', HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['One', 'Two', 'Three', 'Four'])
+    expect(useSections.getState().earlierById).toEqual({})
+    expect(await useSections.getState().loadEarlier('s')).toBe(false)
+    expect(sectionsEarlier).toHaveBeenCalledTimes(2)
+
+    // Rows that came later still append after all of them.
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      history_cursor: 'c2',
+      history_delta: true,
+      messages: [said('Five')]
+    })
+    await useSections.getState().open('s')
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1', HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['One', 'Two', 'Three', 'Four', 'Five'])
+  })
+
+  it('shows the earlier messages of a chat read ahead before it is live', async () => {
+    vi.mocked(sectionsHistory).mockResolvedValueOnce({
+      history_before: 'b1',
+      history_cursor: 'c1',
+      history_delta: false,
+      messages: [said('Three'), said('Four')]
+    })
+    await useSections.getState().prefetch('s')
+    expect(sectionsHistory).toHaveBeenCalledWith('s', undefined, true, HISTORY_PAGE)
+    expect(useSections.getState().earlierById).toEqual({ s: true })
+    vi.mocked(sectionsEarlier).mockResolvedValueOnce({
+      history_before: null,
+      messages: [said('Two')]
+    })
+
+    expect(await useSections.getState().loadEarlier('s')).toBe(true)
+    expect(texts(useSections.getState().cachedMessages.s)).toEqual(['Two', 'Three', 'Four'])
+    expect(useSections.getState().earlierById).toEqual({})
+  })
+
+  it('reads its newest messages again when the chat changed since', async () => {
+    await firstPage()
+    vi.mocked(sectionsEarlier).mockRejectedValueOnce(
+      Object.assign(new Error('changed'), { code: 4247 })
+    )
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      history_before: 'b9',
+      history_cursor: 'c9',
+      history_delta: false,
+      messages: [said('Rewritten')]
+    })
+
+    expect(await useSections.getState().loadEarlier('s')).toBe(false)
+    expect(sectionsOpen).toHaveBeenLastCalledWith('s', undefined, HISTORY_PAGE)
+    expect(texts(shown()?.messages)).toEqual(['Rewritten'])
+    expect(useSections.getState().earlierById).toEqual({ s: true })
   })
 })

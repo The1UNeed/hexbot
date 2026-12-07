@@ -30,6 +30,8 @@ export interface BotRowState {
   status: BotStatus
   /** Chats where a turn finished that you have not seen on any device. */
   unread: Section[]
+  /** Messages in those chats you have not seen; none while the chat is on screen. */
+  unreadCount: number
 }
 
 /**
@@ -79,7 +81,12 @@ export function botRowState(
         available.map(section => moods[section.id]).find(Boolean)
     )
 
-  return { available, dot, mood, status, unread }
+  // A daemon from before the count marks a chat unread without one: that is one message.
+  const unreadCount = active
+    ? 0
+    : unread.reduce((total, section) => total + (section.unread_count || 1), 0)
+
+  return { available, dot, mood, status, unread, unreadCount }
 }
 
 /** The face `bot` wears in its roster row right now, for its profile to wear too. */

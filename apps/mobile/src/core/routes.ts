@@ -13,6 +13,12 @@ export const ownerChat = (s: Section) => !s.peer_bot && !s.purpose
 export const unreadOf = (b: Bot, sections: Section[]) =>
   (b.sections_recent ?? []).filter(s => s.done_at && !s.archived_at && !purposeOf(s, sections))
 /**
+ * How many messages in a bot's chat you have not seen: the daemon's count, or
+ * one for a chat marked unread by a daemon from before it counted.
+ */
+export const unreadCountOf = (b: Bot, sections: Section[]) =>
+  unreadOf(b, sections).reduce((total, s) => total + (s.unread_count || 1), 0)
+/**
  * What a bot's status says, or done for a finished turn in its chat you have
  * not seen: its face in Library and on its profile.
  */
@@ -136,6 +142,9 @@ export function pulseTarget(
 /** Whether this room is the open conversation. */
 export const isOpenRoom = (route: ChatRoute | null, id: string) =>
   route?.kind === 'room' && route.room.id === id
+/** Which conversation a route opens, whatever copy of it the route holds. */
+export const routeId = (route: ChatRoute) =>
+  route.kind === 'room' ? `room:${route.room.id}` : `section:${route.section.id}`
 /** The open conversation after the lists reload, or null once it is gone. */
 export function rebind(
   route: ChatRoute,

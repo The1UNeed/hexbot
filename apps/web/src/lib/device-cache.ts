@@ -225,6 +225,12 @@ export interface CachedHistory<Row = unknown> {
   cursor?: string
   /** False when `rows` are only the newest part of the history. */
   complete?: boolean
+  /**
+   * The daemon's token for the rows before `rows`, when they start an
+   * exchange and the history goes back further: like a whole history, they
+   * take the rows after them, and Load earlier messages asks for the rest.
+   */
+  before?: string
 }
 export const CACHED_SECTIONS = 50
 export const HISTORY_ROWS = 500
@@ -263,7 +269,10 @@ export function rememberHistory(
   const access = cacheAccess(scope)
   // Bound before queuing so pending writes cannot retain entire forever chats.
   const rows = boundedHistory(history.rows)
-  const complete = history.complete !== false && rows.length === history.rows.length
+  const whole = rows.length === history.rows.length
+  const complete = history.complete !== false && whole
+  // Rows cut to fit no longer start where the token points.
+  const before = whole ? history.before : undefined
 
   return queue(async () => {
     const current = () => cacheCurrent(access) && valid()
@@ -278,7 +287,12 @@ export function rememberHistory(
       'readwrite',
       store => {
         store.put(
-          { rows, ...(history.cursor && { cursor: history.cursor }), complete },
+          {
+            rows,
+            ...(history.cursor && { cursor: history.cursor }),
+            complete,
+            ...(before && { before })
+          },
           [scope, `section:${id}`]
         )
         store.put(recent.slice(0, CACHED_SECTIONS), [scope, RECENT_KEY])

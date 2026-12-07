@@ -2,7 +2,7 @@ import { routeEvent } from '../lib/events'
 import { setActiveRpc } from '../lib/rpc'
 import type { Room, RoomEvent } from '../lib/types'
 
-import { roomFailure, roomStatus, roomUnread, useRooms } from './rooms'
+import { roomFailure, roomStatus, roomUnread, roomUnreadCount, useRooms } from './rooms'
 
 const event = (seq: number, kind: RoomEvent['kind'], payload: RoomEvent['payload'] = {}) =>
   ({
@@ -27,6 +27,44 @@ describe('room status', () => {
     expect(roomFailure([event(1, 'turn.failed', { error: 'Network down' })])).toBe('Network down')
     expect(roomFailure([event(1, 'turn.failed')])).toBe('The turn did not finish.')
     expect(roomFailure([event(1, 'message.bot')])).toBeNull()
+  })
+})
+
+describe('the unread count of a room', () => {
+  const room = (unread: number, read = 1) =>
+    ({
+      id: 'r',
+      members: [{ last_read_seq: read, member_id: 'me', member_kind: 'human' }],
+      unread_count: unread
+    }) as unknown as Room
+
+  it('takes the daemon count until events held here show more, and never counts your own', () => {
+    // Nothing held yet: the list's count.
+    expect(roomUnreadCount(room(3), [], 'me')).toBe(3)
+    const mine = { ...event(2, 'message.user'), actor_id: 'me', actor_kind: 'human' } as RoomEvent
+    expect(roomUnreadCount(room(0), [mine], 'me')).toBe(0)
+
+    const theirs = {
+      ...event(3, 'message.user'),
+      actor_id: 'bob',
+      actor_kind: 'human'
+    } as RoomEvent
+
+    expect(
+      roomUnreadCount(
+        room(1),
+        [event(1, 'message.bot'), mine, theirs, event(4, 'message.bot')],
+        'me'
+      )
+    ).toBe(2)
+  })
+
+  it('adds a message that arrives to the daemon count, once', () => {
+    useRooms.setState({ byId: { r: room(5) }, eventsByRoom: {}, liveTurnsByRoom: {}, order: ['r'] })
+    useRooms.getState().handleEvent('r', event(9, 'message.bot'))
+    useRooms.getState().handleEvent('r', event(9, 'message.bot'))
+    const held = useRooms.getState()
+    expect(roomUnreadCount(held.byId.r!, held.eventsByRoom.r ?? [], 'me')).toBe(6)
   })
 })
 
