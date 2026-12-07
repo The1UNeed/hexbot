@@ -50,6 +50,8 @@ export interface ConversationSummary {
   pinnedAt?: number | null
   /** Something finished here that you have not seen. */
   unread?: boolean
+  /** How many messages came here since you last looked; drawn as a count. */
+  unreadCount?: number
 }
 
 /** A daemon this app has paired with and can switch to. */

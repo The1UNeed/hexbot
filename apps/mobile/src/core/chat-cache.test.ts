@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { afterRead, cursorFor, fingerprint, keep, newestPart, prefetchOrder, READ_AHEAD, readAhead, type HeldRows } from './chat-cache'
+import { afterEarlier, afterRead, cursorFor, fingerprint, hasEarlierRows, keep, newestPart, prefetchOrder, READ_AHEAD, readAhead, trimmed, WHOLE, type HeldRows } from './chat-cache'
 import type { Bot } from './types'
 
 const row = (text: string) => ({ role: 'assistant', row_id: text, text })
@@ -64,5 +64,52 @@ describe('a chat held for switching', () => {
     const names = readAhead(bots, bot => bot.name === 'h').map(bot => bot.name)
     expect(names).toEqual(['f', 'a', 'b', 'c', 'd', 'h'])
     expect(names.length).toBe(READ_AHEAD + 1)
+  })
+})
+
+describe('a long chat read a page at a time', () => {
+  it('holds the newest rows with the page before them, and takes deltas on them', () => {
+    const tail = afterRead(undefined, { messages: [row('New')], history_cursor: 'c1', history_before: 'b1' }, undefined, 1)
+    expect(tail).toMatchObject({ complete: false, before: 'b1', cursor: 'c1' })
+    expect(hasEarlierRows(tail)).toBe(true)
+    // Newest rows with a page back can take what follows them, on open too.
+    expect(cursorFor(tail)).toBe('c1')
+    const next = afterRead(tail, { messages: [row('Newer')], history_cursor: 'c2', history_delta: true }, 'c1', 2)
+    expect(next).toMatchObject({ complete: false, before: 'b1', cursor: 'c2' })
+    expect(next.rows).toEqual([row('New'), row('Newer')])
+    // Too much since: the daemon sends the newest rows again with their own page back.
+    const late = afterRead(next, { messages: [row('Latest')], history_cursor: 'c3', history_delta: false, history_before: 'b2' }, 'c2', 3)
+    expect(late).toMatchObject({ rows: [row('Latest')], before: 'b2', complete: false })
+  })
+  it('puts the page before in front, whole once nothing is left', () => {
+    const tail: HeldRows = { rows: [row('New')], cursor: 'c', complete: false, before: 'b1', touched: 1 }
+    const more = afterEarlier(tail, { messages: [row('Mid')], history_before: 'b0' })
+    expect(more).toMatchObject({ rows: [row('Mid'), row('New')], before: 'b0', complete: false })
+    const all = afterEarlier(more, { messages: [row('Old')], history_before: null })
+    expect(all.rows).toEqual([row('Old'), row('Mid'), row('New')])
+    expect(all.complete).toBe(true)
+    expect(all.before).toBeUndefined()
+    expect(hasEarlierRows(all)).toBe(false)
+  })
+  it('forgets the page back once trimming takes rows from the front', () => {
+    const tail: HeldRows = { rows: [row('A'), row('B')], cursor: 'c', complete: false, before: 'b', touched: 1 }
+    const cut = trimmed(tail, [row('B')])
+    expect(cut.before).toBeUndefined()
+    // Neither whole nor able to page back: the next read starts from the newest rows.
+    expect(cursorFor(cut)).toBeUndefined()
+    // Rows that fit keep their page back.
+    const map = new Map<string, HeldRows>()
+    keep(map, 'chat', tail)
+    expect(map.get('chat')?.before).toBe('b')
+    // Rows past the budget keep it too while the chat is among the latest:
+    // Load earlier puts pages in front of an open chat's rows.
+    const big = { role: 'tool', text: 'x'.repeat(600 * 1024) }
+    keep(map, 'chat', { ...tail, rows: [big, row('C')] })
+    expect(map.get('chat')).toMatchObject({ rows: [big, row('C')], before: 'b' })
+    // Chats opened since push it out of the latest few: then only its newest part stays.
+    for (let index = 0; index < WHOLE; index++)
+      keep(map, `later${index}`, { ...tail, rows: [big, row('D')], touched: 2 + index })
+    expect(map.get('chat')).toMatchObject({ rows: [row('C')], complete: false })
+    expect(map.get('chat')?.before).toBeUndefined()
   })
 })

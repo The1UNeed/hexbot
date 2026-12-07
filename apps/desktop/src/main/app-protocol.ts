@@ -3,7 +3,7 @@
 // the daemon serves the same files to a LAN browser. file:// cannot do that.
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
-import { net, protocol } from 'electron'
+import { net, protocol, type WebFrameMain } from 'electron'
 
 export const APP_SCHEME = 'hexbot-app'
 export const APP_ORIGIN = `${APP_SCHEME}://app`
@@ -81,13 +81,73 @@ export function appResponseHeaders(
 /** A bot's computer screen, served by its daemon (`hexbot.computer.view`). */
 const COMPUTER_SCREEN = /^\/hexbot\/computer\/[0-9a-f]{64}\/viewer\/$/
 
+/** Chromium's built-in PDF viewer extension (OOPIF MimeHandlerView). */
+const PDF_VIEWER_HOST = 'mhjfbmdgcfjbbpaeojofohoefgiehjai'
+const PDF_VIEWER_STREAM = /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isOwnBlob(raw: string, page: URL): boolean {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'blob:') return false
+    const inner = new URL(parsed.pathname)
+    return (
+      inner.protocol === page.protocol &&
+      inner.host === page.host &&
+      !inner.username &&
+      !inner.password
+    )
+  } catch {
+    return false
+  }
+}
+
+function isPdfViewer(raw: string, pathname?: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return (
+      parsed.protocol === 'chrome-extension:' &&
+      parsed.host === PDF_VIEWER_HOST &&
+      !parsed.username &&
+      !parsed.password &&
+      (pathname === undefined || parsed.pathname === pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+function isVisualFrame(raw: string): boolean {
+  if (!raw) return false
+  try {
+    return new URL(raw).pathname === VISUAL_FRAME_PATH
+  } catch {
+    return false
+  }
+}
+
+/** Ancestor frame URLs from nearest parent up to the main frame. */
+export function frameAncestors(frame: WebFrameMain | null): string[] {
+  const urls: string[] = []
+  for (let parent = frame?.parent; parent; parent = parent.parent) {
+    urls.push(parent.url)
+  }
+  return urls
+}
+
 /**
  * A frame inside the app may load the visual frame page from the app's own
- * origin, or a bot's computer screen from a daemon. A visual's script that
- * tries to navigate its frame elsewhere, to carry data out in the URL, is
- * stopped: a frame showing a visual may only show the visual frame page.
+ * origin, a same-origin blob (a PDF or HTML preview beside the chat) along
+ * with Chromium's built-in PDF viewer frames inside it, or a bot's computer
+ * screen from a daemon. A visual's script that tries to navigate its frame
+ * elsewhere, to carry data out in the URL, is stopped: a frame showing a
+ * visual may only show the visual frame page.
  */
-export function frameNavigationAllowed(url: string, pageUrl: string, frameUrl = ''): boolean {
+export function frameNavigationAllowed(
+  url: string,
+  pageUrl: string,
+  frameUrl = '',
+  ancestors: readonly string[] = []
+): boolean {
   try {
     const target = new URL(url)
     const page = new URL(pageUrl)
@@ -98,18 +158,27 @@ export function frameNavigationAllowed(url: string, pageUrl: string, frameUrl = 
       target.pathname === VISUAL_FRAME_PATH
 
     if (visual) {
-      return true
+      return !ancestors.some(isVisualFrame)
     }
 
-    const showingVisual = frameUrl !== '' && new URL(frameUrl).pathname === VISUAL_FRAME_PATH
+    if (isVisualFrame(frameUrl) || ancestors.some(isVisualFrame)) {
+      return false
+    }
 
-    // A PDF opened beside the chat: a blob this page made, never inside a visual.
+    // A PDF or page preview opened beside the chat: a blob this page made, never inside a visual.
     if (target.protocol === 'blob:') {
-      return !showingVisual && target.pathname.startsWith(`${page.protocol}//${page.host}/`)
+      return isOwnBlob(url, page)
+    }
+
+    // Chromium's OOPIF PDF viewer renders a PDF blob by mounting its built-in
+    // extension (`index.html`) inside the blob iframe and navigating a child
+    // content frame to its internal stream URL (`/<uuid>`).
+    if (isPdfViewer(url) && PDF_VIEWER_STREAM.test(target.pathname)) {
+      const [parent = '', grandParent = ''] = ancestors
+      return isPdfViewer(parent, '/index.html') && isOwnBlob(grandParent, page)
     }
 
     return (
-      !showingVisual &&
       (target.protocol === 'http:' || target.protocol === 'https:') &&
       COMPUTER_SCREEN.test(target.pathname)
     )

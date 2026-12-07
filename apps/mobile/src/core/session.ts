@@ -1,10 +1,35 @@
-import { JsonRpcGatewayClient, type GatewayEvent } from '@hermes/shared'
-import { openGateway, RevokedError } from './transport'
+import {
+  DeviceProofError,
+  JsonRpcGatewayClient,
+  type GatewayEvent,
+  type LinkState
+} from '@hermes/shared'
+import { gunzipSync } from 'fflate'
+import { gatewayAddress, openGateway, RevokedError } from './transport'
 import type { SavedDaemon } from './types'
 export type MobileConnectionState = 'connecting' | 'connected' | 'offline' | 'revoked'
-/** One client per selected daemon. Retire it before switching to avoid cross-daemon events. */
+/**
+ * How long each try at a ticket for a replacement socket may take. The first
+ * is short: a request that sits on a dead connection never fails by itself.
+ */
+const REOPEN_TIMEOUTS_MS = [2500, 4000, 8000]
+/**
+ * One client per selected daemon. Retire it before switching to avoid cross-daemon events.
+ *
+ * A phone changes network all the time. A socket that drops is replaced
+ * underneath the connection: the client gets another ticket, the daemon sends
+ * the events since the last one seen, and calls still waiting go out again.
+ * The state stays `connected` and nothing is read again; `onLink` says it is
+ * happening. Only when that fails for 30 seconds, or the daemon restarted,
+ * does the connection go `offline` and reconnect from scratch.
+ */
 export class MobileSession {
-  readonly client = new JsonRpcGatewayClient({ requestIdPrefix: 'mobile', requestTimeoutMs: 30000 })
+  readonly client = new JsonRpcGatewayClient({
+    requestIdPrefix: 'mobile',
+    requestTimeoutMs: 30000,
+    inflate: gunzipSync,
+    reopen: attempt => this.reopen(attempt)
+  })
   private stopped = false
   private suspended = false
   private connecting = false
@@ -16,9 +41,13 @@ export class MobileSession {
     private token: string,
     private onState: (state: MobileConnectionState, error?: Error) => void,
     private onReady: () => Promise<void>,
-    onEvent: (event: GatewayEvent) => void
+    onEvent: (event: GatewayEvent) => void,
+    onLink?: (link: LinkState) => void
   ) {
     this.client.onEvent(onEvent)
+    this.client.onLink(link => {
+      if (!this.stopped && !this.suspended) onLink?.(link)
+    })
     this.client.onState(state => {
       if (!this.stopped && !this.connecting && (state === 'closed' || state === 'error'))
         this.schedule()
@@ -30,6 +59,8 @@ export class MobileSession {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     if (this.client.connectionState === 'open') {
+      // Back in front: find out now whether the socket survived.
+      this.client.probe()
       await this.onReady()
       return
     }
@@ -57,6 +88,24 @@ export class MobileSession {
       this.schedule()
     } finally {
       this.connecting = false
+    }
+  }
+  /**
+   * Another ticket for the socket's replacement, or null when this is not a
+   * bad link: the session ended, or the daemon refused, which the full
+   * reconnect shows for what it is.
+   */
+  private async reopen(attempt: number): Promise<null | string> {
+    if (this.stopped || this.suspended) return null
+    try {
+      return await gatewayAddress(
+        this.daemon,
+        this.token,
+        REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10000
+      )
+    } catch (error) {
+      if (error instanceof RevokedError || error instanceof DeviceProofError) return null
+      throw error
     }
   }
   private schedule(): void {

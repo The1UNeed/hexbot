@@ -546,6 +546,7 @@ pub async fn push(
     home: &Path,
     targets: &[Value],
     section: &str,
+    badge: i64,
 ) -> Result<(Vec<String>, Vec<Value>)> {
     let Some(config) = ConnectConfig::load(home)?
         .filter(|c| !c.daemon_id.is_empty() && !c.daemon_token.is_empty())
@@ -557,7 +558,8 @@ pub async fn push(
         &config,
         Method::POST,
         &format!("/api/daemons/{}/push", config.daemon_id),
-        Some(json!({"targets":targets,"section":section})),
+        // The count of unread messages for the icon: a number, never a name or words.
+        Some(json!({"targets":targets,"section":section,"badge":badge.clamp(0, 9999)})),
     )
     .await?;
     let gone = reply["gone"]

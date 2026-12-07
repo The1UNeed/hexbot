@@ -1327,4 +1327,198 @@ describe('room history', () => {
     expect(state.messages[0]).toMatchObject({ sender: '300', senderName: 'Sam', role: 'user' })
     expect(state.messages[1].senderName).toBe('Someone')
   })
+
+  it('ignores a late failed turn event from an earlier turn once a newer turn is running', () => {
+    let state = reduce(
+      restoreRoom(room, []),
+      wire('hexbot.rooms.turn', '', {
+        id: 'turn-new',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's-alpha',
+        status: 'running'
+      })
+    )
+    state = reduce(state, wire('message.delta', 's-alpha', { text: 'New reply' }))
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 'turn-old',
+        room_id: room.id,
+        bot: 'alpha',
+        status: 'failed'
+      })
+    )
+    expect(state.turns['s-alpha']?.roomTurnId).toBe('turn-new')
+    expect(state.turns['s-alpha']?.streaming).toBe('New reply')
+  })
+
+  it('removes only the matching older turn when a newer turn runs on another live session id', () => {
+    const idleRoom = { ...room, turns: [] }
+    let state = reduce(
+      restoreRoom(idleRoom, []),
+      wire('hexbot.rooms.turn', '', {
+        id: 't1',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 'old-session',
+        status: 'running'
+      })
+    )
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 'new-session',
+        status: 'running'
+      })
+    )
+    state = reduce(
+      state,
+      wire('tool.start', 'new-session', {
+        tool_id: 'ask-new',
+        name: 'message_bot',
+        args: { to: 'beta', text: 'Check', wait: false }
+      })
+    )
+    state = reduce(state, wire('message.delta', 'new-session', { text: 'Fresh answer' }))
+
+    // Late failure for t1 removes only old-session and leaves new-session's activity & asks intact.
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't1',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 'old-session',
+        status: 'failed'
+      })
+    )
+    expect(Object.keys(state.turns)).toEqual(['new-session'])
+    expect(state.busy).toBe(true)
+    expect(state.turns['new-session']?.roomTurnId).toBe('t2')
+    expect(state.turns['new-session']?.streaming).toBe('Fresh answer')
+    expect(state.turns['new-session']?.tools.map(t => t.id)).toEqual(['ask-new'])
+
+    // Completing t2 clears the room completely and transfers new-session's ask to completingAsks.
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 'new-session',
+        status: 'complete'
+      })
+    )
+    expect(Object.keys(state.turns)).toEqual([])
+    expect(state.busy).toBe(false)
+    expect(state.completingAsks?.alpha?.map(t => t.id)).toEqual(['ask-new'])
+  })
+
+  it('keeps a newer turn completing asks when the newer turn completes before the older failure or before a delayed old failure', () => {
+    const idleRoom = { ...room, turns: [] }
+
+    // Order 1: newer turn completes FIRST while older turn is still in `turns`, then older failure arrives.
+    let state = reduce(
+      restoreRoom(idleRoom, []),
+      wire('hexbot.rooms.turn', '', {
+        id: 't1',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's1',
+        status: 'running'
+      })
+    )
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's2',
+        status: 'running'
+      })
+    )
+    state = reduce(
+      state,
+      wire('tool.start', 's2', {
+        tool_id: 'ask-new',
+        name: 'message_bot',
+        args: { to: 'beta', text: 'Check', wait: false }
+      })
+    )
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's2',
+        status: 'complete'
+      })
+    )
+    expect(state.completingAsks?.alpha?.map(t => t.id)).toEqual(['ask-new'])
+    expect(Object.keys(state.turns)).toEqual(['s1'])
+
+    state = reduce(
+      state,
+      wire('hexbot.rooms.turn', '', {
+        id: 't1',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's1',
+        status: 'failed'
+      })
+    )
+    expect(Object.keys(state.turns)).toEqual([])
+    expect(state.busy).toBe(false)
+    expect(state.completingAsks?.alpha?.map(t => t.id)).toEqual(['ask-new'])
+
+    // Order 2: newer turn completes alone, then an unmatched delayed failure for `t1` arrives.
+    let alone = reduce(
+      restoreRoom(idleRoom, []),
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's2',
+        status: 'running'
+      })
+    )
+    alone = reduce(
+      alone,
+      wire('tool.start', 's2', {
+        tool_id: 'ask-new',
+        name: 'message_bot',
+        args: { to: 'beta', text: 'Check', wait: false }
+      })
+    )
+    alone = reduce(
+      alone,
+      wire('hexbot.rooms.turn', '', {
+        id: 't2',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's2',
+        status: 'complete'
+      })
+    )
+    expect(alone.completingAsks?.alpha?.map(t => t.id)).toEqual(['ask-new'])
+
+    alone = reduce(
+      alone,
+      wire('hexbot.rooms.turn', '', {
+        id: 't1',
+        room_id: room.id,
+        bot: 'alpha',
+        live_session_id: 's1',
+        status: 'failed'
+      })
+    )
+    expect(alone.completingAsks?.alpha?.map(t => t.id)).toEqual(['ask-new'])
+    expect(alone.busy).toBe(false)
+  })
 })

@@ -255,7 +255,7 @@ function useOpenedFile(tab: FileTab, sessionId: string) {
  * A base64 data URL as a Blob, decoded here: the app's CSP lets the page fetch
  * only http(s) and websockets, so `fetch('data:…')` is refused in Electron.
  */
-export function blobFromDataUrl(dataUrl: string): Blob | null {
+export function blobFromDataUrl(dataUrl: string, fallbackMime?: string): Blob | null {
   const match = /^data:([^;,]*)(?:;[^,]*)?;base64,(.*)$/s.exec(dataUrl)
 
   if (!match) {
@@ -269,11 +269,16 @@ export function blobFromDataUrl(dataUrl: string): Blob | null {
     bytes[index] = binary.charCodeAt(index)
   }
 
-  return new Blob([bytes], { type: match[1] || 'application/octet-stream' })
+  const type =
+    match[1] && match[1] !== 'application/octet-stream'
+      ? match[1]
+      : fallbackMime || match[1] || 'application/octet-stream'
+
+  return new Blob([bytes], { type })
 }
 
 /** An object URL the panel can frame or download; PDFs need one to open in a frame. */
-function useObjectUrl(dataUrl?: string): string | undefined {
+function useObjectUrl(dataUrl?: string, fallbackMime?: string): string | undefined {
   const [url, setUrl] = useState<string>()
 
   useEffect(() => {
@@ -283,7 +288,7 @@ function useObjectUrl(dataUrl?: string): string | undefined {
       return
     }
 
-    const blob = blobFromDataUrl(dataUrl)
+    const blob = blobFromDataUrl(dataUrl, fallbackMime)
     const made = blob ? URL.createObjectURL(blob) : undefined
     setUrl(made)
 
@@ -292,7 +297,7 @@ function useObjectUrl(dataUrl?: string): string | undefined {
         URL.revokeObjectURL(made)
       }
     }
-  }, [dataUrl])
+  }, [dataUrl, fallbackMime])
 
   return url
 }
@@ -349,7 +354,22 @@ export function FileTabView({ shown, tab }: { shown: boolean; tab: FileTab }) {
     sessionId
   )
 
-  const localUrl = useObjectUrl(file?.data_url)
+  const name = tab.title
+  const path = tab.file.path
+  const text = file?.text
+  const plain = !DOCUMENT.test(name)
+  const rawMime = file?.mime || tab.file.mime
+
+  const mime =
+    (!rawMime || rawMime === 'application/octet-stream') && mimeOf(name) === 'application/pdf'
+      ? 'application/pdf'
+      : rawMime
+
+  const localUrl = useObjectUrl(
+    file?.data_url,
+    mime === 'application/pdf' ? 'application/pdf' : undefined
+  )
+
   const objectUrl = file?.mediaUrl ?? localUrl
   const mediaError = file?.mediaUrl ? () => setBroken(file) : undefined
   // The version the editor's text is based on. A refresh moves it only when the
@@ -383,11 +403,6 @@ export function FileTabView({ shown, tab }: { shown: boolean; tab: FileTab }) {
   const [target, setTarget] = useTextSelection(panel, askable && shown)
   const [commentOpen, setCommentOpen] = useState(false)
   const [commentArea, setCommentArea] = useState<Area | null>(null)
-  const name = tab.title
-  const path = tab.file.path
-  const text = file?.text
-  const plain = !DOCUMENT.test(name)
-  const mime = file?.mime ?? tab.file.mime
 
   const fileComments = useChatComments(chat).filter(comment => comment.tab === tab.toolId)
 

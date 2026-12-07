@@ -188,6 +188,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("bot_incidents", "provider", "TEXT"),
     ("bot_incidents", "category", "TEXT"),
     ("bot_incidents", "model", "TEXT"),
+    ("sections", "unread_count", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Open the explicitly selected database without running schema migrations.

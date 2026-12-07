@@ -11,7 +11,7 @@ import { ContextMenu, Menu, type MenuItem } from '../../components/ui/menu'
 import { RoomCluster } from '../../components/ui/room-cluster'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { Select } from '../../components/ui/select'
-import { StatusDot, StatusTag } from '../../components/ui/status-dot'
+import { StatusDot, StatusTag, UnreadCount } from '../../components/ui/status-dot'
 import { providerModels } from '../../lib/api'
 import { approvalModes } from '../../lib/approval-modes'
 import {
@@ -35,7 +35,7 @@ import { useConnection } from '../../stores/connection'
 import { useDrafts } from '../../stores/drafts'
 import { useEmotion } from '../../stores/emotions'
 import { useMe } from '../../stores/me'
-import { roomStatus, roomUnread, useRoomList, useRooms } from '../../stores/rooms'
+import { roomStatus, roomUnread, roomUnreadCount, useRoomList, useRooms } from '../../stores/rooms'
 import {
   introduceBot,
   knownChat,
@@ -205,6 +205,8 @@ function RoomRow({
   const latest = events.at(-1)
   const status = roomStatus(events, turns)
   const unread = roomUnread(room, events, currentId)
+  // The room on screen is read as its messages land.
+  const unreadCount = active ? 0 : roomUnreadCount(room, events, currentId)
   const dot = status === 'idle' && unread ? 'done' : status
   const pinned = isPinned({ item: room, kind: 'room' })
 
@@ -237,7 +239,10 @@ function RoomRow({
           onClick={() => onOpen(room.id)}
           type="button"
         >
-          <RoomCluster bots={bots} room={room} size="xl" status={dot} />
+          <span className="relative">
+            <RoomCluster bots={bots} room={room} size="xl" status={dot} />
+            <UnreadCount className="absolute -top-1 -right-1.5" count={unreadCount} />
+          </span>
           <span className={cn(tileName, 'max-w-full px-1')}>{room.name}</span>
         </button>
       </ContextMenu>
@@ -265,10 +270,13 @@ function RoomRow({
             </span>
             <StatusTag status={status} />
           </span>
-          <span className="block truncate text-[length:var(--text-secondary)] text-muted">
-            {typeof latest?.payload.text === 'string'
-              ? latest.payload.text
-              : `${active_.length} bot${active_.length === 1 ? '' : 's'}`}
+          <span className="flex items-center gap-2">
+            <span className="block min-w-0 flex-1 truncate text-[length:var(--text-secondary)] text-muted">
+              {typeof latest?.payload.text === 'string'
+                ? latest.payload.text
+                : `${active_.length} bot${active_.length === 1 ? '' : 's'}`}
+            </span>
+            <UnreadCount count={unreadCount} />
           </span>
         </span>
       </button>
@@ -317,7 +325,7 @@ function BotRow({
     return null
   }
 
-  const { available, dot, mood, status, unread } = botRowState(
+  const { available, dot, mood, status, unread, unreadCount } = botRowState(
     bot,
     sections,
     live,
@@ -370,6 +378,7 @@ function BotRow({
           <span className="relative">
             <Avatar {...botFace(bot)} mood={mood} name={bot.display_name} size="xl" />
             <StatusDot className="right-0.5 bottom-0.5" status={dot} />
+            <UnreadCount className="absolute -top-1 -right-1.5" count={unreadCount} />
           </span>
           <span className="flex max-w-full items-center gap-1 px-1">
             <span className={tileName}>{bot.display_name}</span>
@@ -408,9 +417,12 @@ function BotRow({
               <StatusTag status={status} />
             )}
           </span>
-          {label ? (
-            <span className="block truncate text-[length:var(--text-secondary)] text-muted">
-              {label}
+          {label || unreadCount ? (
+            <span className="flex items-center gap-2">
+              <span className="block min-w-0 flex-1 truncate text-[length:var(--text-secondary)] text-muted">
+                {label}
+              </span>
+              <UnreadCount count={unreadCount} />
             </span>
           ) : null}
         </span>

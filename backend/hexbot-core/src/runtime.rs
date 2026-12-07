@@ -66,11 +66,18 @@ mod pi_files;
 mod lifecycle_tests;
 
 /// The Pi tool call a native tool runs for, while it runs: the call's id,
-/// when Pi sent it, and the extension request that carries the call.
+/// when Pi sent it, the extension request that carries the call, and the
+/// invalidation epochs captured at request admission.
 #[derive(Clone)]
 struct ToolCall {
     id: Option<String>,
     dialog: String,
+    dialog_cancelled: Arc<AtomicBool>,
+    stop_epoch: u64,
+    stop_intent_epoch: u64,
+    approval_epoch: (u64, u64),
+    desktop_epoch: (u64, u64),
+    vault_item_epoch: Option<u64>,
 }
 tokio::task_local! {
     static TOOL_CALL: ToolCall;
@@ -128,6 +135,9 @@ struct State {
     last_model: Option<String>,
     pending: HashMap<String, Value>,
     tool_dialogs: std::collections::HashSet<String>,
+    /// Lock-free cancellation flags mirrored with `tool_dialogs` so `check_stop`
+    /// never locks `Live::state` inside `dispatch_critical`.
+    tool_dialog_cancelled: HashMap<String, Arc<AtomicBool>>,
     /// Tool dialogs finishing what the user agreed to on their card: an email
     /// going out, keys being saved and tested, a login being saved. From the
     /// moment the user agrees until the tool hands Pi the outcome. Stop waits.
@@ -340,22 +350,101 @@ impl State {
 /// Each Stop owns one count, independent of busy and the old run's settlement.
 struct StopGuard(Arc<Live>);
 impl StopGuard {
+    #[cfg(test)]
     fn start(s: &Arc<Live>) -> Result<Self> {
         let _gate = s.event_gate.lock().unwrap();
         let mut state = s.state.lock().unwrap();
         if state.closed {
             return Err(Error::new(4001, "session not found"));
         }
-        Ok(Self::claim(s, &mut state))
+        s.stop_intent_epoch_atomic.fetch_add(1, Ordering::AcqRel);
+        let guard = Self::claim(s, &mut state);
+        drop(state);
+        drop(_gate);
+        vault_tool::release_conversation(&s.stored);
+        Ok(guard)
     }
-    /// Caller holds event_gate and state, so late preflight cannot reopen dialogs
-    /// between accepting an operation and transferring its cancellation owner.
+    /// Publishes lock-free Stop intent under `dispatch_critical` IMMEDIATELY
+    /// BEFORE waiting on `event_gate` or `Live::state` (which SQLite prompt
+    /// staging may hold), so queued fills/commands/desktop actions abort at
+    /// once without waiting for the conversation locks; then acquires
+    /// `event_gate` -> `state` -> `dispatch_critical` to reconcile `State` and
+    /// atomically transfer `stop_pending_atomic` to `stops_atomic`.
+    fn start_with_critical(s: &Arc<Live>, home: &Path) -> Result<Self> {
+        {
+            let _crit = crate::computers::dispatch_critical(home);
+            s.stop_pending_atomic.fetch_add(1, Ordering::AcqRel);
+            s.stop_intent_epoch_atomic.fetch_add(1, Ordering::AcqRel);
+        }
+        crate::computers::notify_stop(home);
+        Self::reconcile_with_critical(s, home)
+    }
+    /// Second half of `start_with_critical` when the caller already published
+    /// `stop_pending_atomic` + `stop_intent_epoch_atomic` (e.g. batch room Stop
+    /// publishing intent for every bot before waiting on any bot's locks).
+    fn reconcile_with_critical(s: &Arc<Live>, home: &Path) -> Result<Self> {
+        Self::reconcile_with_critical_before(s, home, None)?
+            .ok_or_else(|| Error::new(5201, "Stop reconciliation skipped unexpectedly"))
+    }
+    /// Generation-aware reconciliation: when `stopped_before` is `Some(before)`
+    /// (room Stop), rechecks `room_generation_atomic` under `event_gate` ->
+    /// `Live::state` -> `dispatch_critical` and drops `stop_pending_atomic`
+    /// WITHOUT claiming Stop or aborting Pi if the old generation already
+    /// settled (`0`) or a newer generation (`>= before`) already owns the session.
+    fn reconcile_with_critical_before(
+        s: &Arc<Live>,
+        home: &Path,
+        stopped_before: Option<u64>,
+    ) -> Result<Option<Self>> {
+        struct PendingStop<'a>(&'a Live, bool);
+        impl Drop for PendingStop<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.stop_pending_atomic.fetch_sub(1, Ordering::AcqRel);
+                    self.0.run_ended.send_modify(|v| *v += 1);
+                }
+            }
+        }
+        let mut pending = PendingStop(s, true);
+        let guard = {
+            let _gate = s.event_gate.lock().unwrap();
+            let mut state = s.state.lock().unwrap();
+            if state.closed {
+                return Err(Error::new(4001, "session not found"));
+            }
+            let _crit = crate::computers::dispatch_critical(home);
+            if let Some(before) = stopped_before {
+                let active_gen = s.room_generation_atomic.load(Ordering::Acquire);
+                if active_gen == 0 || active_gen >= before {
+                    s.stop_pending_atomic.fetch_sub(1, Ordering::AcqRel);
+                    pending.1 = false;
+                    drop(_crit);
+                    s.run_ended.send_modify(|v| *v += 1);
+                    return Ok(None);
+                }
+            }
+            state.last_activity = common::now();
+            let guard = Self::claim(s, &mut state);
+            s.stop_pending_atomic.fetch_sub(1, Ordering::AcqRel);
+            pending.1 = false;
+            drop(_crit);
+            s.run_ended.send_modify(|v| *v += 1);
+            guard
+        };
+        // A stopped command's keys go now: Stop cancels the extension's release.
+        vault_tool::release_conversation(&s.stored);
+        Ok(Some(guard))
+    }
+    /// Caller holds event_gate and state (and dispatch_critical when publishing
+    /// live Stop), so late preflight cannot reopen dialogs between accepting an
+    /// operation and transferring its cancellation owner.
     fn claim(s: &Arc<Live>, state: &mut State) -> Self {
         state.stops += 1;
         state.recovering = true;
         state.stop_epoch += 1;
-        // A stopped command's keys go now: Stop cancels the extension's release.
-        vault_tool::release_conversation(&s.stored);
+        s.stops_atomic.fetch_add(1, Ordering::AcqRel);
+        s.stop_epoch_atomic
+            .store(state.stop_epoch, Ordering::Release);
         Self(s.clone())
     }
 }
@@ -380,6 +469,7 @@ impl Drop for StopGuard {
     fn drop(&mut self) {
         let _gate = self.0.event_gate.lock().unwrap();
         self.0.state.lock().unwrap().stops -= 1;
+        self.0.stops_atomic.fetch_sub(1, Ordering::AcqRel);
         self.0.run_ended.send_modify(|v| *v += 1);
     }
 }
@@ -392,10 +482,18 @@ struct PendingInput {
     queued: bool,
     /// The send attempt, independent of the original durable input identity.
     stop_epoch: u64,
+    /// Room generation owning this input at admission (`0` for non-room
+    /// sessions), restored on a late `"started"` acknowledgement if an earlier
+    /// settlement already reset `room_generation_atomic` to `0`.
+    room_generation: u64,
     /// Ordered dispatch, rather than transport receipt, releases submitting.
     preflight: bool,
     /// This attempt resends an intent accepted before an earlier Stop.
     replaying: bool,
+    /// For a message its sender waits on: set once Pi summarises older
+    /// messages before running it. The sender is then told it was submitted,
+    /// and from then on a failure ends as a failed turn.
+    answered: Option<Arc<AtomicBool>>,
     command: Value,
     display: String,
     chain: Chain,
@@ -563,6 +661,26 @@ struct Live {
     /// Told when a tool replies to Pi or an email stops going out; Stop waits
     /// on it while a tool finishes what the user agreed to (`State::finishing`).
     tool_replied: tokio::sync::Notify,
+    /// Lock-free mirrors of `State`'s Stop/close fields so `check_stop` inside
+    /// `dispatch_critical` never acquires `Live::state` (which SQLite prompt
+    /// staging may hold). `stop_intent_epoch_atomic` and `stop_pending_atomic`
+    /// are published BEFORE Stop waits on `event_gate` or `Live::state`.
+    stop_epoch_atomic: AtomicU64,
+    stop_intent_epoch_atomic: AtomicU64,
+    /// Room generation currently running on this session (`0` when idle or not
+    /// a room turn). Ordered with `RoomFence` under `dispatch_critical` so a
+    /// stopped room generation cannot start after Stop returns and a delayed
+    /// room Stop cannot interrupt a newer resumed generation.
+    room_generation_atomic: AtomicU64,
+    room_fence: std::sync::OnceLock<Arc<crate::rooms::RoomFence>>,
+    /// Generation-tagged background deliveries (`message_bot` with `wait: false`)
+    /// so Room Stop can cancel pre-Stop deliveries even while the session itself
+    /// is idle (`room_generation_atomic == 0`) without disturbing newer turns.
+    room_deliveries: Mutex<Vec<(u64, tokio::task::AbortHandle)>>,
+    closed_atomic: AtomicBool,
+    interrupted_atomic: AtomicBool,
+    stops_atomic: AtomicUsize,
+    stop_pending_atomic: AtomicUsize,
     /// Told when Stop starts waiting for a tool finishing what the user agreed
     /// to, so a test acts while it waits.
     #[cfg(test)]
@@ -570,6 +688,152 @@ struct Live {
     /// Told when input starts on its way in, so a test acts while it is.
     #[cfg(test)]
     landed: tokio::sync::Notify,
+    /// Told right before `try_input_tagged` acquires `dispatch_critical`, so a
+    /// test holding `dispatch_critical` can inject a pending Stop without polling.
+    #[cfg(test)]
+    pub(crate) tagging_critical: tokio::sync::Notify,
+    /// Told when `resume_stopped_inputs` hits `InputTagError::StopPending` and
+    /// retries in the outer wait loop without closing Pi.
+    #[cfg(test)]
+    pub(crate) replay_stop_pending: tokio::sync::Notify,
+    /// Optional one-shot test hook run inside `accept_input` right before
+    /// acquiring `dispatch_critical`, to force a concurrent `RoomEngine::stop`.
+    #[cfg(test)]
+    pub(crate) before_accept_critical: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Told right after `status_for_bot` releases `Runtime::sessions` and right
+    /// before it acquires `Live::state`, so tests synchronize without sleep.
+    #[cfg(test)]
+    pub(crate) status_before_state: tokio::sync::Notify,
+}
+/// Lock-free room generation guard checked atomically with Pi prompt admission.
+pub struct RoomTurnCheck {
+    pub generation: u64,
+    pub fence: Arc<crate::rooms::RoomFence>,
+}
+/// Specific error message used when a background room reply is dropped because
+/// its originating room generation was stopped.
+const ROOM_GENERATION_STOPPED: &str = "room generation stopped";
+/// Distinguishes expected room-generation / pending-Stop refusals during
+/// `try_input_tagged` from real Pi transport failures so callers can drop stale
+/// room inputs or wait for a concurrent Stop without shutting Pi down.
+pub(crate) enum InputTagError {
+    StaleRoomGen,
+    StopPending,
+    Other(Error),
+}
+impl InputTagError {
+    pub(crate) fn into_error(self) -> Error {
+        match self {
+            Self::StaleRoomGen | Self::StopPending => Error::new(5200, "turn interrupted"),
+            Self::Other(err) => err,
+        }
+    }
+}
+impl Live {
+    /// Updates both `State::interrupted` and its lock-free mirror together so
+    /// idle-Stop recovery (steer, replay, preflight) never leaves stale Stop
+    /// state visible to computer tools.
+    pub(crate) fn set_interrupted(&self, state: &mut State, value: bool) {
+        state.interrupted = value;
+        self.interrupted_atomic.store(value, Ordering::Release);
+    }
+    /// Ends the current turn and clears the active room generation ONLY when
+    /// the turn actually finishes (never on partial/non-latest `agent_settled`).
+    pub(crate) fn end_turn(&self, state: &mut State) -> bool {
+        self.room_generation_atomic.store(0, Ordering::Release);
+        state.end_turn()
+    }
+    /// Atomically orders room-generation tagging with non-blocking `try_input`
+    /// under `dispatch_critical`. Both explicit room turns (`room_turn: Some`)
+    /// and background/replayed turns on a room session (`room_fence` set) tag
+    /// `room_generation_atomic` before Pi receives the prompt so Room Stop and
+    /// lock-free tool checks always reach them while delayed Stops skip newer
+    /// generations.
+    pub(crate) fn try_input_tagged(
+        &self,
+        home: &Path,
+        command: &Value,
+        intent: &str,
+        fresh: bool,
+        room_turn: Option<&RoomTurnCheck>,
+        origin_room_gen: Option<u64>,
+    ) -> std::result::Result<(crate::pi::InputReply, u64), InputTagError> {
+        if let Some(rt) = room_turn {
+            let _crit = crate::computers::dispatch_critical(home);
+            if !rt.fence.is_valid(rt.generation) {
+                return Err(InputTagError::StaleRoomGen);
+            }
+            if self.stop_pending_atomic.load(Ordering::Acquire) != 0 {
+                return Err(InputTagError::StopPending);
+            }
+            let prev = self
+                .room_generation_atomic
+                .swap(rt.generation, Ordering::AcqRel);
+            let reply = self
+                .process
+                .try_input(command, intent)
+                .map_err(|e| InputTagError::Other(pi_error(e)));
+            if reply.is_err() {
+                self.room_generation_atomic.store(prev, Ordering::Release);
+            }
+            return reply.map(|r| (r, rt.generation));
+        }
+        if let Some(fence) = self.room_fence.get() {
+            #[cfg(test)]
+            self.tagging_critical.notify_waiters();
+            let _crit = crate::computers::dispatch_critical(home);
+            if let Some(origin) = origin_room_gen
+                && !fence.is_live_generation(origin)
+            {
+                return Err(InputTagError::StaleRoomGen);
+            }
+            if self.stop_pending_atomic.load(Ordering::Acquire) != 0 {
+                return Err(InputTagError::StopPending);
+            }
+            let prev = self.room_generation_atomic.load(Ordering::Acquire);
+            let (gen_for_input, tagged) = if fresh || prev == 0 {
+                let gen_now = origin_room_gen.unwrap_or_else(|| fence.current_generation());
+                self.room_generation_atomic
+                    .store(gen_now, Ordering::Release);
+                (gen_now, true)
+            } else {
+                (origin_room_gen.unwrap_or(prev), false)
+            };
+            let reply = self
+                .process
+                .try_input(command, intent)
+                .map_err(|e| InputTagError::Other(pi_error(e)));
+            if reply.is_err() && tagged {
+                self.room_generation_atomic.store(prev, Ordering::Release);
+            }
+            return reply.map(|r| (r, gen_for_input));
+        }
+        self.process
+            .try_input(command, intent)
+            .map_err(|e| InputTagError::Other(pi_error(e)))
+            .map(|r| (r, 0))
+    }
+    /// Pure lock-free Stop/close/dialog-cancellation check safe inside
+    /// `dispatch_critical` without ever acquiring `Live::state`.
+    pub(crate) fn is_stopped_lockfree(
+        &self,
+        epoch: u64,
+        intent_epoch: u64,
+        dialog_cancelled: Option<&AtomicBool>,
+    ) -> bool {
+        let room_stopped = self.room_fence.get().is_some_and(|fence| {
+            let generation = self.room_generation_atomic.load(Ordering::Acquire);
+            generation != 0 && !fence.is_live_generation(generation)
+        });
+        room_stopped
+            || self.stop_epoch_atomic.load(Ordering::Acquire) != epoch
+            || self.stop_intent_epoch_atomic.load(Ordering::Acquire) != intent_epoch
+            || self.closed_atomic.load(Ordering::Acquire)
+            || self.interrupted_atomic.load(Ordering::Acquire)
+            || self.stops_atomic.load(Ordering::Acquire) != 0
+            || self.stop_pending_atomic.load(Ordering::Acquire) != 0
+            || dialog_cancelled.is_some_and(|c| c.load(Ordering::Acquire))
+    }
 }
 /// The part of a section's options that picks its model.
 fn model_choice(options: &Value) -> Value {
@@ -818,7 +1082,6 @@ impl Runtime {
             let mut tasks = s.requests.lock().unwrap();
             while tasks.try_join_next().is_some() {}
         }
-        let mut sessions = self.sessions.lock().unwrap();
         let _gate = s.event_gate.lock().unwrap();
         let mut state = s.state.lock().unwrap();
         if has_children
@@ -859,10 +1122,23 @@ impl Runtime {
             }
         }
         s.replaced.store(uploads_move, Ordering::Release);
-        state.closed = true;
+        {
+            let _crit = crate::computers::dispatch_critical(&self.home);
+            state.closed = true;
+            s.closed_atomic.store(true, Ordering::Release);
+        }
+        crate::computers::notify_stop(&self.home);
         vault_tool::release_conversation(&s.stored);
         s.run_ended.send_modify(|v| *v += 1);
-        sessions.remove(&s.stored);
+        drop(state);
+        drop(_gate);
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions
+            .get(&s.stored)
+            .is_some_and(|current| Arc::ptr_eq(current, s))
+        {
+            sessions.remove(&s.stored);
+        }
         true
     }
     /// Stops the process of a section already marked closed and out of the map.
@@ -1683,6 +1959,7 @@ impl Runtime {
                 last_model: None,
                 pending: HashMap::new(),
                 tool_dialogs: std::collections::HashSet::new(),
+                tool_dialog_cancelled: HashMap::new(),
                 finishing: std::collections::HashSet::new(),
                 native_approvals: HashMap::new(),
                 approved: Vec::new(),
@@ -1723,10 +2000,33 @@ impl Runtime {
             reviews: tokio::sync::Semaphore::new(review::REVIEWS),
             reviewing: Mutex::new(0),
             tool_replied: tokio::sync::Notify::new(),
+            stop_epoch_atomic: AtomicU64::new(0),
+            stop_intent_epoch_atomic: AtomicU64::new(0),
+            room_generation_atomic: AtomicU64::new(0),
+            room_fence: {
+                let cell = std::sync::OnceLock::new();
+                if let Ok(Some(room_id)) = crate::rooms::session_room_id(&self.home, stored) {
+                    let _ = cell.set(crate::rooms::fence_for(&self.home, &room_id));
+                }
+                cell
+            },
+            room_deliveries: Mutex::new(Vec::new()),
+            closed_atomic: AtomicBool::new(false),
+            interrupted_atomic: AtomicBool::new(false),
+            stops_atomic: AtomicUsize::new(0),
+            stop_pending_atomic: AtomicUsize::new(0),
             #[cfg(test)]
             stop_waiting: tokio::sync::Notify::new(),
             #[cfg(test)]
             landed: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            tagging_critical: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            replay_stop_pending: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            before_accept_critical: Mutex::new(None),
+            #[cfg(test)]
+            status_before_state: tokio::sync::Notify::new(),
         });
         {
             let mut sessions = self.sessions.lock().unwrap();
@@ -2317,8 +2617,10 @@ impl Runtime {
         chain: Option<Chain>,
         uploads: Option<&[String]>,
     ) -> Result<Value> {
-        self.submit_admitted(s, text, hidden, queued, chain, uploads, None, None)
-            .await
+        self.submit_admitted(
+            s, text, hidden, queued, chain, uploads, None, None, None, None,
+        )
+        .await
     }
     #[allow(clippy::too_many_arguments)]
     async fn submit_admitted(
@@ -2331,6 +2633,8 @@ impl Runtime {
         uploads: Option<&[String]>,
         mut admission: Option<SessionAdmission>,
         input_id: Option<&str>,
+        room_turn: Option<&RoomTurnCheck>,
+        origin_room_gen: Option<u64>,
     ) -> Result<Value> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::new(5201, "daemon is shutting down"));
@@ -2373,6 +2677,7 @@ impl Runtime {
                     }
                     if state.busy
                         || state.stops != 0
+                        || s.stop_pending_atomic.load(Ordering::Acquire) != 0
                         || s.input_waiters.load(Ordering::Acquire) != usize::from(queued)
                     {
                         return Err(Error::new(4002, "session is already working"));
@@ -2387,7 +2692,7 @@ impl Runtime {
                         state.busy = true;
                         state.compacting = true;
                         state.input_run = None;
-                        state.interrupted = false;
+                        s.set_interrupted(&mut state, false);
                         state.last_activity = common::now();
                         break control;
                     }
@@ -2443,7 +2748,7 @@ impl Runtime {
             let reread = {
                 let mut state = s.state.lock().unwrap();
                 state.compacting = false;
-                state.end_turn()
+                s.end_turn(&mut state)
             };
             if reread {
                 self.reload(&s);
@@ -2480,9 +2785,8 @@ impl Runtime {
             }
             return Ok(done);
         }
-        let mut command = json!({"type":"prompt","message":text});
         let mut chain = chain;
-        let (sent, intent, reply, fresh) = loop {
+        let (sent, intent, reply, fresh, answered) = loop {
             let (current, _open) = self.input_session(&s, true, admission.take()).await?;
             admission = Some(_open.admission());
             s = current;
@@ -2498,10 +2802,13 @@ impl Runtime {
                 {
                     return Err(Error::new(4002, "session is already working"));
                 }
-                // Idle Stop may return before its recovery worker runs. Wait
-                // for that handoff instead of reporting a spurious busy error.
+                // Idle Stop may return before its recovery worker runs, and a
+                // pending Stop may be awaiting reconciliation. Wait for that
+                // handoff instead of reporting a spurious busy error or letting
+                // a new room generation enqueue before reconciliation finishes.
                 // Recheck real work and reserved inputs before staging anything.
                 if state.recovering
+                    || s.stop_pending_atomic.load(Ordering::Acquire) != 0
                     || (queued
                         && (state.stops != 0
                             || state.compacting
@@ -2527,6 +2834,18 @@ impl Runtime {
                     {
                         continue;
                     }
+                    if let Some(rt) = room_turn {
+                        let _ = s.room_fence.set(rt.fence.clone());
+                        if !rt.fence.is_valid(rt.generation) {
+                            return Err(Error::new(5200, "turn interrupted"));
+                        }
+                    }
+                    if let (Some(fence), Some(origin)) = (s.room_fence.get(), origin_room_gen)
+                        && !fence.is_live_generation(origin)
+                    {
+                        return Err(Error::new(5200, ROOM_GENERATION_STOPPED));
+                    }
+                    let mut command = json!({"type":"prompt","message":text});
                     let refs = state
                         .staged
                         .iter()
@@ -2537,6 +2856,18 @@ impl Runtime {
                         command["message"] =
                             json!(format!("{}\n\nAttached files:\n{}", text, refs.join("\n")));
                     }
+                    command["images"] = json!(
+                        state
+                            .staged
+                            .iter()
+                            .filter(|u| uploads.is_none_or(|ids| ids.contains(&u.id)))
+                            .flat_map(|u| u.images.clone())
+                            .collect::<Vec<_>>()
+                    );
+                    if queued {
+                        command["streamingBehavior"] = json!("followUp");
+                    }
+                    let fresh = !state.busy;
                     // A refused input_id leaves the turn and staged uploads untouched.
                     let intent = store::stage_prompt_with_id(
                         &self.home,
@@ -2545,62 +2876,88 @@ impl Runtime {
                         display,
                         input_id,
                     )?;
-                    let input_chain = chain.clone();
-                    let fresh = !state.busy;
-                    if fresh {
-                        state.output.clear();
-                        state.error = None;
-                        state.interrupted = false;
-                        state.superseded = false;
-                        state.chain = chain.take().unwrap_or_default();
-                        state.owner_run = !hidden;
-                        // A background result that finds the section idle starts a turn
-                        // nobody waits on: keep the shared hop count, drop the requesters
-                        // so the bot can pass the answer on.
-                        if queued {
-                            state.chain.askers.clear();
+                    match s.try_input_tagged(
+                        &self.home,
+                        &command,
+                        &intent,
+                        fresh,
+                        room_turn,
+                        origin_room_gen,
+                    ) {
+                        Err(InputTagError::StopPending) => {
+                            store::reject_prompt(&self.home, &s.stored, &intent)?;
+                            None
+                        }
+                        Err(InputTagError::StaleRoomGen) => {
+                            store::reject_prompt(&self.home, &s.stored, &intent)?;
+                            let msg = if origin_room_gen.is_some() {
+                                ROOM_GENERATION_STOPPED
+                            } else {
+                                "turn interrupted"
+                            };
+                            return Err(Error::new(5200, msg));
+                        }
+                        outcome => {
+                            let input_chain = chain.clone();
+                            let answered = (fresh && !hidden).then(Arc::<AtomicBool>::default);
+                            if fresh {
+                                state.output.clear();
+                                state.error = None;
+                                s.set_interrupted(&mut state, false);
+                                state.superseded = false;
+                                state.chain = chain.take().unwrap_or_default();
+                                state.owner_run = !hidden;
+                                // A background result that finds the section idle starts a turn
+                                // nobody waits on: keep the shared hop count, drop the requesters
+                                // so the bot can pass the answer on.
+                                if queued {
+                                    state.chain.askers.clear();
+                                }
+                            }
+                            // Queued input joins the unsettled turn, even if a background
+                            // result belongs to an older turn. Keep its active requester guard.
+                            // It must also keep Stop's cancellation until this turn settles.
+                            state.busy = true;
+                            state.last_activity = common::now();
+                            state.display.push_back(display.into());
+                            // Exact selection consumes only these uploads. Other clients may
+                            // still be composing with the remaining staged files.
+                            let sent;
+                            (sent, state.staged) = std::mem::take(&mut state.staged)
+                                .into_iter()
+                                .partition::<Vec<_>, _>(|u| {
+                                    uploads.is_none_or(|ids| ids.contains(&u.id))
+                                });
+                            let reply = match outcome {
+                                Ok((reply, room_generation)) => {
+                                    let pending = PendingInput {
+                                        intent: intent.clone(),
+                                        in_pi: true,
+                                        queued: false,
+                                        stop_epoch: state.stop_epoch,
+                                        room_generation,
+                                        preflight: false,
+                                        replaying: false,
+                                        answered: answered.clone(),
+                                        command,
+                                        display: display.into(),
+                                        chain: input_chain.unwrap_or_else(|| state.chain.clone()),
+                                    };
+                                    state.inputs.push_back(pending);
+                                    if fresh {
+                                        state.input_run = Some(intent.clone());
+                                    }
+                                    state.submitting += 1;
+                                    Ok(reply)
+                                }
+                                Err(InputTagError::Other(err)) => Err(err),
+                                Err(InputTagError::StaleRoomGen | InputTagError::StopPending) => {
+                                    unreachable!()
+                                }
+                            };
+                            Some((sent, intent, reply, fresh, answered))
                         }
                     }
-                    // Queued input joins the unsettled turn, even if a background
-                    // result belongs to an older turn. Keep its active requester guard.
-                    // It must also keep Stop's cancellation until this turn settles.
-                    state.busy = true;
-                    state.last_activity = common::now();
-                    state.display.push_back(display.into());
-                    // Exact selection consumes only these uploads. Other clients may
-                    // still be composing with the remaining staged files.
-                    let sent;
-                    (sent, state.staged) = std::mem::take(&mut state.staged)
-                        .into_iter()
-                        .partition::<Vec<_>, _>(|u| uploads.is_none_or(|ids| ids.contains(&u.id)));
-                    command["images"] = json!(
-                        sent.iter()
-                            .flat_map(|u| u.images.clone())
-                            .collect::<Vec<_>>()
-                    );
-                    if queued {
-                        command["streamingBehavior"] = json!("followUp");
-                    }
-                    let input = PendingInput {
-                        intent: intent.clone(),
-                        in_pi: true,
-                        queued: false,
-                        stop_epoch: state.stop_epoch,
-                        preflight: false,
-                        replaying: false,
-                        command: command.clone(),
-                        display: display.into(),
-                        chain: input_chain.unwrap_or_else(|| state.chain.clone()),
-                    };
-                    let reply = s.process.try_input(&command, &intent).map_err(pi_error);
-                    if reply.is_ok() {
-                        state.inputs.push_back(input);
-                        if fresh {
-                            state.input_run = Some(intent.clone());
-                        }
-                        state.submitting += 1;
-                    }
-                    Some((sent, intent, reply, fresh))
                 }
             };
             if let Some(staged) = staged {
@@ -2626,7 +2983,19 @@ impl Runtime {
         // Serial admission lasts until Pi acknowledges this input, even when
         // the caller is cancelled first.
         let admitted = (_input, _reservation);
-        tokio::spawn(async move {
+        // A summary before the run can outlast an app's wait for this answer,
+        // and the app would offer to send the message again.
+        let waiting = answered.clone();
+        let accepted = {
+            let mut result = json!({"status":"submitted"});
+            if echo {
+                result["input_id"] = json!(intent);
+            }
+            result
+        };
+        let early = accepted.clone();
+        let mut changed = s.run_ended.subscribe();
+        let mut submitted = tokio::spawn(async move {
             let _admitted = admitted;
             let committed = reply.is_ok();
             let response = match reply {
@@ -2654,15 +3023,15 @@ impl Runtime {
             }
             s.run_ended.send_modify(|v| *v += 1);
             match response {
-                Ok(()) => {
-                    let mut result = json!({"status":"submitted"});
-                    if echo {
-                        result["input_id"] = json!(intent);
-                    }
-                    Ok(result)
-                }
+                Ok(()) => Ok(accepted),
                 Err(error) => {
-                    let _ = store::reject_prompt(&runtime.home, &s.stored, &intent);
+                    let answered =
+                        answered.is_some_and(|answered| answered.load(Ordering::Acquire));
+                    // Pi may have saved an answered message before it went away.
+                    // The next open reads its log, then keeps one it never took.
+                    if !(answered && error.code == 5200) {
+                        let _ = store::reject_prompt(&runtime.home, &s.stored, &intent);
+                    }
                     if let Some(index) =
                         state.inputs.iter().position(|input| input.intent == intent)
                     {
@@ -2671,14 +3040,16 @@ impl Runtime {
                             state.display.remove(index);
                         }
                     }
-                    if state.closed {
+                    if answered {
+                        // The kept message names its files.
+                    } else if state.closed {
                         remove_staged(sent);
                     } else {
                         let later = std::mem::replace(&mut state.staged, sent);
                         state.staged.extend(later);
                     }
                     if fresh {
-                        let reread = state.end_turn();
+                        let reread = s.end_turn(&mut state);
                         state.error = Some(error.message.clone());
                         if reread {
                             runtime.reload(&s);
@@ -2697,12 +3068,49 @@ impl Runtime {
                     if fresh {
                         s.settled.send_modify(|v| *v += 1);
                     }
-                    Err(error)
+                    if !answered {
+                        return Err(error);
+                    }
+                    // A process exit that came first reported its own failed turn.
+                    let closed = state.closed;
+                    drop(state);
+                    if !closed {
+                        if let Err(stamp) = runtime.mark_done(&s, common::now()) {
+                            eprintln!(
+                                "Failed turn in {} not marked done: {}",
+                                s.stored, stamp.message
+                            );
+                        }
+                        let provider = Self::configured_provider(&s);
+                        let model = Self::configured_model(&s);
+                        runtime.incident(&s, &error.message, provider.as_deref(), model.as_deref());
+                        runtime.emit(
+                            &s,
+                            "message.complete",
+                            json!({"text":"","status":"error","error":error.message}),
+                        );
+                    }
+                    Ok(accepted)
                 }
             }
-        })
-        .await
-        .map_err(|error| Error::new(5201, error.to_string()))?
+        });
+        if let Some(answered) = waiting {
+            while !answered.load(Ordering::Acquire) {
+                tokio::select! {
+                    biased;
+                    result = &mut submitted => {
+                        return result.map_err(|error| Error::new(5201, error.to_string()))?;
+                    }
+                    change = changed.changed() => if change.is_err() { break },
+                }
+            }
+            if answered.load(Ordering::Acquire) {
+                return Ok(early);
+            }
+        }
+        submitted
+            .await
+            .map_err(|error| Error::new(5201, error.to_string()))?
     }
 
     /// Callers share the live ID with room viewers before running, so a section
@@ -2789,6 +3197,25 @@ impl Runtime {
         self.run_hidden_deadline(owner, bot, stored, text, HIDDEN_TURN_DEADLINE, None)
             .await
     }
+    pub async fn run_hidden_for_room(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+        text: &str,
+        room_turn: RoomTurnCheck,
+    ) -> Result<String> {
+        self.run_hidden_inner(
+            owner,
+            bot,
+            stored,
+            text,
+            HIDDEN_TURN_DEADLINE,
+            None,
+            Some(room_turn),
+        )
+        .await
+    }
     async fn run_hidden_deadline(
         &self,
         owner: &str,
@@ -2798,8 +3225,32 @@ impl Runtime {
         deadline: Duration,
         chain: Option<Chain>,
     ) -> Result<String> {
+        self.run_hidden_inner(owner, bot, stored, text, deadline, chain, None)
+            .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn run_hidden_inner(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+        text: &str,
+        deadline: Duration,
+        chain: Option<Chain>,
+        room_turn: Option<RoomTurnCheck>,
+    ) -> Result<String> {
         common::bot_owner(&self.home, owner, bot)?;
+        if let Some(rt) = &room_turn
+            && !rt.fence.is_valid(rt.generation)
+        {
+            return Err(Error::new(5200, "turn interrupted"));
+        }
         let (s, landing) = self.open_to_land(owner, bot, stored).await?;
+        if let Some(rt) = &room_turn
+            && !rt.fence.is_valid(rt.generation)
+        {
+            return Err(Error::new(5200, "turn interrupted"));
+        }
         let mut settled = s.settled.subscribe();
         let before = *settled.borrow();
         let finished = tokio::time::timeout(deadline, async {
@@ -2812,6 +3263,8 @@ impl Runtime {
                 chain,
                 Some(&[]),
                 landing.into_admission(),
+                None,
+                room_turn.as_ref(),
                 None,
             )
             .await?;
@@ -3089,6 +3542,9 @@ impl Runtime {
                 DEADLINE,
             )?;
             state.tool_dialogs.remove(&id);
+            if let Some(flag) = state.tool_dialog_cancelled.remove(&id) {
+                flag.store(true, Ordering::Release);
+            }
             Ok(Some(write))
         };
         let result = match write.await {
@@ -3109,7 +3565,7 @@ impl Runtime {
         let (mut tasks, owned, mut cards, going) = {
             let _gate = s.event_gate.lock().unwrap();
             let mut state = s.state.lock().unwrap();
-            state.interrupted = true;
+            s.set_interrupted(&mut state, true);
             // Daemon approvals' cards are taken before clearing wakes their
             // waiters, which forget their own requests. The rest are taken
             // below, so a turn that ends meanwhile expires each only once.
@@ -3169,6 +3625,10 @@ impl Runtime {
         }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        s.room_deliveries
+            .lock()
+            .unwrap()
+            .retain(|(_, h)| !h.is_finished());
         let pending = {
             // Under the gate, as a re-sent card is read, so it cannot follow this expiry.
             let _gate = s.event_gate.lock().unwrap();
@@ -3182,6 +3642,9 @@ impl Runtime {
                     pending.insert(id.clone(), request);
                 }
                 if state.tool_dialogs.remove(&id) {
+                    if let Some(flag) = state.tool_dialog_cancelled.remove(&id) {
+                        flag.store(true, Ordering::Release);
+                    }
                     pending
                         .entry(id)
                         .or_insert_with(|| json!({"method":"input"}));
@@ -3237,11 +3700,147 @@ impl Runtime {
             .weak
             .upgrade()
             .ok_or_else(|| Error::new(5201, "daemon is stopping"))?;
-        let stop = StopGuard::start(s)?;
-        // The owned task survives RPC disconnect, just like late preflight Stop.
-        tokio::spawn(runtime.finish_stop(stop, deadline))
+        // Publish Stop intent under dispatch_critical (acquired AFTER
+        // `event_gate`, never while waiting on `event_gate`) before waiting on
+        // dispatch_gate so Stop is atomically ordered against the final check
+        // + non-blocking write / cmd.spawn() / paired-device enqueue, wakes any
+        // write waiting for pipe capacity immediately, and stops fills queued
+        // ahead of Stop.
+        let stop = StopGuard::start_with_critical(s, &self.home)?;
+        crate::computers::notify_stop(&self.home);
+        // The owned task survives RPC disconnect. Start Pi abort and dialog
+        // cancellation immediately once Stop is published rather than waiting
+        // for unrelated `dispatch_gate` holders first, while joining the
+        // `dispatch_gate` barrier concurrently so pre-Stop dispatches settle
+        // before Stop returns.
+        tokio::spawn(async move {
+            let home = runtime.home.clone();
+            let barrier = async move {
+                #[cfg(test)]
+                crate::computers::signal_dispatch_wait(&home);
+                let _gate = crate::computers::dispatch_gate(&home).lock_owned().await;
+            };
+            let ((), result) = tokio::join!(barrier, runtime.finish_stop(stop, deadline));
+            result
+        })
+        .await
+        .map_err(|error| Error::new(5201, error.to_string()))?
+    }
+    /// Marks every live session in `stored` stopped immediately before awaiting
+    /// any session's Stop cleanup and joining the `dispatch_gate` barrier, so
+    /// queued fills/commands abort immediately and a room Stop cancels Pi
+    /// without waiting behind unrelated settings writes.
+    pub async fn interrupt_many_stored(&self, owner: &str, stored: &[String]) -> Result<()> {
+        self.interrupt_many_stored_inner(owner, stored, None).await
+    }
+    /// Generation-filtered variant of `interrupt_many_stored` for room Stop:
+    /// only interrupts sessions currently running a room turn with generation
+    /// `< stopped_before`, so a delayed room Stop never interrupts a newer
+    /// resumed generation on the same stored session.
+    pub async fn interrupt_many_stored_before(
+        &self,
+        owner: &str,
+        stored: &[String],
+        stopped_before: u64,
+    ) -> Result<()> {
+        self.interrupt_many_stored_inner(owner, stored, Some(stopped_before))
             .await
-            .map_err(|error| Error::new(5201, error.to_string()))?
+    }
+    async fn interrupt_many_stored_inner(
+        &self,
+        owner: &str,
+        stored: &[String],
+        stopped_before: Option<u64>,
+    ) -> Result<()> {
+        let runtime = self
+            .weak
+            .upgrade()
+            .ok_or_else(|| Error::new(5201, "daemon is stopping"))?;
+        let candidates: Vec<Arc<Live>> = {
+            let map = self.sessions.lock().unwrap();
+            stored
+                .iter()
+                .filter_map(|id| map.get(id).cloned())
+                .filter(|s| s.owner == owner)
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        // Cancel any generation-scoped background deliveries (`message_bot`
+        // with `wait: false`) on room sessions even when the session itself is
+        // currently idle (`room_generation_atomic == 0`), while preserving
+        // deliveries started under a newer generation (`g >= before`).
+        for s in &candidates {
+            let mut deliveries = s.room_deliveries.lock().unwrap();
+            deliveries.retain(|(g, handle)| {
+                if handle.is_finished() {
+                    return false;
+                }
+                if stopped_before.is_none_or(|before| *g < before) {
+                    handle.abort();
+                    return false;
+                }
+                true
+            });
+        }
+        // Publish Stop intent for every matching live room session under one
+        // brief `dispatch_critical` BEFORE waiting on any session's `event_gate`
+        // or `Live::state`, so one bot's prompt staging cannot delay Stop for
+        // any bot in the room. When `stopped_before` is set, check
+        // `room_generation_atomic` under the same `dispatch_critical` so a
+        // delayed Stop skips sessions already running a newer generation.
+        let mut live = Vec::with_capacity(candidates.len());
+        {
+            let _crit = crate::computers::dispatch_critical(&self.home);
+            for s in candidates {
+                if let Some(before) = stopped_before {
+                    let active_gen = s.room_generation_atomic.load(Ordering::Acquire);
+                    if active_gen == 0 || active_gen >= before {
+                        continue;
+                    }
+                }
+                s.stop_pending_atomic.fetch_add(1, Ordering::AcqRel);
+                s.stop_intent_epoch_atomic.fetch_add(1, Ordering::AcqRel);
+                live.push(s);
+            }
+        }
+        if live.is_empty() {
+            return Ok(());
+        }
+        crate::computers::notify_stop(&self.home);
+        let stops: Vec<StopGuard> = live
+            .iter()
+            .filter_map(|s| {
+                StopGuard::reconcile_with_critical_before(s, &self.home, stopped_before)
+                    .ok()
+                    .flatten()
+            })
+            .collect();
+        if stops.is_empty() {
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            let home = runtime.home.clone();
+            let barrier = async move {
+                #[cfg(test)]
+                crate::computers::signal_dispatch_wait(&home);
+                let _gate = crate::computers::dispatch_gate(&home).lock_owned().await;
+            };
+            let finish_all = async {
+                let mut set = tokio::task::JoinSet::new();
+                for stop in stops {
+                    let runtime = runtime.clone();
+                    set.spawn(async move {
+                        let _ = runtime.finish_stop(stop, DEADLINE).await;
+                    });
+                }
+                while set.join_next().await.is_some() {}
+            };
+            tokio::join!(barrier, finish_all);
+        })
+        .await
+        .map_err(|error| Error::new(5201, error.to_string()))
     }
     async fn finish_stop(self: Arc<Self>, stop: StopGuard, deadline: Duration) -> Result<()> {
         let s = &stop.0;
@@ -3268,7 +3867,11 @@ impl Runtime {
     pub async fn delete_stored(&self, owner: &str, stored: &str) -> Result<()> {
         self.retire_stored(owner, stored).await?;
         // A partial purge must remain blocked and discoverable for cleanup.
-        store::delete(&self.home, stored)
+        // Run off the Tokio workers so tombstone acquisition never stalls async tasks.
+        let (home, stored) = (self.home.clone(), stored.to_owned());
+        tokio::task::spawn_blocking(move || store::delete(&home, &stored))
+            .await
+            .map_err(|error| Error::new(5200, format!("section purge failed: {error}")))?
     }
     /// Tombstones a section and its delegated tasks and stops them, ready for
     /// the catalog to delete it. Returns what it tombstoned.
@@ -3395,17 +3998,39 @@ impl Runtime {
         if alias.as_ref().is_some_and(|(actual, _)| actual != owner) {
             return Err(Error::new(4302, "not the owner"));
         }
+        // Check ownership and remove the durable alias + in-memory entry
+        // synchronously under `open_lock` (zero await points between them),
+        // then publish `closed_atomic` immediately under `dispatch_critical`
+        // BEFORE locking `event_gate`/`Live::state`, and finally pass a
+        // zero-hold `dispatch_gate` barrier so closing one session whose prompt
+        // staging holds `Live::state` never stalls Stop in another session.
+        {
+            let sessions = self.sessions.lock().unwrap();
+            if sessions.get(stored).is_some_and(|s| s.owner != owner) {
+                return Err(Error::new(4302, "not the owner"));
+            }
+        }
         store::open(&self.home)?.execute(
             "DELETE FROM native_live_sessions WHERE stored_id=?",
             [stored],
         )?;
-        let s = {
-            let mut sessions = self.sessions.lock().unwrap();
-            if sessions.get(stored).is_some_and(|s| s.owner != owner) {
-                return Err(Error::new(4302, "not the owner"));
+        let s = self.sessions.lock().unwrap().remove(stored);
+        if let Some(s) = &s {
+            {
+                let _crit = crate::computers::dispatch_critical(&self.home);
+                s.closed_atomic.store(true, Ordering::Release);
             }
-            sessions.remove(stored)
-        };
+            crate::computers::notify_stop(&self.home);
+            {
+                let _gate = s.event_gate.lock().unwrap();
+                let mut state = s.state.lock().unwrap();
+                state.closed = true;
+                s.run_ended.send_modify(|v| *v += 1);
+            }
+            let _barrier = crate::computers::dispatch_gate(&self.home)
+                .lock_owned()
+                .await;
+        }
         remove_staged(
             self.parked
                 .lock()
@@ -3415,11 +4040,6 @@ impl Runtime {
                 .unwrap_or_default(),
         );
         if let Some(s) = s {
-            {
-                let _gate = s.event_gate.lock().unwrap();
-                s.state.lock().unwrap().closed = true;
-                s.run_ended.send_modify(|v| *v += 1);
-            }
             // Staging already under way finishes, sees the close and removes
             // its files before the section folder can be deleted.
             drop(s.attachment_gate.lock().await);
@@ -3479,14 +4099,30 @@ impl Runtime {
             .drain()
             .map(|(_, s)| s)
             .collect::<Vec<_>>();
+        // Publish lock-free close for every session BEFORE waiting on any
+        // session's `event_gate` or `Live::state`.
+        {
+            let _crit = crate::computers::dispatch_critical(&self.home);
+            for s in &sessions {
+                s.closed_atomic.store(true, Ordering::Release);
+            }
+        }
+        crate::computers::notify_stop(&self.home);
         for s in &sessions {
             let _gate = s.event_gate.lock().unwrap();
-            s.state.lock().unwrap().closed = true;
+            let mut state = s.state.lock().unwrap();
+            state.closed = true;
             s.run_ended.send_modify(|v| *v += 1);
         }
         // Stop every section at once: a service manager gives the whole daemon
-        // a few seconds, not a few seconds per section. Whatever is still
-        // running at the deadline is killed when the process exits.
+        // a few seconds, not a few seconds per section. Keep `dispatch_gate`
+        // settlement concurrent and strictly inside `SHUTDOWN_DEADLINE` so an
+        // unrelated writer cannot extend shutdown past its budget.
+        let barrier = async {
+            let _ = crate::computers::dispatch_gate(&self.home)
+                .lock_owned()
+                .await;
+        };
         let stops = sessions.iter().map(|s| async move {
             crate::provider_acp::cancel(&self.home, &s.stored).await;
             self.stop_dialogs(s).await;
@@ -3496,9 +4132,12 @@ impl Runtime {
             }
             s.permit.lock().unwrap().take();
         });
-        if tokio::time::timeout(SHUTDOWN_DEADLINE, futures_util::future::join_all(stops))
-            .await
-            .is_err()
+        if tokio::time::timeout(
+            SHUTDOWN_DEADLINE,
+            futures_util::future::join(barrier, futures_util::future::join_all(stops)),
+        )
+        .await
+        .is_err()
         {
             eprintln!("Some bots did not stop in time");
         }
@@ -3585,19 +4224,19 @@ impl Runtime {
             } else {
                 (self.open_session(caller, &bot, stored).await?, None)
             };
-            let cursor = if method == "hexbot.sections.open" {
-                p["history_cursor"].as_str()
+            // The kickoff only checks that the section is empty.
+            let read = if method == "hexbot.sections.open" {
+                store::history_page(&self.home, stored, p)?
             } else {
-                None
+                store::history_page(&self.home, stored, &json!({"history_limit":1}))?
             };
-            let (messages, cursor, delta) = store::history_since(&self.home, stored, cursor)?;
             let summary = store::summary(&self.home, stored)?;
             section["live_session_id"] = json!(s.id);
             section["preview"] =
                 crate::catalog::section(&self.home, caller, stored)?["preview"].clone();
             section["message_count"] = summary["message_count"].clone();
             if method == "hexbot.bots.introduce" {
-                if !messages.is_empty() {
+                if read["messages"].as_array().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::new(
                         4243,
                         "The section already has messages; the kickoff is for a new one.",
@@ -3614,11 +4253,14 @@ impl Runtime {
                     Some(&[]),
                     _landing.and_then(Landing::into_admission),
                     None,
+                    None,
+                    None,
                 )
                 .await?;
                 return Ok(json!({"section":section,"submitted":true}));
             }
-            let mut result = json!({"section":section,"messages":messages,"history_cursor":cursor,"history_delta":delta});
+            let mut result = read;
+            result["section"] = section;
             let seq = self.next_usage_seq();
             result["context"] = Self::context_usage(&s, false, seq).await;
             s.usage_sent.fetch_max(seq, Ordering::AcqRel);
@@ -3648,12 +4290,18 @@ impl Runtime {
         }
         if method == "session.active_list" {
             common::user(&self.home, caller)?;
-            let sessions = self
+            // Snapshot and drop `self.sessions` before locking any `Live::state`
+            // so status/list queries never block `session.interrupt` or room Stop.
+            let owned = self
                 .sessions
                 .lock()
                 .unwrap()
                 .values()
                 .filter(|s| s.owner == caller)
+                .cloned()
+                .collect::<Vec<_>>();
+            let sessions = owned
+                .into_iter()
                 .map(|s| {
                     json!({
                         "session_id": s.id,
@@ -3698,6 +4346,30 @@ impl Runtime {
                 self.remove_parked(caller, required(p, "session_id")?, required(p, "id")?)?
         {
             return Ok(removed);
+        }
+        // `session.interrupt` must publish Stop intent BEFORE waiting on
+        // `Live::state` (which SQLite prompt staging may hold). Bypass
+        // `self.live`'s `last_activity` write on the fast path; `reconcile_with_critical`
+        // updates `last_activity` once Stop intent is already visible.
+        if method == "session.interrupt" {
+            let id = required(p, "session_id")?;
+            common::user(&self.home, caller)?;
+            let existing = self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .find(|s| s.id == id && s.owner == caller)
+                .cloned();
+            let s = match existing {
+                Some(s) => {
+                    common::bot_owner(&self.home, caller, &s.bot)?;
+                    s
+                }
+                None => self.live(caller, id, false).await?.0,
+            };
+            self.interrupt(&s, DEADLINE).await?;
+            return Ok(json!({"status":"interrupted"}));
         }
         let (s, _landing) = self.live(caller, required(p, "session_id")?, input).await?;
         match method {
@@ -3766,6 +4438,8 @@ impl Runtime {
                         uploads.as_deref(),
                         admission,
                         input_id,
+                        None,
+                        None,
                     )
                     .await?;
                 if p["display_kind"] != "hidden" {
@@ -3785,18 +4459,10 @@ impl Runtime {
                 }
                 Ok(result)
             }
-            "session.history" => {
-                let (messages, cursor, delta) =
-                    store::history_since(&self.home, &s.stored, p["history_cursor"].as_str())?;
-                Ok(json!({"messages":messages,"history_cursor":cursor,"history_delta":delta}))
-            }
+            "session.history" => store::history_page(&self.home, &s.stored, p),
             "session.usage" => Ok(json!({"usage":store::usage(&self.home,&s.stored)?})),
             "session.status" => {
                 Ok(json!({"status":if s.state.lock().unwrap().busy{"working"}else{"idle"}}))
-            }
-            "session.interrupt" => {
-                self.interrupt(&s, DEADLINE).await?;
-                Ok(json!({"status":"interrupted"}))
             }
             "session.steer" => {
                 let steered = self.steer(&s, required(p, "text")?, input_id).await?;
@@ -3948,13 +4614,14 @@ impl Runtime {
             _ => Err(Error::new(-32601, "unknown runtime method")),
         }
     }
-    /// A turn in `s` ended at `now`: the chat shows unread until someone sees
-    /// it. Called before the turn's `message.complete`, because an app with the
-    /// chat on screen marks it read at once and a later stamp would undo that.
+    /// A turn in `s` ended at `now`: the chat shows unread, one more message,
+    /// until someone sees it. Called before the turn's `message.complete`,
+    /// because an app with the chat on screen marks it read at once and a
+    /// later stamp would undo that.
     fn mark_done(&self, s: &Live, now: f64) -> Result<()> {
         let conn = db::open(&self.home)?;
         conn.execute(
-            "UPDATE sections SET updated_at=?,done_at=? WHERE id=?",
+            "UPDATE sections SET updated_at=?,done_at=?,unread_count=unread_count+1 WHERE id=?",
             params![now, now, s.stored],
         )?;
         crate::catalog::stamp_chat_activity(&conn, &s.stored, now)?;
@@ -4028,27 +4695,39 @@ impl Runtime {
     }
     /// Open sections, running turns and free capacity, for Diagnostics.
     pub fn diagnostic_load(&self) -> Value {
-        let sessions = self.sessions.lock().unwrap();
-        let running = sessions
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap()
             .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let total = sessions.len();
+        let running = sessions
+            .iter()
             .filter(|s| {
                 let state = s.state.lock().unwrap();
                 state.busy && !state.closed
             })
             .count();
         json!({
-            "sessions": sessions.len(),
+            "sessions": total,
             "running": running,
             "capacity": SECTION_CAPACITY,
             "capacity_free": self.capacity.available_permits(),
         })
     }
     pub fn busy_sections(&self, bot: &str) -> Vec<Value> {
-        self.sessions
+        let matching = self
+            .sessions
             .lock()
             .unwrap()
             .values()
             .filter(|s| s.bot == bot)
+            .cloned()
+            .collect::<Vec<_>>();
+        matching
+            .into_iter()
             .filter_map(|s| {
                 let state = s.state.lock().unwrap();
                 // Stop can settle the run before recovery admits its retained
@@ -4080,11 +4759,19 @@ impl Runtime {
     /// between bots otherwise run out of sight and stay quiet, unless one is
     /// waiting for the user.
     pub fn status_for_bot(&self, owner: &str, bot: &str) -> Option<Value> {
-        let sessions = self.sessions.lock().unwrap();
-        let active = sessions
+        let matching = self
+            .sessions
+            .lock()
+            .unwrap()
             .values()
             .filter(|session| session.owner == owner && session.bot == bot)
+            .cloned()
+            .collect::<Vec<_>>();
+        let active = matching
+            .into_iter()
             .filter_map(|session| {
+                #[cfg(test)]
+                session.status_before_state.notify_waiters();
                 let state = session.state.lock().unwrap();
                 state.busy.then(|| {
                     (
@@ -4095,7 +4782,6 @@ impl Runtime {
                 })
             })
             .collect::<Vec<_>>();
-        drop(sessions);
         let conn = db::open(&self.home).ok();
         let (session, waiting, on_computer, context) = active
             .into_iter()
@@ -4153,6 +4839,7 @@ impl Runtime {
             }
         }))
     }
+    #[cfg(test)]
     async fn return_result(
         &self,
         owner: &str,
@@ -4161,6 +4848,35 @@ impl Runtime {
         text: &str,
         chain: Option<Chain>,
     ) {
+        self.return_result_with_room_gen(owner, bot, stored, text, chain, None)
+            .await;
+    }
+    async fn return_result_with_room_gen(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+        text: &str,
+        chain: Option<Chain>,
+        origin_room_gen: Option<u64>,
+    ) {
+        if let Some(origin) = origin_room_gen {
+            let live_fence = self
+                .sessions
+                .lock()
+                .unwrap()
+                .get(stored)
+                .and_then(|s| s.room_fence.get().cloned());
+            let fence = live_fence.or_else(|| {
+                crate::rooms::session_room_id(&self.home, stored)
+                    .ok()
+                    .flatten()
+                    .map(|room_id| crate::rooms::fence_for(&self.home, &room_id))
+            });
+            if fence.is_some_and(|f| !f.is_live_generation(origin)) {
+                return;
+            }
+        }
         let result = async {
             let lock = self.open_lock(stored);
             let guard = lock.lock().await;
@@ -4189,6 +4905,11 @@ impl Runtime {
                     admission.clone(),
                 )
                 .await?;
+            if let (Some(fence), Some(origin)) = (parent.room_fence.get(), origin_room_gen)
+                && !fence.is_live_generation(origin)
+            {
+                return Ok(json!({"dropped": true}));
+            }
             let mut landing = Landing::new(&parent)?;
             landing.1 = Some(admission);
             drop(guard);
@@ -4202,11 +4923,19 @@ impl Runtime {
                 Some(&[]),
                 landing.into_admission(),
                 None,
+                None,
+                origin_room_gen,
             )
             .await
         }
         .await;
         if let Err(error) = result {
+            if origin_room_gen.is_some()
+                && error.code == 5200
+                && error.message == ROOM_GENERATION_STOPPED
+            {
+                return;
+            }
             eprintln!(
                 "Could not deliver background result to {stored}: {}",
                 error.message
@@ -4392,6 +5121,18 @@ impl Runtime {
             heartbeat::pending_context(&self.home, &s.stored)?
                 || crate::reactions::pending_context(&self.home, &s.stored)?
         );
+        // Pi is taking the owner's message in the bot's chat, which the
+        // extension may summarise first, as its sender can be answered early.
+        // Only one input is on its way at a time.
+        saved["chatMessage"] = json!(
+            heartbeat::bot_chat(&db, &s.stored)?
+                && s.state
+                    .lock()
+                    .unwrap()
+                    .inputs
+                    .iter()
+                    .any(|input| input.in_pi && !input.preflight && input.answered.is_some())
+        );
         saved["canAsk"] = json!(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?) OR EXISTS(SELECT 1 FROM room_sessions WHERE stored_session_id=?)",
             params![s.stored,s.stored], |r| r.get::<_,bool>(0)
@@ -4451,8 +5192,24 @@ impl Runtime {
     /// after the per-app check, like Codex and Claude: the user allows each
     /// app the first time, for this conversation or always. Bypass asks for
     /// no app; blocked apps stay blocked in every mode.
-    async fn computer_tool(&self, s: &Live, args: &Value) -> Result<Value> {
-        let call_id = TOOL_CALL.try_with(|c| c.id.clone()).ok().flatten();
+    async fn computer_tool(&self, s: &Arc<Live>, args: &Value) -> Result<Value> {
+        let (call_id, stop_epoch, stop_intent_epoch, dialog_cancelled) = TOOL_CALL
+            .try_with(|c| {
+                (
+                    c.id.clone(),
+                    c.stop_epoch,
+                    c.stop_intent_epoch,
+                    Some(c.dialog_cancelled.clone()),
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    None,
+                    s.stop_epoch_atomic.load(Ordering::Acquire),
+                    s.stop_intent_epoch_atomic.load(Ordering::Acquire),
+                    None,
+                )
+            });
         let _computer_guard = ComputerCallGuard::claim(
             s,
             &self.events,
@@ -4489,15 +5246,23 @@ impl Runtime {
                 &self.home, &s.owner, &s.bot, &s.stored, &computer, &mode, args,
             )
         };
+        let still_stop: crate::computers::Check = {
+            let live = s.clone();
+            Arc::new(move || {
+                if live.is_stopped_lockfree(
+                    stop_epoch,
+                    stop_intent_epoch,
+                    dialog_cancelled.as_deref(),
+                ) {
+                    return Err(Error::new(5201, "The action was stopped."));
+                }
+                Ok(())
+            })
+        };
         let mut needs = check().await?;
         if computer == crate::machines::VM {
-            return crate::native_tools::call(
-                &self.home,
-                &s.owner,
-                &s.bot,
-                &s.stored,
-                "computer_use",
-                args,
+            return crate::native_tools::computer_act(
+                &self.home, &s.owner, &s.bot, &s.stored, args, still_stop,
             )
             .await;
         }
@@ -4552,15 +5317,22 @@ impl Runtime {
             needs = check().await?;
         }
         // The mode is read again once the computer is free: one changed while
-        // a card or another bot's action waited applies.
-        let mode = || {
-            Ok(self.session_settings(s)?["approvalMode"]
-                .as_str()
-                .unwrap_or("manual")
-                .to_owned())
+        // a card or another bot's action waited applies. Also pass the
+        // session's published Stop state so a desktop action queued ahead
+        // of Stop on dispatch_gate aborts instead of writing/enqueueing.
+        let mode = {
+            let (home, owner, stored) = (self.home.clone(), s.owner.clone(), s.stored.clone());
+            move || approval_mode_at(&home, &owner, &stored)
         };
-        crate::machines::act(
-            &self.home, &s.owner, &s.bot, &s.stored, &computer, mode, args,
+        crate::machines::act_checked(
+            &self.home,
+            &s.owner,
+            &s.bot,
+            &s.stored,
+            &computer,
+            mode,
+            args,
+            Some(still_stop),
         )
         .await
     }
@@ -5438,12 +6210,26 @@ impl Runtime {
                         let source = s.clone();
                         let thread = stored.clone();
                         let delivery_id = message_id.clone();
+                        let origin_room_gen = s.room_fence.get().map(|fence| {
+                            let cur = s.room_generation_atomic.load(Ordering::Acquire);
+                            if cur != 0 {
+                                cur
+                            } else {
+                                fence.current_generation()
+                            }
+                        });
                         let mut tasks = s.requests.lock().unwrap();
                         while tasks.try_join_next().is_some() {}
-                        tasks.spawn(async move {
+                        let abort = tasks.spawn(async move {
                             let result = runtime
                                 .deliver_message(&source, &to, &text, &thread, chain)
                                 .await;
+                            if let (Some(fence), Some(g)) =
+                                (source.room_fence.get(), origin_room_gen)
+                                && !fence.is_live_generation(g)
+                            {
+                                return;
+                            }
                             let reply = match result {
                                 Ok(reply) => format!("[reply from {to}] {reply}"),
                                 Err(error) => {
@@ -5464,16 +6250,27 @@ impl Runtime {
                             tokio::spawn(async move {
                                 let _reservation = reservation;
                                 runtime
-                                    .return_result(
+                                    .return_result_with_room_gen(
                                         &source.owner,
                                         &source.bot,
                                         &source.stored,
                                         &reply,
                                         Some(continuation),
+                                        origin_room_gen,
                                     )
                                     .await;
                             });
                         });
+                        drop(tasks);
+                        if let (Some(fence), Some(g)) = (s.room_fence.get(), origin_room_gen) {
+                            let mut deliveries = s.room_deliveries.lock().unwrap();
+                            deliveries.retain(|(_, h)| !h.is_finished());
+                            if fence.is_live_generation(g) {
+                                deliveries.push((g, abort));
+                            } else {
+                                abort.abort();
+                            }
+                        }
                         Ok(json!({"status":"sent","message_id":message_id,"section_id":stored}))
                     } else {
                         match self.deliver_message(s, &to, &text, &stored, chain).await {
@@ -5821,37 +6618,73 @@ impl Runtime {
                     ));
                 }
                 // Stop ends the command there too: dropping it tells the
-                // computer to end that one request.
-                let epoch = s.state.lock().unwrap().stop_epoch;
+                // computer to end that one request. Use the admission epoch
+                // when admitted from an extension request so a Stop arriving
+                // before the task starts cannot be missed.
+                let (epoch, intent_epoch, dialog_cancelled) = TOOL_CALL
+                    .try_with(|call| {
+                        (
+                            call.stop_epoch,
+                            call.stop_intent_epoch,
+                            Some(call.dialog_cancelled.clone()),
+                        )
+                    })
+                    .unwrap_or_else(|_| {
+                        (
+                            s.stop_epoch_atomic.load(Ordering::Acquire),
+                            s.stop_intent_epoch_atomic.load(Ordering::Acquire),
+                            None,
+                        )
+                    });
+                let room_id = session_room_id(&self.home, &s.owner, &s.stored)?;
+                let still_stop: crate::computers::Check = {
+                    let live = s.clone();
+                    Arc::new(move || {
+                        if live.is_stopped_lockfree(
+                            epoch,
+                            intent_epoch,
+                            dialog_cancelled.as_deref(),
+                        ) {
+                            return Err(Error::new(5201, "The command was stopped."));
+                        }
+                        Ok(())
+                    })
+                };
+                let stop_notify = crate::computers::stop_notify(&self.home);
                 let stopped = async {
                     loop {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        let state = s.state.lock().unwrap();
-                        if state.stop_epoch != epoch || state.closed {
+                        let notified = stop_notify.notified();
+                        if still_stop().is_err() {
                             break;
                         }
+                        let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
                     }
                 };
-                // The gate's mode, checked again right before the command goes.
+                // The gate's mode and Stop state, checked again right before the command goes.
                 let gated = args["mode"].as_str().map(str::to_owned);
-                let still = || match &gated {
-                    Some(mode) if self.session_settings(s)?["approvalMode"] != *mode => {
-                        Err(Error::new(
+                let check_policy = || {
+                    still_stop()?;
+                    if let Some(mode) = &gated
+                        && approval_mode_at(&self.home, &s.owner, &s.stored)? != *mode
+                    {
+                        return Err(Error::new(
                             4302,
                             "The approval mode changed before this ran. Try again.",
-                        ))
+                        ));
                     }
-                    _ => Ok(()),
+                    still_stop()
                 };
                 tokio::select! {
-                    result = crate::machines::terminal(
+                    result = crate::machines::terminal_checked(
                         &self.home,
                         &s.owner,
                         &s.bot,
+                        room_id.as_deref(),
                         computer,
                         command,
                         args["timeout"].as_f64().map(|t| t.max(1.) as u64),
-                        still,
+                        check_policy,
+                        Some(still_stop.clone()),
                     ) => result,
                     _ = stopped => Err(Error::new(5201, "The command was stopped.")),
                 }
@@ -7274,6 +8107,7 @@ impl Runtime {
                     // This boundary belongs to the stopped run even if a new
                     // prompt reached idle Pi before we handled its last event.
                     let stopped = std::mem::take(&mut state.interrupted);
+                    s.interrupted_atomic.store(false, Ordering::Release);
                     s.run_ended.send_modify(|v| *v += 1);
                     let ending = state.identity.settle();
                     let latest = match &ending {
@@ -7306,7 +8140,7 @@ impl Runtime {
                     }
                     let last_provider = state.last_provider.take();
                     let last_model = state.last_model.take();
-                    if state.end_turn() {
+                    if s.end_turn(&mut state) {
                         self.reload(s);
                     }
                     // Waiters check busy under this lock: wake them again now
@@ -7448,10 +8282,29 @@ impl Runtime {
                     let file_event = (request["name"] == "hexbot_pi_file").then(|| event.clone());
                     let mut tasks = s.requests.lock().unwrap();
                     while tasks.try_join_next().is_some() {}
-                    let interrupted = {
+                    let approval_epoch = crate::computers::approval_epoch(&self.home, &s.bot);
+                    let desktop_epoch = crate::computers::desktop_epoch(&self.home, &s.bot);
+                    let vault_item_epoch = if request["name"] == "hexbot_vault"
+                        && request["args"]["action"] == "fill"
+                    {
+                        request["args"]["id"]
+                            .as_str()
+                            .map(|item_id| crate::computers::vault_item_epoch(&self.home, item_id))
+                    } else {
+                        None
+                    };
+                    let (interrupted, stop_epoch, stop_intent_epoch, dialog_cancelled) = {
                         let mut state = s.state.lock().unwrap();
                         state.tool_dialogs.insert(id.clone());
-                        state.dialogs_cancelled()
+                        let flag = Arc::new(AtomicBool::new(false));
+                        state.tool_dialog_cancelled.insert(id.clone(), flag.clone());
+                        (
+                            state.dialogs_cancelled()
+                                || s.stop_pending_atomic.load(Ordering::Acquire) != 0,
+                            state.stop_epoch,
+                            s.stop_intent_epoch_atomic.load(Ordering::Acquire),
+                            flag,
+                        )
                     };
                     if interrupted {
                         tasks.spawn(Self::cancel_late(source, id));
@@ -7467,6 +8320,12 @@ impl Runtime {
                                     ToolCall {
                                         id: request["id"].as_str().map(str::to_owned),
                                         dialog: id.clone(),
+                                        dialog_cancelled,
+                                        stop_epoch,
+                                        stop_intent_epoch,
+                                        approval_epoch,
+                                        desktop_epoch,
+                                        vault_item_epoch,
                                     },
                                     runtime.tool(
                                         &source,
@@ -7490,6 +8349,9 @@ impl Runtime {
                         {
                             let mut state = source.state.lock().unwrap();
                             state.tool_dialogs.remove(&id);
+                            if let Some(flag) = state.tool_dialog_cancelled.remove(&id) {
+                                flag.store(true, Ordering::Release);
+                            }
                             state.finishing.remove(&id);
                         }
                         source.tool_replied.notify_waiters();
@@ -7595,11 +8457,61 @@ impl Runtime {
                 );
             }
             "compaction_start" | "auto_compaction_start" => {
-                self.emit(
-                    s,
-                    "status.update",
-                    json!({"kind":"working","text":"Summarising older messages"}),
-                );
+                // The owner's message in a bot's chat waits for this summary.
+                let waiting = {
+                    let state = s.state.lock().unwrap();
+                    let input = state.inputs.iter().find(|input| {
+                        !input.preflight && state.input_run.as_deref() == Some(&input.intent)
+                    });
+                    input.and_then(|input| {
+                        let images = input.command["images"].as_array().cloned();
+                        Some((
+                            input.intent.clone(),
+                            input.answered.clone()?,
+                            images.unwrap_or_default(),
+                        ))
+                    })
+                };
+                if let Some((intent, answered, images)) = waiting
+                    && !answered.load(Ordering::Acquire)
+                {
+                    // Nothing is answered that would not outlive a restart. A
+                    // failed input waits for the event gate this holds, so its
+                    // end always follows this start.
+                    let told = db::open(&self.home)
+                        .and_then(|db| heartbeat::bot_chat(&db, &s.stored))
+                        .and_then(|chat| {
+                            if chat {
+                                // Its row comes after every earlier message's.
+                                self.retry_messages(s);
+                                if !s.state.lock().unwrap().unsaved.is_empty() {
+                                    return Err(Error::new(5200, "earlier messages are unsaved"));
+                                }
+                                store::answer_prompt(&self.home, &s.stored, &intent, &images)?;
+                            }
+                            Ok(chat)
+                        });
+                    match told {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            answered.store(true, Ordering::Release);
+                            self.emit(s, "message.start", json!({}));
+                            s.run_ended.send_modify(|v| *v += 1);
+                        }
+                        Err(error) => eprintln!(
+                            "Message in {} not answered early: {}",
+                            s.stored, error.message
+                        ),
+                    }
+                }
+                // After an exit has ended the turn, nothing would clear it.
+                if s.state.lock().unwrap().busy {
+                    self.emit(
+                        s,
+                        "status.update",
+                        json!({"kind":"working","text":"Summarising older messages"}),
+                    );
+                }
                 self.emit_usage(s, true);
             }
             // The meter recounts until the next reply measures the compacted context.
@@ -7653,8 +8565,13 @@ fn pump(
                     let busy = state.busy && !was_closed;
                     let last_provider = state.last_provider.take();
                     let last_model = state.last_model.take();
-                    let reread = state.end_turn();
-                    state.closed = true;
+                    let reread = s.end_turn(&mut state);
+                    {
+                        let _crit = crate::computers::dispatch_critical(&runtime.home);
+                        state.closed = true;
+                        s.closed_atomic.store(true, Ordering::Release);
+                    }
+                    crate::computers::notify_stop(&runtime.home);
                     if !was_closed && s.ready.load(Ordering::Acquire) {
                         s.input_queue.generation.fetch_add(1, Ordering::AcqRel);
                     }
@@ -8314,12 +9231,44 @@ fn session_policy_at(
 }
 
 /// The approval mode a section runs in now: what a fill allowed without a
-/// card in Bypass checks again before each field it types.
+/// card in Auto or Bypass checks again before each field it types.
 pub(crate) fn approval_mode_at(home: &Path, owner: &str, stored: &str) -> Result<String> {
     Ok(session_policy_at(home, owner, stored)?.0["approvalMode"]
         .as_str()
-        .unwrap_or("smart")
+        .unwrap_or("manual")
         .to_owned())
+}
+
+/// Resolves the room id for a stored session by following `parent_session` to
+/// the root section (matching `session_policy_at`), so delegated room sessions
+/// inherit room approval-mode invalidation.
+pub(crate) fn session_room_id(home: &Path, owner: &str, stored: &str) -> Result<Option<String>> {
+    let conn = store::open(home)?;
+    let mut cur = stored.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(cur.clone()) {
+            return Err(Error::new(5200, "Invalid delegated section parent"));
+        }
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT options FROM native_sessions WHERE stored_id=? AND owner=?",
+                params![cur, owner],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            break;
+        };
+        let saved: Value =
+            serde_json::from_str(&raw).map_err(|e| Error::new(5200, e.to_string()))?;
+        if let Some(parent) = saved["parent_session"].as_str() {
+            cur = parent.to_owned();
+        } else {
+            break;
+        }
+    }
+    crate::rooms::session_room_id(home, &cur)
 }
 
 /// The approval mode of a stored session: the bot's own mode (or the global

@@ -189,6 +189,10 @@ export interface ChatState extends TurnState {
    * the ask pill and face never vanish or remount across the wire gap.
    */
   completingAsks?: Record<string, ChatTool[]>
+  /** Room turn id that populated `completingAsks[bot]`, guarding against late older failures. */
+  completingAskTurnIds?: Record<string, string>
+  /** Most recent room turn id seen per bot in this room. */
+  latestRoomTurnIds?: Record<string, string>
   /**
    * How many messages the chat had when the running turn started. Its reply
    * goes there, ahead of a message you sent since, which cut it off.
@@ -199,5 +203,7 @@ export type Rpc = <T = Record<string, unknown>>(
   method: string,
   params?: Record<string, unknown>,
   /** For a call that takes longer than most. */
-  timeoutMs?: number
+  timeoutMs?: number,
+  /** `background`: a read nobody waits on, which never holds back a reply on a slow link. */
+  options?: { background?: boolean }
 ) => Promise<T>

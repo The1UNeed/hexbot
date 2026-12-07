@@ -75,7 +75,7 @@ import type {
   UsageSummary
 } from './types'
 import type { AppsList, DaemonCheck } from './update-everything'
-import { VOICE_TIMEOUT_MS, type VoiceStatus } from './voice'
+import { VOICE_TIMEOUT_MS, type VoiceStatus, type VoiceUnload } from './voice'
 
 /** Raw history row as projected by Hexbot `session.history`. */
 export interface HistoryRow {
@@ -324,11 +324,12 @@ export function voiceTranscribe(audio: string): Promise<{ text: string }> {
  */
 export function voiceSetup(
   provider: string,
-  values: Record<string, string> = {}
+  values: Record<string, string> = {},
+  runtime?: string
 ): Promise<VoiceStatus> {
   return rpcCall<VoiceStatus>(
     'hexbot.voice.setup',
-    { provider, values },
+    runtime ? { provider, runtime, values } : { provider, values },
     0,
     VOICE_TIMEOUT_MS
   )
@@ -341,17 +342,48 @@ export function voiceTest(): Promise<{ ok: true }> {
 
 /** Turns Voice off and removes its keys. Downloaded models stay. */
 export function voiceClear(): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.clear')
+  // Waits for a recording, or a model loading, to finish first.
+  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
-/** Starts downloading a local model, or tries one that failed again. */
-export function voiceInstall(model: string): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.install', { model })
+/** Starts downloading a local model for a runtime, or tries one that failed again. */
+export function voiceInstall(model: string, runtime?: string): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.install', runtime ? { model, runtime } : { model })
 }
 
-/** Deletes a local model, or cancels its download. Waits for a recording in progress. */
-export function voiceRemove(model: string): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.remove', { model }, undefined, VOICE_TIMEOUT_MS)
+/** Deletes a local model from a runtime, or cancels its download. Waits for a recording in progress. */
+export function voiceRemove(model: string, runtime?: string): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>(
+    'hexbot.voice.remove',
+    runtime ? { model, runtime } : { model },
+    undefined,
+    VOICE_TIMEOUT_MS
+  )
+}
+
+/** How long a local model stays in memory after a recording. */
+export function voiceConfigure(unload: VoiceUnload, idleMinutes?: number): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>(
+    'hexbot.voice.configure',
+    idleMinutes ? { idle_minutes: idleMinutes, unload } : { unload },
+    undefined,
+    VOICE_TIMEOUT_MS
+  )
+}
+
+/** Frees the memory the local model holds now. */
+export function voiceUnload(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.unload', {}, undefined, VOICE_TIMEOUT_MS)
+}
+
+/** Installs Voice from Plugins. Nothing downloads until a model is picked. */
+export function voiceAdd(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.add')
+}
+
+/** Uninstalls Voice: its keys, choices, runtimes and models go. */
+export function voiceUninstall(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
 // ---------------------------------------------------------------------------
@@ -668,11 +700,22 @@ export function roomsSend(
   return rpcCall<{ event: RoomEvent }>('hexbot.rooms.send', { attachments, id, text })
 }
 
+/**
+ * A page of a room's log. A read ahead of time is `background`: on a slow
+ * link it arrives behind every reply and event instead of in front of them.
+ */
 export function roomsLog(
   id: string,
-  options: { after_seq?: number; before_seq?: number; limit?: number } = {}
+  options: { after_seq?: number; before_seq?: number; limit?: number } = {},
+  background = false
 ): Promise<{ events: RoomEvent[] }> {
-  return rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', { id, ...options })
+  const params = { id, ...options }
+
+  return background
+    ? rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params)
 }
 
 export function roomsStop(id: string): Promise<{ stopped: boolean }> {
@@ -947,13 +990,35 @@ export interface SectionOpened {
   history_cursor?: string
   /** True when `messages` follow the rows the cursor was sent with; false means the whole history. */
   history_delta?: boolean
+  /**
+   * With `history_limit` (`history_pages` daemons), the token for the rows
+   * before `messages` when the history goes back further; absent when
+   * `messages` reach its start.
+   */
+  history_before?: null | string
 }
 
-/** With the cursor of the rows this app holds, the daemon sends only the rows after them. */
-export function sectionsOpen(id: string, historyCursor?: string): Promise<SectionOpened> {
+/**
+ * How many rows a chat's first read asks for. Most of a long chat's bytes are
+ * tool output nobody scrolls back to; Load earlier messages asks for the rest.
+ */
+export const HISTORY_PAGE = 100
+
+const pageOf = (limit?: number) => (limit ? { history_limit: limit } : {})
+
+/**
+ * With the cursor of the rows this app holds, the daemon sends only the rows
+ * after them. With a `limit`, a chat with nothing held sends its newest rows.
+ */
+export function sectionsOpen(
+  id: string,
+  historyCursor?: string,
+  limit?: number
+): Promise<SectionOpened> {
   return rpcCall<SectionOpened>('hexbot.sections.open', {
     id,
-    ...(historyCursor && { history_cursor: historyCursor })
+    ...(historyCursor && { history_cursor: historyCursor }),
+    ...pageOf(limit)
   })
 }
 
@@ -961,24 +1026,56 @@ export interface SectionHistory {
   history_cursor: string
   history_delta: boolean
   messages: HistoryRow[]
+  history_before?: null | string
 }
 
-/** A chat's stored history without starting its bot (`section_history` daemons). */
-export function sectionsHistory(id: string, historyCursor?: string): Promise<SectionHistory> {
-  return rpcCall<SectionHistory>('hexbot.sections.history', {
-    id,
-    ...(historyCursor && { history_cursor: historyCursor })
-  })
+/**
+ * A chat's stored history without starting its bot (`section_history`
+ * daemons). A read ahead of time is `background`: on a slow link it arrives
+ * behind every reply and event instead of in front of them.
+ */
+export function sectionsHistory(
+  id: string,
+  historyCursor?: string,
+  background = false,
+  limit?: number
+): Promise<SectionHistory> {
+  const params = { id, ...(historyCursor && { history_cursor: historyCursor }), ...pageOf(limit) }
+
+  return background
+    ? rpcCall<SectionHistory>('hexbot.sections.history', params, undefined, undefined, {
+        background: true
+      })
+    : rpcCall<SectionHistory>('hexbot.sections.history', params)
+}
+
+/**
+ * The rows before a `history_before` token, newest `limit` of them. Fails
+ * with 4247 when the chat changed since the token, and the next read starts over.
+ */
+export function sectionsEarlier(
+  id: string,
+  before: string,
+  limit = HISTORY_PAGE
+): Promise<{ history_before?: null | string; messages: HistoryRow[] }> {
+  return rpcCall('hexbot.sections.history', { id, history_before: before, history_limit: limit })
 }
 
 /** A full durable read; cache synchronization remains compatible with older daemons. */
 export function sessionHistory(
   sessionId: string,
-  historyCursor?: string
-): Promise<{ history_cursor?: string; history_delta?: boolean; messages: HistoryRow[] }> {
+  historyCursor?: string,
+  limit?: number
+): Promise<{
+  history_before?: null | string
+  history_cursor?: string
+  history_delta?: boolean
+  messages: HistoryRow[]
+}> {
   return rpcCall('session.history', {
     session_id: sessionId,
-    ...(historyCursor && { history_cursor: historyCursor })
+    ...(historyCursor && { history_cursor: historyCursor }),
+    ...pageOf(limit)
   })
 }
 
@@ -1394,8 +1491,13 @@ export function attachmentKind(mime: string, name: string): 'file' | 'image' | '
   return 'file'
 }
 
-/** How much of a file each `attachments.part` carries. */
-export const PART_BYTES = 768 * 1024
+/**
+ * How much of a file each `attachments.part` carries. Small enough that one
+ * part (about 256 KiB as base64) arrives in about 20 s even at 100 kbit/s: the
+ * daemon hears nothing while a message is still arriving, and takes a
+ * connection silent for 75 s for dead.
+ */
+export const PART_BYTES = 192 * 1024
 
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()

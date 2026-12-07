@@ -12,6 +12,16 @@ pub fn get(home: &Path, caller: &str, room: &str) -> Result<Value> {
     let conn = db::open(home)?;
     get_with_conn(&conn, caller, room)
 }
+/// Returns the room id a stored bot session belongs to, if it is a room session.
+pub(crate) fn session_room_id(home: &Path, stored: &str) -> Result<Option<String>> {
+    Ok(db::open(home)?
+        .query_row(
+            "SELECT room_id FROM room_sessions WHERE stored_session_id=? LIMIT 1",
+            [stored],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
 
 fn get_with_conn(conn: &rusqlite::Connection, caller: &str, room: &str) -> Result<Value> {
     let mut row = rows(
@@ -39,7 +49,25 @@ fn get_with_conn(conn: &rusqlite::Connection, caller: &str, room: &str) -> Resul
     if row["owner_id"] != caller {
         return Err(Error::new(4302, "not the owner"));
     }
+    let (count, seq) = unread(conn, caller, room)?;
+    row["unread_count"] = json!(count);
+    row["unread_seq"] = json!(seq);
     Ok(row)
+}
+
+/// Messages in `room` after the last one `caller` read, other than their own.
+pub(crate) fn unread_count(conn: &rusqlite::Connection, caller: &str, room: &str) -> Result<i64> {
+    Ok(unread(conn, caller, room)?.0)
+}
+
+/// The unread count and the newest event it covers, read together: an app
+/// adds only the messages that land after that event.
+pub(crate) fn unread(conn: &rusqlite::Connection, caller: &str, room: &str) -> Result<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM room_events e WHERE e.room_id=?1 AND e.kind IN ('message.bot','message.user') AND e.seq>COALESCE((SELECT last_read_seq FROM room_members WHERE room_id=?1 AND member_kind='human' AND member_id=?2),0) AND NOT (e.actor_kind IS 'human' AND e.actor_id IS ?2)), (SELECT COALESCE(MAX(seq),0) FROM room_events WHERE room_id=?1)",
+        params![room, caller],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 /// Events after `after` in order; with `before`, the newest events before it, still in order.
@@ -286,8 +314,31 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 {
                     return Err(Error::new(4231, "main_bot must be an active room member"));
                 }
+                if let Some(v) = p.get("name")
+                    && v.as_str().is_none_or(|n| n.trim().is_empty())
+                {
+                    return Err(Error::new(4200, "missing parameter: name"));
+                }
                 let mut conn = conn;
-                let tx = conn.transaction()?;
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                // Fence queued/in-flight paired-device frames for this room
+                // BEFORE committing only when the effective approval mode
+                // actually changes (so renaming a room on mobile, which
+                // resubmits an unchanged `approval_mode` or `"inherit"` for a
+                // NULL column, does not disrupt active paired-computer work).
+                let before_mode: Option<String> = tx
+                    .query_row("SELECT approval_mode FROM rooms WHERE id=?", [room], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .flatten();
+                if let Some(next_mode) = p.get("approval_mode")
+                    && next_mode.as_str().unwrap_or("inherit")
+                        != before_mode.as_deref().unwrap_or("inherit")
+                {
+                    crate::computers::bump_room_approval_epoch(home, room);
+                }
                 for k in ["name", "main_bot", "approval_mode", "limits"] {
                     if let Some(v) = p.get(k) {
                         let column = if k == "limits" { "limits_json" } else { k };
@@ -296,9 +347,6 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                         } else {
                             v.as_str().map(str::to_string)
                         };
-                        if k == "name" && value.as_deref().is_none_or(|n| n.trim().is_empty()) {
-                            return Err(Error::new(4200, "missing parameter: name"));
-                        }
                         tx.execute(
                             &format!("UPDATE rooms SET {column}=?,updated_at=? WHERE id=?"),
                             params![value, now(), room],
@@ -765,7 +813,43 @@ pub trait RoomRunner: Send + Sync {
         stored: &'a str,
         text: &'a str,
     ) -> TurnFuture<'a>;
+    /// Runs a room turn with a lock-free `RoomFence` re-verified atomically
+    /// with `try_input` under `dispatch_critical` and consulted by every
+    /// lock-free Stop check inside computer/vault tools.
+    #[allow(clippy::too_many_arguments)]
+    fn run_for_generation<'a>(
+        &'a self,
+        owner: &'a str,
+        bot: &'a str,
+        stored: &'a str,
+        text: &'a str,
+        generation: u64,
+        fence: Arc<RoomFence>,
+    ) -> TurnFuture<'a> {
+        let _ = (generation, fence);
+        self.run(owner, bot, stored, text)
+    }
     fn interrupt<'a>(&'a self, owner: &'a str, stored: &'a str) -> InterruptFuture<'a>;
+    fn interrupt_all<'a>(&'a self, owner: &'a str, stored: Vec<String>) -> InterruptFuture<'a> {
+        Box::pin(async move {
+            for id in stored {
+                let _ = self.interrupt(owner, &id).await;
+            }
+            Ok(())
+        })
+    }
+    /// Generation-scoped room Stop: only interrupts turns running with a room
+    /// generation strictly older than `stopped_before_generation`, so a delayed
+    /// Stop never cancels a newer resumed generation on the same session.
+    fn interrupt_all_before<'a>(
+        &'a self,
+        owner: &'a str,
+        stored: Vec<String>,
+        stopped_before_generation: u64,
+    ) -> InterruptFuture<'a> {
+        let _ = stopped_before_generation;
+        self.interrupt_all(owner, stored)
+    }
 }
 impl RoomRunner for crate::runtime::Runtime {
     fn ensure<'a>(&'a self, owner: &'a str, bot: &'a str, stored: &'a str) -> TurnFuture<'a> {
@@ -781,25 +865,312 @@ impl RoomRunner for crate::runtime::Runtime {
     ) -> TurnFuture<'a> {
         Box::pin(async move { self.run_hidden(owner, bot, stored, text).await })
     }
+    fn run_for_generation<'a>(
+        &'a self,
+        owner: &'a str,
+        bot: &'a str,
+        stored: &'a str,
+        text: &'a str,
+        generation: u64,
+        fence: Arc<RoomFence>,
+    ) -> TurnFuture<'a> {
+        Box::pin(async move {
+            self.run_hidden_for_room(
+                owner,
+                bot,
+                stored,
+                text,
+                crate::runtime::RoomTurnCheck { generation, fence },
+            )
+            .await
+        })
+    }
     fn interrupt<'a>(&'a self, owner: &'a str, stored: &'a str) -> InterruptFuture<'a> {
         Box::pin(async move { self.interrupt_stored(owner, stored).await.map(|_| ()) })
     }
+    fn interrupt_all<'a>(&'a self, owner: &'a str, stored: Vec<String>) -> InterruptFuture<'a> {
+        Box::pin(async move { self.interrupt_many_stored(owner, &stored).await })
+    }
+    fn interrupt_all_before<'a>(
+        &'a self,
+        owner: &'a str,
+        stored: Vec<String>,
+        stopped_before_generation: u64,
+    ) -> InterruptFuture<'a> {
+        Box::pin(async move {
+            self.interrupt_many_stored_before(owner, &stored, stopped_before_generation)
+                .await
+        })
+    }
 }
-#[derive(Default)]
+/// Lock-free mirror of a room's stop/generation state, safe to check inside
+/// `dispatch_critical` right before Pi prompt admission and inside every
+/// computer/vault tool's lock-free Stop check.
+pub struct RoomFence {
+    generation: std::sync::atomic::AtomicU64,
+    stopped: std::sync::atomic::AtomicBool,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+impl RoomFence {
+    pub fn new(generation: u64, closed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            generation: std::sync::atomic::AtomicU64::new(generation),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+            closed,
+        }
+    }
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Strict check for new room-engine turns: refuses stopped, closed, or
+    /// superseded generations.
+    pub fn is_valid(&self, generation: u64) -> bool {
+        !self.closed.load(std::sync::atomic::Ordering::Acquire)
+            && !self.stopped.load(std::sync::atomic::Ordering::Acquire)
+            && self.generation.load(std::sync::atomic::Ordering::Acquire) == generation
+    }
+    /// Generation-only check for already-admitted turns (including background
+    /// `return_result` turns on a room session): any Stop or shutdown advances
+    /// `generation`, immediately invalidating older turns while allowing a
+    /// background result admitted after a prior Stop to run until a newer Stop.
+    pub fn is_live_generation(&self, generation: u64) -> bool {
+        !self.closed.load(std::sync::atomic::Ordering::Acquire)
+            && self.generation.load(std::sync::atomic::Ordering::Acquire) == generation
+    }
+    pub(crate) fn bump_stopped(&self, home: &std::path::Path) -> u64 {
+        let next = {
+            let _crit = crate::computers::dispatch_critical(home);
+            let cur = self.generation.load(std::sync::atomic::Ordering::Acquire);
+            let next = match cur.wrapping_add(1) {
+                0 => 1,
+                g => g,
+            };
+            self.generation
+                .store(next, std::sync::atomic::Ordering::Release);
+            self.stopped
+                .store(true, std::sync::atomic::Ordering::Release);
+            next
+        };
+        crate::computers::notify_stop(home);
+        next
+    }
+    #[cfg(test)]
+    pub(crate) fn advance_stopped(&self, home: &std::path::Path) -> u64 {
+        self.bump_stopped(home)
+    }
+    #[cfg(test)]
+    pub(crate) fn resume(&self) {
+        self.stopped
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+type RoomFenceMap = HashMap<(PathBuf, String), Arc<RoomFence>>;
+fn room_fences() -> &'static Mutex<RoomFenceMap> {
+    static FENCES: std::sync::OnceLock<Mutex<RoomFenceMap>> = std::sync::OnceLock::new();
+    FENCES.get_or_init(Default::default)
+}
+/// Shared per-`(home, room_id)` lock-free room fence used by BOTH `RoomEngine`
+/// and `Runtime` (including background `return_result` turns opened on a room
+/// session even before `RoomEngine` has run a turn for that room).
+pub(crate) fn fence_for(home: &Path, room: &str) -> Arc<RoomFence> {
+    room_fences()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((home.to_owned(), room.to_owned()))
+        .or_insert_with(|| {
+            Arc::new(RoomFence::new(
+                1,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ))
+        })
+        .clone()
+}
+fn close_all_home_fences(home: &Path) {
+    let fences: Vec<Arc<RoomFence>> = {
+        let mut map = room_fences().lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(PathBuf, String)> = map.keys().filter(|(h, _)| h == home).cloned().collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    for fence in fences {
+        fence
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        fence.bump_stopped(home);
+    }
+}
+fn remove_room_fence(home: &Path, room: &str) {
+    let removed = room_fences()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(home.to_owned(), room.to_owned()));
+    if let Some(fence) = removed {
+        fence
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 struct Work {
     generation: u64,
+    fence: Arc<RoomFence>,
     abort: Option<tokio::task::AbortHandle>,
     running: bool,
     dirty: bool,
     stopped: bool,
+    owner: Option<String>,
+    sessions: std::collections::HashSet<String>,
+    turns: std::collections::HashSet<String>,
+    /// Unsettled turns whose SQLite failure cleanup is pending or failed and
+    /// must stay discoverable until `UPDATE room_turns` succeeds:
+    /// `turn_id -> (owner, bot)`.
+    stale_turns: HashMap<String, (String, String)>,
+}
+impl Work {
+    fn new(home: &Path, room: &str) -> Self {
+        let fence = fence_for(home, room);
+        let generation = fence.current_generation();
+        Self {
+            generation,
+            fence,
+            abort: None,
+            running: false,
+            dirty: false,
+            stopped: false,
+            owner: None,
+            sessions: std::collections::HashSet::new(),
+            turns: std::collections::HashSet::new(),
+            stale_turns: HashMap::new(),
+        }
+    }
+    fn bump_stopped(&mut self, home: &std::path::Path) -> u64 {
+        let next = self.fence.bump_stopped(home);
+        self.generation = next;
+        self.stopped = true;
+        next
+    }
+}
+fn flush_stale_turns_with(
+    conn: &rusqlite::Connection,
+    work: &Arc<Mutex<HashMap<String, Work>>>,
+    events: &EventHub,
+    room: &str,
+) -> Result<()> {
+    let pending: Vec<(String, String, String)> = {
+        let map = work.lock().unwrap();
+        map.get(room)
+            .map(|w| {
+                w.stale_turns
+                    .iter()
+                    .map(|(id, (owner, bot))| (id.clone(), owner.clone(), bot.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let finished = now();
+    for (turn_id, owner, bot) in pending {
+        let updated = conn.execute(
+            "UPDATE room_turns SET status='failed',finished_at=? WHERE id=? AND status='running'",
+            params![finished, turn_id],
+        )?;
+        // Remove from `stale_turns` and `turns` ONLY after SQLite confirms the
+        // update so a busy/failing write keeps the row discoverable for retry.
+        if let Some(w) = work.lock().unwrap().get_mut(room) {
+            w.stale_turns.remove(&turn_id);
+            w.turns.remove(&turn_id);
+        }
+        if updated > 0 {
+            events.emit(
+                &owner,
+                None,
+                "hexbot.rooms.turn",
+                json!({"id": turn_id, "room_id": room, "bot": bot, "live_session_id": null, "status": "failed"}),
+            );
+        }
+    }
+    Ok(())
+}
+fn flush_stale_turns_sync(
+    home: &std::path::Path,
+    work: &Arc<Mutex<HashMap<String, Work>>>,
+    events: &EventHub,
+    room: &str,
+) -> Result<()> {
+    let has_stale = work
+        .lock()
+        .unwrap()
+        .get(room)
+        .is_some_and(|w| !w.stale_turns.is_empty());
+    if !has_stale {
+        return Ok(());
+    }
+    let conn = db::open(home)?;
+    flush_stale_turns_with(&conn, work, events, room)
+}
+struct TurnGuard {
+    home: PathBuf,
+    work: Arc<Mutex<HashMap<String, Work>>>,
+    events: EventHub,
+    owner: String,
+    room: String,
+    bot: String,
+    turn: String,
+    settled: bool,
+    spawn_on_drop: bool,
+}
+impl TurnGuard {
+    fn stage_stale(&mut self) {
+        self.spawn_on_drop = false;
+        if !self.settled
+            && let Some(w) = self.work.lock().unwrap().get_mut(&self.room)
+        {
+            w.stale_turns
+                .insert(self.turn.clone(), (self.owner.clone(), self.bot.clone()));
+        }
+    }
+}
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            if let Some(w) = self.work.lock().unwrap().get_mut(&self.room) {
+                w.turns.remove(&self.turn);
+                w.stale_turns.remove(&self.turn);
+            }
+            return;
+        }
+        // Keep the turn discoverable in `turns` and `stale_turns` until
+        // off-worker SQLite cleanup actually succeeds; never run blocking
+        // SQLite writes on an async worker thread inside Drop.
+        if let Some(w) = self.work.lock().unwrap().get_mut(&self.room) {
+            w.stale_turns
+                .insert(self.turn.clone(), (self.owner.clone(), self.bot.clone()));
+        }
+        if self.spawn_on_drop
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let home = self.home.clone();
+            let work = self.work.clone();
+            let events = self.events.clone();
+            let room = self.room.clone();
+            handle.spawn_blocking(move || {
+                let _ = flush_stale_turns_sync(&home, &work, &events, &room);
+            });
+        }
+    }
+}
+enum LimitReservation {
+    Reserved(TurnGuard),
+    Capped,
+    Cancelled,
 }
 pub struct RoomEngine {
     admission: Arc<crate::admission::Admission>,
     home: PathBuf,
     runner: Arc<dyn RoomRunner>,
     events: EventHub,
-    work: Mutex<HashMap<String, Work>>,
-    closed: std::sync::atomic::AtomicBool,
+    work: Arc<Mutex<HashMap<String, Work>>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl RoomEngine {
     pub fn new(home: PathBuf, runtime: Arc<crate::runtime::Runtime>, events: EventHub) -> Self {
@@ -815,8 +1186,8 @@ impl RoomEngine {
             home,
             runner,
             events,
-            work: Mutex::new(HashMap::new()),
-            closed: std::sync::atomic::AtomicBool::new(false),
+            work: Arc::new(Mutex::new(HashMap::new())),
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
     pub async fn reconcile(self: &Arc<Self>) -> Result<()> {
@@ -892,9 +1263,14 @@ impl RoomEngine {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Error::new(5200, "room engine is shutting down"));
         }
-        let w = work.entry(room.clone()).or_default();
+        let w = work
+            .entry(room.clone())
+            .or_insert_with(|| Work::new(&self.home, &room));
         w.dirty = true;
         w.stopped = false;
+        w.fence
+            .stopped
+            .store(false, std::sync::atomic::Ordering::Release);
         if w.running {
             return Ok(());
         }
@@ -918,7 +1294,9 @@ impl RoomEngine {
                     );
                 }
                 let mut work = engine.work.lock().unwrap();
-                let w = work.entry(room.clone()).or_default();
+                let w = work
+                    .entry(room.clone())
+                    .or_insert_with(|| Work::new(&engine.home, &room));
                 if w.dirty && !w.stopped {
                     continue;
                 }
@@ -933,38 +1311,64 @@ impl RoomEngine {
     pub async fn shutdown(&self) {
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
+        let mut by_owner: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         {
             let mut work = self.work.lock().unwrap();
             for w in work.values_mut() {
-                w.stopped = true;
+                w.bump_stopped(&self.home);
                 w.dirty = false;
                 w.running = false;
-                w.generation = w.generation.wrapping_add(1);
                 if let Some(abort) = w.abort.take() {
                     abort.abort();
                 }
+                if let Some(owner) = &w.owner {
+                    by_owner
+                        .entry(owner.clone())
+                        .or_default()
+                        .extend(w.sessions.iter().cloned());
+                }
             }
         }
-        let sessions = if let Ok(conn) = db::open(&self.home) {
-            let _ = conn.execute(
-                "UPDATE room_turns SET status='failed',finished_at=? WHERE status='running'",
-                [now()],
-            );
-            rows(&conn,"SELECT r.owner_id,s.stored_session_id FROM room_sessions s JOIN rooms r ON r.id=s.room_id",&[]).unwrap_or_default()
-        } else {
-            vec![]
-        };
+        close_all_home_fences(&self.home);
+        if let Ok(conn) = db::open(&self.home) {
+            for session in rows(
+                &conn,
+                "SELECT r.owner_id,s.stored_session_id FROM room_sessions s JOIN rooms r ON r.id=s.room_id",
+                &[],
+            )
+            .unwrap_or_default()
+            {
+                let owner = session["owner_id"].as_str().unwrap_or("");
+                let stored = session["stored_session_id"].as_str().unwrap_or("");
+                if !owner.is_empty() && !stored.is_empty() {
+                    by_owner
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .insert(stored.to_owned());
+                }
+            }
+        }
         let mut interrupts = futures_util::stream::FuturesUnordered::new();
-        for session in &sessions {
-            let owner = session["owner_id"].as_str().unwrap_or("");
-            let stored = session["stored_session_id"].as_str().unwrap_or("");
+        for (owner, ids) in by_owner {
+            let runner = self.runner.clone();
+            let ids: Vec<String> = ids.into_iter().collect();
             interrupts.push(tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                self.runner.interrupt(owner, stored),
+                async move { runner.interrupt_all(&owner, ids).await },
             ));
         }
         use futures_util::StreamExt;
         while interrupts.next().await.is_some() {}
+        let home = self.home.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = db::open(&home) {
+                let _ = conn.execute(
+                    "UPDATE room_turns SET status='failed',finished_at=? WHERE status='running'",
+                    [now()],
+                );
+            }
+        })
+        .await;
     }
     pub async fn stop(&self, caller: &str, room: &str) -> Result<bool> {
         let row = get(&self.home, caller, room)?;
@@ -982,11 +1386,12 @@ impl RoomEngine {
         self.stop_work(&owner, room, true).await
     }
     async fn stop_work(&self, owner: &str, room: &str, abort: bool) -> Result<bool> {
-        {
+        let (stopped_before, mut id_set, mut turn_ids) = {
             let mut work = self.work.lock().unwrap();
-            let w = work.entry(room.into()).or_default();
-            w.stopped = true;
-            w.generation = w.generation.wrapping_add(1);
+            let w = work
+                .entry(room.into())
+                .or_insert_with(|| Work::new(&self.home, room));
+            let stopped_before = w.bump_stopped(&self.home);
             w.dirty = false;
             if abort {
                 w.running = false;
@@ -994,19 +1399,114 @@ impl RoomEngine {
                     task.abort();
                 }
             }
+            let mut turns = std::mem::take(&mut w.turns);
+            turns.extend(w.stale_turns.keys().cloned());
+            (stopped_before, w.sessions.clone(), turns)
+        };
+        // Collect persisted room sessions and any pre-existing running turn IDs
+        // via WAL reads (never blocked by an unrelated SQLite writer), deferring
+        // any read error so known in-memory sessions still receive Stop first.
+        // Exclude any turn ID already owned by a newer resumed generation so
+        // late Stop cleanup can never mark a subsequent turn failed.
+        let mut read_err = None;
+        match db::open(&self.home) {
+            Ok(conn) => {
+                match rows(
+                    &conn,
+                    "SELECT stored_session_id FROM room_sessions WHERE room_id=?",
+                    &[&room],
+                ) {
+                    Ok(sessions) => {
+                        for session in sessions {
+                            if let Some(id) = session["stored_session_id"].as_str() {
+                                id_set.insert(id.to_owned());
+                            }
+                        }
+                    }
+                    Err(e) => read_err = Some(e),
+                }
+                if let Ok(turns) = rows(
+                    &conn,
+                    "SELECT id FROM room_turns WHERE room_id=? AND status='running'",
+                    &[&room],
+                ) {
+                    let work = self.work.lock().unwrap();
+                    let active_next = work.get(room).map(|w| &w.turns);
+                    for turn in turns {
+                        if let Some(id) = turn["id"].as_str()
+                            && !active_next.is_some_and(|next| next.contains(id))
+                        {
+                            turn_ids.insert(id.to_owned());
+                        }
+                    }
+                }
+            }
+            Err(e) => read_err = Some(e),
         }
-        db::open(&self.home)?.execute("UPDATE room_turns SET status='failed',finished_at=? WHERE room_id=? AND status='running'",params![now(),room])?;
-        let sessions = rows(
-            &db::open(&self.home)?,
-            "SELECT stored_session_id FROM room_sessions WHERE room_id=?",
-            &[&room],
-        )?;
-        for session in sessions {
-            let _ = self
-                .runner
-                .interrupt(owner, session["stored_session_id"].as_str().unwrap())
+        let ids: Vec<String> = id_set.into_iter().collect();
+        let turn_ids: Vec<String> = turn_ids.into_iter().collect();
+        // The owned task survives WebSocket disconnect: it publishes Stop
+        // intent for every live bot session (scoped to `< stopped_before` so
+        // a delayed Stop never cancels a newer resumed generation) BEFORE
+        // writing turn status to SQLite, and finishes the SQLite cleanup even
+        // if the caller disconnects mid-interrupt.
+        let runner = self.runner.clone();
+        let owner_owned = owner.to_owned();
+        let room_owned = room.to_owned();
+        let events = self.events.clone();
+        let work_map = self.work.clone();
+        let home = self.home.clone();
+        let cleanup_result = tokio::spawn(async move {
+            let _ = runner
+                .interrupt_all_before(&owner_owned, ids, stopped_before)
                 .await;
+            if turn_ids.is_empty() {
+                return Ok::<(), Error>(());
+            }
+            let room_for_db = room_owned.clone();
+            let updated = tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>> {
+                let conn = db::open(&home)?;
+                let finished = now();
+                let mut updated = Vec::new();
+                for turn_id in &turn_ids {
+                    let count = conn.execute(
+                        "UPDATE room_turns SET status='failed',finished_at=? WHERE id=? AND status='running'",
+                        params![finished, turn_id],
+                    )?;
+                    if let Some(w) = work_map.lock().unwrap().get_mut(&room_for_db) {
+                        w.stale_turns.remove(turn_id);
+                    }
+                    if count > 0 {
+                        let bot: String = conn
+                            .query_row(
+                                "SELECT bot FROM room_turns WHERE id=?",
+                                [turn_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?
+                            .unwrap_or_default();
+                        updated.push((turn_id.clone(), bot));
+                    }
+                }
+                Ok(updated)
+            })
+            .await
+            .map_err(|e| Error::new(5200, e.to_string()))??;
+            for (turn_id, bot) in updated {
+                events.emit(
+                    &owner_owned,
+                    None,
+                    "hexbot.rooms.turn",
+                    json!({"id": turn_id, "room_id": room_owned, "bot": bot, "live_session_id": null, "status": "failed"}),
+                );
+            }
+            Ok(())
+        })
+        .await;
+        if let Some(err) = read_err {
+            return Err(err);
         }
+        cleanup_result.map_err(|e| Error::new(5200, e.to_string()))??;
         Ok(true)
     }
     fn stopped(&self, room: &str) -> bool {
@@ -1022,8 +1522,18 @@ impl RoomEngine {
         self.work
             .lock()
             .unwrap()
-            .get(room)
-            .map_or(0, |w| w.generation)
+            .entry(room.into())
+            .or_insert_with(|| Work::new(&self.home, room))
+            .generation
+    }
+    fn fence(&self, room: &str) -> Arc<RoomFence> {
+        self.work
+            .lock()
+            .unwrap()
+            .entry(room.into())
+            .or_insert_with(|| Work::new(&self.home, room))
+            .fence
+            .clone()
     }
     fn cancelled(&self, room: &str, generation: u64) -> bool {
         self.stopped(room) || self.generation(room) != generation
@@ -1111,13 +1621,68 @@ impl RoomEngine {
                 .iter()
                 .map(|bot| self.admit_turn(room_id, bot))
                 .collect::<Result<Vec<_>>>()?;
+            let generation = self.generation(room_id);
             // Reserve each turn before dispatch so a concurrent fanout cannot exceed its cap.
+            // Each reservation returns a `TurnGuard` immediately; on any error,
+            // dropping earlier guards records them in `stale_turns` and we flush
+            // cleanup off the async worker via `spawn_blocking` before returning.
+            let mut reserved = Vec::new();
+            let mut reserve_err = None;
             for (bot, admission) in bots.iter().zip(admissions) {
-                if !self.check_limits(owner, &room, bot, event["seq"].as_i64().unwrap())? {
-                    capped = true;
-                    break;
+                match self
+                    .check_limits(
+                        owner,
+                        &room,
+                        bot,
+                        event["seq"].as_i64().unwrap(),
+                        generation,
+                    )
+                    .await
+                {
+                    Ok(LimitReservation::Reserved(turn_guard)) => {
+                        reserved.push((bot, turn_guard, admission));
+                    }
+                    Ok(LimitReservation::Capped) => {
+                        capped = true;
+                        break;
+                    }
+                    Ok(LimitReservation::Cancelled) => {
+                        break;
+                    }
+                    Err(err) => {
+                        reserve_err = Some(err);
+                        break;
+                    }
                 }
-                tasks.push(self.execute(owner, &room, bot, &event, &[], admission));
+            }
+            if let Some(err) = reserve_err {
+                for (_, guard, _) in &mut reserved {
+                    guard.stage_stale();
+                }
+                drop(reserved);
+                let (home, work, events, room_owned) = (
+                    self.home.clone(),
+                    self.work.clone(),
+                    self.events.clone(),
+                    room_id.to_owned(),
+                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = flush_stale_turns_sync(&home, &work, &events, &room_owned);
+                })
+                .await;
+                return Err(err);
+            }
+            for (bot, turn_guard, admission) in reserved {
+                tasks.push(self.execute(
+                    owner,
+                    &room,
+                    bot,
+                    &event,
+                    &[],
+                    turn_guard,
+                    generation,
+                    admission,
+                ));
             }
             use futures_util::StreamExt;
             let mut replies = vec![];
@@ -1127,93 +1692,174 @@ impl RoomEngine {
                 }
             }
             if capped {
-                self.work
-                    .lock()
-                    .unwrap()
+                let mut work = self.work.lock().unwrap();
+                let w = work
                     .entry(room_id.into())
-                    .or_default()
-                    .stopped = true;
+                    .or_insert_with(|| Work::new(&self.home, room_id));
+                // Only stop the room if this capped fanout still belongs to the
+                // current generation; a Stop + new human message may have
+                // already resumed the room under a newer generation.
+                if w.generation == generation {
+                    w.stopped = true;
+                    w.fence
+                        .stopped
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
                 return Ok(());
             }
             if event["kind"] == "message.bot"
                 && event["actor_id"] == room["main_bot"]
                 && !replies.is_empty()
-                && !self.stopped(room_id)
+                && !self.cancelled(room_id, generation)
             {
                 let main = room["main_bot"].as_str().unwrap();
                 let admission = self.admit_turn(room_id, main)?;
-                if self.check_limits(owner, &room, main, event["seq"].as_i64().unwrap())? {
-                    self.execute(owner, &room, main, &event, &replies, admission)
-                        .await?;
+                if let LimitReservation::Reserved(turn) = self
+                    .check_limits(
+                        owner,
+                        &room,
+                        main,
+                        event["seq"].as_i64().unwrap(),
+                        generation,
+                    )
+                    .await?
+                {
+                    self.execute(
+                        owner, &room, main, &event, &replies, turn, generation, admission,
+                    )
+                    .await?;
                 }
             }
         }
         Ok(())
     }
-    fn check_limits(&self, owner: &str, room: &Value, bot: &str, seq: i64) -> Result<bool> {
-        let rid = room["id"].as_str().unwrap();
-        let conn = db::open(&self.home)?;
-        let last_human:i64=conn.query_row("SELECT COALESCE(MAX(seq),0) FROM room_events WHERE room_id=? AND kind='message.user' AND seq<=?",params![rid,seq],|r|r.get(0))?;
-        let (turns, tokens): (i64, i64) = conn.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(input_tokens+output_tokens),0) FROM room_turns WHERE room_id=? AND trigger_seq>=? AND status IN ('running','complete')",
-            params![rid, last_human],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let mut limits = json!({"room_bot_turns_per_human_turn":8});
-        for row in rows(&conn, "SELECT key,value FROM settings", &[])? {
-            if let (Some(k), Some(v)) = (row["key"].as_str(), row["value"].as_str())
-                && let Ok(v) = serde_json::from_str::<Value>(v)
-            {
-                limits[k] = v;
+    async fn check_limits(
+        &self,
+        owner: &str,
+        room: &Value,
+        bot: &str,
+        seq: i64,
+        generation: u64,
+    ) -> Result<LimitReservation> {
+        let home = self.home.clone();
+        let work = self.work.clone();
+        let events = self.events.clone();
+        let closed = self.closed.clone();
+        let owner = owner.to_owned();
+        let rid = room["id"].as_str().unwrap().to_owned();
+        let room_limits = room["limits"].clone();
+        let bot = bot.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<LimitReservation> {
+            let conn = db::open(&home)?;
+            // Retry any previously failed turn cleanup on the blocking pool
+            // BEFORE counting `running` rows against the room's turn cap so a
+            // transient SQLite busy error neither blocks an async worker nor
+            // permanently strands turn budget.
+            flush_stale_turns_with(&conn, &work, &events, &rid)?;
+            let last_human: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(seq),0) FROM room_events WHERE room_id=? AND kind='message.user' AND seq<=?",
+                params![&rid, seq],
+                |r| r.get(0),
+            )?;
+            let (turns, tokens): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*),COALESCE(SUM(input_tokens+output_tokens),0) FROM room_turns WHERE room_id=? AND trigger_seq>=? AND status IN ('running','complete')",
+                params![&rid, last_human],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let mut limits = json!({"room_bot_turns_per_human_turn":8});
+            for row in rows(&conn, "SELECT key,value FROM settings", &[])? {
+                if let (Some(k), Some(v)) = (row["key"].as_str(), row["value"].as_str())
+                    && let Ok(v) = serde_json::from_str::<Value>(v)
+                {
+                    limits[k] = v;
+                }
             }
-        }
-        // A room overrides only its own per-message caps; null keeps the deployment setting.
-        let room_cap =
-            |key: &str, setting: &str| room["limits"][key].as_i64().or(limits[setting].as_i64());
-        let bot_usage = usage(&self.home, bot, None, Some(now() - now() % 86400.0));
-        for (key, used, cap) in [
-            (
-                "room_bot_turns_per_human_turn",
-                turns,
-                room_cap("bot_turns_per_human_turn", "room_bot_turns_per_human_turn"),
-            ),
-            (
-                "room_budget_tokens_per_human_turn",
-                tokens,
-                room_cap(
-                    "budget_tokens_per_human_turn",
-                    "room_budget_tokens_per_human_turn",
+            // A room overrides only its own per-message caps; null keeps the deployment setting.
+            let room_cap =
+                |key: &str, setting: &str| room_limits[key].as_i64().or(limits[setting].as_i64());
+            let bot_usage = usage(&home, &bot, None, Some(now() - now() % 86400.0));
+            for (key, used, cap) in [
+                (
+                    "room_bot_turns_per_human_turn",
+                    turns,
+                    room_cap("bot_turns_per_human_turn", "room_bot_turns_per_human_turn"),
                 ),
-            ),
-            (
-                "bot_daily_token_budget",
-                bot_usage.0 + bot_usage.1,
-                limits["bot_daily_token_budget"].as_i64(),
-            ),
-        ] {
-            if let Some(cap) = cap
-                && used >= cap
-            {
-                conn.execute(
-                    "INSERT INTO room_turns VALUES (?,?,?,?,?,?,'limit',0,0,0)",
-                    params![id(), rid, bot, seq, now(), now()],
-                )?;
-                self.emit(
-                    owner,
-                    rid,
-                    "limit.tripped",
-                    "system",
-                    None,
-                    json!({"limit":key,"used":used,"cap":cap}),
-                )?;
-                return Ok(false);
+                (
+                    "room_budget_tokens_per_human_turn",
+                    tokens,
+                    room_cap(
+                        "budget_tokens_per_human_turn",
+                        "room_budget_tokens_per_human_turn",
+                    ),
+                ),
+                (
+                    "bot_daily_token_budget",
+                    bot_usage.0 + bot_usage.1,
+                    limits["bot_daily_token_budget"].as_i64(),
+                ),
+            ] {
+                if let Some(cap) = cap
+                    && used >= cap
+                {
+                    conn.execute(
+                        "INSERT INTO room_turns VALUES (?,?,?,?,?,?,'limit',0,0,0)",
+                        params![id(), &rid, &bot, seq, now(), now()],
+                    )?;
+                    let event = append(
+                        &home,
+                        &owner,
+                        &rid,
+                        "limit.tripped",
+                        "system",
+                        None,
+                        json!({"limit":key,"used":used,"cap":cap}),
+                    )?;
+                    events.emit(
+                        &owner,
+                        None,
+                        "hexbot.rooms.event",
+                        json!({"room_id":&rid,"event":event}),
+                    );
+                    return Ok(LimitReservation::Capped);
+                }
             }
-        }
-        conn.execute(
-            "INSERT INTO room_turns VALUES (?,?,?,?,?,NULL,'running',0,0,0)",
-            params![id(), rid, bot, seq, now()],
-        )?;
-        Ok(true)
+            let turn_id = id();
+            {
+                let mut map = work.lock().unwrap();
+                let w = map
+                    .entry(rid.clone())
+                    .or_insert_with(|| Work::new(&home, &rid));
+                if closed.load(std::sync::atomic::Ordering::Acquire)
+                    || w.stopped
+                    || w.generation != generation
+                {
+                    return Ok(LimitReservation::Cancelled);
+                }
+                w.turns.insert(turn_id.clone());
+            }
+            if let Err(err) = conn.execute(
+                "INSERT INTO room_turns VALUES (?,?,?,?,?,NULL,'running',0,0,0)",
+                params![turn_id, &rid, &bot, seq, now()],
+            ) {
+                if let Some(w) = work.lock().unwrap().get_mut(&rid) {
+                    w.turns.remove(&turn_id);
+                }
+                return Err(err.into());
+            }
+            Ok(LimitReservation::Reserved(TurnGuard {
+                home,
+                work,
+                events,
+                owner,
+                room: rid,
+                bot,
+                turn: turn_id,
+                settled: false,
+                spawn_on_drop: true,
+            }))
+        })
+        .await
+        .map_err(|e| Error::new(5200, e.to_string()))?
     }
     fn admit_turn(&self, room: &str, bot: &str) -> Result<TurnAdmission> {
         use crate::admission::Scope;
@@ -1222,6 +1868,7 @@ impl RoomEngine {
             self.admission.enter(Scope::Bot(bot.into()))?,
         ))
     }
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
         owner: &str,
@@ -1229,15 +1876,17 @@ impl RoomEngine {
         bot: &str,
         event: &Value,
         collecting: &[(String, String)],
+        mut turn_guard: TurnGuard,
+        generation: u64,
         admission: TurnAdmission,
     ) -> Result<Option<(String, String)>> {
         let rid = room["id"].as_str().unwrap();
-        if self.stopped(rid) {
+        let turn = turn_guard.turn.clone();
+        if self.cancelled(rid, generation) {
             return Ok(None);
         }
-        let generation = self.generation(rid);
         // Each bot keeps the same stored session, including across daemon restarts.
-        let (stored, delta, text, turn, before) = {
+        let (stored, delta, text, before) = {
             let conn = db::open(&self.home)?;
             conn.execute(
                 "INSERT OR IGNORE INTO room_sessions VALUES (?,?,?,NULL)",
@@ -1271,14 +1920,18 @@ impl RoomEngine {
                 room["discord"]["reads_server"] = json!(reads_server);
             }
             let text = render_prompt(&room, bot, &delta, &memory, collecting);
-            let turn: String = conn.query_row(
-                "SELECT id FROM room_turns WHERE room_id=? AND bot=? AND trigger_seq=? AND status='running' ORDER BY started_at DESC LIMIT 1",
-                params![rid, bot, event["seq"].as_i64()],
-                |r| r.get(0),
-            )?;
             let before = usage(&self.home, bot, Some(&stored), None);
-            (stored, delta, text, turn, before)
+            (stored, delta, text, before)
         };
+        {
+            let mut work = self.work.lock().unwrap();
+            let w = work
+                .entry(rid.into())
+                .or_insert_with(|| Work::new(&self.home, rid));
+            w.owner = Some(owner.to_owned());
+            w.sessions.insert(stored.clone());
+        }
+        let fence = self.fence(rid);
         let opened = self.runner.ensure(owner, bot, &stored).await;
         drop(admission);
         // Sample `before_seq` after `ensure` reconciles any entries left behind
@@ -1307,7 +1960,9 @@ impl RoomEngine {
         );
         let result = match opened {
             Ok(_) if !self.cancelled(rid, generation) => {
-                self.runner.run(owner, bot, &stored, &text).await
+                self.runner
+                    .run_for_generation(owner, bot, &stored, &text, generation, fence)
+                    .await
             }
             Ok(_) => Err(Error::new(5200, "turn interrupted")),
             Err(e) => Err(e),
@@ -1329,6 +1984,7 @@ impl RoomEngine {
                 turn
             ],
         )?;
+        turn_guard.settled = true;
         self.events.emit(
             owner,
             None,
@@ -1646,6 +2302,7 @@ fn delete_with_conn(home: &Path, room: &str, tx: rusqlite::Transaction<'_>) -> R
         crate::discord::closing(&tx, room)?;
         tx.execute("DELETE FROM rooms WHERE id=?", [room])?;
         tx.commit()?;
+        remove_room_fence(home, room);
         Ok(())
     })?;
     let cleaned = pending.map_or_else(

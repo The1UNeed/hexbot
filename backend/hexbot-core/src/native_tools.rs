@@ -294,7 +294,7 @@ fn set_up(
     let has = |name: &str| !credential(env, name).is_empty();
     match toolset {
         "code_execution" => on_path(&python_command(home, cfg, env)).is_some(),
-        "computer_use" => crate::computers::command(cfg, env).is_some(),
+        "computer_use" => cfg!(unix) && crate::computers::command(cfg, env).is_some(),
         "browser" => {
             let browser = &cfg["browser"];
             if text(browser, "backend", "") == "off" {
@@ -537,6 +537,36 @@ pub async fn call(
     name: &str,
     args: &Value,
 ) -> Result<Value> {
+    call_inner(home, owner, bot, stored, name, args, None).await
+}
+pub async fn computer_act(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    stored: &str,
+    args: &Value,
+    still_stop: crate::computers::Check,
+) -> Result<Value> {
+    call_inner(
+        home,
+        owner,
+        bot,
+        stored,
+        "computer_use",
+        args,
+        Some(still_stop),
+    )
+    .await
+}
+async fn call_inner(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    stored: &str,
+    name: &str,
+    args: &Value,
+    still_stop: Option<crate::computers::Check>,
+) -> Result<Value> {
     common::bot_owner(home, owner, bot)?;
     common::identifier(stored)?;
     let mut stopped = {
@@ -591,7 +621,12 @@ pub async fn call(
                     "web_extract" => extract(home, bot, &cfg, &env, args).await,
                     "execute_code" => execute_code(home, bot, stored, &cfg, &env, args).await,
                     "vision_analyze" => vision(home, bot, &cfg, &env, args).await,
-                    "computer_use" => crate::computers::act(home, bot, &cfg, &env, args).await,
+                    "computer_use" => match still_stop {
+                        Some(stop) => {
+                            crate::computers::act_checked(home, bot, &cfg, &env, args, stop).await
+                        }
+                        None => crate::computers::act(home, bot, &cfg, &env, args).await,
+                    },
                     "text_to_speech" => speech(home, bot, &cfg, &env, args).await,
                     "browser_exec" => browser_exec().await,
                     "browser_cdp" => browser_cdp(&cfg, &env, args).await,
@@ -2736,8 +2771,10 @@ pub async fn computer_fill(
     home: &Path,
     bot: &str,
     points: &[Value],
-    values: impl FnOnce() -> Result<Vec<String>>,
-    still_allowed: crate::computers::Check,
+    values: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+    before_gate: crate::computers::Check,
+    still_policy: crate::computers::Check,
+    still_stop: crate::computers::Check,
 ) -> Result<()> {
     if !enabled(home, bot, "computer_use")? {
         return Err(Error::new(4302, "tool is disabled: computer_use"));
@@ -2755,7 +2792,18 @@ pub async fn computer_fill(
         .collect::<Result<Vec<_>>>()?;
     let cfg = common::merged_config(home, bot)?;
     let env = connectors::credentials(home, bot)?;
-    crate::computers::fill(home, bot, &cfg, &env, &points, values, still_allowed).await
+    crate::computers::fill(
+        home,
+        bot,
+        &cfg,
+        &env,
+        &points,
+        values,
+        before_gate,
+        still_policy,
+        still_stop,
+    )
+    .await
 }
 
 #[cfg(test)]

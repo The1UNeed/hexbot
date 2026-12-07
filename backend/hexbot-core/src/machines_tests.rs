@@ -147,20 +147,33 @@ fn computer_use_puts_the_screens_of_a_bots_environments_in_reach() {
     crate::connectors::set_enabled(h, "fox", COMPUTER_USE, false).unwrap();
     assert!(screens("fox").is_empty());
     assert!(!crate::connectors::enabled(h, "fox", COMPUTER_USE).unwrap());
-    // On: the bots' computer's and a user's computer's screens; this
-    // computer's only once its desktop is shared.
+    // On: the bots' computer's and a user's computer's screens on Unix (paired
+    // computers only on Windows, where local checked stdio MCP is unavailable);
+    // this computer's only once its desktop is shared.
     crate::connectors::set_enabled(h, "fox", COMPUTER_USE, true).unwrap();
     assert!(crate::connectors::enabled(h, "fox", COMPUTER_USE).unwrap());
-    assert_eq!(screens("fox"), [VM, "device:mac"]);
+    if cfg!(unix) {
+        assert_eq!(screens("fox"), [VM, "device:mac"]);
+    } else {
+        assert_eq!(screens("fox"), ["device:mac"]);
+    }
     common::update_config(h, |c| {
         c["computers"][HOST]["desktop_on"] = json!(true);
         Ok(())
     })
     .unwrap();
-    assert_eq!(screens("fox"), [VM, HOST, "device:mac"]);
+    if cfg!(unix) {
+        assert_eq!(screens("fox"), [VM, HOST, "device:mac"]);
+    } else {
+        assert_eq!(screens("fox"), ["device:mac"]);
+    }
     // A computer that isn't one of its environments has no screen for it.
     set(h, "device:mac", TERMINAL, "fox", false).unwrap();
-    assert_eq!(screens("fox"), [VM, HOST]);
+    if cfg!(unix) {
+        assert_eq!(screens("fox"), [VM, HOST]);
+    } else {
+        assert!(screens("fox").is_empty());
+    }
     // A desktop is never granted on its own.
     let err = set(h, VM, DESKTOP, "fox", true).err().unwrap();
     assert!(err.message.contains("Computer Use"), "{}", err.message);
@@ -919,7 +932,7 @@ async fn typing_goes_to_the_focused_app_whatever_point_the_bot_names() {
         // `translate` refuses it first in check_desktop; the drag check
         // refuses it on its own too.
         assert!(
-            target_apps(h, "alice", "owl", "device:mac", "drag", &args)
+            target_apps(h, "alice", "owl", None, "device:mac", "drag", &args)
                 .await
                 .is_err(),
             "{args}"
@@ -1577,9 +1590,17 @@ async fn forget_says_so_when_the_app_does_not_confirm() {
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
+fn host_target_test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn turning_this_desktop_off_wins_over_a_setup_still_running() {
     use std::os::unix::fs::PermissionsExt;
+    let _host_target_guard = host_target_test_lock().lock().await;
     let home = setup();
     let h = home.path();
     migrate(h).unwrap();
@@ -1832,6 +1853,7 @@ async fn a_stopped_action_never_reaches_this_computers_desktop() {
         h,
         "alice",
         "owl",
+        None,
         HOST,
         target,
         "computer_get_screen_size",
@@ -2844,4 +2866,1446 @@ async fn real_app_names_with_parentheses_launch() {
             "{app}"
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queued_host_desktop_action_revalidates_mode_and_app_under_dispatch_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _host_target_guard = host_target_test_lock().lock().await;
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    let log = h.join("cua.log");
+    let pause = h.join("pause_window_list");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
+    let cua = h.join("fake-host-cua");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+
+if sys.argv[1:3] == ["sb", "ls"]:
+    print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
+    sys.exit(0)
+if sys.argv[1:2] != ["mcp"]:
+    sys.exit(0)
+log_path = {log:?}
+pause_path = {pause:?}
+gate_port = {gate_port}
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    req = json.loads(raw)
+    if "id" not in req:
+        continue
+    method = req.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "host-test", "version": "1"}}}}
+    elif method == "tools/call":
+        name = req["params"]["name"]
+        with open(log_path, "a") as f:
+            f.write(name + "\n")
+        if name == "computer_window_list":
+            if os.path.exists(pause_path):
+                try:
+                    os.remove(pause_path)
+                except FileNotFoundError:
+                    pass
+                with socket.create_connection(("127.0.0.1", gate_port), timeout=10) as s:
+                    s.sendall(b"seen\n")
+                    s.recv(16)
+            windows = json.dumps({{"windows": [{{"app": "Notes", "focused": True, "position": [0.0, 0.0], "size": [400.0, 400.0], "state": "normal"}}]}})
+            result = {{"content": [{{"type": "text", "text": windows}}]}}
+        elif name == "computer_get_screen_size":
+            result = {{"content": [{{"type": "text", "text": json.dumps({{"width": 1000, "height": 800}})}}]}}
+        else:
+            result = {{"content": [{{"type": "text", "text": "ok"}}]}}
+    else:
+        result = {{"tools": []}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": result}}) + "\n")
+    sys.stdout.flush()
+"#,
+        log = log.to_str().unwrap(),
+        pause = pause.to_str().unwrap(),
+        gate_port = gate_port,
+    );
+    fs::write(&cua, script).unwrap();
+    fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
+    common::update_config(h, |c| {
+        c["computer_use"]["command"] = json!(cua);
+        c["computers"][HOST]["desktop_on"] = json!(true);
+        Ok(())
+    })
+    .unwrap();
+    desk(h, HOST, "owl", true).unwrap();
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+
+    for target_mode in ["manual", "smart"] {
+        fs::write(&pause, "").unwrap();
+        let _ = fs::remove_file(&log);
+        let current_mode = std::sync::Arc::new(Mutex::new("off".to_owned()));
+        let mode_reader = current_mode.clone();
+        let probe = crate::computers::dispatch_probe(h);
+        let home2 = h.to_owned();
+        let acting = tokio::spawn(async move {
+            act_checked(
+                &home2,
+                "alice",
+                "owl",
+                "s1",
+                HOST,
+                move || Ok(mode_reader.lock().unwrap().clone()),
+                &json!({"action": "key", "keys": "enter"}),
+                None,
+            )
+            .await
+        });
+        // Wait until `computer_window_list` has released dispatch_gate and is
+        // blocked on our socket handshake, then hold `dispatch_gate` before
+        // releasing it.
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("computer_window_list did not start")
+            .unwrap();
+        let mut ack = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+            .await
+            .expect("computer_window_list did not acknowledge handshake")
+            .unwrap();
+        assert_eq!(&ack, b"seen\n");
+        {
+            let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+            let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+            sock.write_all(b"go\n").await.unwrap();
+            drop(sock);
+            // `act_checked` passes its pre-gate check in Bypass ("off"), then
+            // queues `computer_key` on `dispatch_gate`.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let notified = probe.notify.notified();
+                    if probe.count.load(std::sync::atomic::Ordering::Acquire) > count_before {
+                        break;
+                    }
+                    notified.await;
+                }
+            })
+            .await
+            .expect("computer_key did not queue on dispatch_gate");
+            // Switch out of Bypass while holding dispatch_gate.
+            *current_mode.lock().unwrap() = target_mode.to_owned();
+        }
+        let err = tokio::time::timeout(Duration::from_secs(10), acting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code, 4302, "{target_mode}: {}", err.message);
+        assert!(
+            err.message.contains("approval mode changed") && err.message.contains("Notes"),
+            "{target_mode}: {}",
+            err.message
+        );
+        let ran = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !ran.contains("computer_key"),
+            "mode switch to {target_mode} while queued on dispatch_gate must prevent computer_key: {ran}"
+        );
+    }
+
+    crate::connectors::close_config(h, "owl", "hexbot-this-computer").await;
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+}
+
+#[tokio::test]
+async fn paired_device_desktop_action_aborts_on_stop_and_mode_change_under_dispatch_locks() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    desk(h, "device:mac", "owl", true).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let connection = connection_id();
+    attach(h, "alice", "mac", connection, tx, &json!({"desktop": true})).unwrap();
+
+    // 1. Stop published under `dispatch_critical` prevents a queued paired
+    //    computer action from ever being enqueued onto the device's channel.
+    allow_app(h, "device:mac", "owl", "s1", "Notes", true).unwrap();
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let still_stop: crate::computers::Check = {
+        let stopped = stopped.clone();
+        std::sync::Arc::new(move || {
+            if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(Error::new(5201, "The action was stopped."));
+            }
+            Ok(())
+        })
+    };
+    let probe = crate::computers::dispatch_probe(h);
+    let home2 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home2,
+            "alice",
+            "owl",
+            "s1",
+            "device:mac",
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            Some(still_stop),
+        )
+        .await
+    });
+    let window_list_id = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = &frame["params"]["payload"];
+        let id = payload["request_id"].as_str().unwrap().to_owned();
+        match payload["tool"].as_str().unwrap_or("") {
+            "computer_window_list" => break id,
+            _ => {
+                reply(
+                    h,
+                    "mac",
+                    &json!({"request_id": id, "result": {"content": [{"type": "text", "text": "{}"}]}}),
+                )
+                .unwrap();
+            }
+        }
+    };
+    {
+        let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+        let text = json!({"windows": [window("Notes", true, 0.)]}).to_string();
+        reply(
+            h,
+            "mac",
+            &json!({"request_id": window_list_id, "result": {"content": [{"type": "text", "text": text}]}}),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > count_before {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("paired device computer_key did not reach dispatch_gate");
+        // Publish Stop under dispatch_critical, mirroring StopGuard::start.
+        let _crit = crate::computers::dispatch_critical(h);
+        stopped.store(true, std::sync::atomic::Ordering::Release);
+    }
+    let err = tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 5201, "{}", err.message);
+    assert!(
+        rx.try_recv().is_err(),
+        "stopped paired device action must never enqueue a frame"
+    );
+
+    // 2. Switching from Bypass to Auto while queued on `dispatch_gate` refuses
+    //    an unapproved app before enqueueing onto the paired device.
+    remove_app(h, "device:mac", "owl", "Notes").unwrap();
+    let current_mode = std::sync::Arc::new(Mutex::new("off".to_owned()));
+    let mode_reader = current_mode.clone();
+    let home3 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home3,
+            "alice",
+            "owl",
+            "s1",
+            "device:mac",
+            move || Ok(mode_reader.lock().unwrap().clone()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    let window_list_id = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = &frame["params"]["payload"];
+        let id = payload["request_id"].as_str().unwrap().to_owned();
+        match payload["tool"].as_str().unwrap_or("") {
+            "computer_window_list" => break id,
+            _ => {
+                reply(
+                    h,
+                    "mac",
+                    &json!({"request_id": id, "result": {"content": [{"type": "text", "text": "{}"}]}}),
+                )
+                .unwrap();
+            }
+        }
+    };
+    {
+        let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+        let text = json!({"windows": [window("Notes", true, 0.)]}).to_string();
+        reply(
+            h,
+            "mac",
+            &json!({"request_id": window_list_id, "result": {"content": [{"type": "text", "text": text}]}}),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > count_before {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("paired device computer_key did not reach dispatch_gate");
+        *current_mode.lock().unwrap() = "smart".into();
+    }
+    let err = tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(
+        err.message.contains("approval mode changed") && err.message.contains("Notes"),
+        "{}",
+        err.message
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "mode switch while queued must never enqueue a paired device action"
+    );
+
+    // 3. Focus moving from an allowed app (`Notes`) to a blocked app (`iTerm2`)
+    //    while `computer_key` is queued on `dispatch_gate` must re-resolve
+    //    `computer_window_list` after the gate wait and refuse without sending
+    //    `computer_key`.
+    allow_app(h, "device:mac", "owl", "s1", "Notes", true).unwrap();
+    let home4 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home4,
+            "alice",
+            "owl",
+            "s1",
+            "device:mac",
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    let window_list_id = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = &frame["params"]["payload"];
+        let id = payload["request_id"].as_str().unwrap().to_owned();
+        match payload["tool"].as_str().unwrap_or("") {
+            "computer_window_list" => break id,
+            _ => {
+                reply(
+                    h,
+                    "mac",
+                    &json!({"request_id": id, "result": {"content": [{"type": "text", "text": "{}"}]}}),
+                )
+                .unwrap();
+            }
+        }
+    };
+    {
+        let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+        let text = json!({"windows": [window("Notes", true, 0.)]}).to_string();
+        reply(
+            h,
+            "mac",
+            &json!({"request_id": window_list_id, "result": {"content": [{"type": "text", "text": text}]}}),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > count_before {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("paired device computer_key did not reach dispatch_gate");
+    }
+    // After the gate releases, `act_checked` must re-resolve target windows
+    // rather than enqueueing `computer_key` for the stale `Notes` snapshot.
+    let recheck = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let recheck_payload = &recheck["params"]["payload"];
+    assert_eq!(
+        recheck_payload["tool"], "computer_window_list",
+        "contended paired device action must re-resolve focus before sending input: {recheck}"
+    );
+    let recheck_id = recheck_payload["request_id"].as_str().unwrap().to_owned();
+    let blocked_text = json!({"windows": [window("iTerm2", true, 0.)]}).to_string();
+    reply(
+        h,
+        "mac",
+        &json!({"request_id": recheck_id, "result": {"content": [{"type": "text", "text": blocked_text}]}}),
+    )
+    .unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(err.message.contains("Terminal apps"), "{}", err.message);
+    assert!(
+        rx.try_recv().is_err(),
+        "focus change to blocked app while queued must never enqueue computer_key"
+    );
+    detach(h, "mac", connection);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn host_desktop_revocation_rpcs_and_focus_drift_serialize_with_dispatch_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _host_target_guard = host_target_test_lock().lock().await;
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    let log = h.join("cua.log");
+    let app_file = h.join("focused_app");
+    let pause_flag = h.join("pause_window_list");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
+    fs::write(&app_file, "Notes").unwrap();
+    let cua = h.join("fake-host-cua-rpcs");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+
+if sys.argv[1:3] == ["sb", "ls"]:
+    print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
+    sys.exit(0)
+if sys.argv[1:2] != ["mcp"]:
+    sys.exit(0)
+log_path = {log:?}
+app_path = {app_file:?}
+pause_path = {pause_flag:?}
+gate_port = {gate_port}
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    req = json.loads(raw)
+    if "id" not in req:
+        continue
+    method = req.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "host-rpc-test", "version": "1"}}}}
+    elif method == "tools/call":
+        name = req["params"]["name"]
+        with open(log_path, "a") as f:
+            f.write(name + "\n")
+        if name == "computer_window_list":
+            if os.path.exists(pause_path):
+                try:
+                    os.remove(pause_path)
+                except FileNotFoundError:
+                    pass
+                with socket.create_connection(("127.0.0.1", gate_port), timeout=10) as s:
+                    s.sendall(b"seen\n")
+                    s.recv(16)
+            with open(app_path) as f:
+                focused = f.read().strip()
+            windows = json.dumps({{"windows": [{{"app": focused, "focused": True, "position": [0.0, 0.0], "size": [400.0, 400.0], "state": "normal"}}]}})
+            result = {{"content": [{{"type": "text", "text": windows}}]}}
+        elif name == "computer_get_screen_size":
+            result = {{"content": [{{"type": "text", "text": json.dumps({{"width": 1000, "height": 800}})}}]}}
+        else:
+            result = {{"content": [{{"type": "text", "text": "ok"}}]}}
+    else:
+        result = {{"tools": []}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": result}}) + "\n")
+    sys.stdout.flush()
+"#,
+        log = log.to_str().unwrap(),
+        app_file = app_file.to_str().unwrap(),
+        pause_flag = pause_flag.to_str().unwrap(),
+        gate_port = gate_port,
+    );
+    fs::write(&cua, script).unwrap();
+    fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
+    common::update_config(h, |c| {
+        c["computer_use"]["command"] = json!(cua);
+        c["computers"][HOST]["desktop_on"] = json!(true);
+        Ok(())
+    })
+    .unwrap();
+    desk(h, HOST, "owl", true).unwrap();
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+    let probe = crate::computers::dispatch_probe(h);
+    let wait_probe = |after: usize| {
+        let probe = probe.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let notified = probe.notify.notified();
+                    if probe.count.load(std::sync::atomic::Ordering::Acquire) > after {
+                        break;
+                    }
+                    notified.await;
+                }
+            })
+            .await
+            .expect("did not reach dispatch_gate");
+        }
+    };
+
+    // 1. Real `hexbot.computers.remove_app` RPC must serialize with
+    //    `dispatch_gate` (not commit while an in-flight write holds it), and
+    //    block a subsequent action after it commits.
+    allow_app(h, HOST, "owl", "s1", "Notes", true).unwrap();
+    let hold = crate::computers::install_write_hold(h, "computer_key");
+    let home1 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home1,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = hold.hit.notified();
+            if hold.entered.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("computer_key did not enter write hold");
+    let seen_rpc = probe.count.load(std::sync::atomic::Ordering::Acquire);
+    let home_rpc = h.to_owned();
+    let removing = tokio::spawn(async move {
+        call(
+            &home_rpc,
+            "alice",
+            "hexbot.computers.remove_app",
+            &json!({"computer": HOST, "bot": "owl", "app": "Notes"}),
+        )
+        .await
+        .unwrap()
+    });
+    wait_probe(seen_rpc).await;
+    assert!(
+        app_allowed(h, HOST, "owl", "s1", "Notes").unwrap(),
+        "remove_app RPC must not commit while an in-flight write holds dispatch_gate"
+    );
+    assert!(!removing.is_finished());
+    hold.released
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), removing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!app_allowed(h, HOST, "owl", "s1", "Notes").unwrap());
+
+    // 2. Real `hexbot.computers.set` (`host`, `desktop: false`) RPC must also
+    //    serialize with `dispatch_gate`.
+    allow_app(h, HOST, "owl", "s1", "Notes", true).unwrap();
+    let hold = crate::computers::install_write_hold(h, "computer_key");
+    let home2 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home2,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = hold.hit.notified();
+            if hold.entered.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("computer_key did not enter write hold for host desktop off");
+    let seen_rpc = probe.count.load(std::sync::atomic::Ordering::Acquire);
+    let home_off = h.to_owned();
+    let turning_off = tokio::spawn(async move {
+        call(
+            &home_off,
+            "alice",
+            "hexbot.computers.set",
+            &json!({"computer": HOST, "desktop": false}),
+        )
+        .await
+        .unwrap()
+    });
+    wait_probe(seen_rpc).await;
+    assert!(
+        host_desktop_on(h).unwrap(),
+        "host desktop off RPC must not commit while an in-flight write holds dispatch_gate"
+    );
+    assert!(!turning_off.is_finished());
+    hold.released
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), turning_off)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!host_desktop_on(h).unwrap());
+
+    // 3. Re-enable host desktop, then queue `computer_key` on `dispatch_gate`
+    //    while `Notes` (allowed) is focused and switch focus to `iTerm2`
+    //    (blocked) before releasing the gate: `act_checked` must re-resolve
+    //    `computer_window_list`, reject `iTerm2`, and never send `computer_key`.
+    common::update_config(h, |c| {
+        c["computers"][HOST]["desktop_on"] = json!(true);
+        Ok(())
+    })
+    .unwrap();
+    let _ = fs::remove_file(&log);
+    fs::write(&pause_flag, "").unwrap();
+    fs::write(&app_file, "Notes").unwrap();
+    let home3 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home3,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("computer_window_list did not start")
+        .unwrap();
+    let mut ack = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("computer_window_list did not acknowledge handshake")
+        .unwrap();
+    assert_eq!(&ack, b"seen\n");
+    {
+        let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let count_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+        sock.write_all(b"go\n").await.unwrap();
+        drop(sock);
+        wait_probe(count_before).await;
+        // Focus moves from allowed `Notes` to blocked `iTerm2` while queued.
+        fs::write(&app_file, "iTerm2").unwrap();
+    }
+    let err = tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(err.message.contains("Terminal apps"), "{}", err.message);
+    let ran = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        ran.matches("computer_window_list").count() >= 2,
+        "contended host desktop action must re-resolve window list: {ran}"
+    );
+    assert!(
+        !ran.contains("computer_key"),
+        "focus change to blocked app while queued must prevent computer_key: {ran}"
+    );
+
+    crate::connectors::close_config(h, "owl", "hexbot-this-computer").await;
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_desktop_pipe_stall_re_resolves_or_discards_session() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _host_target_guard = host_target_test_lock().lock().await;
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    let log = h.join("cua.log");
+    let app_file = h.join("focused_app");
+    let pause_after_wl = h.join("pause_after_window_list");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = listener.local_addr().unwrap().port();
+    fs::write(&app_file, "Notes").unwrap();
+    let cua = h.join("fake-host-cua-stall");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+
+if sys.argv[1:3] == ["sb", "ls"]:
+    print(json.dumps([{{"id": "direct:127.0.0.1:3211", "location": "direct", "state": "running"}}]))
+    sys.exit(0)
+if sys.argv[1:2] != ["mcp"]:
+    sys.exit(0)
+log_path = {log:?}
+app_path = {app_file:?}
+pause_path = {pause_after_wl:?}
+gate_port = {gate_port}
+fd = sys.stdin.fileno()
+buf = b""
+def read_line():
+    global buf
+    while b"\n" not in buf:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return None
+        buf += chunk
+    line, buf = buf.split(b"\n", 1)
+    return line.decode("utf-8", errors="replace")
+
+while True:
+    line = read_line()
+    if line is None:
+        break
+    if not line.strip():
+        continue
+    try:
+        req = json.loads(line)
+    except Exception:
+        idx = line.rfind('{{"id":')
+        if idx < 0:
+            continue
+        req = json.loads(line[idx:])
+    if "id" not in req:
+        continue
+    method = req.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "host-stall", "version": "1"}}}}
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": result}}) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        name = req["params"]["name"]
+        with open(log_path, "a") as f:
+            f.write(name + "\n")
+        if name == "computer_window_list":
+            with open(app_path) as f:
+                focused = f.read().strip()
+            windows = json.dumps({{"windows": [{{"app": focused, "focused": True, "position": [0.0, 0.0], "size": [400.0, 400.0], "state": "normal"}}]}})
+            result = {{"content": [{{"type": "text", "text": windows}}]}}
+        elif name == "computer_get_screen_size":
+            result = {{"content": [{{"type": "text", "text": json.dumps({{"width": 1000, "height": 800}})}}]}}
+        else:
+            result = {{"content": [{{"type": "text", "text": "ok"}}]}}
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": result}}) + "\n")
+        sys.stdout.flush()
+        if name == "computer_window_list" and os.path.exists(pause_path):
+            try:
+                os.remove(pause_path)
+            except FileNotFoundError:
+                pass
+            with socket.create_connection(("127.0.0.1", gate_port), timeout=30) as s:
+                s.sendall(b"paused\n")
+                s.recv(16)
+    else:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"tools": []}}}}) + "\n")
+        sys.stdout.flush()
+"#,
+        log = log.to_str().unwrap(),
+        app_file = app_file.to_str().unwrap(),
+        pause_after_wl = pause_after_wl.to_str().unwrap(),
+        gate_port = gate_port,
+    );
+    fs::write(&cua, script).unwrap();
+    fs::set_permissions(&cua, fs::Permissions::from_mode(0o755)).unwrap();
+    common::update_config(h, |c| {
+        c["computer_use"]["command"] = json!(cua);
+        c["computers"][HOST]["desktop_on"] = json!(true);
+        Ok(())
+    })
+    .unwrap();
+    desk(h, HOST, "owl", true).unwrap();
+    allow_app(h, HOST, "owl", "s1", "Notes", true).unwrap();
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+
+    // 1. Pipe stalls at `written == 0` with free `dispatch_gate`: action must
+    //    NOT send `computer_key` on retry with stale `Notes`; it must re-resolve
+    //    `computer_window_list`, see focus moved to `iTerm2`, and refuse with 4302.
+    fs::write(&pause_after_wl, "").unwrap();
+    let pending_probe = crate::computers::first_write_pending_probe(h);
+    let seen_pending = pending_probe
+        .count
+        .load(std::sync::atomic::Ordering::Acquire);
+    let _hold = crate::computers::install_write_hold_saturating(h, "computer_key");
+    let home1 = h.to_owned();
+    let acting = tokio::spawn(async move {
+        act_checked(
+            &home1,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = pending_probe.notify.notified();
+            if pending_probe
+                .count
+                .load(std::sync::atomic::Ordering::Acquire)
+                > seen_pending
+            {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("host computer_key did not hit Poll::Pending on full pipe");
+    // Focus moved to blocked `iTerm2` while stalled; wake subprocess to drain
+    // the pipe so retry re-resolves.
+    fs::write(&app_file, "iTerm2").unwrap();
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("fake MCP did not enter pause handshake")
+        .unwrap();
+    let mut ack = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut ack))
+        .await
+        .expect("fake MCP did not acknowledge pause")
+        .unwrap();
+    assert_eq!(&ack, b"paused\n");
+    sock.write_all(b"go\n").await.unwrap();
+    drop(sock);
+    let err = tokio::time::timeout(Duration::from_secs(10), acting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(err.message.contains("Terminal apps"), "{}", err.message);
+    let ran = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        ran.matches("computer_window_list").count() >= 2,
+        "pipe stall at written == 0 must trigger re-resolve: {ran}"
+    );
+    assert!(
+        !ran.contains("computer_key"),
+        "stalled host action must never write computer_key into drifted focus: {ran}"
+    );
+
+    // 2. Pipe stalls AFTER a short first write (`written > 0`): must refuse
+    //    and evict/discard the MCP session rather than completing the frame.
+    let _ = fs::remove_file(&log);
+    fs::write(&app_file, "Notes").unwrap();
+    fs::write(&pause_after_wl, "").unwrap();
+    let _short_hold = crate::computers::install_short_write_hold(h, "computer_key", 16);
+    let home2 = h.to_owned();
+    let err2 = tokio::time::timeout(
+        Duration::from_secs(10),
+        act_checked(
+            &home2,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(err2.code, 4302, "{}", err2.message);
+    let ran2 = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !ran2.contains("computer_key"),
+        "partial write stalled on host pipe must discard session without completing computer_key: {ran2}"
+    );
+
+    // 3. `dispatch_gate` is free and stdin is immediately writable, but
+    //    `dispatch_critical` is contended at `written == 0` while focus moves
+    //    from allowed `Notes` to blocked `iTerm2`: must re-resolve
+    //    `computer_window_list`, reject `iTerm2`, and never send `computer_key`.
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(&pause_after_wl);
+    fs::write(&app_file, "Notes").unwrap();
+    let hold3 = crate::computers::install_write_hold(h, "computer_key");
+    let home3 = h.to_owned();
+    let acting3 = tokio::spawn(async move {
+        act_checked(
+            &home3,
+            "alice",
+            "owl",
+            "s1",
+            HOST,
+            || Ok("smart".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = hold3.hit.notified();
+            if hold3.entered.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("host computer_key did not enter write hold for critical contention test");
+    let (crit_locked_tx, crit_locked_rx) = std::sync::mpsc::channel::<()>();
+    let (crit_release_tx, crit_release_rx) = std::sync::mpsc::channel::<()>();
+    let h_crit = h.to_owned();
+    let crit_holder = std::thread::spawn(move || {
+        let _crit = crate::computers::dispatch_critical(&h_crit);
+        let _ = crit_locked_tx.send(());
+        let _ = crit_release_rx.recv();
+    });
+    crit_locked_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("OS thread did not lock dispatch_critical");
+    let crit_probe = crate::computers::critical_contention_probe(h);
+    let seen_crit = crit_probe.count.load(std::sync::atomic::Ordering::Acquire);
+    hold3
+        .released
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold3.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = crit_probe.notify.notified();
+            if crit_probe.count.load(std::sync::atomic::Ordering::Acquire) > seen_crit {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("host computer_key did not hit dispatch_critical contention");
+    // Focus moves to blocked `iTerm2` during `dispatch_critical` contention.
+    fs::write(&app_file, "iTerm2").unwrap();
+    let _ = crit_release_tx.send(());
+    crit_holder.join().unwrap();
+    let err3 = tokio::time::timeout(Duration::from_secs(10), acting3)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err3.code, 4302, "{}", err3.message);
+    assert!(err3.message.contains("Terminal apps"), "{}", err3.message);
+    let ran3 = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        ran3.matches("computer_window_list").count() >= 2,
+        "dispatch_critical contention must trigger re-resolve: {ran3}"
+    );
+    assert!(
+        !ran3.contains("computer_key"),
+        "focus change during dispatch_critical contention must prevent computer_key: {ran3}"
+    );
+
+    crate::connectors::close_config(h, "owl", "hexbot-this-computer").await;
+    *HOST_TARGET.get_or_init(Default::default).lock().unwrap() = None;
+}
+
+#[tokio::test]
+async fn revoked_paired_device_refuses_terminal_and_desktop_even_with_stale_grant() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    desk(h, "device:mac", "owl", true).unwrap();
+    allow_app(h, "device:mac", "owl", "s1", "Notes", true).unwrap();
+
+    // 1. Simulate revocation committing in SQLite while config grant cleanup
+    //    failed and the paired socket is still attached in REGISTRY: terminal
+    //    work must refuse with 4302 and never send a frame.
+    let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx1,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=1 WHERE id='mac'", [])
+        .unwrap();
+    let err = terminal(h, "alice", "owl", "device:mac", "echo hi", None, || Ok(()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(
+        rx1.try_recv().is_err(),
+        "revoked paired device must never receive terminal work"
+    );
+
+    // 2. Re-enable briefly to attach a fresh connection, then revoke again and
+    //    confirm desktop work is also refused without sending any frame.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=NULL WHERE id='mac'", [])
+        .unwrap();
+    let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx2,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=1 WHERE id='mac'", [])
+        .unwrap();
+    let err = act_checked(
+        h,
+        "alice",
+        "owl",
+        "s1",
+        "device:mac",
+        || Ok("off".into()),
+        &json!({"action": "key", "keys": "enter"}),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(
+        rx2.try_recv().is_err(),
+        "revoked paired device must never receive desktop work"
+    );
+
+    // 3. `hexbot.devices.revoke` itself immediately detaches the in-memory endpoint.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=NULL WHERE id='mac'", [])
+        .unwrap();
+    let (tx3, _rx3) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx3,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+    assert!(
+        lock()
+            .endpoints
+            .contains_key(&(h.to_owned(), "mac".to_owned()))
+    );
+    crate::auth::call(h, "alice", "hexbot.devices.revoke", &json!({"id": "mac"}))
+        .unwrap()
+        .unwrap();
+    assert!(
+        !lock()
+            .endpoints
+            .contains_key(&(h.to_owned(), "mac".to_owned())),
+        "revoking a device must immediately detach its attached endpoint"
+    );
+
+    // 4. Desktop Stop watch firing marks a queued paired-device request
+    //    cancelled immediately so `is_request_live` returns false BEFORE the
+    //    cancel frame is even drained by the WebSocket.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=NULL WHERE id='mac'", [])
+        .unwrap();
+    desk(h, "device:mac", "owl", true).unwrap();
+    let (tx4, mut rx4) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let conn4 = connection_id();
+    attach(
+        h,
+        "alice",
+        "mac",
+        conn4,
+        tx4,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let h4 = h.to_owned();
+    let in_flight = tokio::spawn(async move {
+        device_call_until(
+            &h4,
+            "alice",
+            "mac",
+            DESKTOP,
+            json!({"tool": "computer_key"}),
+            Duration::from_secs(5),
+            Some(stop_rx),
+        )
+        .await
+    });
+    let frame = tokio::time::timeout(Duration::from_secs(5), rx4.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let req_id = frame["params"]["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(is_request_live(h, "mac", conn4, &req_id));
+    let _ = stop_tx.send(true);
+    let cancel_frame = tokio::time::timeout(Duration::from_secs(5), rx4.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancel_frame["params"]["payload"]["kind"], "cancel");
+    assert!(
+        !is_request_live(h, "mac", conn4, &req_id),
+        "desktop Stop must mark the pending request not live immediately"
+    );
+    reply(h, "mac", &json!({"request_id": req_id, "error": "stopped"})).unwrap();
+    let _ = in_flight.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_capture_after_rechecks_desktop_grant_under_dispatch_gate() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    desk(h, "device:mac", "owl", true).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let conn = connection_id();
+    attach(
+        h,
+        "alice",
+        "mac",
+        conn,
+        tx,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+
+    let action_done = std::sync::Arc::new(tokio::sync::Notify::new());
+    let action_done_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let screenshot_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let responder = {
+        let h = h.to_owned();
+        let action_done = action_done.clone();
+        let action_done_flag = action_done_flag.clone();
+        let screenshot_seen = screenshot_seen.clone();
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                let p = &frame["params"]["payload"];
+                let req_id = p["request_id"].as_str().unwrap().to_owned();
+                let tool = p["tool"].as_str().unwrap_or("");
+                match tool {
+                    "computer_get_screen_size" => {
+                        reply(
+                            &h,
+                            "mac",
+                            &json!({"request_id": req_id, "result": {"content": [{"type": "text", "text": "{\"width\":1440,\"height\":900}"}]}}),
+                        )
+                        .unwrap();
+                    }
+                    "computer_window_list" => {
+                        reply(
+                            &h,
+                            "mac",
+                            &json!({"request_id": req_id, "result": {"content": [{"type": "text", "text": "{\"windows\":[{\"app\":\"Notes\",\"title\":\"Doc\",\"focused\":true}]}"}]}}),
+                        )
+                        .unwrap();
+                    }
+                    "computer_key" => {
+                        reply(
+                            &h,
+                            "mac",
+                            &json!({"request_id": req_id, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+                        )
+                        .unwrap();
+                        action_done_flag.store(true, std::sync::atomic::Ordering::Release);
+                        action_done.notify_waiters();
+                    }
+                    "computer_screenshot" => {
+                        screenshot_seen.store(true, std::sync::atomic::Ordering::Release);
+                        reply(
+                            &h,
+                            "mac",
+                            &json!({"request_id": req_id, "result": {"content": [{"type": "text", "text": "unexpected"}]}}),
+                        )
+                        .unwrap();
+                    }
+                    _ => {
+                        reply(&h, "mac", &json!({"request_id": req_id, "result": {}})).unwrap();
+                    }
+                }
+            }
+        })
+    };
+
+    let h_act = h.to_owned();
+    let act_task = tokio::spawn(async move {
+        act_checked(
+            &h_act,
+            "alice",
+            "owl",
+            "s-cap",
+            "device:mac",
+            || Ok("off".into()),
+            &json!({"action": "key", "keys": "enter", "capture_after": true}),
+            None,
+        )
+        .await
+    });
+
+    // Wait for `computer_key` to finish so `act_checked` enters the 500ms sleep
+    // before `capture_after`, then hold `dispatch_gate` and wait until
+    // `capture_after`'s `computer_screenshot` passes its pre-gate `allowed_here`
+    // and parks on `dispatch_gate`.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let notified = action_done.notified();
+            if action_done_flag.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("computer_key did not complete");
+    let probe = crate::computers::dispatch_probe(h);
+    let seen = probe.count.load(std::sync::atomic::Ordering::Acquire);
+    {
+        let _gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > seen {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("capture_after screenshot did not reach dispatch_gate");
+        // Revoke `owl`'s desktop grant directly under the held gate (simulating
+        // a grant revocation that commits while `capture_after` is queued).
+        let mut cfg = common::read_config(h).unwrap();
+        cfg["computers"]["computer_use"] = json!([]);
+        common::write_config(h, &cfg).unwrap();
+    }
+
+    let err = tokio::time::timeout(Duration::from_secs(5), act_task)
+        .await
+        .expect("act_checked did not finish")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, 4302, "{}", err.message);
+    assert!(
+        !screenshot_seen.load(std::sync::atomic::Ordering::Acquire),
+        "capture_after must recheck desktop grant under dispatch_gate and never send screenshot after revocation"
+    );
+    responder.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_desktop_preflight_preserves_room_approval_override() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    db::open(h)
+        .unwrap()
+        .execute(
+            "UPDATE bots SET approval_mode='inherit' WHERE name='owl'",
+            [],
+        )
+        .unwrap();
+    let room_id = crate::rooms::call(
+        h,
+        "alice",
+        "hexbot.rooms.create",
+        &json!({"name": "Explicit", "members": ["owl"], "approval_mode": "off"}),
+    )
+    .unwrap()
+    .unwrap()["room"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    db::open(h)
+        .unwrap()
+        .execute(
+            "INSERT INTO room_sessions(room_id,bot,stored_session_id,live_session_id) VALUES(?,?,?,NULL)",
+            rusqlite::params![room_id, "owl", "room-preflight"],
+        )
+        .unwrap();
+    desk(h, "device:mac", "owl", true).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let conn = connection_id();
+    attach(
+        h,
+        "alice",
+        "mac",
+        conn,
+        tx,
+        &json!({"terminal": true, "desktop": true}),
+    )
+    .unwrap();
+
+    let h_act = h.to_owned();
+    let act_task = tokio::spawn(async move {
+        act_checked(
+            &h_act,
+            "alice",
+            "owl",
+            "room-preflight",
+            "device:mac",
+            || Ok("off".into()),
+            &json!({"action": "key", "keys": "enter"}),
+            None,
+        )
+        .await
+    });
+
+    // 1. Warm-up `computer_get_screen_size` request arrives on the paired app.
+    let warmup = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let warmup_id = warmup["params"]["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        warmup["params"]["payload"]["tool"],
+        "computer_get_screen_size"
+    );
+    // Changing the global default approval_mode to `manual` MUST NOT cancel
+    // the queued warm-up request because the room has an explicit `'off'` override.
+    crate::settings::update(h, "alice", &json!({"approval_mode": "manual"})).unwrap();
+    assert!(
+        is_request_live(h, "mac", conn, &warmup_id),
+        "warm-up screen-size preflight must carry the room's explicit approval override"
+    );
+    reply(
+        h,
+        "mac",
+        &json!({"request_id": warmup_id, "result": {"content": [{"type": "text", "text": "{\"width\":1440,\"height\":900}"}]}}),
+    )
+    .unwrap();
+
+    // 2. Window-list lookup `computer_window_list` arrives from `resolve_desktop`.
+    let winlist = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let winlist_id = winlist["params"]["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(winlist["params"]["payload"]["tool"], "computer_window_list");
+    crate::settings::update(h, "alice", &json!({"approval_mode": "smart"})).unwrap();
+    assert!(
+        is_request_live(h, "mac", conn, &winlist_id),
+        "window-list preflight must carry the room's explicit approval override"
+    );
+    reply(
+        h,
+        "mac",
+        &json!({"request_id": winlist_id, "result": {"content": [{"type": "text", "text": "{\"windows\":[{\"app\":\"Notes\",\"title\":\"Doc\",\"focused\":true}]}"}]}}),
+    )
+    .unwrap();
+
+    // 3. Final action completes cleanly.
+    let final_req = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let final_id = final_req["params"]["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(final_req["params"]["payload"]["tool"], "computer_key");
+    reply(
+        h,
+        "mac",
+        &json!({"request_id": final_id, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), act_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn windows_host_prompt_states_computer_use_and_vault_fills_are_unavailable() {
+    let block = prompt_block(&json!([{
+        "id": "host",
+        "name": "WinBox",
+        "kind": "host",
+        "os": "Windows",
+        "terminal": true,
+        "desktop": false
+    }]));
+    assert!(
+        block.contains(
+            "Computer Use on this computer and the bots' computer, and Vault fills, are unavailable when Hexbot runs on Windows."
+        ),
+        "unexpected Windows host prompt block: {block}"
+    );
+    assert!(
+        !block.contains("allows each app on its desktop"),
+        "Windows host prompt must not claim host desktop apps are available: {block}"
+    );
 }

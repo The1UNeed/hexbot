@@ -30,6 +30,7 @@ import { cardClass, errorText, fieldLabel, Group, Heading } from '../bot-setting
 
 import { PluginSheet, useDiscordSwitch } from './plugin-sheet'
 import { PluginsAccess } from './plugins-access'
+import { voiceMatches, VoicePluginCard } from './voice-plugin'
 
 const keyOf = (plugin: Plugin) => `${plugin.kind}:${plugin.id}`
 
@@ -295,6 +296,7 @@ function PluginsToday(): React.JSX.Element {
         <div className="space-y-8" id="plugins-panel" role="tabpanel">
           {category === 'connectors' ? (
             <>
+              {focused ? null : <VoicePluginCard query={query} />}
               {connected.length ? (
                 <Shelf
                   description={
@@ -374,7 +376,10 @@ function PluginsToday(): React.JSX.Element {
               {builtIn.length ? <Group title="Built into Hexbot">{builtIn.map(row)}</Group> : null}
             </>
           ) : null}
-          {!visible.length && (category === 'connectors' || query.trim()) ? (
+          {!visible.length &&
+          (category === 'connectors' || query.trim()) &&
+          // Voice's card above already answers a search for it.
+          !(category === 'connectors' && !focused && query.trim() && voiceMatches(query)) ? (
             <p className="px-1 text-[length:var(--text-secondary)] text-muted">
               {query.trim() ? current.empty : 'Nothing here yet.'}
             </p>

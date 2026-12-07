@@ -234,6 +234,20 @@ route and composer checked before continuing.
   until its message box takes typing. Build the daemon and web bundle first.
   `LATENCY_MS` adds network delay (Tailscale 30, Hex Connect 60), and
   `WEB_DIST` and `HEXBOT_BIN` measure another build, such as main's, to compare.
+- A bad connection, the same way: `node scripts/dev/net-bench.mjs` puts a
+  proxy between the browser and the daemon that adds delay, a bandwidth cap,
+  stalls and drops, on three networks (`lan`; `far`, a 300 ms round trip;
+  `poor`, 700 ms at 1.5 Mbit/s with a stall every nine seconds), and on
+  request `bad`, 600 ms at 200 kbit/s, where a reply's frames fill the link.
+  For each it reports how long the app takes to become usable on a device
+  that holds nothing, how far behind the daemon a reply shows and in how many
+  frames it came, and what the person sees
+  when the link stalls, is reset, dies without a word, or is gone for 20 and
+  for 45 seconds: whether the window locked, whether a cached chat still
+  opens, and whether a message sent meanwhile arrives. `PROFILES` and
+  `SCENARIOS` choose a subset; `WEB_DIST` and `HEXBOT_BIN` measure another
+  build. A change to the socket, the shared client or the connection
+  supervisor is checked here, since unit tests cannot show a slow link.
 - POSIX runtime selection and readiness: `node scripts/dev/runtime-selection-smoke.mjs`.
   Builds real `.58` and `.59` daemons with equal `builtAt` from a disposable source
   copy. Damaged identity metadata leaves `.58` running. Permission damage to a

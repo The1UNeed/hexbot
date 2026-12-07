@@ -795,6 +795,11 @@ export interface DaemonInfo {
   reactions?: true
   /** True once `hexbot.sections.history` reads a chat without starting its bot; absent on older daemons. */
   section_history?: true
+  /**
+   * True once the history methods take `history_limit` and `history_before`,
+   * so a long chat opens on its newest rows and pages back; absent on older daemons.
+   */
+  history_pages?: true
   /** Input, run and assistant fragment correlation metadata; absent on older daemons. */
   transcript_identity?: boolean
   /** How the daemon can update itself when asked; absent on older daemons. */
@@ -996,6 +1001,8 @@ export interface Section {
   /** When the bot last finished a turn here that the user has not seen yet. */
   done_at?: null | number
   id: string
+  /** Messages that came since you last read it. Older daemons leave it out; `done_at` then stands for one. */
+  unread_count?: number
   live_session_id: null | string
   message_count: number
   /**
@@ -1429,8 +1436,15 @@ export interface Room {
   owner_id: string
   /** When you pinned it in the list; null when not pinned. Older daemons leave it out. */
   pinned_at?: null | number
+  /** Messages since you last read it, other than yours. Older daemons leave it out. */
+  unread_count?: number
+  /** The newest event `unread_count` covers: later messages add to it. */
+  unread_seq?: number
   /** Bots with a turn running now; older daemons leave it out. */
-  turns?: Pick<RoomTurn, 'asks' | 'bot' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'>[]
+  turns?: Pick<
+    RoomTurn,
+    'asks' | 'bot' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'
+  >[]
   updated_at: number
 }
 

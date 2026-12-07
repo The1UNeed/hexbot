@@ -39,8 +39,9 @@ Auto and Manual refuse local shell commands, Python code, and Pi's file tools
 before approval or execution, including `full_access` and remembered grants.
 Windows metadata scanning and the Unix file-path walker also refuse to run;
 they do not open untrusted Windows files or discover Git through `PATH`.
-Scheduled scripts and monitors, their create/update validation, and ACP entry
-points refuse on Windows in every mode. Session settings also refuse before
+Scheduled scripts and monitors, their create/update validation, ACP entry
+points, and checked stdio MCP dispatch (local Computer Use on this computer and
+the bots' computer, and Vault fills) refuse on Windows in every mode. Session settings also refuse before
 resolving workdirs or creating outputs in Auto and Manual. This blocks settings
 refresh, MCP/model changes, approvals and primary/memory/job tools using that
 bridge; Auto chat is not a supported Windows feature. Bypass retains Pi's Bash
@@ -143,17 +144,14 @@ and never a room, a thread, a job or a delegate already running.
   macOS the folders above it can't be renamed either; on Linux the
   bubblewrap layer masks it but doesn't pin its parents, as for other
   credential stores there, so a command let out of the workspace could
-  move a folder above a relocated one. In Auto, commands
-  that install, reach the network, run as root, delete broadly or pipe
-  into a shell go to the reviewer first; the rest run. That detection is
-  a pattern list, not containment: whatever a bot copies there, or you
-  attach, can leave. Manual asks before a command, and Allow for now lets
-  the rest of that conversation's commands there run. The bots' computer's
-  desktop has its own terminal and no per-app checks, so a bot with that
-  desktop can run any command there, `computer_use`'s shell included: the
-  risky-command check slows bash down, it is not a boundary. While the
-  user has paused the bots there, new commands are refused too; one
-  already running finishes.
+  move a folder above a relocated one. In Auto and Bypass, commands on the
+  bots' computer run without review or prompts; whatever a bot copies there,
+  or you attach, can leave. Manual asks before a command, and Allow for now
+  lets the rest of that conversation's commands there run. The bots'
+  computer's desktop has its own terminal and no per-app checks, so a bot
+  with that desktop can run any command there, `computer_use`'s shell
+  included. While the user has paused the bots there, new commands are
+  refused too; one already running finishes.
 - **This computer's** terminal is the sandboxed bash described above. Its
   desktop, once shared (Computer Use here) and reached by a bot that has it
   as an environment and the Computer Use connector, gives the same reach as
@@ -543,10 +541,10 @@ Voice sends what the user records to the one provider they chose. A saved
 key never chooses a provider, and a failure never falls back to another.
 With a local model, audio goes from the app to the daemon and no further; on
 a phone or another computer that is over the LAN, Tailscale or the Hex
-Connect tunnel, like the rest of the chat. The daemon writes it to an
-owner-only folder in `~/.hexbot/voice/audio` while it is transcribed and
-deletes it when that ends, or, if the daemon is killed first, before the
-next local transcription. The engine's log, which repeats what was said, is
+Connect tunnel, like the rest of the chat. The daemon hands it to the local
+engine over a pipe, never a file, and keeps it only in memory while it is
+transcribed; vLLM receives it on 127.0.0.1 with a key made for that run,
+never through a proxy. The engine's log, which repeats what was said, is
 discarded. Recordings and their text are not logged. A cloud service or the
 user's own server receives the audio and handles it under its own terms. The
 daemon follows no redirect with it, and never repeats a service's error
@@ -560,11 +558,18 @@ one never replaces one that works. A key saved for one server is never sent
 to an address with another scheme, host or port: changing the address drops
 the key unless a new one is given.
 
-The engine (sherpa-onnx) and models are third-party files. Each is pinned by
-version or revision, downloads over HTTPS only from GitHub or Hugging Face,
-and must match its SHA-256 before it is used. Only the engine's transcriber
-and ONNX Runtime are unpacked. The engine runs as the daemon's user without
-a sandbox and without the daemon's environment, and opens no port.
+The engines (sherpa-onnx, whisper.cpp) and models are third-party files.
+Each is pinned by version or revision, downloads over HTTPS only from GitHub
+or Hugging Face, and must match its SHA-256 before it is used; only the
+engines' libraries are unpacked. MLX and vLLM install from PyPI into an
+environment of their own, every package pinned by hash, with no
+dependencies resolved and nothing built. An engine runs in `hexbot
+voice-worker`, as the daemon's user without a sandbox and without the
+daemon's environment, and opens no port; on a Mac the signed daemon may load
+these libraries, which another team signed. MLX runs the same way in its own
+Python. vLLM runs as the daemon's user with the daemon's environment and
+listens on 127.0.0.1 with a key made for each run, so another program on the
+same computer could reach that port.
 
 Apps use the microphone only after the user presses the button, and turn it
 off when recording stops, is cancelled, or the user leaves the chat; the
@@ -637,13 +642,18 @@ after four hours by themselves. While
 it runs, its socket is in an owner-only temporary folder: a sandboxed command
 can't reach it (no Unix sockets on macOS, a private /tmp on Linux), but
 another command of the same user running outside the sandbox at that moment
-could. Identities are typed like passwords, and only after the user allows
-each fill, except in Bypass. A typed field shows its value, so a later
-screenshot can show it to the bot; the card says so.
+could. Identities are typed like passwords: in Auto and Bypass, shared items
+fill without asking (so scheduled jobs can fill too), and Manual asks before
+each fill. A typed field shows its value, so a later screenshot can show it to
+the bot; the Manual card says so.
 
 A login's password is typed the same way, at the point on the bots'
-computer the bot names. The daemon can't see which site is showing there, so
-it asks first unless the bot runs in Bypass. This keeps passwords out of
+computer the bot names. The daemon can't see which site is showing there: in
+Auto and Bypass it fills shared logins without asking (so scheduled jobs can
+sign in too), and in Manual it asks first. Switching to Manual, stopping, or
+editing or revoking an item through Hexbot stops typing before the next
+field (daemon-managed changes are serialized with each field's dispatch;
+external edits in KeePassXC are checked on each read rather than locked). This keeps passwords out of
 prompts, history and provider traffic; it does not contain a bot that is
 trying to steal one. A filled field can be read back by a page script, and a
 page that shows what was typed shows it in a later screenshot.

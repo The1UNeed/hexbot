@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import { ScrollView, StyleSheet } from 'react-native'
 
-import { BotFace, Group, Row, Screen, Text, useTheme } from '../ui'
+import { BotFace, Group, Row, Screen, SoftEdges, Text, TopFade, useTheme } from '../ui'
 import type { BotSummary } from './types'
 
 export interface LibraryScreenProps {
@@ -34,62 +34,65 @@ export function LibraryScreen({
 
   return (
     <Screen background="grouped" edges={['left', 'right']} testID="library-screen">
-      <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
-        contentInsetAdjustmentBehavior="automatic"
-        testID="library-list"
-      >
-        <Group separatorInset={70} title="Bots">
-          {sorted.map(bot => (
-            <Row
-              chevron
-              key={bot.id}
-              leading={<BotFace {...bot} size={40} />}
-              meta={bot.primary ? 'Primary' : null}
-              onPress={() => onOpenBot(bot.id)}
-              subtitle={bot.title || bot.description || null}
-              testID={`library-bot-${bot.id}`}
-              title={bot.name}
-            />
-          ))}
-          {onNewBot ? (
-            <Row
-              leading={<Ionicons color={theme.accent} name="add-circle" size={40} />}
-              onPress={onNewBot}
-              testID="library-new-bot"
-              title="New bot"
-            />
-          ) : null}
-        </Group>
-        {onOpenJobs || onOpenRooms ? (
-          <Group separatorInset={56}>
-            {onOpenJobs ? (
+      <SoftEdges>
+        <ScrollView
+          contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
+          contentInsetAdjustmentBehavior="automatic"
+          testID="library-list"
+        >
+          <Group separatorInset={70} title="Bots">
+            {sorted.map(bot => (
               <Row
                 chevron
-                leading={<Ionicons color={theme.text} name="alarm-outline" size={22} />}
-                onPress={onOpenJobs}
-                testID="library-jobs"
-                title="Scheduled jobs"
+                key={bot.id}
+                leading={<BotFace {...bot} size={40} />}
+                meta={bot.primary ? 'Primary' : null}
+                onPress={() => onOpenBot(bot.id)}
+                subtitle={bot.title || bot.description || null}
+                testID={`library-bot-${bot.id}`}
+                title={bot.name}
               />
-            ) : null}
-            {onOpenRooms ? (
+            ))}
+            {onNewBot ? (
               <Row
-                chevron
-                leading={<Ionicons color={theme.text} name="people-outline" size={22} />}
-                meta={archivedRooms ? `${archivedRooms} archived` : null}
-                onPress={onOpenRooms}
-                testID="library-rooms"
-                title="All rooms"
+                leading={<Ionicons color={theme.accent} name="add-circle" size={40} />}
+                onPress={onNewBot}
+                testID="library-new-bot"
+                title="New bot"
               />
             ) : null}
           </Group>
-        ) : null}
-        {!bots.length ? (
-          <Text align="center" tone="muted" variant="footnote">
-            No bots yet.
-          </Text>
-        ) : null}
-      </ScrollView>
+          {onOpenJobs || onOpenRooms ? (
+            <Group separatorInset={56}>
+              {onOpenJobs ? (
+                <Row
+                  chevron
+                  leading={<Ionicons color={theme.text} name="alarm-outline" size={22} />}
+                  onPress={onOpenJobs}
+                  testID="library-jobs"
+                  title="Scheduled jobs"
+                />
+              ) : null}
+              {onOpenRooms ? (
+                <Row
+                  chevron
+                  leading={<Ionicons color={theme.text} name="people-outline" size={22} />}
+                  meta={archivedRooms ? `${archivedRooms} archived` : null}
+                  onPress={onOpenRooms}
+                  testID="library-rooms"
+                  title="All rooms"
+                />
+              ) : null}
+            </Group>
+          ) : null}
+          {!bots.length ? (
+            <Text align="center" tone="muted" variant="footnote">
+              No bots yet.
+            </Text>
+          ) : null}
+        </ScrollView>
+      </SoftEdges>
+      <TopFade color={theme.grouped} />
     </Screen>
   )
 }

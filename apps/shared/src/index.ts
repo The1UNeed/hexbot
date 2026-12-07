@@ -5,7 +5,9 @@ export {
   type GatewayEvent,
   type GatewayEventName,
   JsonRpcGatewayClient,
-  JsonRpcGatewayError
+  JsonRpcGatewayError,
+  type LinkState,
+  type RequestOptions
 } from './json-rpc-gateway'
 export {
   sendUsageEvent,

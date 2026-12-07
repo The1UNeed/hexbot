@@ -350,6 +350,16 @@ async fn run_uv(home: &Path, uv: &Path, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
+/// Hexbot's own uv and Python 3.11, installed as for code tools, for the
+/// Python runtimes Voice can use.
+pub(crate) async fn managed_python(home: &Path) -> Result<(PathBuf, PathBuf)> {
+    install_code_runtime(home, &|_, _| {}).await?;
+    Ok((home.join("bin/uv"), home.join("bin/python3.11")))
+}
+/// Runs Hexbot's uv as code tools do, logging to `logs/bootstrap.log`.
+pub(crate) async fn uv(home: &Path, args: &[&str]) -> Result<String> {
+    run_uv(home, &home.join("bin/uv"), args).await
+}
 #[cfg(not(windows))]
 fn remove_file(path: &Path) -> Result<()> {
     match fs::remove_file(path) {

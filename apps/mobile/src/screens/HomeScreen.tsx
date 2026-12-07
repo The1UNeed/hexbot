@@ -1,4 +1,4 @@
-import { type ComponentRef, useMemo, useRef, useState } from 'react'
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Modal,
@@ -16,8 +16,11 @@ import {
   BotFace,
   Button,
   ContextMenu,
+  CountBadge,
+  EdgeFade,
   EmptyState,
   Field,
+  FLOAT_GAP,
   formatListTime,
   Glass,
   HIT,
@@ -28,8 +31,10 @@ import {
   PersonFace,
   RoomFace,
   Screen,
+  SoftEdges,
   Text,
   type Theme,
+  useFloatHeight,
   useKeyboardVisible,
   useTheme
 } from '../ui'
@@ -168,164 +173,211 @@ export function HomeScreen(props: HomeScreenProps) {
   const rows = query ? shown : shown.filter(c => !c.pinned)
   const hasMenu = !!(props.onSettings || props.onPin || props.onMarkRead || props.onRename)
   const canCreate = !!(props.onNewBot || props.onNewRoom)
+  const [measuredTop, onTop] = useFloatHeight()
+  const [measuredDock, onDock] = useFloatHeight()
+  // Before the bars are measured, keep the list clear of the status bar.
+  const topHeight = measuredTop || insets.top
+  const dockHeight = measuredDock || 52 + Math.max(insets.bottom, 10)
+  const list = useRef<FlatList<ConversationSummary>>(null)
+  // The reason a row's action failed sits atop the list: bring it into view.
+  const showError = !!props.error && daemon?.state === 'connected'
+  useEffect(() => {
+    if (showError) list.current?.scrollToOffset({ animated: true, offset: 0 })
+  }, [showError, props.error])
 
   return (
-    <Screen avoidKeyboard edges={system ? ['left', 'right'] : undefined} testID="home-screen">
-      {system ? null : (
-        <View style={styles.header}>
-          <AccountButton daemon={daemon} onPress={props.onOpenSettings} user={props.user} />
-          <View style={styles.headerCenter}>
-            {props.onSwitchDaemon && daemon ? (
-              <DaemonSwitch daemon={daemon} onPress={props.onSwitchDaemon} />
-            ) : null}
-          </View>
-          {canCreate ? (
-            <IconButton
-              accessibilityLabel="New bot or room"
-              icon="add"
-              iconSize={26}
-              onPress={() => setCreating(true)}
-              testID="home-new"
-              variant="glass"
-            />
-          ) : (
-            <View style={styles.headerSpacer} />
+    <Screen avoidKeyboard edges={['left', 'right']} testID="home-screen">
+      <View style={styles.fill}>
+        <SoftEdges>
+          <FlatList
+            ListEmptyComponent={<Empty {...props} query={query} />}
+            ListHeaderComponent={
+              <>
+                {daemon && daemon.state !== 'connected' ? (
+                  <View style={styles.banner}>
+                    <Banner
+                      actionLabel={
+                        props.onReconnect && daemon.state === 'offline' ? 'Try again' : undefined
+                      }
+                      message={
+                        daemon.state === 'unauthorized'
+                          ? `${daemon.name} no longer accepts this device. Pair again in Settings.`
+                          : daemon.state === 'offline'
+                            ? conversations.length
+                              ? `Cannot reach ${daemon.name}. Showing what was loaded last.`
+                              : `Cannot reach ${daemon.name}. It may be asleep or off the network.`
+                            : `Reconnecting to ${daemon.name}…`
+                      }
+                      onAction={props.onReconnect}
+                      testID="home-connection"
+                      tone={
+                        daemon.state === 'reconnecting' || daemon.state === 'connecting'
+                          ? 'info'
+                          : 'danger'
+                      }
+                    />
+                  </View>
+                ) : null}
+                {props.error && showError ? (
+                  <View style={styles.banner}>
+                    <Banner
+                      actionLabel="Dismiss"
+                      message={props.error}
+                      onAction={props.onDismissError}
+                      testID="app-error"
+                    />
+                  </View>
+                ) : null}
+                {props.primaryChoice && conversations.length ? (
+                  <View style={styles.banner}>
+                    <Banner
+                      actionLabel={props.primaryChoice.onAdd ? 'Add HexBot' : undefined}
+                      message={`It sets up and looks after your other bots, rooms, scheduled jobs and settings. ${
+                        props.primaryChoice.onAdd ? 'Add HexBot, or open' : 'Open'
+                      } a bot's profile and choose Make primary.`}
+                      onAction={props.primaryChoice.onAdd}
+                      testID="home-primary-choice"
+                      title="Choose a primary bot"
+                      tone="info"
+                    />
+                  </View>
+                ) : null}
+                {props.notificationsPrompt && !query ? (
+                  <View style={styles.banner}>
+                    <Banner
+                      actionLabel="Enable"
+                      message="Know when a bot replies or needs you."
+                      onAction={props.notificationsPrompt.onEnable}
+                      onDismiss={props.notificationsPrompt.onClose}
+                      testID="home-notifications"
+                      title="Turn on notifications"
+                      tone="info"
+                    />
+                  </View>
+                ) : null}
+                <PinnedFaces
+                  conversations={pinned}
+                  onLongPress={hasMenu ? setMenu : undefined}
+                  onPress={props.onOpen}
+                />
+                {query ? null : (
+                  <WaitingStrip bots={props.waiting ?? []} onOpen={props.onOpenPulse} />
+                )}
+              </>
+            }
+            contentContainerStyle={[
+              styles.list,
+              { paddingBottom: dockHeight + FLOAT_GAP, paddingTop: topHeight + FLOAT_GAP }
+            ]}
+            contentInsetAdjustmentBehavior="never"
+            data={rows}
+            keyExtractor={c => `${c.kind}-${c.id}`}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
+            ref={list}
+            refreshControl={
+              onRefresh ? (
+                <RefreshControl
+                  onRefresh={onRefresh}
+                  progressViewOffset={topHeight}
+                  refreshing={!!refreshing}
+                />
+              ) : undefined
+            }
+            scrollIndicatorInsets={{ bottom: dockHeight, top: topHeight }}
+            renderItem={({ item }) => (
+              <ConversationRow
+                conversation={item}
+                onLongPress={hasMenu ? setMenu : undefined}
+                onPress={props.onOpen}
+                selected={props.selected === `${item.kind}-${item.id}`}
+              />
+            )}
+            style={styles.fill}
+            testID="home-list"
+          />
+        </SoftEdges>
+        <EdgeFade edge="top" size={topHeight + FLOAT_GAP} />
+        <EdgeFade edge="bottom" size={dockHeight + FLOAT_GAP} />
+        {/* The bars float over the list as glass, and the list fades out
+            under them instead of stopping at a line, as on the desktop. */}
+        <View
+          onLayout={onTop}
+          pointerEvents="box-none"
+          style={[styles.float, styles.floatTop, { paddingTop: insets.top }]}
+        >
+          {system ? null : (
+            <View style={styles.header}>
+              <AccountButton daemon={daemon} onPress={props.onOpenSettings} user={props.user} />
+              <View style={styles.headerCenter}>
+                {props.onSwitchDaemon && daemon ? (
+                  <DaemonSwitch daemon={daemon} onPress={props.onSwitchDaemon} />
+                ) : null}
+              </View>
+              {canCreate ? (
+                <IconButton
+                  accessibilityLabel="New bot or room"
+                  icon="add"
+                  iconSize={26}
+                  onPress={() => setCreating(true)}
+                  testID="home-new"
+                  variant="glass"
+                />
+              ) : (
+                <View style={styles.headerSpacer} />
+              )}
+            </View>
           )}
         </View>
-      )}
-
-      {daemon && daemon.state !== 'connected' ? (
-        <View style={styles.banner}>
-          <Banner
-            actionLabel={props.onReconnect && daemon.state === 'offline' ? 'Try again' : undefined}
-            message={
-              daemon.state === 'unauthorized'
-                ? `${daemon.name} no longer accepts this device. Pair again in Settings.`
-                : daemon.state === 'offline'
-                  ? conversations.length
-                    ? `Cannot reach ${daemon.name}. Showing what was loaded last.`
-                    : `Cannot reach ${daemon.name}. It may be asleep or off the network.`
-                  : `Reconnecting to ${daemon.name}…`
-            }
-            onAction={props.onReconnect}
-            testID="home-connection"
-            tone={
-              daemon.state === 'reconnecting' || daemon.state === 'connecting' ? 'info' : 'danger'
-            }
-          />
-        </View>
-      ) : null}
-      {props.error && daemon?.state === 'connected' ? (
-        <View style={styles.banner}>
-          <Banner
-            actionLabel="Dismiss"
-            message={props.error}
-            onAction={props.onDismissError}
-            testID="app-error"
-          />
-        </View>
-      ) : null}
-
-      <FlatList
-        ListEmptyComponent={<Empty {...props} query={query} />}
-        ListHeaderComponent={
-          <>
-            {props.primaryChoice && conversations.length ? (
-              <View style={styles.banner}>
-                <Banner
-                  actionLabel={props.primaryChoice.onAdd ? 'Add HexBot' : undefined}
-                  message={`It sets up and looks after your other bots, rooms, scheduled jobs and settings. ${
-                    props.primaryChoice.onAdd ? 'Add HexBot, or open' : 'Open'
-                  } a bot's profile and choose Make primary.`}
-                  onAction={props.primaryChoice.onAdd}
-                  testID="home-primary-choice"
-                  title="Choose a primary bot"
-                  tone="info"
-                />
-              </View>
-            ) : null}
-            {props.notificationsPrompt && !query ? (
-              <View style={styles.banner}>
-                <Banner
-                  actionLabel="Enable"
-                  message="Know when a bot replies or needs you."
-                  onAction={props.notificationsPrompt.onEnable}
-                  onDismiss={props.notificationsPrompt.onClose}
-                  testID="home-notifications"
-                  title="Turn on notifications"
-                  tone="info"
-                />
-              </View>
-            ) : null}
-            <PinnedFaces
-              conversations={pinned}
-              onLongPress={hasMenu ? setMenu : undefined}
-              onPress={props.onOpen}
-            />
-            {query ? null : <WaitingStrip bots={props.waiting ?? []} onOpen={props.onOpenPulse} />}
-          </>
-        }
-        contentContainerStyle={styles.list}
-        contentInsetAdjustmentBehavior={system ? 'automatic' : undefined}
-        data={rows}
-        keyExtractor={c => `${c.kind}-${c.id}`}
-        keyboardDismissMode="on-drag"
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          onRefresh ? <RefreshControl onRefresh={onRefresh} refreshing={!!refreshing} /> : undefined
-        }
-        renderItem={({ item }) => (
-          <ConversationRow
-            conversation={item}
-            onLongPress={hasMenu ? setMenu : undefined}
-            onPress={props.onOpen}
-            selected={props.selected === `${item.kind}-${item.id}`}
-          />
-        )}
-        style={styles.fill}
-        testID="home-list"
-      />
-
-      <View style={[styles.dock, { paddingBottom: keyboard ? 8 : Math.max(insets.bottom, 10) }]}>
-        {props.onOpenLibrary ? (
-          <IconButton
-            accessibilityLabel="Bots and jobs"
-            icon="grid-outline"
-            iconSize={22}
-            onPress={props.onOpenLibrary}
-            size={52}
-            testID="home-library"
-            variant="glass"
-          />
-        ) : null}
-        <Glass radius={26} style={styles.search}>
-          <Ionicons color={theme.muted} name="search" size={20} />
-          <TextInput
-            accessibilityLabel="Search"
-            autoCapitalize="none"
-            autoCorrect={false}
-            maxFontSizeMultiplier={1.4}
-            onChangeText={setQuery}
-            placeholder="Search"
-            placeholderTextColor={theme.muted}
-            returnKeyType="search"
-            selectionColor={theme.accent}
-            style={[styles.searchInput, { color: theme.text }]}
-            testID="home-search"
-            value={query}
-          />
-          {query ? (
+        <View
+          onLayout={onDock}
+          pointerEvents="box-none"
+          style={[
+            styles.float,
+            styles.dock,
+            { paddingBottom: keyboard ? 8 : Math.max(insets.bottom, 10) }
+          ]}
+        >
+          {props.onOpenLibrary ? (
             <IconButton
-              accessibilityLabel="Clear search"
-              color={theme.muted}
-              icon="close-circle"
-              iconSize={18}
-              onPress={() => setQuery('')}
-              size={32}
-              testID="home-search-clear"
+              accessibilityLabel="Bots and jobs"
+              icon="grid-outline"
+              iconSize={22}
+              onPress={props.onOpenLibrary}
+              size={52}
+              testID="home-library"
+              variant="glass"
             />
           ) : null}
-        </Glass>
+          <Glass radius={26} style={styles.search}>
+            <Ionicons color={theme.muted} name="search" size={20} />
+            <TextInput
+              accessibilityLabel="Search"
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxFontSizeMultiplier={1.4}
+              onChangeText={setQuery}
+              placeholder="Search"
+              placeholderTextColor={theme.muted}
+              returnKeyType="search"
+              selectionColor={theme.accent}
+              style={[styles.searchInput, { color: theme.text }]}
+              testID="home-search"
+              value={query}
+            />
+            {query ? (
+              <IconButton
+                accessibilityLabel="Clear search"
+                color={theme.muted}
+                icon="close-circle"
+                iconSize={18}
+                onPress={() => setQuery('')}
+                size={32}
+                testID="home-search-clear"
+              />
+            ) : null}
+          </Glass>
+        </View>
       </View>
 
       {system ? null : (
@@ -449,17 +501,24 @@ function PinnedFace({
 function PinnedFaceBody({ conversation: c }: { conversation: ConversationSummary }) {
   return (
     <>
-      {c.kind === 'room' ? (
-        <RoomFace
-          discord={c.discord}
-          members={c.members ?? []}
-          name={c.name}
-          size={64}
-          status={c.status}
-        />
-      ) : (
-        <BotFace {...(c.face ?? { name: c.name })} size={64} status={c.status} />
-      )}
+      <View>
+        {c.kind === 'room' ? (
+          <RoomFace
+            discord={c.discord}
+            members={c.members ?? []}
+            name={c.name}
+            size={64}
+            status={c.status}
+          />
+        ) : (
+          <BotFace {...(c.face ?? { name: c.name })} size={64} status={c.status} />
+        )}
+        {c.unreadCount ? (
+          <View style={styles.pinnedCount}>
+            <CountBadge count={c.unreadCount} testID={`unread-${c.id}`} />
+          </View>
+        ) : null}
+      </View>
       <Text numberOfLines={1} style={styles.pinnedName} variant="footnote">
         {c.name}
       </Text>
@@ -797,6 +856,7 @@ function ConversationRow({
       accessibilityLabel={[
         c.name,
         c.pinned ? 'pinned' : null,
+        unreadLabel(c.unreadCount),
         conversationLine(c, theme).text,
         formatListTime(c.updatedAt)
       ]
@@ -859,19 +919,39 @@ function RowBody({
             />
           ) : null}
           {time ? (
-            <Text style={{ color: theme.faint }} variant="footnote">
+            <Text
+              style={{ color: c.unreadCount ? theme.accent : theme.faint }}
+              variant="footnote"
+            >
               {time}
             </Text>
           ) : null}
         </View>
-        {line ? (
-          <Text numberOfLines={1} style={color ? { color } : null} tone="muted" variant="callout">
-            {line}
-          </Text>
+        {line || c.unreadCount ? (
+          <View style={styles.rowFoot}>
+            <Text
+              numberOfLines={1}
+              style={[styles.fill, color ? { color } : null]}
+              tone="muted"
+              variant="callout"
+            >
+              {line ?? ''}
+            </Text>
+            <CountBadge
+              count={c.unreadCount ?? 0}
+              label={unreadLabel(c.unreadCount) ?? undefined}
+              testID={`unread-${c.id}`}
+            />
+          </View>
         ) : null}
       </View>
     </>
   )
+}
+
+/** "3 unread messages", or nothing. */
+function unreadLabel(count = 0) {
+  return count > 0 ? `${count} unread ${count === 1 ? 'message' : 'messages'}` : null
 }
 
 function roomLine(c: ConversationSummary) {
@@ -988,12 +1068,15 @@ const styles = StyleSheet.create({
   daemonName: { alignItems: 'center', flexDirection: 'row', gap: 4, maxWidth: '100%' },
   dock: {
     alignItems: 'center',
+    bottom: 0,
     flexDirection: 'row',
     gap: 10,
     paddingHorizontal: 16,
     paddingTop: 8
   },
   fill: { flex: 1 },
+  float: { left: 0, position: 'absolute', right: 0 },
+  floatTop: { top: 0 },
   fullWidth: { width: '100%' },
   header: {
     alignItems: 'center',
@@ -1006,7 +1089,7 @@ const styles = StyleSheet.create({
   headerSpacer: { width: HIT },
   // The menu lifts a row as a card inset 8 from each edge; this keeps its content in place.
   liftedRow: { paddingHorizontal: 8 },
-  list: { flexGrow: 1, paddingBottom: 12, paddingTop: 6 },
+  list: { flexGrow: 1 },
   menu: {
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1036,6 +1119,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8
   },
   pinnedName: { maxWidth: '100%', paddingHorizontal: 6 },
+  pinnedCount: { position: 'absolute', right: -6, top: -4 },
   menuItem: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -1053,6 +1137,7 @@ const styles = StyleSheet.create({
   },
   rowBody: { flex: 1, gap: 3, minWidth: 0 },
   rowHead: { alignItems: 'baseline', flexDirection: 'row', gap: 8 },
+  rowFoot: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   rowName: { flex: 1, fontWeight: '500' },
   search: {
     alignItems: 'center',

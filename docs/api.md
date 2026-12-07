@@ -7,6 +7,125 @@ methods are used as-is for chat. Hexbot adds `hexbot.*` methods for its own
 data model. The native transport and event projection live in
 `backend/hexbot-core/src/server.rs` and `events.rs`.
 
+## Connection
+
+One WebSocket carries every call and every event, to the app, the browser and
+the phone alike, through a LAN, Tailscale or a Connect tunnel. It is built to
+keep working on a slow or lossy link, and a client that says nothing of what
+follows gets the plain protocol above, frame for frame, as before.
+
+A client says what it understands in the socket's address, next to its
+ticket:
+
+- `v=2`: large frames may arrive as pieces.
+- `gz=1`: pieces may be gzip. Clients ask for it only when the daemon is on
+  another computer.
+- `resume=<replay_epoch>.<seq>`: this socket replaces one that dropped; `seq`
+  is the last event the client saw.
+
+`gateway.ready` is always the first frame. Its payload:
+
+| field | meaning |
+|---|---|
+| `replay_epoch` | This daemon process. Event positions mean nothing across a restart. |
+| `seq` | Where this connection's events start. A client that resumes before any event arrived continues from here. |
+| `heartbeat` | `gateway.ping` is answered. |
+| `resume` | The daemon takes `key`, `background` and `resume=` (below). Absent on older daemons. |
+| `flow` | The daemon reads `gateway.ack` (below). Absent on older daemons. |
+| `resumed` | Only with `resume=`: `{complete, events}`. `complete: true` means the same process and every event since `seq` is still held; those `events` follow at once, in order, before anything newer. `false` means the client reads everything again, as after a first connect. |
+
+**Events never wait for a slow client.** The daemon queues what a connection
+has to write and goes on reading its requests. While frames wait, consecutive
+`message.delta` (or `reasoning.delta`) events for the same message join into
+one, with the texts appended and the newest `seq`. A lone delta waits 50 ms
+for the next tokens to join it. A connection that falls behind the event
+broadcast is caught up from the event log (512 entries per session, where a
+reply's deltas share one entry, so a resume never fails on a long reply);
+only when that no longer reaches is it closed with 1013, and the client
+resumes or reconnects.
+
+**Read reports.** Frames rarely wait in the daemon by themselves: the
+kernel's buffers, a proxy or a Connect tunnel take everything at once and
+hold it for the slow part of the path, so a reply would still go one token
+per frame. After a `gateway.ready` with `flow`, a client sends the
+notification `gateway.ack {n: <data messages read on this socket>}`, counting
+every text and binary message from `gateway.ready` on, at once after 8 KiB
+and otherwise 25 ms after the last message. From those reports the daemon
+learns the round trip and the rate the client reads at, and keeps about half
+a second of data in flight beyond the round trip (64 KiB until it knows);
+the rest waits, where streamed text merges. Pings and their answers never
+wait. A client that sends no reports is never held back, and while the
+daemon is not reading (below) it does not wait for them.
+
+**Too many requests wait.** A connection runs 64 requests at once. More wait
+their turn in the daemon, in the order they came, so the client never loses
+its connection for asking too much at once. `gateway.ping` never waits, so
+the heartbeat keeps working while requests queue. While answers wait unread
+(over 64 MiB), no waiting request starts. Only more than 1024 requests
+running and waiting at once, pings included, closes the connection with 1013.
+
+**Large frames arrive in pieces.** For a `v=2` client, a frame of 32 KiB or
+more, an answer or an event, goes as binary messages of at most 16 KiB:
+
+```
+byte 0     1 (a piece)
+byte 1     flags: 1 last, 2 gzip, 4 background
+bytes 2-5  stream number, big-endian
+bytes 6-   the next part of the frame
+```
+
+A client collects the parts of a stream and, at the piece marked last, treats
+the whole (gunzipped when flagged) as one text frame, in that place among the
+others. Every piece is a sign of life, so a 2 MB history on a slow link no
+longer looks like a dead socket; and gzip takes a history to about a fifth.
+
+**Background answers.** A request may carry `"background": true` beside its
+`id`: a read nobody is waiting on, such as a chat read ahead of time. Its
+answer, when large, goes a piece at a time only while nothing else waits, so
+it never holds back an event or another answer. The daemon sends at most 256
+KiB of such pieces beyond what the client has reported with the notification
+`gateway.received {background: <bytes so far on this socket>}`, sent every 64
+KiB and at the end of each background answer; that bounds what can sit in
+buffers along the way. A client that reports nothing still gets the next
+window after 15 seconds.
+
+**A request runs once, however often it is sent.** A request may carry a
+`"key"` beside its `id`, unique to that call (the apps use a random client id
+and the request id). A client whose socket dropped sends its unanswered
+requests again under the same keys: one that already ran answers what it
+answered then, one still running for the old connection is waited for, and
+only one the daemon never saw runs. Answers of up to 256 KiB are kept for 3
+minutes per device; a larger one is a read and runs again. A request
+cancelled with its connection runs again from the start. Requests whose
+answer belongs to one connection (`hexbot.files.read`, `hexbot.computers.*`,
+`hexbot.apps.*`, `hexbot.devices.list`) always run.
+
+**Replacing a socket.** A client that loses its socket mints another ticket
+and opens `/api/ws?ticket=…&v=2&resume=<epoch>.<seq>`. With `resumed.complete`
+it carries on: the missed events arrive, it sends its waiting requests again,
+and the connection never closed as far as the rest of the app is concerned.
+What the daemon ties to one socket starts again on the new one: the app's own
+computer (`hexbot.computers.attach`, whose running requests failed with the
+old socket), its update report, and links from `hexbot.files.read
+{stream_media}`. Close codes 1012 (the daemon is moving or restarting), 4401
+and 4403 (the device is revoked) are never resumed.
+
+**Liveness.** Clients ping with `gateway.ping` every 4 seconds and take a
+socket as dead once a ping has gone 10 seconds with nothing at all arriving
+after it (15 and 45 seconds against a daemon without `resume`, whose large
+answers arrive whole). It is the unanswered ping that counts, not the clock:
+a hidden browser tab runs its timers once a minute, and that says nothing
+about the socket. The
+daemon sends a WebSocket ping every 20 seconds and drops a connection it has
+not heard from in 75. Sockets are opened with `TCP_NODELAY`, so a small frame
+never waits for the one before it to be acknowledged.
+
+Requests may be sent as soon as the socket opens, before `gateway.ready`
+arrives; the apps send their first reads then.
+
+`scripts/dev/net-bench.mjs` measures all of this through a proxy that adds
+delay, a bandwidth cap, stalls and drops (`docs/testing.md`).
+
 ## Mapping
 
 | Hexbot | Core |
@@ -31,6 +150,17 @@ data model. The native transport and event projection live in
   finishes. A `/compact` in progress finishes first, and a `/compact` sent
   this way is still refused while the bot works. The web and mobile apps
   send every message from the composer this way.
+  When Pi summarises older messages before it runs the owner's message, the
+  daemon answers `submitted` as the summary starts, since a summary can
+  outlast a client's request timeout, and sends `message.start` so clients
+  show the bot working. The run sends its own `message.start` when it begins.
+  The message is in the history from then on, under its `input_id` and with
+  its attachments, and Pi's message takes over that row. If Pi refuses the
+  message or exits first, the turn ends with one `message.complete` whose
+  `status` is `error`. The row stays, after a restart too, but the bot has not
+  read it unless Pi had saved it. While such a row is the latest message,
+  `session.recall` removes it and leaves Pi where it is. This is for bots'
+  chats only; elsewhere the answer waits for Pi.
   For files without words the apps send "Please review the attached
   files."; the daemon uses the same words when `attachments` names a file
   and `text` is empty or left out, and that prompt never names the chat.
@@ -54,9 +184,14 @@ data model. The native transport and event projection live in
   still queued behind it answers 4002 until its own turn starts. A prompt or
   steer starting `/hexbot-recall` is refused with 4202.
   `hexbot.info.recall: true` advertises the method.
-- History: `session.history {session_id, history_cursor?}` → `{messages,
-  history_cursor: string, history_delta: boolean}`, using the same cursor
-  rules as `hexbot.sections.open`; `session.events.since` on reconnect.
+- History: `session.history {session_id, history_cursor?, history_limit?}` →
+  `{messages, history_cursor: string, history_delta: boolean,
+  history_before?}`, using the same cursor and page rules as
+  `hexbot.sections.open`; `session.events.since {session_id,
+  last_seen, until?}` on reconnect, for clients that do not resume (see
+  Connection). A client sends `until` as the new socket's `gateway.ready`
+  `seq`: the replay then stops where that socket's live events start, so a
+  delta merged into a live frame is never shown twice.
 - Attachments: `image.attach_bytes {session_id, content_base64, filename}`,
   `file.attach {session_id, data_url, name}`, `pdf.attach {session_id, content_base64}`.
   `attachments.clear {session_id}` clears all unsubmitted attachments and removes
@@ -240,8 +375,10 @@ data model. The native transport and event projection live in
   Queued input arriving during Stop waits until Stop finishes and the stopped
   run or command completes, then starts or joins a fresh run. Input already
   accepted into Pi's queue is recovered at that boundary too, before later
-  input is admitted. Pi's steering-before-follow-up order is preserved, with
-  each input's original display intent, images, file references and Chain.
+  input is admitted; in rooms, Room Stop drops queued background replies from
+  the stopped generation instead of replaying them into a newer generation.
+  Pi's steering-before-follow-up order is preserved, with each input's original
+  display intent, images, file references and Chain.
   Queued input is held in memory. A model or tool change hands waiting input
   to the replacement process; it is lost only when the daemon restarts or Pi
   crashes.
@@ -296,7 +433,8 @@ Successful staged submissions echo a supplied `input_id`; callers that omit
 it retain the original response shape. This is correlation only, with no
 idempotency, retry or automatic resend promise. A refusal from Pi returns
 5201. When the bot's process fails before Pi answers, the reply is 5200:
-Pi may already have taken the message.
+Pi may already have taken the message. Neither follows a `submitted` sent as
+a summary starts (Core methods, Chat): that turn ends as failed instead.
 
 Manual `/compact` is a daemon command, not a Pi user or operation. It sends
 no uploads; staged files stay staged. A supplied `input_id` is reserved
@@ -309,7 +447,10 @@ Pi user. The current producer binds the sole identified `started` operation's
 initial user slot through ordered transport preflight, including transformed
 and image input. A queued or steer ACK, equal text, display matching or a late
 RPC reply cannot establish ownership. Same-text queued and steered inputs
-remain unbound, including a follow-up dequeued before a late steer ACK.
+remain unbound, including a follow-up dequeued before a late steer ACK. The
+exception is a message answered as a summary starts (Core methods, Chat): its
+row has its `input_id` before Pi takes it and keeps it after. If the daemon
+missed Pi taking it, recovery finds it in Pi's log by its text and time.
 
 `turn_id` names each actual Pi agent operation, independently of room turns,
 visible users and input IDs. One operation may consume several users or no new
@@ -317,7 +458,8 @@ user and produce several assistant fragments. Each actual assistant
 `message_start` allocates `message_id`. Its durable assistant `row_id` is that
 same value, retained through SQLite retries and full-raw reconciliation.
 The existing `message.start` timing remains at `agent_start` and carries only
-`turn_id`. Later deltas, reasoning, interims, tool events and completion carry
+`turn_id`. One without it comes first when older messages are summarised
+before an owner's message (Core methods, Chat). Later deltas, reasoning, interims, tool events and completion carry
 the optional IDs when known. There are no extra legacy starts per fragment.
 Tool-event `message_id` names the assistant that actually owns `toolCallId`.
 Unknown, nested or ambiguous owners omit it. An explicit `parentToolCallId`
@@ -712,7 +854,13 @@ manual recovery. This does not reconstruct data already purged by an older build
 
 Section shape: `{id, bot, title, title_by: "bot" | null, created_at,
 updated_at, archived_at | null, done_at | null, preview, message_count,
-live_session_id | null, peer_bot | null, purpose | null}`
+live_session_id | null, peer_bot | null, purpose | null, unread_count}`
+
+`unread_count` is how many of the bot's messages you have not seen there:
+each finished reply and each heartbeat message adds one, and
+`hexbot.sections.mark_read` sets it back to 0. Apps show it beside the chat
+in their lists, and the phone's icon badge is the total over chats and rooms.
+Daemons from before it leave it out; apps then count an unread chat as one.
 
 `peer_bot` is set on a thread: the private conversation in which `peer_bot`
 messages `bot` through `message_bot`. `purpose` is set on a section
@@ -759,9 +907,9 @@ returned by `open`.
   another message. Cancelled or obsolete lookups do not save a choice.
 - `hexbot.sections.thread {bot, peer}` → `{section: Section | null}`: the
   caller's thread on `bot` whose sender is `peer`. It never creates one.
-- `hexbot.sections.open {id, history_cursor?}` → `{section: Section,
+- `hexbot.sections.open {id, history_cursor?, history_limit?}` → `{section: Section,
   messages: [Message], history_cursor: string, history_delta: boolean,
-  context: Context, pending_clarify?, busy, pending_requests, asks?}` (resumes the
+  history_before?, context: Context, pending_clarify?, busy, pending_requests, asks?}` (resumes the
   stored session on the bot's profile; idempotent if live). If the bot is waiting on an approval,
   the daemon sends its `approval.request` event again so a reloaded client
   gets the card back; clients dedupe on `request_id`. `busy` says whether a
@@ -786,8 +934,10 @@ returned by `open`.
   them, with a small card under them that offers Retry. Late replies from an
   obsolete route or daemon do not redirect the current view.
 
-- `hexbot.sections.history {id, history_cursor?}` → `{messages: [Message],
-  history_cursor: string, history_delta: boolean}`: the section's stored
+- `hexbot.sections.history {id, history_cursor?, history_limit?}` →
+  `{messages: [Message], history_cursor: string, history_delta: boolean,
+  history_before?}`, or with `history_before` instead of a cursor
+  `{messages, history_before}` (see Pages below): the section's stored
   history, read without starting its bot, so it carries no `busy`, cards or
   live session. Apps read every bot's chat ahead with it and keep it current,
   so switching to a bot shows its chat at once; `hexbot.sections.open` still
@@ -807,6 +957,26 @@ cursors also return full history rather than an error. The cursor format is
 private; clients must not construct or interpret it. After a canonical chat
 replacement, resolve and open the new ID as above; an old conversation's cursor
 cannot make that replacement return a delta, even when message IDs were copied.
+
+Pages. A long chat's full history can be megabytes, most of it tool output
+nobody scrolls back to, so apps ask for its newest rows. With
+`history_limit` (20 to 2000 rows), a read that would return the full history
+returns only the newest rows, at least that many and back to the start of
+an exchange (a user message), so no tool result is parted from the call that
+made it. `history_before` then names the rows before them, or is null when
+they reach the start. A read with a valid cursor still appends, unless more
+than the limit came since; then it replaces the snapshot with the newest
+rows the same way. Rows from the start of an exchange take the rows after
+them like a full history: keep them with their cursor and their
+`history_before`. `hexbot.sections.history {id, history_before,
+history_limit?}` returns `{messages, history_before}`, the rows before that
+point, oldest first, to put in front of the rows held, and the token for the
+rows before those, or null. A chat that changed since the token was given
+(the same changes that invalidate a cursor) returns `4247`; read its newest
+rows again. The token is as private as the cursor. Daemons that page say
+`history_pages: true` in `hexbot.info`; others ignore both fields and return
+the full history. Apps ask for 100 rows and show Load earlier messages for
+the rest.
 Older daemons omit both cursor fields and always return full history.
 A row's `content` keeps its text parts, but its image parts carry no `data`:
 apps show a row's words, and screenshots from the bots' computer alone can
@@ -892,11 +1062,12 @@ context of its own; the meter belongs to bot sections.
   on `message.complete`. It leaves `done_at` alone: the daemon sets it when the
   turn ends, before `message.complete`, so a touch cannot undo a read made on
   another device.
-- `hexbot.sections.mark_read {id}` → `{section: Section}` clears `done_at`:
-  the user has seen the finished work. Broadcasts `hexbot.sections.changed`,
-  so the green dot clears on every device. Clients call it only while the chat
-  is on screen and the app or tab is in front: a reply in a bot's chat that is still unread 30 seconds after
-  it finished wakes the owner's phones (see `hexbot.devices.set_push`). A
+- `hexbot.sections.mark_read {id}` → `{section: Section}` clears `done_at`
+  and sets `unread_count` to 0: the user has seen the finished work.
+  Broadcasts `hexbot.sections.changed`, so the count clears on every device.
+  Clients call it only while the chat is on screen and the app or tab is in
+  front: a reply in a bot's chat that is still unread 4 seconds after it
+  finished wakes the owner's phones (see `hexbot.devices.set_push`). A
   failed or stopped turn, a thread between bots, an archived chat and a bot
   whose Notify me is off wake nothing.
 
@@ -1088,10 +1259,12 @@ comes with the Computer Use connector where it is shared.
   `terminal` and `desktop` are `{available, bots}`: `terminal.bots` are the
   bots it is an environment of, `desktop.bots` those of them with the
   Computer Use connector where its screen is shared; this computer's terminal
-  adds `sandboxed` (false on Windows) and its desktop `on`, `ready` and a
-  `note` when it can't be shared. `apps` is `{bot: [app, ...]}`: what each
-  bot may always use there. A user's computer is listed while it is online
-  or has grants.
+  adds `sandboxed` (false on Windows), its desktop adds `on`, `ready` and a
+  `note` when it can't be shared, and the bots' computer's desktop also sets
+  `available: false` with a `note` when the daemon runs on Windows (where local
+  checked stdio MCP dispatch is unavailable). `apps` is `{bot: [app, ...]}`:
+  what each bot may always use there. A user's computer is listed while it is
+  online or has grants.
 - `hexbot.computers.grant {computer, capability: "terminal", bot, on}` makes
   the computer one of the bot's environments, or takes it. `"desktop"` is
   refused: a desktop comes with the Computer Use connector. A user's
@@ -1099,8 +1272,8 @@ comes with the Computer Use connector where it is shared.
 - `hexbot.computers.set {computer: "vm", on}` uses the bots' computer or
   stops using it (turning it off stops it). `{computer: "host", desktop}`
   shares this computer's desktop, setting Cua up first (`cua host setup
-  --direct 127.0.0.1:3211 --no-provide-spaces`), or stops sharing it.
-  Returns the list.
+  --direct 127.0.0.1:3211 --no-provide-spaces`), or stops sharing it; enabling
+  it on a Windows daemon is refused with `4302`. Returns the list.
 - `hexbot.computers.defaults {host_terminal?, computer_use?}`: whether bots
   made from now on get this computer, and Computer Use, as setup chose. A new bot always gets the
   bots' computer when Cua can run it. When `host_terminal` is unset, it gets
@@ -1191,7 +1364,11 @@ for the next dream, and soul writes are refused. See [Dreaming](dreaming.md).
 
 Room shape: `{id, name, owner_id, main_bot, approval_mode, limits,
 created_at, updated_at, last_activity_at, archived_at, pinned_at, members,
-discord}`. `discord` is null, or for a room that is a Discord channel
+discord, unread_count, unread_seq}`. `unread_count` is how many messages from bots and
+other people came after the caller's last read (`hexbot.rooms.mark_read`).
+`unread_seq` is the newest event that count covers, read with it: an app adds
+only messages with a later `seq`.
+`discord` is null, or for a room that is a Discord channel
 `{guild_id, channel_id, guild_name, channel_name, url}` (see Discord below;
 `modes` and `latest_seq` are there too, for the room engine, not clients). Member rows
 include `display_name` for bots and for the owner, and keep `left_at` after
@@ -1550,44 +1727,103 @@ copy per path in its cache.
 ### Voice
 
 Voice turns what the user says into text. It is the user's and no bot's, so
-it is not a connector. Its provider is only the one chosen
-(`voice_input.provider`), never one a saved key implies: `parakeet` or
-`whisper` on the daemon's computer, `server`, `openai`, `groq`,
-`elevenlabs` or `mistral`. Every change emits `hexbot.voice.changed`, but a
-download that moves on or ends does not: read `status` each second while
-one runs.
+no bot can hold it, but it is installed from Settings, Plugins: until
+`add`, `installed` is false, the apps show no microphone and no Settings,
+Voice, and `transcribe` and `setup` answer 4209. Nothing downloads when it
+is installed; a model's runtime and files download when it is chosen. A
+daemon that had Voice set up before this counts as installed and keeps its
+models.
 
-- `hexbot.voice.status` → `{provider, ready, local, supported, max_seconds,
-  models: [{id, label, description, size, installed}], download: {model,
-  percent, error} | null, server: Provider, services: [Provider]}`.
-  `Provider` is `{id, label, model, keys_url, configured, fields: [{key,
-  label, secret, optional, set, hint, value}]}`; a secret has no `value`,
-  only its last four characters in `hint`. `supported` says the daemon's
-  computer can run the local models (Apple silicon or Intel Mac, or Linux
-  x64).
-- `hexbot.voice.setup {provider, values?: {KEY: value}}` → as `status`. Puts
-  a provider in use. A server or service first transcribes one second of
+Its provider is only the one chosen (`voice_input.provider`), never one a
+saved key implies: a local model on the daemon's computer (`parakeet`,
+`parakeet_v2`, `whisper`, `whisper_large`, `whisper_small`, `whisper_base`,
+`moonshine`, `sense_voice`, `whisper_nvfp4`) in its runtime
+(`voice_input.runtime`), or `server`, `openai`, `groq`, `elevenlabs` or
+`mistral`. Every change emits `hexbot.voice.changed`, as does a download
+that ends or a model that comes into memory or leaves it, but a download
+that moves on does not: read `status` each second while one runs.
+
+A local model runs in one of these runtimes, each only where it can:
+
+| Runtime | Where | What runs it |
+| --- | --- | --- |
+| `onnx` | Mac, Linux x64 and arm64 | sherpa-onnx, on the processor. Every model but the NVFP4 Whisper has a build. |
+| `whisper_cpp` | Mac, Linux x64 and arm64 | whisper.cpp; the Mac's graphics chip through Metal |
+| `neural_engine` | Apple silicon | whisper.cpp with its Core ML encoder on the Neural Engine. The first run prepares the model. |
+| `mlx` | Apple silicon | MLX in a Python 3.11 environment of its own (about 500 MB) |
+| `vllm` | Linux x64 with an NVIDIA card | vLLM in a Python environment of its own (about 8 GB), on 127.0.0.1 with a key of its own. NVFP4 builds need a Blackwell card. |
+
+Engines and models are pinned in `assets/voice.json` by size and SHA-256,
+from GitHub and Hugging Face only; Python packages install with
+`--require-hashes --no-deps --no-build --no-cache` from the pinned
+requirements beside it. A file another runtime already has is reused only
+with the pinned SHA-256. A local model runs in a child process
+(`hexbot voice-worker`, or the runtime's Python), which the daemon starts
+when it is needed and stops as `unload` says; vLLM runs in a process group
+of its own, which goes with it, and the daemon reaches it without a proxy.
+On a Mac the signed daemon may load libraries another team signed, for
+the engines it downloads.
+
+- `hexbot.voice.status` → `{installed, provider, runtime, ready, local,
+  supported, recommended, max_seconds, unload, idle_minutes, idle_choices,
+  loaded, runtimes: [{id, label, description, available, reason,
+  installed}], models: [{id, label, description, size, installed, builds:
+  [{runtime, size, download, installed, reason}]}], download: {model,
+  runtime, stage, percent, error} | null, server: Provider, services:
+  [Provider]}`. `Provider` is `{id, label, model, keys_url, configured,
+  fields: [{key, label, secret, optional, set, hint, value}]}`; a secret has
+  no `value`, only its last four characters in `hint`. `supported` says the
+  daemon's computer can run local models. A runtime that can't run there has
+  `available: false` and a `reason`; `recommended` is the one to offer
+  first. A model's `size` and `installed` are its `onnx` build's, as older
+  apps read them; `builds` lists one for each runtime, with `download`, the
+  bytes still to fetch, the runtime's engine included but not its Python
+  packages.
+  `download.stage` is `download`, `packages` (a Python runtime installing)
+  or `preparing` (a first run, such as Core ML compiling for this Mac);
+  only `download` has a meaningful `percent`. `loaded` is the
+  `runtime/model` in memory now, or null.
+- `hexbot.voice.add` → as `status`. Installs Voice. Downloads nothing.
+- `hexbot.voice.uninstall` → as `status`. Stops any model in memory and
+  removes Voice's keys, choices, runtimes and models, leaving
+  `installed: false`.
+- `hexbot.voice.setup {provider, values?: {KEY: value}, runtime?}` → as
+  `status`. Puts a provider in use; `runtime` is where a local model runs,
+  `onnx` when left out. A server or service first transcribes one second of
   sound with these values and the saved ones; if that fails nothing is saved
   (5244, or 4202 or 4209 for values that are wrong or missing). Empty values
   keep what is saved, except that a server address with another origin
   drops the saved key. A missing model starts downloading and is chosen,
   unless another provider works: then 4209, and it is downloaded with
-  `install` first.
+  `install` first. 4202 for a runtime with no build of that model; 4209 for
+  one that can't run there, or when Voice is not installed.
+- `hexbot.voice.configure {unload, idle_minutes?}` → as `status`. How long
+  a local model stays in memory: `after_use` (the default) stops it after
+  each recording, `idle` after `idle_minutes` (5, 15, 30 or 60) without a
+  recording, and `never` keeps it loaded while the daemon runs, loading it
+  as soon as it is chosen and when the daemon starts.
+- `hexbot.voice.unload` → as `status`. Frees the model in memory now; the
+  next recording loads it again.
 - `hexbot.voice.test` → `{ok: true}`, or the error. Transcribes one second of
   sound with the provider in use, so a local model really runs.
 - `hexbot.voice.clear` → as `status`. Removes Voice's keys, server and
-  choice, and keeps downloaded models.
+  choice, and keeps downloaded models and the install, also one counted
+  from a provider set up before Voice was a plugin.
 - `hexbot.voice.transcribe {audio}` → `{text}`. `audio` is a base64 WAV, 16
   kHz, mono, 16-bit, up to `max_seconds`. 4202 for another format, a longer
-  one, or no sound, which reaches no provider; 4209 when Voice is not ready;
-  5244 when the provider fails. Local audio is cut at pauses into pieces of
-  up to 28 seconds and runs two pieces at a time, one recording after
+  one, or no sound, which reaches no provider; 4209 when Voice is not
+  installed or not ready; 5244 when the provider fails. Local audio is cut
+  at pauses into pieces of up to 28 seconds and sent to the model one after
   another, so give the call minutes, not the usual timeout.
-- `hexbot.voice.install {model}` and `hexbot.voice.remove {model}` → as
-  `status`. Install starts a download without choosing the model, or tries a
-  failed one again; 4209 while another model downloads. Remove cancels a
-  download or deletes a model, after any recording it is transcribing; the
-  engine goes with the last one.
+- `hexbot.voice.install {model, runtime?}` and `hexbot.voice.remove {model,
+  runtime?}` → as `status`, with `runtime` `onnx` when left out. Install
+  starts a download without choosing the model, or tries a failed one
+  again; 4209 while another model downloads or when Voice is not installed.
+  A model that MLX or the Neural Engine can't prepare is not installed.
+  Remove cancels a download or deletes a model's build, after any recording
+  it is transcribing; a runtime's engine or Python environment goes with
+  its last model. Files that two runtimes share, such as whisper.cpp's and
+  the Neural Engine's weights, are kept once.
 
 ### Connectors and skills
 
@@ -2165,11 +2401,10 @@ between bots never get it. `list` returns `{id, type, title}` with a login's
 `site, username, has_code`, an API key's `site, variable`, an SSH key's
 `host, public_key`, or an identity's `fields`. `ask {type?: login | api_key |
 ssh_key}` shows the sign-in card or the key card (refused in a job); what it
-saves goes to every bot (a replacement keeps the bots that had it). `fill
-{id, fields: [{field, coordinate}]}` types a login's `username | password |
-code` or an identity's fields into the page on the bots' computer, where the
-daemon can't see the site, so it asks first unless the bot runs in Bypass (a
-scheduled job, which can't ask, can't fill). A `ref` from the retired browser
+saves goes to every bot (a replacement keeps the bots that had it). `fill {id, fields: [{field, coordinate}]}` types a login's `username |
+password | code` or an identity's fields into the page on the bots' computer:
+it runs automatically in Auto and Bypass (including in scheduled jobs) and
+asks first in Manual. A `ref` from the retired browser
 is refused. Listing the vault looks for missing site icons, which writes a
 note of the look into the file, so a KeePass app with it open sees it change. `generate {title, host?}` (refused in a job) makes an SSH key and returns its
 public key. Filling and leasing need the item shared with the bot, the
@@ -2295,9 +2530,11 @@ and [provider setup guide](https://hexbot.app/docs/providers/).
 - `hexbot.devices.revoke {id}` → `{revoked: true}`
 - `hexbot.devices.set_push {token, platform}` → `{ok: true}` stores the
   calling device's Expo push token (`ExponentPushToken[...]`) and platform
-  (`ios` or `android`) for pushes about heartbeat messages, unread replies
-  in a bot's chat, and approval and question cards there still unanswered 30
-  seconds after they appeared; `{token: null}` stops them. Only
+  (`ios` or `android`) for pushes about heartbeat messages, replies in a
+  bot's chat still unread 4 seconds after they finished, and approval and
+  question cards there still unanswered 30 seconds after they appeared;
+  `{token: null}` stops them. Each push sets the app's icon badge to the
+  owner's unread count over chats and rooms. Only
   the calling connection's own paired device changes.
 
 ### Local daemon identity

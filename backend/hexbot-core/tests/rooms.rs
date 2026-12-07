@@ -710,3 +710,502 @@ async fn reconcile_skips_disabled_users_and_marks_interrupted_turns_failed() {
         "failed"
     );
 }
+
+struct WriteLockedStopRunner {
+    entered: tokio::sync::Notify,
+    interrupted: tokio::sync::Notify,
+    interrupted_ids: Mutex<Vec<String>>,
+    release_run: tokio::sync::Notify,
+}
+
+impl RoomRunner for WriteLockedStopRunner {
+    fn run<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release_run.notified().await;
+            Err(Error::new(5200, "interrupted"))
+        })
+    }
+    fn interrupt<'a>(
+        &'a self,
+        _: &'a str,
+        stored: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        let stored = stored.to_owned();
+        Box::pin(async move {
+            self.interrupted_ids.lock().unwrap().push(stored);
+            self.interrupted.notify_waiters();
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_stop_publishes_interrupt_while_sqlite_write_locked() {
+    let h = setup();
+    let room = create(&h);
+    let runner = Arc::new(WriteLockedStopRunner {
+        entered: tokio::sync::Notify::new(),
+        interrupted: tokio::sync::Notify::new(),
+        interrupted_ids: Mutex::new(Vec::new()),
+        release_run: tokio::sync::Notify::new(),
+    });
+    let engine = Arc::new(RoomEngine::with_runner(
+        h.path().into(),
+        runner.clone(),
+        EventHub::new(),
+    ));
+    call(&h, "send", json!({"id": room, "text": "start"}));
+    engine.notify("alice", &room).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), runner.entered.notified())
+        .await
+        .expect("bot turn did not start");
+
+    // Hold an unrelated SQLite write lock so `UPDATE room_turns` would block.
+    let writer = db::open(h.path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let stop_task = {
+        let engine = engine.clone();
+        let room = room.clone();
+        tokio::spawn(async move { engine.stop("alice", &room).await })
+    };
+
+    // Room Stop must invoke `interrupt_all` BEFORE attempting the SQLite write.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let notified = runner.interrupted.notified();
+            if !runner.interrupted_ids.lock().unwrap().is_empty() {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("room stop must interrupt live sessions even while SQLite is write-locked");
+
+    // While Stop is still waiting for the SQLite write lock to mark the stopped
+    // generation's turn failed, simulate a resumed room reserving a later turn
+    // row and committing first: Stop cleanup must mark only the stopped turn
+    // failed and leave the newer turn row untouched.
+    writer
+        .execute(
+            "INSERT INTO room_turns VALUES ('later-gen-turn',?,'owl',4,999999,NULL,'running',0,0,0)",
+            [&room],
+        )
+        .unwrap();
+    runner.release_run.notify_waiters();
+    writer.execute_batch("COMMIT").unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), stop_task)
+            .await
+            .expect("room stop did not finish after SQLite write lock released")
+            .unwrap()
+            .unwrap()
+    );
+    let conn = db::open(h.path()).unwrap();
+    let failed_old: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND id<>'later-gen-turn' AND status='failed'",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed_old, 1);
+    let later_status: String = conn
+        .query_row(
+            "SELECT status FROM room_turns WHERE id='later-gen-turn'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        later_status, "running",
+        "Stop cleanup must only update turn IDs owned by the stopped generation"
+    );
+    engine.shutdown().await;
+}
+
+struct BlockingInterruptRunner {
+    entered: tokio::sync::Notify,
+    interrupt_started: tokio::sync::Notify,
+    release_interrupt: tokio::sync::Notify,
+}
+
+impl RoomRunner for BlockingInterruptRunner {
+    fn run<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            std::future::pending().await
+        })
+    }
+    fn interrupt<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            self.interrupt_started.notify_waiters();
+            self.release_interrupt.notified().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn room_stop_disconnect_still_marks_stopped_turns_failed() {
+    let h = setup();
+    let room = create(&h);
+    let runner = Arc::new(BlockingInterruptRunner {
+        entered: tokio::sync::Notify::new(),
+        interrupt_started: tokio::sync::Notify::new(),
+        release_interrupt: tokio::sync::Notify::new(),
+    });
+    let hub = EventHub::new();
+    let mut events = hub.subscribe();
+    let engine = Arc::new(RoomEngine::with_runner(
+        h.path().into(),
+        runner.clone(),
+        hub,
+    ));
+    call(&h, "send", json!({"id": room, "text": "start"}));
+    engine.notify("alice", &room).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), runner.entered.notified())
+        .await
+        .expect("bot turn did not start");
+
+    let stop_task = {
+        let engine = engine.clone();
+        let room = room.clone();
+        tokio::spawn(async move { engine.stop("alice", &room).await })
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        runner.interrupt_started.notified(),
+    )
+    .await
+    .expect("interrupt did not start");
+
+    // Simulate WebSocket disconnect aborting the stop RPC mid-interrupt:
+    // the spawned Stop task must still complete turn-row SQLite cleanup and
+    // publish the failed turn event.
+    stop_task.abort();
+    let _ = stop_task.await;
+    runner.release_interrupt.notify_waiters();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("event hub closed");
+            if event.frame["params"]["type"] == "hexbot.rooms.turn"
+                && event.frame["params"]["payload"]["room_id"] == room
+                && event.frame["params"]["payload"]["status"] == "failed"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("disconnected room stop must still emit failed turn event");
+    let running: i64 = db::open(h.path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND status='running'",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        running, 0,
+        "disconnected room stop must mark stopped turn rows failed"
+    );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn fanout_check_limits_error_cleans_up_earlier_reservations() {
+    let h = setup();
+    let room = create(&h);
+    let runner = Arc::new(Fake::default());
+    let engine = RoomEngine::with_runner(h.path().into(), runner, EventHub::new());
+    call(
+        &h,
+        "send",
+        json!({"id": room, "text": "@owl @fox check this"}),
+    );
+    // Trigger an insert error on the second fanout member (`owl`, since
+    // responders are ordered `["fox", "owl"]`) after `fox` has already
+    // reserved a `running` row in `room_turns`.
+    db::open(h.path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_owl_turn BEFORE INSERT ON room_turns
+             WHEN NEW.bot = 'owl'
+             BEGIN
+               SELECT RAISE(ABORT, 'simulated reservation failure');
+             END;",
+        )
+        .unwrap();
+    assert!(engine.drain("alice", &room).await.is_err());
+    let conn = db::open(h.path()).unwrap();
+    let running: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND status='running'",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        running, 0,
+        "failing a later fanout reservation must clean up earlier running turn rows"
+    );
+    let failed_fox: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND bot='fox' AND status='failed'",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed_fox, 1);
+
+    // 2. If SQLite ALSO fails during the initial cleanup (e.g. busy timeout),
+    //    the reservation stays discoverable in `stale_turns` and is retried on
+    //    the next `check_limits` BEFORE counting turns against the cap!
+    let room2 = create(&h);
+    call(
+        &h,
+        "send",
+        json!({"id": room2, "text": "@owl @fox retry cleanup"}),
+    );
+    conn.execute_batch(
+        "CREATE TRIGGER fail_turn_update BEFORE UPDATE ON room_turns
+         BEGIN
+           SELECT RAISE(ABORT, 'simulated cleanup busy');
+         END;",
+    )
+    .unwrap();
+    assert!(engine.drain("alice", &room2).await.is_err());
+    // Cleanup failed transiently, so one `running` row remains for `fox`.
+    let stranded: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND bot='fox' AND status='running'",
+            [&room2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stranded, 1);
+    // Clear the transient SQLite failures and set a tight cap of 1 turn: the
+    // retry inside `check_limits` must fail `fox`'s stranded row FIRST so `owl`
+    // can still complete within the 1-turn cap without hitting a false limit.
+    conn.execute_batch(
+        "DROP TRIGGER fail_owl_turn;
+         DROP TRIGGER fail_turn_update;
+         INSERT OR REPLACE INTO settings(key,value) VALUES ('room_bot_turns_per_human_turn','1');",
+    )
+    .unwrap();
+    engine.drain("alice", &room2).await.unwrap();
+    let running_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND status='running'",
+            [&room2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(running_after, 0);
+    let failed_fox_room2: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND bot='fox' AND status='failed'",
+            [&room2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed_fox_room2, 1);
+    let completed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_turns WHERE room_id=? AND bot='owl' AND status='complete'",
+            [&room2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        completed, 1,
+        "retrying stale turn cleanup before cap check must prevent stranded rows from consuming turn budget"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_capped_fanout_does_not_stop_resumed_room_generation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    struct CappedRaceRunner {
+        gen1_entered: Notify,
+        gen1_in: AtomicBool,
+        gen1_release: Notify,
+        gen1_go: AtomicBool,
+        gen2_entered: Notify,
+        gen2_in: AtomicBool,
+        gen2_release: Notify,
+        gen2_go: AtomicBool,
+        gen3_done: Notify,
+        gen3_finished: AtomicBool,
+    }
+    impl CappedRaceRunner {
+        fn new() -> Self {
+            Self {
+                gen1_entered: Notify::new(),
+                gen1_in: AtomicBool::new(false),
+                gen1_release: Notify::new(),
+                gen1_go: AtomicBool::new(false),
+                gen2_entered: Notify::new(),
+                gen2_in: AtomicBool::new(false),
+                gen2_release: Notify::new(),
+                gen2_go: AtomicBool::new(false),
+                gen3_done: Notify::new(),
+                gen3_finished: AtomicBool::new(false),
+            }
+        }
+    }
+    impl RoomRunner for CappedRaceRunner {
+        fn run<'a>(
+            &'a self,
+            _owner: &'a str,
+            _bot: &'a str,
+            _stored: &'a str,
+            text: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+            Box::pin(async move {
+                if text.contains("first") && !text.contains("second") && !text.contains("third") {
+                    self.gen1_in.store(true, Ordering::Release);
+                    self.gen1_entered.notify_waiters();
+                    loop {
+                        let notified = self.gen1_release.notified();
+                        if self.gen1_go.load(Ordering::Acquire) {
+                            break;
+                        }
+                        notified.await;
+                    }
+                    return Ok("gen1 reply".into());
+                }
+                if text.contains("second") && !text.contains("third") {
+                    self.gen2_in.store(true, Ordering::Release);
+                    self.gen2_entered.notify_waiters();
+                    loop {
+                        let notified = self.gen2_release.notified();
+                        if self.gen2_go.load(Ordering::Acquire) {
+                            break;
+                        }
+                        notified.await;
+                    }
+                    return Ok("gen2 reply".into());
+                }
+                self.gen3_finished.store(true, Ordering::Release);
+                self.gen3_done.notify_waiters();
+                Ok("gen3 reply".into())
+            })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let h = setup();
+    let room = create(&h);
+    // Allow 1 bot turn per human message so `@fox @owl first` reserves one bot
+    // and marks `capped = true` on the second bot before awaiting fanout.
+    db::open(h.path())
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES ('room_bot_turns_per_human_turn','1')",
+            [],
+        )
+        .unwrap();
+    let runner = Arc::new(CappedRaceRunner::new());
+    let engine = Arc::new(RoomEngine::with_runner(
+        h.path().into(),
+        runner.clone(),
+        EventHub::new(),
+    ));
+
+    call(&h, "send", json!({"id": room, "text": "@fox @owl first"}));
+    let drain1 = {
+        let engine = engine.clone();
+        let room = room.clone();
+        tokio::spawn(async move { engine.drain("alice", &room).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let notified = runner.gen1_entered.notified();
+            if runner.gen1_in.load(Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("gen1 capped fanout did not enter runner");
+
+    // Stop the room (advances generation 1 -> 2), then post message 2 and
+    // resume via `notify` so a worker runs generation 2.
+    engine.stop("alice", &room).await.unwrap();
+    call(&h, "send", json!({"id": room, "text": "@fox second"}));
+    engine.notify("alice", &room).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let notified = runner.gen2_entered.notified();
+            if runner.gen2_in.load(Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("gen2 turn did not enter runner");
+
+    // Post message 3 while gen2 is active so `w.dirty = true` is queued for
+    // the worker's next loop iteration.
+    call(&h, "send", json!({"id": room, "text": "@owl third"}));
+    engine.notify("alice", &room).await.unwrap();
+
+    // Now let the stale gen1 capped fanout finish and reach `if capped`:
+    // it MUST NOT set `w.stopped` or `w.fence.stopped` on generation 2.
+    runner.gen1_go.store(true, Ordering::Release);
+    runner.gen1_release.notify_waiters();
+    tokio::time::timeout(std::time::Duration::from_secs(5), drain1)
+        .await
+        .expect("gen1 drain did not finish")
+        .unwrap()
+        .unwrap();
+
+    // Release gen2: the worker must see `!w.stopped && w.dirty` and still
+    // drain message 3 instead of exiting early.
+    runner.gen2_go.store(true, Ordering::Release);
+    runner.gen2_release.notify_waiters();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let notified = runner.gen3_done.notified();
+            if runner.gen3_finished.load(Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("stale gen1 capped fanout stopped resumed generation 2 before message 3 drained");
+    engine.shutdown().await;
+}

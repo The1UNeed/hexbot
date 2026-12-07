@@ -577,14 +577,16 @@ async fn last_member_removal_retires_only_owned_room_failures_and_refreshes_bots
 }
 
 // Observe connections opened inside the public RPC without production test hooks.
-// The callback runs synchronously at each SQL boundary, so the interleaving needs
-// no timing assumptions. Its state is local to each test's current-thread runtime.
+// The callback runs synchronously at each SQL boundary (including on Tokio's
+// blocking pool threads), so the interleaving needs no timing assumptions.
+// State is keyed by each test's canonical home directory to isolate parallel tests.
 mod deletion_write_race {
     use rusqlite::{Connection, Error, ffi};
     use std::{
-        cell::RefCell,
+        collections::HashMap,
         ffi::{CStr, c_char, c_int, c_uint, c_void},
-        sync::Once,
+        path::{Path, PathBuf},
+        sync::{Mutex, Once, OnceLock},
         time::Duration,
     };
 
@@ -599,13 +601,20 @@ mod deletion_write_race {
         attempts: Attempts,
     }
 
-    thread_local! {
-        static RACE: RefCell<Option<Race>> = const { RefCell::new(None) };
+    fn races() -> &'static Mutex<HashMap<PathBuf, Race>> {
+        static RACES: OnceLock<Mutex<HashMap<PathBuf, Race>>> = OnceLock::new();
+        RACES.get_or_init(Default::default)
     }
 
-    pub struct Guard;
+    fn canonical(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub struct Guard {
+        home: PathBuf,
+    }
     impl Guard {
-        pub fn start(writer: Connection) -> Self {
+        pub fn start(home: &Path, writer: Connection) -> Self {
             static REGISTER: Once = Once::new();
             REGISTER.call_once(|| {
                 // SQLite keeps this static callback for future connections.
@@ -615,24 +624,35 @@ mod deletion_write_race {
                 );
             });
             writer.busy_timeout(Duration::ZERO).unwrap();
-            RACE.with_borrow_mut(|race| {
-                assert!(race.is_none());
-                *race = Some(Race {
+            let home = canonical(home);
+            let mut map = races().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!map.contains_key(&home));
+            map.insert(
+                home.clone(),
+                Race {
                     writer,
                     attempts: Attempts::default(),
-                });
-            });
-            Self
+                },
+            );
+            Self { home }
         }
 
         pub fn finish(self) -> Attempts {
-            RACE.with_borrow_mut(|race| race.take().unwrap().attempts)
+            races()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.home)
+                .unwrap()
+                .attempts
         }
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            RACE.with_borrow_mut(|race| *race = None);
+            races()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.home);
         }
     }
 
@@ -663,24 +683,40 @@ mod deletion_write_race {
             return 0;
         }
         let sql = unsafe { CStr::from_ptr(sql) }.to_bytes();
-        let purge = sql.starts_with(b"INSERT OR IGNORE INTO native_deleted");
+        // Match `with_room_delete`'s durable purge disposition inside
+        // `with_catalog_delete_locked` (distinct from earlier `retire_for_delete`
+        // tombstoning, which runs before `rooms::delete` opens its transaction).
+        let purge =
+            sql.starts_with(b"INSERT INTO native_delete_options VALUES(?,?,?,?) ON CONFLICT");
         let incident = sql.starts_with(b"UPDATE bot_incidents SET room_id=?,resolved_at=?");
-        if purge || incident {
-            RACE.with_borrow_mut(|race| {
-                if let Some(race) = race {
-                    let attempt = if purge {
-                        &mut race.attempts.purge
-                    } else {
-                        &mut race.attempts.incident
-                    };
-                    if attempt.is_none() {
-                        *attempt = Some(race.writer.execute(
-                            "UPDATE rooms SET name=name||' renamed' WHERE id='concurrent-room'",
-                            [],
-                        ));
-                    }
-                }
-            });
+        if !(purge || incident) {
+            return 0;
+        }
+        let db = unsafe { ffi::sqlite3_db_handle(statement.cast()) };
+        if db.is_null() {
+            return 0;
+        }
+        let filename = unsafe { ffi::sqlite3_db_filename(db, c"main".as_ptr()) };
+        if filename.is_null() {
+            return 0;
+        }
+        let Ok(db_path) = unsafe { CStr::from_ptr(filename) }.to_str() else {
+            return 0;
+        };
+        let db_path = canonical(Path::new(db_path));
+        let mut map = races().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, race)) = map.iter_mut().find(|(home, _)| db_path.starts_with(home)) {
+            let attempt = if purge {
+                &mut race.attempts.purge
+            } else {
+                &mut race.attempts.incident
+            };
+            if attempt.is_none() {
+                *attempt = Some(race.writer.execute(
+                    "UPDATE rooms SET name=name||' renamed' WHERE id='concurrent-room'",
+                    [],
+                ));
+            }
         }
         0
     }
@@ -717,7 +753,7 @@ async fn delete_during_unrelated_write(last_member: bool) {
         let dir = hexbot_core::runtime_store::session_dir(home.path(), session).unwrap();
         fs::write(dir.join("cleanup-fixture"), "fixture").unwrap();
     }
-    let race = deletion_write_race::Guard::start(db::open(home.path()).unwrap());
+    let race = deletion_write_race::Guard::start(home.path(), db::open(home.path()).unwrap());
     let method = if last_member {
         "hexbot.rooms.remove_member"
     } else {

@@ -73,6 +73,7 @@ pub mod usage;
 pub mod vault;
 pub mod vault_icons;
 pub mod voice;
+pub mod voice_worker;
 
 // The services and file formats of the Google and Microsoft connectors.
 mod calendar;

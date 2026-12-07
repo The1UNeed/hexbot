@@ -6,6 +6,7 @@ import {
   askItemId,
   bufferedRunEnded,
   heartbeatMessage,
+  prependHistory,
   emptyChat,
   latestRunEvents,
   mergeTurnTools,
@@ -3470,5 +3471,30 @@ describe('nested_calls history restoration', () => {
         t.status
       ])
     ).toEqual([['codemode', null, 'running']])
+  })
+})
+
+describe('older messages put in front', () => {
+  it('moves the running turn and fresh exchanges with them, and skips ones shown', () => {
+    const state = {
+      ...emptyChat(),
+      busy: true,
+      turnAt: 2,
+      messages: [
+        { id: 'q', role: 'user' as const, text: 'Ask' },
+        { id: 'a', role: 'assistant' as const, text: 'Answer' }
+      ],
+      tools: [{ id: 't', name: 'x', args: {}, detail: '', status: 'running' as const, afterHistoryCount: 2 }],
+      completingAsks: { owl: [{ id: 'k', name: 'message_bot', args: {}, detail: '', status: 'ok' as const, afterHistoryCount: 1 }] }
+    }
+    const next = prependHistory(state, [
+      { id: 'old', role: 'user', text: 'Earlier' },
+      { id: 'q', role: 'user', text: 'Ask' }
+    ])
+    expect(next.messages.map(m => m.id)).toEqual(['old', 'q', 'a'])
+    expect(next.turnAt).toBe(3)
+    expect(next.tools[0]!.afterHistoryCount).toBe(3)
+    expect(next.completingAsks!.owl![0]!.afterHistoryCount).toBe(2)
+    expect(prependHistory(state, [{ id: 'q', role: 'user', text: 'Ask' }])).toBe(state)
   })
 })

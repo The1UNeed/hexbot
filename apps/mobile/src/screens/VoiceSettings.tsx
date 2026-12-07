@@ -6,16 +6,20 @@ import {
   VOICE_TIMEOUT_MS,
   voiceAddressNote,
   type VoiceField,
+  voiceInstalled,
   type VoiceKind,
   voiceKind,
   voiceMissing,
   type VoiceProvider,
+  voiceRuntimes,
+  voiceRuntimeShown,
   voiceServiceNote,
   type VoiceStatus,
-  voiceSummary
+  voiceSummary,
+  voiceUnloadText
 } from '../../../web/src/lib/voice'
 import type { Rpc } from '../core/types'
-import { Button, Field, Group, Row, Segmented, Text } from '../ui'
+import { Button, ChoiceRow, Field, Group, Row, Segmented, Text } from '../ui'
 import { confirm } from '../ui/confirm'
 import { VoiceModels } from './VoiceModels'
 
@@ -149,22 +153,144 @@ function ProviderForm({
 }
 
 /**
+ * Where local models run. Only the runtimes the daemon's computer can use
+ * are offered; the others say in one line what they need.
+ */
+function Runtimes({
+  onPick,
+  runtime,
+  status
+}: {
+  onPick: (runtime: string) => void
+  runtime: string
+  status: VoiceStatus
+}) {
+  const offered = voiceRuntimes(status)
+  const missing = (status.runtimes ?? []).filter(item => !item.available)
+  if (offered.length < 2 && !missing.length) return null
+  return (
+    <>
+      <Group title="Runtime">
+        {offered.map(item => (
+          <ChoiceRow
+            key={item.id}
+            onPress={() => onPick(item.id)}
+            selected={item.id === runtime}
+            subtitle={item.description}
+            testID={`voice-runtime-${item.id}`}
+            title={item.id === status.recommended ? `${item.label} (suggested)` : item.label}
+          />
+        ))}
+      </Group>
+      {missing.length ? (
+        <Text tone="muted" variant="footnote">
+          {missing
+            .map(item => `${item.label}: ${item.reason ?? 'not on this computer.'}`)
+            .join(' ')}
+        </Text>
+      ) : null}
+    </>
+  )
+}
+
+/** How long a local model stays in memory after a recording. */
+function Memory({
+  change,
+  connected,
+  status
+}: {
+  change: VoiceChange
+  connected: boolean
+  status: VoiceStatus
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!status.unload) return null
+  const minutes = status.idle_minutes ?? 30
+  const choices = status.idle_choices ?? [5, 15, 30, 60]
+  const pick = async (unload: string, idle?: number) => {
+    setBusy(true)
+    setError(null)
+    setError(
+      await change('hexbot.voice.configure', idle ? { idle_minutes: idle, unload } : { unload })
+    )
+    setBusy(false)
+  }
+  const off = busy || !connected
+  return (
+    <View style={styles.section}>
+      <Text accessibilityRole="header" variant="headline">
+        Keep the model in memory
+      </Text>
+      <Text tone="muted" variant="footnote">
+        A model in memory answers at once. One that is not frees its memory, and loads again for the
+        next recording.
+      </Text>
+      <Group>
+        <ChoiceRow
+          disabled={off}
+          onPress={() => void pick('after_use')}
+          selected={status.unload === 'after_use'}
+          subtitle="Uses no memory between recordings. Each one waits a moment for the model."
+          testID="voice-unload-after_use"
+          title="Until each recording is done"
+        />
+        <ChoiceRow
+          disabled={off}
+          onPress={() => void pick('idle', minutes)}
+          selected={status.unload === 'idle'}
+          subtitle="Quick while you talk, then frees the memory."
+          testID="voice-unload-idle"
+          title={`Until it is unused for ${minutes} minutes`}
+        />
+        <ChoiceRow
+          disabled={off}
+          onPress={() => void pick('never')}
+          selected={status.unload === 'never'}
+          subtitle="The quickest. The model keeps its memory while the daemon runs."
+          testID="voice-unload-never"
+          title="Always"
+        />
+      </Group>
+      {status.unload === 'idle' ? (
+        <Segmented
+          onChange={key => void pick('idle', Number(key))}
+          options={choices.map(choice => ({ key: String(choice), label: `${choice} min` }))}
+          selected={String(minutes)}
+          testID="voice-idle-minutes"
+        />
+      ) : null}
+      {error ? (
+        <Text accessibilityRole="alert" tone="danger" variant="footnote">
+          {error}
+        </Text>
+      ) : null}
+    </View>
+  )
+}
+
+/**
  * Settings, Voice, as on the web: what is in use and where recordings go,
- * then what else there is. Looking around changes nothing.
+ * then what else there is. Looking around changes nothing. Before Voice is
+ * installed from Plugins, it offers to install it.
  */
 export function VoiceSettings({
   changes,
   connected,
+  onShown,
   rpc
 }: {
   /** Counts `hexbot.voice.changed`: Voice changed here or on another device. */
   changes: number
   connected: boolean
+  /** What a change answered with, so the microphone follows at once. */
+  onShown?: (status: VoiceStatus) => void
   rpc: Rpc
 }) {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<VoiceKind | null>(null)
+  const [runtime, setRuntime] = useState<string | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
@@ -202,13 +328,16 @@ export function VoiceSettings({
   }, [connected, downloading, read])
   // A result is about the provider it tested.
   const provider = status?.provider
-  useEffect(() => setResult(null), [provider])
+  const runtimeInUse = status?.runtime
+  const ready = status?.ready
+  useEffect(() => setResult(null), [provider, ready, runtimeInUse])
 
   const change: VoiceChange = async (method, params = {}) => {
     try {
       const next = await rpc<VoiceStatus>(method, params, VOICE_TIMEOUT_MS)
       latest.current++
       setStatus(next)
+      onShown?.(next)
       return null
     } catch (cause) {
       return errorText(cause)
@@ -226,9 +355,36 @@ export function VoiceSettings({
       <Text tone="muted">Loading Voice</Text>
     )
 
+  if (!voiceInstalled(status))
+    return (
+      <Group footer="Nothing downloads until you choose a model or a service.">
+        <Row
+          disabled={!connected}
+          onPress={() =>
+            void change('hexbot.voice.add').then(
+              failed => failed && setResult({ ok: false, text: failed })
+            )
+          }
+          subtitle={
+            result?.text ?? "Voice isn't installed. Install it to get the microphone beside Send."
+          }
+          subtitleLines={4}
+          subtitleTone={result ? 'danger' : undefined}
+          testID="voice-install"
+          title="Install Voice"
+        />
+      </Group>
+    )
+
   const { detail, title } = voiceSummary(status)
   const kind = picked ?? voiceKind(status)
   const open = opened ?? status.provider
+  const shown = runtime ?? voiceRuntimeShown(status)
+  const loaded = Boolean(status.loaded) && status.loaded === `${status.runtime}/${status.provider}`
+  const memory =
+    status.local && status.ready && status.unload
+      ? `${loaded ? 'In memory now. ' : ''}${voiceUnloadText(status)}.`
+      : null
 
   const test = async () => {
     setTesting(true)
@@ -246,7 +402,12 @@ export function VoiceSettings({
   return (
     <>
       <Group>
-        <Row subtitle={detail} subtitleLines={4} testID="voice-in-use" title={title} />
+        <Row
+          subtitle={memory ? `${detail}\n${memory}` : detail}
+          subtitleLines={5}
+          testID="voice-in-use"
+          title={title}
+        />
         {status.ready ? (
           <Row
             disabled={testing || !connected}
@@ -256,6 +417,18 @@ export function VoiceSettings({
             subtitleTone={result && !result.ok ? 'danger' : undefined}
             testID="voice-test"
             title={testing ? 'Testing' : 'Test'}
+          />
+        ) : null}
+        {loaded ? (
+          <Row
+            disabled={!connected}
+            onPress={() =>
+              void change('hexbot.voice.unload').then(
+                failed => failed && setResult({ ok: false, text: failed })
+              )
+            }
+            testID="voice-free-memory"
+            title="Free memory"
           />
         ) : null}
         {status.provider ? (
@@ -293,7 +466,10 @@ export function VoiceSettings({
           {VOICE_KINDS.find(item => item.id === kind)?.about}
         </Text>
         {kind === 'local' ? (
-          <VoiceModels change={change} connected={connected} status={status} />
+          <>
+            {status.supported ? <Runtimes onPick={setRuntime} runtime={shown} status={status} /> : null}
+            <VoiceModels change={change} connected={connected} runtime={shown} status={status} />
+          </>
         ) : null}
         {kind === 'server' ? (
           <ProviderForm
@@ -333,6 +509,9 @@ export function VoiceSettings({
           </Group>
         ) : null}
       </View>
+      {kind === 'local' && status.supported ? (
+        <Memory change={change} connected={connected} status={status} />
+      ) : null}
     </>
   )
 }

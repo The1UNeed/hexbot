@@ -287,10 +287,10 @@ fn post(
     let mut conn = db::open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     check(&tx)?;
-    let before: (Option<f64>, Option<f64>) = tx.query_row(
-        "SELECT updated_at,done_at FROM sections WHERE id=?",
+    let before: (Option<f64>, Option<f64>, i64) = tx.query_row(
+        "SELECT updated_at,done_at,unread_count FROM sections WHERE id=?",
         [&section],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let id = common::id();
     let row_id = format!("heartbeat-{id}");
@@ -306,7 +306,7 @@ fn post(
     }
     // Unread, like a turn that finished while the user was elsewhere.
     tx.execute(
-        "UPDATE sections SET updated_at=?,done_at=? WHERE id=?",
+        "UPDATE sections SET updated_at=?,done_at=?,unread_count=unread_count+1 WHERE id=?",
         params![now, now, section],
     )?;
     tx.commit()?;
@@ -323,8 +323,8 @@ fn post(
             conn.execute("UPDATE heartbeats SET message_id=NULL WHERE id=?", [run])?;
         }
         conn.execute(
-            "UPDATE sections SET updated_at=?,done_at=? WHERE id=?",
-            params![before.0, before.1, section],
+            "UPDATE sections SET updated_at=?,done_at=?,unread_count=? WHERE id=?",
+            params![before.0, before.1, before.2, section],
         )?;
         return Err(error);
     }
@@ -421,14 +421,23 @@ async fn send_push(home: &Path, message: &str) -> Result<Vec<Value>> {
         .filter(|_| claimed == 1) else {
             return Ok(vec![]);
         };
+        let owner = row["owner_id"].as_str().unwrap_or("");
         let targets = if row["notify"] == 1 {
-            phones(&conn, row["owner_id"].as_str().unwrap_or(""))?
+            phones(&conn, owner)?
         } else {
             vec![]
         };
-        (row, targets)
+        let badge = unread_total(&conn, owner)?;
+        (row, (targets, badge))
     };
-    let tickets = wake(home, &targets, row["section_id"].as_str().unwrap_or("")).await?;
+    let (targets, badge) = targets;
+    let tickets = wake(
+        home,
+        &targets,
+        row["section_id"].as_str().unwrap_or(""),
+        badge,
+    )
+    .await?;
     db::open(home)?.execute(
         "UPDATE heartbeat_messages SET push_due_at=NULL WHERE id=?",
         [message],
@@ -449,14 +458,34 @@ fn phones(conn: &rusqlite::Connection, owner: &str) -> Result<Vec<Value>> {
     .collect())
 }
 
-/// Pushes to these phones to open `section`, forgets tokens Expo no longer
-/// knows, and returns the tickets to ask about later. Connect takes 20
-/// targets a request. Without Connect set up, it is Ok with nothing sent.
-async fn wake(home: &Path, targets: &[Value], section: &str) -> Result<Vec<Value>> {
+/// Everything the owner has not read: the messages in their bots' chats and
+/// rooms since they last looked. The number on the app's icon.
+fn unread_total(conn: &rusqlite::Connection, owner: &str) -> Result<i64> {
+    let chats: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(unread_count),0) FROM sections WHERE owner_id=? AND peer_bot IS NULL AND purpose IS NULL AND archived_at IS NULL",
+        [owner],
+        |r| r.get(0),
+    )?;
+    let mut total = chats;
+    for room in common::rows(
+        conn,
+        "SELECT id FROM rooms WHERE owner_id=? AND archived_at IS NULL",
+        &[&owner],
+    )? {
+        total += crate::rooms::unread_count(conn, owner, room["id"].as_str().unwrap_or(""))?;
+    }
+    Ok(total)
+}
+
+/// Pushes to these phones to open `section`, with `badge` on the app's icon,
+/// forgets tokens Expo no longer knows, and returns the tickets to ask about
+/// later. Connect takes 20 targets a request. Without Connect set up, it is
+/// Ok with nothing sent.
+async fn wake(home: &Path, targets: &[Value], section: &str, badge: i64) -> Result<Vec<Value>> {
     let mut gone = vec![];
     let mut tickets = vec![];
     for batch in targets.chunks(20) {
-        let (lost, sent) = crate::services::push(home, batch, section).await?;
+        let (lost, sent) = crate::services::push(home, batch, section, badge).await?;
         gone.extend(lost);
         tickets.extend(sent);
     }
@@ -466,8 +495,11 @@ async fn wake(home: &Path, targets: &[Value], section: &str) -> Result<Vec<Value
 
 /// A reply in a bot's chat wakes the owner's phones if nobody has read it
 /// this long after it finished. Any app with the chat on screen marks it read
-/// (`hexbot.sections.mark_read`), so a reply seen as it lands wakes nothing.
-const REPLY_PUSH_DELAY: Duration = Duration::from_secs(30);
+/// (`hexbot.sections.mark_read`) as it lands, well inside this, so a reply
+/// seen on a computer wakes nothing; one nobody sees reaches the phone at once.
+const REPLY_PUSH_DELAY: Duration = Duration::from_secs(4);
+/// A card waits longer: answering one on a computer takes a moment of thought.
+const CARD_PUSH_DELAY: Duration = Duration::from_secs(30);
 
 /// After a turn in `section` finished at `done_at` without an error. Like a
 /// heartbeat message's push, it carries no text and the bot's Notify me
@@ -490,14 +522,14 @@ pub(crate) fn push_reply_later(home: &Path, section: &str, done_at: f64) {
         }
         let (home, section) = key;
         let result = async {
-            let targets = {
+            let (targets, badge) = {
                 let conn = db::open(&home)?;
                 match unread_reply(&conn, &section, done_at)? {
-                    Some(owner) => phones(&conn, &owner)?,
+                    Some(owner) => (phones(&conn, &owner)?, unread_total(&conn, &owner)?),
                     None => return Ok(()),
                 }
             };
-            let tickets = wake(&home, &targets, &section).await?;
+            let tickets = wake(&home, &targets, &section, badge).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -604,7 +636,7 @@ pub(crate) fn card_settled(home: &Path, request: &str) {
 }
 
 /// An approval or question card in `section`. Still unanswered after
-/// REPLY_PUSH_DELAY, it wakes the owner's phones, as an unread reply does:
+/// CARD_PUSH_DELAY, it wakes the owner's phones, as an unread reply does:
 /// answered at once on a computer, it wakes nothing. Like the others, the push
 /// carries no text and the bot's Notify me switch silences it.
 pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
@@ -617,20 +649,20 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
     }
     let section = section.to_owned();
     handle.spawn(async move {
-        tokio::time::sleep(REPLY_PUSH_DELAY).await;
+        tokio::time::sleep(CARD_PUSH_DELAY).await;
         if !card_due(&key) {
             return;
         }
         let home = key.0;
         let result = async {
-            let targets = {
+            let (targets, badge) = {
                 let conn = db::open(&home)?;
                 match card_owner(&conn, &section)? {
-                    Some(owner) => phones(&conn, &owner)?,
+                    Some(owner) => (phones(&conn, &owner)?, unread_total(&conn, &owner)?),
                     None => return Ok(()),
                 }
             };
-            let tickets = wake(&home, &targets, &section).await?;
+            let tickets = wake(&home, &targets, &section, badge).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -1316,6 +1348,62 @@ mod tests {
             )
             .unwrap();
         assert!(activity > 1.0, "{activity}");
+    }
+
+    #[test]
+    fn the_icon_counts_each_unread_message_in_chats_and_rooms() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users(id,display_name,role,created_at) VALUES('alice','Alice','admin',0);
+             INSERT INTO bots(name,owner_id) VALUES ('owl','alice');
+             INSERT INTO sections(id,bot,owner_id,unread_count) VALUES ('chat','owl','alice',2);
+             INSERT INTO sections(id,bot,owner_id,unread_count,peer_bot) VALUES ('thread','owl','alice',5,'fox');
+             INSERT INTO sections(id,bot,owner_id,unread_count,archived_at) VALUES ('old','owl','alice',5,1);
+             INSERT INTO rooms(id,name,owner_id) VALUES ('room','Room','alice'),('gone','Gone','alice');
+             UPDATE rooms SET archived_at=1 WHERE id='gone';
+             INSERT INTO room_members(room_id,member_kind,member_id,last_read_seq) VALUES ('room','human','alice',1);
+             INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id) VALUES
+               ('room',1,'message.bot','bot','owl'),
+               ('room',2,'message.user','human','alice'),
+               ('room',3,'message.bot','bot','owl'),
+               ('room',4,'turn.done','system',NULL),
+               ('room',5,'message.user','human','bob'),
+               ('gone',1,'message.bot','bot','owl');",
+        )
+        .unwrap();
+        // Read up to 1; your own message and room bookkeeping are not unread.
+        assert_eq!(
+            crate::rooms::unread_count(&conn, "alice", "room").unwrap(),
+            2
+        );
+        // With the newest event the count covers, so an app adds only later ones.
+        assert_eq!(
+            crate::rooms::unread(&conn, "alice", "room").unwrap(),
+            (2, 5)
+        );
+        // Threads between bots and archived chats and rooms stay off the icon.
+        assert_eq!(unread_total(&conn, "alice").unwrap(), 4);
+        // A heartbeat message adds one, as a finished reply does.
+        notice(
+            home.path(),
+            &EventHub::new(),
+            "alice",
+            "owl",
+            "The computer is down.",
+        )
+        .unwrap();
+        let chat = crate::catalog::chat_section(home.path(), "alice", "owl").unwrap();
+        let counted: i64 = conn
+            .query_row(
+                "SELECT unread_count FROM sections WHERE id=?",
+                [chat["id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(counted, 3);
+        assert_eq!(unread_total(&conn, "alice").unwrap(), 5);
     }
 
     #[test]

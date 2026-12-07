@@ -169,6 +169,35 @@ const nestedToolResult = (nested: Record<string, unknown>): unknown => {
  * the asking bot's questions arrive as hidden user rows `@<sender>: <text>`
  * and become its messages, prefix stripped.
  */
+/**
+ * Older messages, from Load earlier, put in front of the chat. Positions
+ * counted in messages move with them: where the running turn's reply goes,
+ * and how many history messages came before each fresh exchange's tools.
+ */
+export function prependHistory(state: ChatState, older: ChatMessage[]): ChatState {
+  const shown = new Set(state.messages.map(message => message.id))
+  const added = older.filter(message => !shown.has(message.id))
+  if (!added.length) return state
+  const n = added.length
+  const moved = (tools: ChatTool[]) =>
+    tools.map(tool =>
+      tool.afterHistoryCount === undefined
+        ? tool
+        : { ...tool, afterHistoryCount: tool.afterHistoryCount + n }
+    )
+  return {
+    ...state,
+    messages: [...added, ...state.messages],
+    tools: moved(state.tools),
+    ...(state.turnAt !== undefined && { turnAt: state.turnAt + n }),
+    ...(state.completingAsks && {
+      completingAsks: Object.fromEntries(
+        Object.entries(state.completingAsks).map(([bot, tools]) => [bot, moved(tools)])
+      )
+    })
+  }
+}
+
 export function historyMessages(raw: unknown[], sender?: string | null): ChatMessage[] {
   const messages: ChatMessage[] = []
   const formatted = new Map<Record<string, unknown>, ChatMessage>()

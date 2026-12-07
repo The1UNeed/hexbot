@@ -11,8 +11,15 @@ vi.mock('react-native', async () => {
   return {
     View: view, Pressable: view, Modal: () => null, TextInput: () => null, RefreshControl: () => null,
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-    FlatList: ({ ListEmptyComponent, data }: { ListEmptyComponent?: ReactNode; data: unknown[] }) =>
-      createElement('div', null, data.length ? null : ListEmptyComponent)
+    FlatList: ({
+      ListEmptyComponent,
+      ListHeaderComponent,
+      data
+    }: {
+      ListEmptyComponent?: ReactNode
+      ListHeaderComponent?: ReactNode
+      data: unknown[]
+    }) => createElement('div', null, ListHeaderComponent, data.length ? null : ListEmptyComponent)
   }
 })
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
@@ -23,6 +30,7 @@ vi.mock('../ui', async () => {
     createElement('div', { 'data-testid': testID }, children)
   return {
     Text: view, Screen: view, Glass: view, IconButton: () => null,
+    EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, PersonFace: () => null, RoomFace: () => null,
     ContextMenu: () => null, Field: () => null, ModalSheet: () => null,
     Banner: ({ message, testID }: { message: string; testID: string }) =>

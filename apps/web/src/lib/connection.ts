@@ -1,16 +1,21 @@
 /**
  * Connect sequence and reconnect supervisor (docs/client-architecture.md).
  *
- *   1. `GET <origin>/` to reach the daemon. The page never carries a credential.
- *   2. `POST /api/auth/ws-ticket` with the device token as bearer (the browser
+ *   1. `POST /api/auth/ws-ticket` with the device token as bearer (the browser
  *      cookie when the page came from the daemon), then open
- *      `/api/ws?ticket=<ticket>` within 30 seconds.
- *   3. Wait for `gateway.ready`; keep its `replay_epoch`.
- *   4. Call `hexbot.info`, `hexbot.settings.get`, `hexbot.bots.list`.
+ *      `/api/ws?ticket=<ticket>` within 30 seconds. The page never carries a
+ *      credential.
+ *   2. Wait for `gateway.ready`; keep its `replay_epoch`.
+ *   3. Call `hexbot.info`, `hexbot.settings.get`, `hexbot.bots.list`.
  *
- * Reconnect backs off 1 s → 16 s forever and resets after 30 s of stable
- * connection. A 401 on the ws-ticket means the device was revoked: the target
- * is cleared and the connect screen takes over.
+ * A socket that drops is first replaced underneath the connection: the client
+ * mints another ticket, the daemon sends the events since the last one seen,
+ * and calls still waiting go out again. Nothing here changes while that
+ * works; the store's `link` says it is happening. Only when it fails for 30
+ * seconds, or the daemon restarted, does the connection end and this
+ * supervisor reconnect: backing off 1 s → 16 s forever, reset after 30 s of
+ * stable connection. A 401 on the ws-ticket means the device was revoked: the
+ * target is cleared and the connect screen takes over.
  */
 
 import {
@@ -20,6 +25,7 @@ import {
   type PairingReply,
   readDeviceProofError
 } from '@hermes/shared'
+import { gunzipSync } from 'fflate'
 
 import { botsActions } from '../stores/bots'
 import { prefetchChats } from '../stores/chat-prefetch'
@@ -50,6 +56,52 @@ export const BACKOFF_MIN_MS = 1_000
 export const BACKOFF_MAX_MS = 16_000
 export const STABLE_RESET_MS = 30_000
 const READY_TIMEOUT_MS = 15_000
+
+/**
+ * The reads every connection starts with (`hydrate`), sent as the socket
+ * opens instead of one group after another. Each is a plain read, written
+ * exactly as the stores ask for it; a store whose call differs simply asks.
+ */
+const FIRST_READS = [
+  { method: 'hexbot.info' },
+  { method: 'hexbot.settings.get' },
+  { method: 'hexbot.memory.user.get' },
+  { method: 'hexbot.bots.list' },
+  { method: 'hexbot.rooms.list', params: { include_archived: true } },
+  { method: 'hexbot.users.me' },
+  { method: 'hexbot.sections.list', params: { include_archived: true } }
+] as const
+
+/**
+ * How long a dropped socket is waited for before the connection ends. A far
+ * daemon gets time for a network to come back. A daemon on this computer has
+ * no network between it and the app: a socket that goes there means the
+ * daemon stopped, and Reconnect now, which starts it again, should not wait.
+ */
+const RESUME_WINDOW_MS = 30_000
+const LOCAL_RESUME_WINDOW_MS = 4_000
+
+function onThisComputer(origin: string): boolean {
+  try {
+    const { hostname } = new URL(origin)
+
+    return (
+      hostname === 'localhost' ||
+      hostname === '[::1]' ||
+      hostname === '::1' ||
+      /^127(\.\d{1,3}){3}$/.test(hostname)
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * How long each try at a ticket for a replacement socket may take. The first
+ * is short: on a link that works a ticket takes a round trip or two, and a
+ * request that sits on a dead connection never fails by itself.
+ */
+const REOPEN_TIMEOUTS_MS = [2_500, 4_000, 8_000]
 
 export class UnauthorizedError extends Error {
   constructor(message = 'This device is not authorised by the daemon.') {
@@ -104,11 +156,30 @@ function defaultFetch(deps: ConnectionDeps): typeof fetch {
       })
     }
 
-    const result = await bridge.httpFetch(url, {
+    const call = bridge.httpFetch(url, {
       body: typeof init?.body === 'string' ? init.body : undefined,
       headers,
       method: init?.method
     })
+
+    // The main process gives a request 30 seconds. A caller with less time
+    // stops waiting here, and its next request gets a connection of its own.
+    const signal = init?.signal
+
+    const result = signal
+      ? await Promise.race([
+          call,
+          new Promise<never>((_, reject) => {
+            const abort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+
+            if (signal.aborted) {
+              abort()
+            } else {
+              signal.addEventListener('abort', abort, { once: true })
+            }
+          })
+        ])
+      : await call
 
     return new Response(result.text, {
       headers: result.headers,
@@ -131,6 +202,25 @@ export async function probeDaemon(origin: string, deps: ConnectionDeps = {}): Pr
   } catch (error) {
     throw new UnreachableError(error instanceof Error ? error.message : String(error))
   }
+}
+
+/** The first address to arrive; if none does, the first reason why. */
+function firstTicket(tries: Promise<string>[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let failed = 0
+    let reason: unknown
+
+    for (const attempt of tries) {
+      attempt.then(resolve, error => {
+        reason ??= error
+        failed += 1
+
+        if (failed === tries.length) {
+          reject(reason)
+        }
+      })
+    }
+  })
 }
 
 function withDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -168,7 +258,8 @@ async function mintTicket(
   origin: string,
   bearer: string,
   remote: boolean,
-  deps: ConnectionDeps
+  deps: ConnectionDeps,
+  timeoutMs?: number
 ): Promise<string> {
   const doFetch = deps.fetch ?? defaultFetch(deps)
   const url = `${origin}/api/auth/ws-ticket`
@@ -178,6 +269,11 @@ async function mintTicket(
 
   try {
     response = await doFetch(url, {
+      // Giving up closes the connection the request sat on, so the next try
+      // gets a new one instead of the same dead one.
+      ...(timeoutMs !== undefined &&
+        typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function' && { signal: AbortSignal.timeout(timeoutMs) }),
       ...(bearer
         ? {
             headers: {
@@ -219,7 +315,8 @@ async function mintTicket(
 /** The `/api/ws` URL with a single-use ticket from the device credential. */
 export async function resolveWsUrl(
   target: ConnectionTarget,
-  deps: ConnectionDeps = {}
+  deps: ConnectionDeps = {},
+  timeoutMs?: number
 ): Promise<string> {
   const origin = targetOrigin(target)
   const url = new URL(origin)
@@ -229,7 +326,8 @@ export async function resolveWsUrl(
     origin,
     await bearerToken(target, deps),
     target.kind === 'remote',
-    deps
+    deps,
+    timeoutMs
   )
 
   return buildHermesWebSocketUrl({ ...base, authParam: ['ticket', ticket] })
@@ -483,8 +581,10 @@ export class ConnectionSupervisor {
   private async open(target: ConnectionTarget, generation: number): Promise<void> {
     // A request can stall without failing. Give up on it, or the one attempt
     // allowed at a time would hold Reconnect now forever.
+    // The ticket is the first thing asked of the daemon: every round trip
+    // before the socket is one more wait on a far link.
     const wsUrl = await withDeadline(
-      probeDaemon(targetOrigin(target), this.deps).then(() => resolveWsUrl(target, this.deps)),
+      resolveWsUrl(target, this.deps),
       READY_TIMEOUT_MS,
       'The daemon did not answer.'
     )
@@ -494,6 +594,8 @@ export class ConnectionSupervisor {
     }
 
     const client = new HexbotRpcClient(wsUrl, {
+      anticipate: FIRST_READS,
+      inflate: gunzipSync,
       onSocketClose: event => {
         // 4401/4403 are the gateway's auth close codes; treat them the same
         // as a 401 on the ticket mint.
@@ -503,6 +605,10 @@ export class ConnectionSupervisor {
 
         return false
       },
+      reopen: attempt => this.reopen(target, generation, attempt),
+      resumeWindowMs: onThisComputer(targetOrigin(target))
+        ? LOCAL_RESUME_WINDOW_MS
+        : RESUME_WINDOW_MS,
       socketFactory: this.deps.socketFactory
     })
 
@@ -548,6 +654,28 @@ export class ConnectionSupervisor {
       }
     })
 
+    client.onLink(link => {
+      if (generation !== this.generation || client !== this.client) {
+        return
+      }
+
+      if (link === 'down') {
+        // The daemon let go of this computer with the socket, and failed
+        // what bots were running here; the page keeps everything else.
+        connectionClosed()
+        connectionActions().setLink('down')
+
+        return
+      }
+
+      // The same connection on a new socket. Only what the daemon ties to
+      // one socket starts again: this computer, this app's report, and
+      // links to media (anything that reads `connects`).
+      connectionActions().resumed()
+      void offerThisComputer()
+      connectionOpened()
+    })
+
     this.adoptEpoch(payload.replay_epoch ?? null)
 
     this.connectedAt = Date.now()
@@ -562,6 +690,60 @@ export class ConnectionSupervisor {
     watchThisApp()
     connectionOpened()
     void useUpdateRun.getState().refresh()
+  }
+
+  /**
+   * Another ticket for the socket's replacement, or null when this is not a
+   * bad link: a stopped supervisor, or a refusal, which the full reconnect
+   * shows for what it is.
+   */
+  private async reopen(
+    target: ConnectionTarget,
+    generation: number,
+    attempt: number
+  ): Promise<null | string> {
+    if (generation !== this.generation || this.stopped) {
+      return null
+    }
+
+    const timeoutMs = REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10_000
+
+    try {
+      // What killed the socket often killed the idle connections a request
+      // would reuse. After a first try that went nowhere, two go out at
+      // once: they cannot both be given the same dead connection, and a
+      // ticket nobody uses expires by itself.
+      return await firstTicket(
+        Array.from({ length: attempt === 1 ? 1 : 2 }, () =>
+          resolveWsUrl(target, this.deps, timeoutMs)
+        )
+      )
+    } catch (error) {
+      if (error instanceof UnauthorizedError || error instanceof DeviceProofError) {
+        return null
+      }
+
+      throw error
+    }
+  }
+
+  /**
+   * The network changed, the computer woke, or the app came back to the
+   * front: find out now whether the daemon still answers instead of at the
+   * next heartbeat, and stop waiting out a backoff.
+   */
+  nudge(): void {
+    if (this.client) {
+      this.client.probe()
+
+      return
+    }
+
+    if (this.retryTimer && this.target && !this.stopped) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+      void this.attemptConnect()
+    }
   }
 
   /**
@@ -735,7 +917,20 @@ export class ConnectionSupervisor {
 let supervisor: ConnectionSupervisor | null = null
 
 export function getSupervisor(): ConnectionSupervisor {
-  supervisor ??= new ConnectionSupervisor()
+  if (!supervisor) {
+    const created = new ConnectionSupervisor()
+
+    supervisor = created
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => created.nudge())
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          created.nudge()
+        }
+      })
+    }
+  }
 
   return supervisor
 }

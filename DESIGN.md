@@ -414,12 +414,8 @@ more freedom and more capability than a hosted product can offer.
   threads, jobs and delegates keep theirs. Online or offline shows only in tool results,
   and every call checks the live grant (`computersNow`).
   - The bots' computer: commands run there through `cua sb exec`, without
-    the OS sandbox, since it is easy to reset. Bypass runs them; Manual asks
-    for each (Allow for now covers it); Auto runs routine dev work (package
-    installs, read-only fetches, git clone/pull/fetch) freely and sends only
-    higher-impact commands to the reviewer: root escalation, remote host
-    shells/transfers, `git push`, outbound network uploads/mutations, broad
-    deletes, or piping into a shell (`riskyCommand` in the extension).
+    the OS sandbox, since it is easy to reset. Auto and Bypass run them
+    without prompting; Manual asks for each (Allow for now covers it).
     `full_access` is refused there.
   - This computer: bash in the OS sandbox exactly as before. Its desktop is
     shared through Cua's direct connection on loopback (`cua host setup
@@ -531,6 +527,13 @@ more freedom and more capability than a hosted product can offer.
   change, or an update changes Hexbot's own tools, the chat is rebuilt with
   them at its next message; rooms, threads between bots, jobs and delegates
   keep what they started with. Skill reads use current bodies and grants.
+- A chat of 100,000 tokens or more whose provider cache has expired is
+  summarised when its owner next writes, before the reply, which would
+  otherwise reread all of it uncached. Pi's summary request never reads the
+  cache, so summarising sooner would save nothing, and a chat nobody returns
+  to costs nothing. Stop or Recall ends the summary too, and a failed one
+  never holds up the reply. Rooms, jobs, threads between bots and background
+  results are left alone.
 - Sidebar: one list of bots and rooms, newest message first. A bot moves up
   when you write in its chat and when it posts there; work out of sight
   (threads between bots, rooms, jobs, heartbeat runs, dreams) leaves it in
@@ -546,6 +549,18 @@ more freedom and more capability than a hosted product can offer.
 - Talks directly to the daemon's JSON-RPC WebSocket at `/api/ws`, extended by
   `hexbot.*` methods (bots, sections, rooms add-member, memory, pairing).
   No middle server.
+- One socket, made for a bad link. The daemon is reached over a LAN,
+  Tailscale or a Connect tunnel, from an Electron page that cannot fetch
+  from it, a browser and a phone, and it also asks the app for work (the
+  user's computers): a WebSocket is the one transport all of them have. What
+  chat products get from separate HTTP requests and a resumable stream,
+  Hexbot gets on that socket. A request carries a key and runs once however
+  often it is sent. Events have a position, and a new socket continues from
+  the last one seen. A large answer arrives in compressed pieces, and one
+  nobody waits for arrives behind everything else. Losing the socket never
+  takes the page away: the app keeps what it shows, waits, and carries on
+  (`docs/api.md`, "Connection"). What a single TCP connection cannot do is
+  outrun lost packets; nothing above it can.
 - The same bundle is served to LAN browsers by the daemon with a cookie
   session.
 - Grok Bot's layout and interactions are reproduced as patterns with
@@ -557,8 +572,15 @@ more freedom and more capability than a hosted product can offer.
   sending. The daemon transcribes it with the one provider the user chose,
   on its own computer, on the user's server or in the cloud, and never falls
   back to another, so choosing this computer keeps audio off the cloud. It
-  is the user's and not a plugin: it is set up in Settings, Voice, and bots
-  never get it. One daemon connection at a time (several in the Connect
+  is the user's and no bot's: it is installed from Settings, Plugins, which
+  brings the microphone and Settings, Voice, and bots never get it. Its
+  engines and models are not in any package; they download when the user
+  chooses a model. A local model runs in the runtime the user picks among
+  those the computer can use (ONNX Runtime, whisper.cpp, the Mac's Neural
+  Engine, MLX, or vLLM on an NVIDIA card), in a child process the daemon
+  stops after each recording, after some minutes unused, or never, as the
+  user chooses; after each recording is the default, since memory matters
+  more than a second of loading. One daemon connection at a time (several in the Connect
   milestone).
 - Bot avatars: uploaded image, generated initials by default.
 - While a bot works, one line at the foot of its turn says what it is doing:

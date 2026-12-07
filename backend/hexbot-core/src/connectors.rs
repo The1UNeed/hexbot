@@ -357,7 +357,7 @@ pub fn toolsets(home: &Path, bot: &str) -> Result<Vec<String>> {
             let vm_runs = on_vm && crate::machines::vm_usable(home)?;
             crate::machines::capabilities_in(computers, bot, vm_runs)
         }
-        None => (sets.iter().any(|s| s == "terminal"), true),
+        None => (sets.iter().any(|s| s == "terminal"), cfg!(unix)),
     };
     for (set, on) in [
         (COMPUTER_TOOLSETS[0].0, terminal),
@@ -1182,6 +1182,12 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
     // here, without saving it, so a missing Cua never marks it broken (a
     // user's computer runs its own).
     if id == crate::machines::COMPUTER_USE {
+        if cfg!(not(unix)) {
+            return Ok(json!({
+                "ok": false,
+                "message": "Computer Use on this computer and the bots' computer is unavailable when Hexbot runs on Windows. Your other computers can still share theirs from Hexbot there."
+            }));
+        }
         let on = crate::machines::vm_on(home)?;
         let cua = crate::machines::cua_here(home)?;
         let vm = on && cua;
@@ -1586,7 +1592,16 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
             let on = p["enabled"]
                 .as_bool()
                 .ok_or_else(|| Error::new(4200, "missing parameter: enabled"))?;
-            set_enabled(home, bot, required(p, "id")?, on)?;
+            let target = required(p, "id")?;
+            let delete_epoch = crate::computers::bot_delete_epoch(home, bot);
+            {
+                let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+                if crate::computers::bot_delete_epoch(home, bot) != delete_epoch {
+                    return Err(Error::new(4204, format!("Bot not found: {bot}")));
+                }
+                bot_owner(home, caller, bot)?;
+                set_enabled(home, bot, target, on)?;
+            }
             Ok(json!({"connector":get(home,Some(bot),id)?}))
         }
         "hexbot.connectors.setup" => {
@@ -1738,6 +1753,7 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
                 if s["account"].is_null()
                     && (id != "web_search" || get(home, None, id)?["ready"] != true)
                 {
+                    let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
                     for bot in names(home)? {
                         if enabled(home, &bot, id)? {
                             set_enabled(home, &bot, id, false)?;
@@ -1991,6 +2007,11 @@ async fn http_message(mut response: reqwest::Response, id: Option<u64>) -> Resul
     }
     Ok(message)
 }
+/// Reason returned when checked stdio MCP dispatch (Computer Use and Vault
+/// fills) is requested on a Windows daemon, where Tokio's blocking `ChildStdin`
+/// cannot order non-blocking pipe writes against Stop and Vault edits.
+pub(crate) const WINDOWS_CHECKED_MCP_UNAVAILABLE: &str = "Computer Use on this computer and the bots' computer, and Vault fills, are unavailable when Hexbot runs on Windows.";
+
 impl McpSession {
     async fn connect(entry: &Value, env: &BTreeMap<String, String>) -> Result<Self> {
         tokio::time::timeout(MCP_TIMEOUT, Self::connect_inner(entry, env))
@@ -2157,6 +2178,305 @@ impl McpSession {
         )
         .await
         .map_err(|_| transport_error("request timed out"))??;
+        Self::unwrap_response(response)
+    }
+    /// Run `check_policy` (grants, SQLite policy, Vault file stamp) under `gate`
+    /// outside `dispatch_critical`, then check `check_stop` (fast in-memory Stop
+    /// state) under `dispatch_critical` right before EVERY non-blocking write
+    /// chunk until the complete JSON-RPC line including its `\n` delimiter is
+    /// written, releasing `gate` before awaiting the MCP server's reply.
+    /// When `refuse_if_gate_waited` is true and `gate` was contended, policy
+    /// and Stop are still verified under `gate`, then `gate_waited_error()` is
+    /// returned with `evict_session = false` so desktop actions can re-resolve
+    /// the focused/targeted window before sending input.
+    /// Returns `(result, evict_session)` where `evict_session` is false only
+    /// for a clean pre-first-byte refusal and true once any byte has entered
+    /// stdin (including a partial frame cancelled mid-write), or after any
+    /// transport error or timeout.
+    #[allow(clippy::too_many_arguments)]
+    async fn request_checked(
+        &mut self,
+        home: &Path,
+        method: &str,
+        params: Value,
+        gate: &tokio::sync::Mutex<()>,
+        refuse_if_gate_waited: bool,
+        check_policy: impl Fn() -> Result<()>,
+        check_stop: impl Fn() -> Result<()>,
+    ) -> (Result<Value>, bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        // Serialize the JSON-RPC frame BEFORE acquiring `dispatch_gate` and
+        // running `check_policy` so no formatting sits between the Vault file
+        // stamp check and the first `poll_write`.
+        let payload = format!("{message}\n");
+        let bytes = payload.as_bytes();
+        let mut evict_session = false;
+        let response = tokio::time::timeout(MCP_TIMEOUT, async {
+            match &mut self.transport {
+                #[cfg(not(unix))]
+                McpTransport::Stdio { input, output, .. } => {
+                    // On Windows, Tokio's `ChildStdin` wraps `std::process::ChildStdin`
+                    // in `tokio::io::Blocking`, so `poll_write` buffers onto a blocking
+                    // worker instead of executing a non-blocking pipe write ordered
+                    // against Stop and Vault edits. Windows daemon tool isolation is
+                    // unsupported (`windows_sandbox.rs`); refuse checked stdio MCP
+                    // dispatch explicitly rather than weakening the dispatch guarantee.
+                    let _ = (input, output, bytes);
+                    Err(Error::new(4302, WINDOWS_CHECKED_MCP_UNAVAILABLE))
+                }
+                #[cfg(unix)]
+                McpTransport::Stdio { input, output, .. } => {
+                    {
+                        #[cfg(test)]
+                        crate::computers::signal_dispatch_wait(home);
+                        let (waited, _guard) = match gate.try_lock() {
+                            Ok(guard) => (false, guard),
+                            Err(_) => (true, gate.lock().await),
+                        };
+                        if waited && refuse_if_gate_waited {
+                            check_policy()?;
+                            {
+                                let _crit = crate::computers::dispatch_critical(home);
+                                check_stop()?;
+                            }
+                            return Err(gate_waited_error());
+                        }
+                        #[cfg(test)]
+                        crate::computers::maybe_pause_before_write(
+                            home,
+                            message["params"]["name"].as_str(),
+                            input,
+                        )
+                        .await;
+                        // Bound how long a stalled subprocess stdin pipe can
+                        // hold dispatch_gate so Stop and policy updates never
+                        // wait for the full MCP_TIMEOUT.
+                        #[cfg(test)]
+                        const DISPATCH_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+                        #[cfg(not(test))]
+                        const DISPATCH_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+                        let stop_notify = crate::computers::stop_notify(home);
+                        use tokio::io::AsyncWrite;
+                        let write_res = tokio::time::timeout(DISPATCH_WRITE_TIMEOUT, async {
+                            enum WriteStep {
+                                Wrote(usize),
+                                RecheckStop,
+                            }
+                            let mut written = 0;
+                            let mut recheck_policy = true;
+                            while written < bytes.len() {
+                                // Run `check_policy` (including Vault's external
+                                // file stamp) OUTSIDE `dispatch_critical`, then
+                                // acquire `dispatch_critical` via `try_lock`. If
+                                // `dispatch_critical` was contended, wait for it
+                                // to clear, drop it, and recheck `check_policy`
+                                // BEFORE taking `_crit` + `check_stop` +
+                                // non-blocking Unix `poll_write`. Keep Stop
+                                // cancellation active for EVERY chunk until the
+                                // complete request and its `\n` delimiter land
+                                // directly in the OS pipe fd.
+                                let step = {
+                                    let stop_woke = stop_notify.notified();
+                                    tokio::pin!(stop_woke);
+                                    stop_woke.as_mut().enable();
+                                    let mut write_chunk = std::future::poll_fn(|cx| {
+                                        let _crit = loop {
+                                            if recheck_policy {
+                                                if let Err(err) = check_policy() {
+                                                    return std::task::Poll::Ready(Err((
+                                                        err, false,
+                                                    )));
+                                                }
+                                                recheck_policy = false;
+                                            }
+                                            if let Some(guard) =
+                                                crate::computers::try_dispatch_critical(home)
+                                            {
+                                                break guard;
+                                            }
+                                            #[cfg(test)]
+                                            crate::computers::signal_critical_contention(home);
+                                            if refuse_if_gate_waited {
+                                                if written == 0 {
+                                                    // Wait for `dispatch_critical` to clear, then
+                                                    // check Stop before asking the caller to
+                                                    // re-resolve target windows so Stop stays
+                                                    // authoritative over `gate_waited_error`.
+                                                    let _crit =
+                                                        crate::computers::dispatch_critical(home);
+                                                    if let Err(err) = check_stop() {
+                                                        return std::task::Poll::Ready(Err((
+                                                            err, false,
+                                                        )));
+                                                    }
+                                                    return std::task::Poll::Ready(Err((
+                                                        gate_waited_error(),
+                                                        false,
+                                                    )));
+                                                }
+                                                // Partial frame already entered stdin before
+                                                // contention: discard the MCP session instead of
+                                                // completing input into an untrusted target.
+                                                return std::task::Poll::Ready(Err((
+                                                    Error::new(
+                                                        4302,
+                                                        "The screen changed before this ran. Take a screenshot and try again.",
+                                                    ),
+                                                    true,
+                                                )));
+                                            }
+                                            drop(crate::computers::dispatch_critical(home));
+                                            recheck_policy = true;
+                                        };
+                                        if let Err(err) = check_stop() {
+                                            return std::task::Poll::Ready(Err((err, false)));
+                                        }
+                                        #[cfg(test)]
+                                        let slice = {
+                                            let rem = &bytes[written..];
+                                            match crate::computers::active_short_write_limit(
+                                                home, written,
+                                            ) {
+                                                Some(limit) if limit < rem.len() => &rem[..limit],
+                                                _ => rem,
+                                            }
+                                        };
+                                        #[cfg(not(test))]
+                                        let slice = &bytes[written..];
+                                        match std::pin::Pin::new(&mut *input).poll_write(cx, slice)
+                                        {
+                                            std::task::Poll::Pending => {
+                                                if refuse_if_gate_waited {
+                                                    #[cfg(test)]
+                                                    crate::computers::signal_first_write_pending(
+                                                        home,
+                                                    );
+                                                    if written == 0 {
+                                                        // No bytes entered stdin: keep the
+                                                        // session and re-resolve target
+                                                        // windows before retrying so focus
+                                                        // cannot drift while stalled.
+                                                        return std::task::Poll::Ready(Err((
+                                                            gate_waited_error(),
+                                                            false,
+                                                        )));
+                                                    }
+                                                    // Partial frame already entered stdin
+                                                    // before the pipe stalled: discard the
+                                                    // session rather than completing input
+                                                    // into an untrusted focus target.
+                                                    return std::task::Poll::Ready(Err((
+                                                        Error::new(
+                                                            4302,
+                                                            "The screen changed before this ran. Take a screenshot and try again.",
+                                                        ),
+                                                        true,
+                                                    )));
+                                                }
+                                                recheck_policy = true;
+                                                #[cfg(test)]
+                                                crate::computers::signal_first_write_pending(home);
+                                                std::task::Poll::Pending
+                                            }
+                                            std::task::Poll::Ready(Ok(0)) => {
+                                                std::task::Poll::Ready(Err((
+                                                    transport_error("unexpected EOF"),
+                                                    true,
+                                                )))
+                                            }
+                                            std::task::Poll::Ready(Ok(n)) => {
+                                                std::task::Poll::Ready(Ok(n))
+                                            }
+                                            std::task::Poll::Ready(Err(err)) => {
+                                                std::task::Poll::Ready(Err((err.into(), true)))
+                                            }
+                                        }
+                                    });
+                                    tokio::select! {
+                                        biased;
+                                        res = &mut write_chunk => match res {
+                                            Ok(n) => Ok(WriteStep::Wrote(n)),
+                                            Err((err, transport_failed)) => {
+                                                if transport_failed {
+                                                    evict_session = true;
+                                                }
+                                                Err(err)
+                                            }
+                                        },
+                                        _ = &mut stop_woke => Ok(WriteStep::RecheckStop),
+                                    }
+                                }?;
+                                match step {
+                                    WriteStep::Wrote(n) => {
+                                        evict_session = true;
+                                        written += n;
+                                        if written < bytes.len() {
+                                            recheck_policy = true;
+                                            #[cfg(test)]
+                                            crate::computers::maybe_pause_after_short_write(
+                                                home, input,
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    WriteStep::RecheckStop => {
+                                        let _crit = crate::computers::dispatch_critical(home);
+                                        check_stop()?;
+                                    }
+                                }
+                            }
+                            // On Unix, `ChildStdin::poll_write` already wrote all
+                            // bytes directly to the OS pipe fd inside `_crit`;
+                            // `flush` is a no-op returning `Ready(Ok(()))`.
+                            input.flush().await?;
+                            Ok::<_, Error>(())
+                        })
+                        .await;
+                        match write_res {
+                            Ok(inner) => inner?,
+                            Err(_) => {
+                                evict_session = true;
+                                return Err(transport_error("request dispatch timed out"));
+                            }
+                        }
+                    }
+                    Self::read_stdio_response(input, output, id).await
+                }
+                _ => {
+                    {
+                        #[cfg(test)]
+                        crate::computers::signal_dispatch_wait(home);
+                        let (waited, _guard) = match gate.try_lock() {
+                            Ok(guard) => (false, guard),
+                            Err(_) => (true, gate.lock().await),
+                        };
+                        check_policy()?;
+                        {
+                            let _crit = crate::computers::dispatch_critical(home);
+                            check_stop()?;
+                        }
+                        if waited && refuse_if_gate_waited {
+                            return Err(gate_waited_error());
+                        }
+                        evict_session = true;
+                    }
+                    self.send(message, Some(id)).await
+                }
+            }
+        })
+        .await;
+        let result = match response {
+            Ok(inner) => inner.and_then(Self::unwrap_response),
+            Err(_) => {
+                evict_session = true;
+                Err(transport_error("request timed out"))
+            }
+        };
+        (result, evict_session)
+    }
+    fn unwrap_response(response: Value) -> Result<Value> {
         if let Some(error) = response.get("error") {
             return Err(transport_error(
                 error["message"]
@@ -2169,47 +2489,54 @@ impl McpSession {
             .cloned()
             .ok_or_else(|| transport_error("missing result"))
     }
+    async fn read_stdio_response(
+        input: &mut tokio::process::ChildStdin,
+        output: &mut BufReader<tokio::process::ChildStdout>,
+        id: u64,
+    ) -> Result<Value> {
+        loop {
+            let mut bytes = vec![];
+            loop {
+                let available = output.fill_buf().await?;
+                if available.is_empty() {
+                    return Err(transport_error("server closed its output"));
+                }
+                let count = available
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map(|n| n + 1)
+                    .unwrap_or(available.len());
+                let newline = available[count - 1] == b'\n';
+                if bytes.len() + count > MCP_MAX_BYTES {
+                    return Err(transport_error("response exceeds 8 MiB"));
+                }
+                bytes.extend_from_slice(&available[..count]);
+                output.consume(count);
+                if newline {
+                    break;
+                }
+            }
+            let response: Value = serde_json::from_slice(&bytes)
+                .map_err(|_| transport_error("invalid JSON response"))?;
+            if response["id"].as_u64() == Some(id) && response.get("method").is_none() {
+                return Ok(response);
+            }
+            if response.get("id").is_some() && response.get("method").is_some() {
+                let error = json!({"jsonrpc":"2.0","id":response["id"],"error":{"code":-32601,"message":"Client method not supported"}});
+                input.write_all(format!("{error}\n").as_bytes()).await?;
+                input.flush().await?;
+            }
+        }
+    }
     async fn send(&mut self, message: Value, id: Option<u64>) -> Result<Value> {
         match &mut self.transport {
             McpTransport::Stdio { input, output, .. } => {
                 input.write_all(format!("{message}\n").as_bytes()).await?;
                 input.flush().await?;
-                if id.is_none() {
+                let Some(id) = id else {
                     return Ok(json!({}));
-                }
-                loop {
-                    let mut bytes = vec![];
-                    loop {
-                        let available = output.fill_buf().await?;
-                        if available.is_empty() {
-                            return Err(transport_error("server closed its output"));
-                        }
-                        let count = available
-                            .iter()
-                            .position(|b| *b == b'\n')
-                            .map(|n| n + 1)
-                            .unwrap_or(available.len());
-                        let newline = available[count - 1] == b'\n';
-                        if bytes.len() + count > MCP_MAX_BYTES {
-                            return Err(transport_error("response exceeds 8 MiB"));
-                        }
-                        bytes.extend_from_slice(&available[..count]);
-                        output.consume(count);
-                        if newline {
-                            break;
-                        }
-                    }
-                    let response: Value = serde_json::from_slice(&bytes)
-                        .map_err(|_| transport_error("invalid JSON response"))?;
-                    if response["id"].as_u64() == id && response.get("method").is_none() {
-                        return Ok(response);
-                    }
-                    if response.get("id").is_some() && response.get("method").is_some() {
-                        let error = json!({"jsonrpc":"2.0","id":response["id"],"error":{"code":-32601,"message":"Client method not supported"}});
-                        input.write_all(format!("{error}\n").as_bytes()).await?;
-                        input.flush().await?;
-                    }
-                }
+                };
+                Self::read_stdio_response(input, output, id).await
             }
             McpTransport::Http {
                 client,
@@ -2359,6 +2686,18 @@ pub async fn mcp_call_config(
     let session = configured_session(home, bot, server, config).await?;
     call_on(home, bot, server, session, tool, args).await
 }
+/// Internal sentinel returned when a desktop action had to wait on a contended
+/// `dispatch_gate` so the caller re-resolves target windows before sending.
+const GATE_WAITED_CODE: i64 = 4299;
+pub(crate) fn gate_waited_error() -> Error {
+    Error::new(
+        GATE_WAITED_CODE,
+        "dispatch_gate contended; re-resolve desktop target",
+    )
+}
+pub(crate) fn is_gate_waited(err: &Error) -> bool {
+    err.code == GATE_WAITED_CODE
+}
 /// One tool call where `check` runs once the session that sends it is up
 /// and held, right before the request is written: nothing it checked can
 /// change while a connection starts in between.
@@ -2374,7 +2713,66 @@ pub async fn mcp_call_config_checked(
     tool: &str,
     args: Value,
     expect_ready: bool,
-    check: impl FnOnce() -> Result<()>,
+    check_policy: impl Fn() -> Result<()>,
+    check_stop: impl Fn() -> Result<()>,
+) -> Result<Value> {
+    mcp_call_config_checked_inner(
+        home,
+        bot,
+        server,
+        config,
+        tool,
+        args,
+        expect_ready,
+        false,
+        check_policy,
+        check_stop,
+    )
+    .await
+}
+/// Variant of `mcp_call_config_checked` for desktop actions that depend on the
+/// currently focused/targeted window: if `dispatch_gate` was contended, still
+/// verifies policy + Stop under the gate and returns `gate_waited_error()` so
+/// the caller re-resolves target windows instead of acting on a stale snapshot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn mcp_call_config_checked_fresh(
+    home: &Path,
+    bot: &str,
+    server: &str,
+    config: &Value,
+    tool: &str,
+    args: Value,
+    expect_ready: bool,
+    refuse_if_gate_waited: bool,
+    check_policy: impl Fn() -> Result<()>,
+    check_stop: impl Fn() -> Result<()>,
+) -> Result<Value> {
+    mcp_call_config_checked_inner(
+        home,
+        bot,
+        server,
+        config,
+        tool,
+        args,
+        expect_ready,
+        refuse_if_gate_waited,
+        check_policy,
+        check_stop,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+async fn mcp_call_config_checked_inner(
+    home: &Path,
+    bot: &str,
+    server: &str,
+    config: &Value,
+    tool: &str,
+    args: Value,
+    expect_ready: bool,
+    refuse_if_gate_waited: bool,
+    check_policy: impl Fn() -> Result<()>,
+    check_stop: impl Fn() -> Result<()>,
 ) -> Result<Value> {
     let session = if expect_ready {
         // The session already up for exactly this config and these
@@ -2400,12 +2798,20 @@ pub async fn mcp_call_config_checked(
         configured_session(home, bot, server, config).await?
     };
     let mut held = session.lock().await;
-    check()?;
-    let result = held
-        .request("tools/call", json!({"name":tool,"arguments":args}))
+    let gate = crate::computers::dispatch_gate(home);
+    let (result, evict_session) = held
+        .request_checked(
+            home,
+            "tools/call",
+            json!({"name":tool,"arguments":args}),
+            &gate,
+            refuse_if_gate_waited,
+            check_policy,
+            check_stop,
+        )
         .await;
     drop(held);
-    if result.is_err() {
+    if evict_session && result.is_err() {
         close_config(home, bot, server).await;
     }
     result

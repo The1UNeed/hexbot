@@ -188,6 +188,49 @@ fn private_dir(home: &Path, owner: &str) -> Result<()> {
 fn vault_path(home: &Path, owner: &str) -> Result<PathBuf> {
     Ok(dir(home, owner)?.join("vault.kdbx"))
 }
+/// Fast filesystem fingerprint of the user's vault file (`len`, `modified`,
+/// and Unix `dev`/`ino`/`ctime`) checked under `dispatch_gate` to detect
+/// out-of-process edits (such as KeePassXC) without touching the OS keyring or
+/// decrypting KDBX.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+pub fn file_stamp(home: &Path, owner: &str) -> Result<Option<FileStamp>> {
+    let path = vault_path(home, owner)?;
+    match std::fs::metadata(&path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            let (dev, ino, ctime, ctime_nsec) = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            };
+            Ok(Some(FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                #[cfg(unix)]
+                ctime,
+                #[cfg(unix)]
+                ctime_nsec,
+            }))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
 fn key_path(home: &Path, owner: &str) -> Result<PathBuf> {
     Ok(dir(home, owner)?.join("vault.key"))
 }
@@ -626,6 +669,8 @@ fn store_key(home: &Path, owner: &str, key: &str) -> Result<()> {
 /// before the rename.
 fn lock(home: &Path, owner: &str) -> Result<MutexGuard<'static, ()>> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    #[cfg(test)]
+    crate::computers::signal_vault_lock_wait(home);
     let guard = LOCK
         .get_or_init(Default::default)
         .lock()
@@ -707,7 +752,19 @@ fn load_or_new(home: &Path, owner: &str) -> Result<Vault> {
     })
 }
 
-fn persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<()> {
+struct StagedPersist {
+    owner: String,
+    path: PathBuf,
+    parent: PathBuf,
+    tmp: tempfile::NamedTempFile,
+    expected_stamp: Option<FileStamp>,
+    digest: [u8; 32],
+}
+
+/// Encrypt the vault, check for concurrent external writes, store any new
+/// keyring entry, and write + fsync the replacement temp file completely
+/// outside `dispatch_gate` so slow keyring/KDBX work never delays Stop.
+fn stage_persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<StagedPersist> {
     private_dir(home, owner)?;
     let mut bytes = Vec::new();
     vault
@@ -715,8 +772,11 @@ fn persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<()> {
         .save(&mut bytes, database_key(&vault.key))
         .map_err(|e| Error::new(5300, format!("Hexbot can't save your vault: {e}")))?;
     // A KeePass app may have saved the file since it was read: writing this
-    // copy would undo that, so the change is refused and read again.
+    // copy would undo that, so the change is refused and read again. Capture
+    // the file stamp before checking the digest so `finish_staged` can recheck
+    // under `dispatch_gate` right before the atomic rename.
     let path = vault_path(home, owner)?;
+    let expected_stamp = file_stamp(home, owner)?;
     match vault.read {
         Some(read) => {
             let now = std::fs::read(&path).map(|now| digest(&now)).ok();
@@ -725,7 +785,7 @@ fn persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<()> {
             }
         }
         // A new vault never replaces one that appeared meanwhile.
-        None if path.exists() => return Err(changed_elsewhere()),
+        None if path.exists() || expected_stamp.is_some() => return Err(changed_elsewhere()),
         None => {}
     }
     // The key first, so a vault never lands without the key that opens it.
@@ -733,9 +793,80 @@ fn persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<()> {
         store_key(home, owner, &vault.key)?;
         vault.unsaved_key = false;
     }
-    common::atomic_write(&path, &bytes)?;
-    vault.read = Some(digest(&bytes));
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::new(4202, "invalid path"))?
+        .to_owned();
+    let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+    std::io::Write::write_all(&mut tmp, &bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(StagedPersist {
+        owner: owner.to_owned(),
+        path,
+        parent,
+        tmp,
+        expected_stamp,
+        digest: digest(&bytes),
+    })
+}
+
+/// Recheck the file stamp and any explicitly granted bots, atomically rename
+/// the prepared temp file into place, and bump the item epoch while holding
+/// `gate` (when supplied), releasing `gate` immediately before syncing the
+/// parent directory.
+fn finish_staged(
+    home: &Path,
+    vault: &mut Vault,
+    staged: StagedPersist,
+    bump_id: Option<&str>,
+    granted_bots: &[(String, u64)],
+    gate: Option<&tokio::sync::Mutex<()>>,
+    check_stop: Option<&dyn Fn() -> Result<()>>,
+) -> Result<()> {
+    #[cfg(test)]
+    if gate.is_some() {
+        crate::computers::signal_dispatch_wait(home);
+    }
+    {
+        let _guard = gate.map(|gate| gate.blocking_lock());
+        for (bot, delete_epoch) in granted_bots {
+            if crate::computers::bot_delete_epoch(home, bot) != *delete_epoch {
+                return Err(Error::new(4204, format!("Bot not found: {bot}")));
+            }
+            common::bot_owner(home, &staged.owner, bot)?;
+        }
+        // Recheck the Vault file stamp last, immediately before the atomic
+        // rename, so an external KeePassXC save during bot validation cannot
+        // be overwritten.
+        if file_stamp(home, &staged.owner)? != staged.expected_stamp {
+            return Err(changed_elsewhere());
+        }
+        // When invoked by a bot tool that Stop can cancel, order the final
+        // Stop check atomically with the rename under `dispatch_critical` so
+        // an aborted worker never commits after Stop returns.
+        let _crit = check_stop
+            .is_some()
+            .then(|| crate::computers::dispatch_critical(home));
+        if let Some(check) = check_stop {
+            check()?;
+        }
+        staged
+            .tmp
+            .persist(&staged.path)
+            .map_err(|e| Error::from(e.error))?;
+        if let Some(id) = bump_id {
+            crate::computers::bump_vault_item_epoch(home, id);
+        }
+    }
+    #[cfg(unix)]
+    std::fs::File::open(&staged.parent)?.sync_all()?;
+    vault.read = Some(staged.digest);
     Ok(())
+}
+
+fn persist(home: &Path, owner: &str, vault: &mut Vault) -> Result<()> {
+    let staged = stage_persist(home, owner, vault)?;
+    finish_staged(home, vault, staged, None, &[], None, None)
 }
 
 /// The vault changed in another app between reading and writing it.
@@ -1252,22 +1383,27 @@ fn text_up_to<'a>(p: &'a Value, key: &str, max: usize) -> Result<Option<&'a str>
 }
 
 /// `bots`: absent leaves it, null means every bot, a list names them.
-fn bots_param(home: &Path, owner: &str, p: &Value) -> Result<Option<Option<Vec<String>>>> {
+type BotsParam = (Option<Option<Vec<String>>>, Vec<(String, u64)>);
+
+fn bots_param(home: &Path, owner: &str, p: &Value) -> Result<BotsParam> {
     match p.get("bots") {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
+        None => Ok((None, vec![])),
+        Some(Value::Null) => Ok((Some(None), vec![])),
         Some(Value::Array(items)) => {
             let mut bots = vec![];
+            let mut epochs = vec![];
             for item in items {
                 let bot = item
                     .as_str()
                     .ok_or_else(|| Error::new(4202, "bots must be bot names"))?;
+                let delete_epoch = crate::computers::bot_delete_epoch(home, bot);
                 common::bot_owner(home, owner, bot)?;
                 if !bots.iter().any(|b| b == bot) {
                     bots.push(bot.to_owned());
+                    epochs.push((bot.to_owned(), delete_epoch));
                 }
             }
-            Ok(Some(Some(bots)))
+            Ok((Some(Some(bots)), epochs))
         }
         Some(_) => Err(Error::new(4202, "bots must be a list or null")),
     }
@@ -1504,7 +1640,58 @@ pub fn new_private_key(comment: &str) -> Result<Zeroizing<String>> {
 /// SSH key's `private_key` and `passphrase`, and an identity's `fields`, an
 /// object of the keys in [IDENTITY] where an empty value clears one.
 pub fn save(home: &Path, owner: &str, p: &Value) -> Result<Value> {
-    let bots = bots_param(home, owner, p)?;
+    save_inner(home, owner, p, None, None)
+}
+
+/// Async variant of [save] that prepares the encrypted temp file on a
+/// blocking thread outside `dispatch_gate` and serializes only the final
+/// atomic rename and epoch update with `dispatch_gate`.
+pub async fn save_async(home: &Path, owner: &str, p: &Value) -> Result<Value> {
+    let home = home.to_owned();
+    let owner = owner.to_owned();
+    let p = p.clone();
+    tokio::task::spawn_blocking(move || {
+        let gate = crate::computers::dispatch_gate(&home);
+        save_inner(&home, &owner, &p, Some(&gate), None)
+    })
+    .await
+    .map_err(|e| Error::new(5200, format!("vault save failed: {e}")))?
+}
+
+/// Cancellation-aware [save_async] for bot tool mutations: checks `check_stop`
+/// atomically under `dispatch_critical` right before renaming `vault.kdbx` so
+/// an aborted worker cannot commit after Stop returns, and runs `on_commit`
+/// inside the worker immediately after a successful rename so clients still
+/// observe the refresh even if the awaiting tool task is cancelled right after.
+pub async fn save_async_checked(
+    home: &Path,
+    owner: &str,
+    p: &Value,
+    check_stop: crate::computers::Check,
+    on_commit: impl FnOnce() + Send + 'static,
+) -> Result<Value> {
+    let home = home.to_owned();
+    let owner = owner.to_owned();
+    let p = p.clone();
+    tokio::task::spawn_blocking(move || {
+        check_stop()?;
+        let gate = crate::computers::dispatch_gate(&home);
+        let saved = save_inner(&home, &owner, &p, Some(&gate), Some(check_stop.as_ref()))?;
+        on_commit();
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| Error::new(5200, format!("vault save failed: {e}")))?
+}
+
+fn save_inner(
+    home: &Path,
+    owner: &str,
+    p: &Value,
+    gate: Option<&tokio::sync::Mutex<()>>,
+    check_stop: Option<&dyn Fn() -> Result<()>>,
+) -> Result<Value> {
+    let (bots, bot_epochs) = bots_param(home, owner, p)?;
     let url = text(p, "url")?.map(str::trim);
     if let Some(url) = url
         && !url.is_empty()
@@ -1845,11 +2032,68 @@ pub fn save(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     {
         icon.remove();
     }
-    persist(home, owner, &mut vault)?;
+    let staged = stage_persist(home, owner, &mut vault)?;
+    finish_staged(
+        home,
+        &mut vault,
+        staged,
+        item["id"].as_str(),
+        &bot_epochs,
+        gate,
+        check_stop,
+    )?;
     Ok(item)
 }
 
 pub fn delete(home: &Path, owner: &str, id: &str) -> Result<()> {
+    delete_inner(home, owner, id, None, None)
+}
+
+/// Async variant of [delete] that prepares the encrypted temp file on a
+/// blocking thread outside `dispatch_gate` and serializes only the final
+/// atomic rename and epoch update with `dispatch_gate`.
+pub async fn delete_async(home: &Path, owner: &str, id: &str) -> Result<()> {
+    let home = home.to_owned();
+    let owner = owner.to_owned();
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let gate = crate::computers::dispatch_gate(&home);
+        delete_inner(&home, &owner, &id, Some(&gate), None)
+    })
+    .await
+    .map_err(|e| Error::new(5200, format!("vault delete failed: {e}")))?
+}
+
+/// Cancellation-aware [delete_async] for bot tool mutations.
+pub async fn delete_async_checked(
+    home: &Path,
+    owner: &str,
+    id: &str,
+    check_stop: crate::computers::Check,
+    on_commit: impl FnOnce() + Send + 'static,
+) -> Result<()> {
+    let home = home.to_owned();
+    let owner = owner.to_owned();
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        check_stop()?;
+        let gate = crate::computers::dispatch_gate(&home);
+        delete_inner(&home, &owner, &id, Some(&gate), Some(check_stop.as_ref()))?;
+        on_commit();
+        Ok(())
+    })
+    .await
+    .map_err(|e| Error::new(5200, format!("vault delete failed: {e}")))?
+}
+
+fn delete_inner(
+    home: &Path,
+    owner: &str,
+    id: &str,
+    gate: Option<&tokio::sync::Mutex<()>>,
+    check_stop: Option<&dyn Fn() -> Result<()>>,
+) -> Result<()> {
+    let raw_id = id;
     let _lock = lock(home, owner)?;
     let mut vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
@@ -1870,7 +2114,17 @@ pub fn delete(home: &Path, owner: &str, id: &str) -> Result<()> {
     {
         icon.remove();
     }
-    persist(home, owner, &mut vault)
+    let staged = stage_persist(home, owner, &mut vault)?;
+    finish_staged(
+        home,
+        &mut vault,
+        staged,
+        Some(raw_id),
+        &[],
+        gate,
+        check_stop,
+    )?;
+    Ok(())
 }
 
 /// A deleted bot leaves every item's list in every vault, so a later bot
@@ -1889,23 +2143,50 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
     }
     Ok(())
 }
+fn lock_dispatch_gate_sync(home: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = crate::computers::dispatch_gate(home);
+    match gate.clone().try_lock_owned() {
+        Ok(guard) => guard,
+        Err(_) => std::thread::spawn(move || gate.blocking_lock_owned())
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+    }
+}
 fn forget_in(home: &Path, owner: &str, bot: &str) -> Result<()> {
     let _lock = lock(home, owner)?;
     let Some(mut vault) = load(home, owner)? else {
         return Ok(());
     };
-    let mut changed = false;
+    let mut changed_ids = Vec::new();
     vault.db.foreach_entry_mut(|mut entry| {
         if let Some(bots) = bots_of(&entry)
             && bots.iter().any(|b| b == bot)
         {
             let kept = bots.into_iter().filter(|b| b != bot).collect::<Vec<_>>();
             set_bots_of(&mut entry, Some(&kept));
-            changed = true;
+            changed_ids.push(entry.id().uuid().to_string());
         }
     });
-    if changed {
-        persist(home, owner, &mut vault)?;
+    if !changed_ids.is_empty() {
+        let staged = stage_persist(home, owner, &mut vault)?;
+        #[cfg(test)]
+        crate::computers::signal_dispatch_wait(home);
+        {
+            let _guard = lock_dispatch_gate_sync(home);
+            if file_stamp(home, owner)? != staged.expected_stamp {
+                return Err(changed_elsewhere());
+            }
+            staged
+                .tmp
+                .persist(&staged.path)
+                .map_err(|e| Error::from(e.error))?;
+            for id in &changed_ids {
+                crate::computers::bump_vault_item_epoch(home, id);
+            }
+        }
+        #[cfg(unix)]
+        std::fs::File::open(&staged.parent)?.sync_all()?;
+        vault.read = Some(staged.digest);
     }
     Ok(())
 }
@@ -2492,6 +2773,82 @@ fn legacy_login(mut item: Value) -> Value {
 }
 
 pub fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<Value>> {
+    call_inner(home, owner, method, p, None)
+}
+
+/// Async RPC entrypoint for the daemon: runs blocking keyring/KDBX work on
+/// Tokio's blocking pool outside `dispatch_gate` and serializes only the final
+/// atomic rename and epoch update with `dispatch_gate`.
+pub async fn call_async(
+    home: &Path,
+    owner: &str,
+    method: &str,
+    p: &Value,
+) -> Option<Result<Value>> {
+    call_async_inner(home, None, owner, method, p).await
+}
+/// Like `call_async`, emitting `hexbot.vault.changed` and triggering icon
+/// lookups inside the same blocking worker as the commit so a WebSocket
+/// disconnect while waiting on `dispatch_gate` never commits without notifying
+/// open clients.
+pub async fn call_async_notifying(
+    home: &Path,
+    events: &crate::events::EventHub,
+    owner: &str,
+    method: &str,
+    p: &Value,
+) -> Option<Result<Value>> {
+    call_async_inner(home, Some(events.clone()), owner, method, p).await
+}
+async fn call_async_inner(
+    home: &Path,
+    events: Option<crate::events::EventHub>,
+    owner: &str,
+    method: &str,
+    p: &Value,
+) -> Option<Result<Value>> {
+    if !method.starts_with("hexbot.vault.") && !method.starts_with("hexbot.passwords.") {
+        return None;
+    }
+    let home = home.to_owned();
+    let owner = owner.to_owned();
+    let method = method.to_owned();
+    let p = p.clone();
+    Some(
+        tokio::task::spawn_blocking(move || {
+            let gate = crate::computers::dispatch_gate(&home);
+            let res = call_inner(&home, &owner, &method, &p, Some(&gate))
+                .expect("prefix checked before spawn_blocking");
+            if res.is_ok()
+                && let Some(events) = events
+            {
+                if CHANGES.contains(&method.as_str()) {
+                    changed(&events, &owner);
+                }
+                if LOOKS_FOR_ICONS.contains(&method.as_str()) {
+                    let (events, who) = (events.clone(), owner.clone());
+                    crate::vault_icons::look_for(
+                        &home,
+                        &owner,
+                        std::sync::Arc::new(move || changed(&events, &who)),
+                    );
+                }
+            }
+            res
+        })
+        .await
+        .map_err(|e| Error::new(5200, format!("vault call failed: {e}")))
+        .and_then(|res| res),
+    )
+}
+
+fn call_inner(
+    home: &Path,
+    owner: &str,
+    method: &str,
+    p: &Value,
+    gate: Option<&tokio::sync::Mutex<()>>,
+) -> Option<Result<Value>> {
     let method = method
         .strip_prefix("hexbot.vault.")
         .map(|m| (m, false))
@@ -2530,9 +2887,11 @@ pub fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<
                     }
                     let mut p = p.clone();
                     p["type"] = json!("login");
-                    return Ok(json!({"login": legacy_login(save(home, owner, &p)?)}));
+                    return Ok(
+                        json!({"login": legacy_login(save_inner(home, owner, &p, gate, None)?)}),
+                    );
                 }
-                Ok(json!({"item": save(home, owner, p)?}))
+                Ok(json!({"item": save_inner(home, owner, p, gate, None)?}))
             }
             ("generate", false) => {
                 let title = text(p, "title")?
@@ -2550,7 +2909,7 @@ pub fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<
                 if let Some(bots) = p.get("bots") {
                     fields["bots"] = bots.clone();
                 }
-                Ok(json!({"item": save(home, owner, &fields)?}))
+                Ok(json!({"item": save_inner(home, owner, &fields, gate, None)?}))
             }
             ("set_bots", legacy) => {
                 let id = common::required(p, "id")?;
@@ -2564,7 +2923,7 @@ pub fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<
                 if let Some(expected) = p.get("expected") {
                     change["expected_bots"] = expected.clone();
                 }
-                let item = save(home, owner, &change)?;
+                let item = save_inner(home, owner, &change, gate, None)?;
                 if legacy {
                     return Ok(json!({"login": legacy_login(item)}));
                 }
@@ -2576,7 +2935,7 @@ pub fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<
                 if legacy && find(home, owner, id)?["type"] != "login" {
                     return Err(not_found());
                 }
-                delete(home, owner, id)?;
+                delete_inner(home, owner, id, gate, None)?;
                 Ok(json!({"deleted": id}))
             }
             ("reveal", legacy) => {
@@ -4054,5 +4413,78 @@ mod tests {
             "http://intranet.local",
             "http://intranet.local/x"
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forget_bot_serializes_with_dispatch_gate_and_bumps_affected_item_epochs() {
+        let test_home = home();
+        let h = test_home.path();
+        let shared = save(
+            h,
+            "alice",
+            &json!({"url":"https://shared.example","password":"pw1","bots":["owl","fox"]}),
+        )
+        .unwrap();
+        let shared_id = shared["id"].as_str().unwrap().to_owned();
+        let other = save(
+            h,
+            "alice",
+            &json!({"url":"https://other.example","password":"pw2","bots":["fox"]}),
+        )
+        .unwrap();
+        let other_id = other["id"].as_str().unwrap().to_owned();
+        let shared_ep_before = crate::computers::vault_item_epoch(h, &shared_id);
+        let other_ep_before = crate::computers::vault_item_epoch(h, &other_id);
+        let stamp_before = file_stamp(h, "alice").unwrap();
+        let probe = crate::computers::dispatch_probe(h);
+        let seen_before = probe.count.load(std::sync::atomic::Ordering::Acquire);
+
+        let gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let h_owned = h.to_owned();
+        let mut forget_task = tokio::task::spawn_blocking(move || forget_bot(&h_owned, "owl"));
+        // Wait until `forget_in` has staged its KDBX write and parked at
+        // `dispatch_gate`, bounding the wait and reporting any early error.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = probe.notify.notified();
+                if probe.count.load(std::sync::atomic::Ordering::Acquire) > seen_before {
+                    break;
+                }
+                tokio::select! {
+                    _ = notified => {}
+                    early = &mut forget_task => {
+                        panic!("forget_bot finished unexpectedly before reaching dispatch_gate: {early:?}");
+                    }
+                }
+            }
+        })
+        .await
+        .expect("forget_bot did not reach dispatch_gate in time");
+        // While `dispatch_gate` is held, the vault file and item epochs must remain untouched.
+        assert_eq!(file_stamp(h, "alice").unwrap(), stamp_before);
+        assert_eq!(
+            crate::computers::vault_item_epoch(h, &shared_id),
+            shared_ep_before
+        );
+        drop(gate);
+        tokio::time::timeout(std::time::Duration::from_secs(5), forget_task)
+            .await
+            .expect("forget_bot did not complete after releasing dispatch_gate")
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            crate::computers::vault_item_epoch(h, &shared_id),
+            shared_ep_before,
+            "forget_bot must advance vault_item_epoch for modified items"
+        );
+        assert_eq!(
+            crate::computers::vault_item_epoch(h, &other_id),
+            other_ep_before,
+            "forget_bot must leave unaffected items' epochs unchanged"
+        );
+        assert_eq!(
+            find(h, "alice", &shared_id).unwrap()["bots"],
+            json!(["fox"])
+        );
     }
 }

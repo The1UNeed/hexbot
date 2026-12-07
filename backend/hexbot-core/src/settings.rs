@@ -156,6 +156,7 @@ pub fn update(home: &Path, caller: &str, patch: &Value) -> Result<Value> {
     }
     let writer = common::config_writer()?;
     let mut settings = get(home)?;
+    let before_approval = settings["approval_mode"].clone();
     for (key, value) in patch.as_object().unwrap() {
         if key != "auto_approver_model" {
             settings[key] = value.clone();
@@ -178,6 +179,14 @@ pub fn update(home: &Path, caller: &str, patch: &Value) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let mut conn = db::open(home)?;
     let tx = conn.transaction()?;
+    // Fence queued/in-flight paired-device frames and Vault fills BEFORE
+    // committing the global approval-mode change.
+    if patch
+        .get("approval_mode")
+        .is_some_and(|mode| *mode != before_approval)
+    {
+        crate::computers::bump_global_approval_epoch(home);
+    }
     for (key, value) in patch
         .as_object()
         .unwrap()

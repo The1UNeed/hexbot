@@ -4,7 +4,7 @@ description: When a bot needs to sign in to a website, it shows a card in its ch
 date: 2026-10-31
 ---
 
-*Passwords is now the [Vault](/docs/vault/), in Settings, Vault, and keeps API keys, SSH keys and identities too.*
+*Passwords is now the [Vault](/docs/vault/), in Settings, Vault, and keeps API keys, SSH keys and identities too. On the bots' computer, bots now also fill shared logins and identities without prompting in Auto mode (Manual still asks).*
 
 Some jobs start with a sign-in: a supplier's portal, a market's booking site, a school's homework page. Until today, the only way to get a password to a bot was to paste it into the chat, where it stayed in the history and went to the model provider.
 
@@ -14,7 +14,7 @@ Starting with today's nightly, there's a better way.
 
 When a bot needs to sign in and has no password for the site, it shows a **Sign in** card in its chat. What you type goes from your app straight to the daemon and is saved in **Settings, Passwords**. It never appears in the conversation, the bot's history, or anything sent to the model.
 
-When the bot needs it, it asks Hexbot to type the password into the page. In the bot's browser, Hexbot types only when the page is on that login's site. On the bots' computer, Hexbot can't tell which site is showing, so it asks you first unless the bot uses Bypass. Six-digit codes from an authenticator work too.
+When the bot needs it, it asks Hexbot to type the password into the page. At launch, the bot's browser typed only when the page was on that login's site, and the bots' computer asked before filling unless the bot used Bypass *(since updated: on the bots' computer, Auto and Bypass now fill shared logins and identities without prompting, while Manual still asks)*. Six-digit codes from an authenticator work too.
 
 ## Settings, Passwords
 

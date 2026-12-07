@@ -3,12 +3,14 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMobile } from './useMobile'
 import { pulseTarget } from './routes'
+import * as chatDisk from './chat-disk'
 import type { Bot, Room, SavedDaemon, Section } from './types'
 
 const state = vi.hoisted(() => ({
   request: vi.fn(),
   revoked: () => {},
   event: (_event: unknown) => {},
+  link: (_link: 'up' | 'down') => {},
   ready: async () => {},
   connectionState: 'open' as 'open' | 'closed',
   session: null as null | { client: { connectionState: string } }
@@ -41,15 +43,30 @@ vi.mock('./storage', () => ({
 }))
 vi.mock('./transport', () => ({ pair: vi.fn() }))
 // Push registration needs the native notifications module.
-vi.mock('./push', () => ({ registerPush: vi.fn(async () => undefined) }))
+vi.mock('./chat-disk', () => ({
+  loadIndex: vi.fn(async () => null),
+  loadChat: vi.fn(async () => null),
+  saveChat: vi.fn(async () => undefined),
+  forgetChat: vi.fn(async () => undefined),
+  forgetChats: vi.fn(async () => undefined)
+}))
+vi.mock('./push', () => ({ registerPush: vi.fn(async () => undefined), presentNotice: vi.fn(async () => undefined) }))
 vi.mock('./session', () => ({
   MobileSession: class {
     client = { connectionState: 'open', request: state.request }
     #ready: () => Promise<void>
-    constructor(_daemon: unknown, _token: string, changed: (state: string) => void, ready: () => Promise<void>, event: (event: unknown) => void) {
+    constructor(
+      _daemon: unknown,
+      _token: string,
+      changed: (state: string) => void,
+      ready: () => Promise<void>,
+      event: (event: unknown) => void,
+      link?: (link: 'up' | 'down') => void
+    ) {
       this.#ready = ready
       state.ready = ready
       state.event = event
+      state.link = link ?? (() => {})
       state.revoked = () => changed('revoked')
       state.session = this
     }
@@ -126,6 +143,20 @@ beforeEach(() => {
   state.request.mockReset().mockImplementation(reply)
 })
 afterEach(cleanup)
+
+describe('a socket replaced without a new connection', () => {
+  it('asks for new media links and reads nothing else again', async () => {
+    const hook = await connected()
+    const before = hook.result.current.connects
+    const asked = state.request.mock.calls.length
+
+    act(() => state.link('down'))
+    act(() => state.link('up'))
+    // The daemon let go of the old socket's media links; the chat stays as it is.
+    expect(hook.result.current.connects).toBe(before + 1)
+    expect(state.request.mock.calls.length).toBe(asked)
+  })
+})
 
 describe('mobile navigation while a bot lookup waits', () => {
   it('keeps a chat opening until its history arrives', async () => {
@@ -1044,10 +1075,17 @@ describe('switching to a bot read ahead', () => {
     const missed = pause('hexbot.sections.history', params => params.id === 'owl-chat')
     await act(async () => { await hook.result.current.openRoom(room) })
     await missed.called
-    expect(state.request).toHaveBeenCalledWith('hexbot.sections.history', {
-      id: 'owl-chat',
-      history_cursor: 'first-daemon:1'
-    })
+    // Read in the background, so it never arrives in front of a reply.
+    expect(state.request).toHaveBeenCalledWith(
+      'hexbot.sections.history',
+      {
+        id: 'owl-chat',
+        history_cursor: 'first-daemon:1'
+      },
+      undefined,
+      undefined,
+      { background: true }
+    )
     // Back before that read lands: the held rows lack the answer, so none are drawn.
     const opened = pause('hexbot.sections.open')
     let opening!: Promise<void>
@@ -2062,5 +2100,182 @@ describe('changes shown before the daemon answers', () => {
       expect(liveTurn?.tools.filter(t => t.name === 'bash')).toHaveLength(1)
       expect(liveTurn?.asked?.map(t => t.action)).toEqual(['bio', 'chem'])
     }
+  })
+})
+
+describe('reading less', () => {
+  const listCalls = () =>
+    state.request.mock.calls
+      .map(([method]) => method as string)
+      .filter(method =>
+        [
+          'hexbot.bots.list',
+          'hexbot.rooms.list',
+          'hexbot.sections.list',
+          'hexbot.info',
+          'hexbot.settings.get',
+          'hexbot.users.me'
+        ].includes(method)
+      )
+  it('reads only the lists a change can change', async () => {
+    await connected()
+    state.request.mockClear()
+    act(() => state.event({ type: 'hexbot.vault.changed', session_id: '', payload: {} }))
+    await new Promise(resolve => setTimeout(resolve, 260))
+    expect(listCalls()).toEqual([])
+    act(() => state.event({ type: 'hexbot.sections.changed', session_id: '', payload: { id: 'x' } }))
+    act(() => state.event({ type: 'hexbot.bots.changed', session_id: '', payload: { name: 'owl' } }))
+    await vi.waitFor(() => expect(listCalls().length).toBeGreaterThan(0))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // Both events in one read, and never the rooms, settings, info or user.
+    expect(listCalls().sort()).toEqual(['hexbot.bots.list', 'hexbot.sections.list'])
+  })
+  it('lets the first full read land when a change arrives before the daemon says who it is', async () => {
+    const hook = renderHook(() => useMobile())
+    await act(async () => {
+      await hook.result.current.activate(daemon, 'token')
+    })
+    const info = pause('hexbot.info')
+    let full: Promise<unknown> = Promise.resolve()
+    act(() => {
+      full = hook.result.current.refresh()
+    })
+    await info.called
+    act(() => state.event({ type: 'hexbot.bots.changed', session_id: '', payload: { name: 'owl' } }))
+    await new Promise(resolve => setTimeout(resolve, 260))
+    const botReads = () => state.request.mock.calls.filter(([method]) => method === 'hexbot.bots.list').length
+    const before = botReads()
+    info.resolve({ one_chat: true })
+    await act(async () => {
+      await full
+    })
+    expect(hook.result.current.bots.map(b => b.name)).toEqual(['owl', 'yak'])
+    // The change may be newer than the list that read just brought: its list is read again.
+    await vi.waitFor(() => expect(botReads()).toBe(before + 1))
+  })
+  it('opens a long chat on its newest rows and pages back through the rest', async () => {
+    const newest = [
+      { role: 'user', content: 'Newest question', row_id: 'q2' },
+      { role: 'assistant', content: 'Newest answer', row_id: 'a2' }
+    ]
+    const older = [
+      { role: 'user', content: 'First question', row_id: 'q1' },
+      { role: 'assistant', content: 'First answer', row_id: 'a1' }
+    ]
+    state.request.mockImplementation((name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'hexbot.info') return Promise.resolve({ one_chat: true, history_pages: true })
+      if (name === 'hexbot.sections.open')
+        return Promise.resolve({
+          section: section(String(params.id)),
+          messages: newest,
+          history_cursor: 'v1:end',
+          history_delta: false,
+          history_before: 'b1:page'
+        })
+      if (name === 'hexbot.sections.history' && params.history_before === 'b1:page')
+        return Promise.resolve({ messages: older, history_before: null })
+      return reply(name, params)
+    })
+    const hook = await connected()
+    await act(async () => {
+      await hook.result.current.openSection(bot)
+    })
+    expect(state.request).toHaveBeenCalledWith('hexbot.sections.open', {
+      id: 'owl-chat',
+      history_limit: 100
+    })
+    expect(hook.result.current.hasEarlier).toBe(true)
+    expect(hook.result.current.chat.messages.map(m => m.text)).toEqual([
+      'Newest question',
+      'Newest answer'
+    ])
+    await act(async () => {
+      await hook.result.current.loadEarlier()
+    })
+    expect(state.request).toHaveBeenCalledWith('hexbot.sections.history', {
+      id: 'owl-chat',
+      history_before: 'b1:page',
+      history_limit: 100
+    })
+    expect(hook.result.current.chat.messages.map(m => m.text)).toEqual([
+      'First question',
+      'First answer',
+      'Newest question',
+      'Newest answer'
+    ])
+    expect(hook.result.current.hasEarlier).toBe(false)
+  })
+  it('shows a chat kept on disk at once and asks the daemon only for what is new', async () => {
+    vi.mocked(chatDisk.loadIndex).mockResolvedValueOnce({
+      install: 'install-1',
+      named: new Map([['owl', section('owl-chat')]]),
+      chats: new Set(['owl-chat'])
+    })
+    vi.mocked(chatDisk.loadChat).mockResolvedValue({
+      rows: [{ role: 'assistant', content: 'Kept on disk', row_id: 'k1' }],
+      cursor: 'v1:kept',
+      complete: true,
+      touched: 1
+    })
+    const opened = deferred()
+    state.request.mockImplementation((name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'hexbot.info')
+        return Promise.resolve({ one_chat: true, install_id: 'install-1', history_pages: true })
+      if (name === 'hexbot.sections.open') return opened.promise
+      return reply(name, params)
+    })
+    const hook = await connected()
+    let opening!: Promise<void>
+    await act(async () => {
+      opening = hook.result.current.openSection(bot)
+      await vi.waitFor(() =>
+        expect(state.request.mock.calls.some(([m]) => m === 'hexbot.sections.open')).toBe(true)
+      )
+    })
+    // On screen before the daemon answers.
+    expect(hook.result.current.chat.messages.map(m => m.text)).toEqual(['Kept on disk'])
+    expect(state.request).toHaveBeenCalledWith('hexbot.sections.open', {
+      id: 'owl-chat',
+      history_cursor: 'v1:kept',
+      history_limit: 100
+    })
+    await act(async () => {
+      opened.resolve({
+        section: section('owl-chat'),
+        messages: [{ role: 'assistant', content: 'New since', row_id: 'n1' }],
+        history_cursor: 'v1:next',
+        history_delta: true
+      })
+      await opening
+    })
+    expect(hook.result.current.chat.messages.map(m => m.text)).toEqual(['Kept on disk', 'New since'])
+    // Kept again for next time, under the daemon it came from.
+    expect(chatDisk.saveChat).toHaveBeenCalledWith(
+      'first',
+      'install-1',
+      'owl-chat',
+      expect.objectContaining({ cursor: 'v1:next', complete: true }),
+      expect.any(Map)
+    )
+    vi.mocked(chatDisk.loadChat).mockReset().mockResolvedValue(null)
+  })
+  it('forgets what the disk kept for another daemon at the same address', async () => {
+    vi.mocked(chatDisk.forgetChats).mockClear()
+    vi.mocked(chatDisk.loadIndex).mockResolvedValueOnce({
+      install: 'someone-else',
+      named: new Map([['owl', section('their-chat')]]),
+      chats: new Set(['their-chat'])
+    })
+    state.request.mockImplementation((name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'hexbot.info') return Promise.resolve({ one_chat: true, install_id: 'install-1' })
+      return reply(name, params)
+    })
+    const hook = await connected()
+    expect(chatDisk.forgetChats).toHaveBeenCalledWith('first')
+    await act(async () => {
+      await hook.result.current.openSection(bot)
+    })
+    expect(chatDisk.loadChat).not.toHaveBeenCalledWith('first', 'their-chat')
+    expect(hook.result.current.route).toMatchObject({ section: { id: 'owl-chat' } })
   })
 })

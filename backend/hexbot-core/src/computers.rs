@@ -120,6 +120,15 @@ struct Computer {
     screen: Option<(f64, f64)>,
     /// When the watchdog last failed to bring the computer back.
     failed_at: Option<Instant>,
+    /// Monotonic invalidation counters for in-flight vault fills (prevent ABA
+    /// when a mode, item, or desktop grant changes and reverts mid-fill).
+    approval_global_epoch: u64,
+    bot_approval_epochs: HashMap<String, u64>,
+    room_approval_epochs: HashMap<String, u64>,
+    bot_delete_epochs: HashMap<String, u64>,
+    vault_epochs: HashMap<String, u64>,
+    desktop_global_epoch: u64,
+    desktop_epochs: HashMap<String, u64>,
 }
 fn computers() -> &'static Mutex<HashMap<PathBuf, Computer>> {
     static MAP: OnceLock<Mutex<HashMap<PathBuf, Computer>>> = OnceLock::new();
@@ -148,6 +157,435 @@ fn lifecycle(home: &Path) -> Arc<tokio::sync::Mutex<()>> {
 fn turns(home: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Locks> = OnceLock::new();
     lock_for(&LOCKS, home)
+}
+/// Serializes daemon-managed policy, grant, vault, and Stop commits (changes
+/// made through Hexbot) with checked MCP writes and VM command spawns. Held
+/// only through `check()` and the request write/flush or child spawn, and
+/// released before waiting for the MCP reply or command output; never held
+/// across an MCP reply wait, `settled()`, or session lock. External
+/// out-of-process vault edits (such as KeePassXC) are checked via KDBX
+/// revision before the gate and via file metadata stamp under the gate, rather
+/// than ordered by this in-process lock.
+pub(crate) fn dispatch_gate(home: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Locks> = OnceLock::new();
+    lock_for(&LOCKS, home)
+}
+/// Short synchronous critical section (never held across `.await`) that
+/// orders Stop publication (`StopGuard::start_with_critical`) atomically
+/// against the final `check_stop()` + non-blocking write / `cmd.spawn()` /
+/// paired-device enqueue.
+fn dispatch_critical_mutex(home: &Path) -> &'static Mutex<()> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+}
+pub(crate) fn dispatch_critical(home: &Path) -> std::sync::MutexGuard<'static, ()> {
+    dispatch_critical_mutex(home)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+pub(crate) fn try_dispatch_critical(home: &Path) -> Option<std::sync::MutexGuard<'static, ()>> {
+    match dispatch_critical_mutex(home).try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+/// Wakes any checked MCP stdio dispatch parked waiting for pipe capacity so a
+/// concurrent Stop cancels it immediately without waiting for
+/// `DISPATCH_WRITE_TIMEOUT`.
+pub(crate) fn stop_notify(home: &Path) -> Arc<tokio::sync::Notify> {
+    static NOTIFIES: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Notify>>>> = OnceLock::new();
+    NOTIFIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+        .clone()
+}
+pub(crate) fn notify_stop(home: &Path) {
+    stop_notify(home).notify_waiters();
+    crate::machines::cancel_stopped_pending(home);
+}
+pub(crate) fn global_approval_epoch(home: &Path) -> u64 {
+    with(home, |c| c.approval_global_epoch)
+}
+pub(crate) fn approval_epoch(home: &Path, bot: &str) -> (u64, u64) {
+    with(home, |c| {
+        (
+            c.approval_global_epoch,
+            c.bot_approval_epochs.get(bot).copied().unwrap_or(0),
+        )
+    })
+}
+pub(crate) fn room_approval_epoch(home: &Path, room: &str) -> u64 {
+    with(home, |c| {
+        c.room_approval_epochs.get(room).copied().unwrap_or(0)
+    })
+}
+pub(crate) fn bump_global_approval_epoch(home: &Path) {
+    let _crit = dispatch_critical(home);
+    with(home, |c| {
+        c.approval_global_epoch = c.approval_global_epoch.wrapping_add(1);
+    });
+    crate::machines::cancel_pending_on_approval_change_in_critical(home, None);
+}
+pub(crate) fn bump_bot_approval_epoch(home: &Path, bot: &str) {
+    let _crit = dispatch_critical(home);
+    with(home, |c| {
+        let entry = c.bot_approval_epochs.entry(bot.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    });
+    crate::machines::cancel_pending_on_approval_change_in_critical(home, Some(bot));
+}
+pub(crate) fn bump_room_approval_epoch(home: &Path, room: &str) {
+    let _crit = dispatch_critical(home);
+    with(home, |c| {
+        let entry = c.room_approval_epochs.entry(room.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    });
+    crate::machines::cancel_pending_on_room_approval_change_in_critical(home, room);
+}
+pub(crate) fn bot_delete_epoch(home: &Path, bot: &str) -> u64 {
+    with(home, |c| c.bot_delete_epochs.get(bot).copied().unwrap_or(0))
+}
+pub(crate) fn bump_bot_delete_epoch(home: &Path, bot: &str) {
+    let _crit = dispatch_critical(home);
+    with(home, |c| {
+        let entry = c.bot_delete_epochs.entry(bot.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    });
+    crate::machines::cancel_pending_on_bot_delete_in_critical(home, bot);
+}
+fn canonical_vault_id(id: &str) -> String {
+    uuid::Uuid::parse_str(id.trim())
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| id.trim().to_ascii_lowercase())
+}
+pub(crate) fn vault_item_epoch(home: &Path, id: &str) -> u64 {
+    let key = canonical_vault_id(id);
+    with(home, |c| c.vault_epochs.get(&key).copied().unwrap_or(0))
+}
+pub(crate) fn bump_vault_item_epoch(home: &Path, id: &str) {
+    let key = canonical_vault_id(id);
+    with(home, |c| {
+        let entry = c.vault_epochs.entry(key).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    });
+}
+pub(crate) fn desktop_epoch(home: &Path, bot: &str) -> (u64, u64) {
+    with(home, |c| {
+        (
+            c.desktop_global_epoch,
+            c.desktop_epochs.get(bot).copied().unwrap_or(0),
+        )
+    })
+}
+pub(crate) fn bump_desktop_epoch(home: &Path, bot: &str) {
+    with(home, |c| {
+        let entry = c.desktop_epochs.entry(bot.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    });
+}
+pub(crate) fn bump_all_desktop_epochs(home: &Path) {
+    with(home, |c| {
+        c.desktop_global_epoch = c.desktop_global_epoch.wrapping_add(1);
+    });
+}
+#[cfg(test)]
+pub(crate) struct DispatchProbe {
+    pub count: std::sync::atomic::AtomicUsize,
+    pub notify: tokio::sync::Notify,
+}
+#[cfg(test)]
+pub(crate) fn dispatch_probe(home: &Path) -> Arc<DispatchProbe> {
+    static PROBES: OnceLock<Mutex<HashMap<PathBuf, Arc<DispatchProbe>>>> = OnceLock::new();
+    PROBES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| {
+            Arc::new(DispatchProbe {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+#[cfg(test)]
+pub(crate) fn signal_dispatch_wait(home: &Path) {
+    let probe = dispatch_probe(home);
+    probe
+        .count
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    probe.notify.notify_waiters();
+}
+#[cfg(test)]
+pub(crate) fn vault_lock_probe(home: &Path) -> Arc<DispatchProbe> {
+    static PROBES: OnceLock<Mutex<HashMap<PathBuf, Arc<DispatchProbe>>>> = OnceLock::new();
+    PROBES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| {
+            Arc::new(DispatchProbe {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+#[cfg(test)]
+pub(crate) fn signal_vault_lock_wait(home: &Path) {
+    let probe = vault_lock_probe(home);
+    probe
+        .count
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    probe.notify.notify_waiters();
+}
+#[cfg(all(test, unix))]
+pub(crate) fn first_write_pending_probe(home: &Path) -> Arc<DispatchProbe> {
+    static PROBES: OnceLock<Mutex<HashMap<PathBuf, Arc<DispatchProbe>>>> = OnceLock::new();
+    PROBES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| {
+            Arc::new(DispatchProbe {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+#[cfg(test)]
+pub(crate) fn set_paused_for_tests(home: &Path, paused: bool) {
+    with(home, |c| {
+        c.paused = paused;
+        if paused {
+            c.desktop_global_epoch = c.desktop_global_epoch.wrapping_add(1);
+        }
+    });
+}
+#[cfg(all(test, unix))]
+pub(crate) fn critical_contention_probe(home: &Path) -> Arc<DispatchProbe> {
+    static PROBES: OnceLock<Mutex<HashMap<PathBuf, Arc<DispatchProbe>>>> = OnceLock::new();
+    PROBES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(home.to_owned())
+        .or_insert_with(|| {
+            Arc::new(DispatchProbe {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+#[cfg(all(test, unix))]
+pub(crate) fn signal_critical_contention(home: &Path) {
+    let probe = critical_contention_probe(home);
+    probe
+        .count
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    probe.notify.notify_waiters();
+}
+#[cfg(all(test, unix))]
+pub(crate) fn signal_first_write_pending(home: &Path) {
+    let probe = first_write_pending_probe(home);
+    probe
+        .count
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    probe.notify.notify_waiters();
+}
+#[cfg(all(test, unix))]
+pub(crate) struct WriteHold {
+    pub tool: String,
+    pub saturate_pipe: bool,
+    pub short_write_bytes: Option<usize>,
+    pub entered: std::sync::atomic::AtomicBool,
+    pub hit: tokio::sync::Notify,
+    pub released: std::sync::atomic::AtomicBool,
+    pub release: tokio::sync::Notify,
+}
+#[cfg(all(test, unix))]
+fn write_holds() -> &'static Mutex<HashMap<PathBuf, Arc<WriteHold>>> {
+    static HOLDS: OnceLock<Mutex<HashMap<PathBuf, Arc<WriteHold>>>> = OnceLock::new();
+    HOLDS.get_or_init(Default::default)
+}
+#[cfg(all(test, unix))]
+fn short_write_holds() -> &'static Mutex<HashMap<PathBuf, Arc<WriteHold>>> {
+    static HOLDS: OnceLock<Mutex<HashMap<PathBuf, Arc<WriteHold>>>> = OnceLock::new();
+    HOLDS.get_or_init(Default::default)
+}
+#[cfg(all(test, unix))]
+pub(crate) fn install_write_hold(home: &Path, tool: &str) -> Arc<WriteHold> {
+    install_write_hold_opts(home, tool, false, None)
+}
+#[cfg(all(test, unix))]
+pub(crate) fn install_write_hold_saturating(home: &Path, tool: &str) -> Arc<WriteHold> {
+    install_write_hold_opts(home, tool, true, None)
+}
+#[cfg(all(test, unix))]
+pub(crate) fn install_short_write_hold(home: &Path, tool: &str, bytes: usize) -> Arc<WriteHold> {
+    install_write_hold_opts(home, tool, false, Some(bytes))
+}
+#[cfg(all(test, unix))]
+fn install_write_hold_opts(
+    home: &Path,
+    tool: &str,
+    saturate_pipe: bool,
+    short_write_bytes: Option<usize>,
+) -> Arc<WriteHold> {
+    let hold = Arc::new(WriteHold {
+        tool: tool.to_owned(),
+        saturate_pipe,
+        short_write_bytes,
+        entered: std::sync::atomic::AtomicBool::new(false),
+        hit: tokio::sync::Notify::new(),
+        released: std::sync::atomic::AtomicBool::new(false),
+        release: tokio::sync::Notify::new(),
+    });
+    write_holds()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(home.to_owned(), hold.clone());
+    hold
+}
+#[cfg(all(test, unix))]
+pub(crate) fn active_short_write_limit(home: &Path, written: usize) -> Option<usize> {
+    if written > 0 {
+        return None;
+    }
+    short_write_holds()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(home)
+        .and_then(|h| h.short_write_bytes)
+}
+#[cfg(all(test, unix))]
+pub(crate) async fn maybe_pause_after_short_write(
+    home: &Path,
+    input: &mut tokio::process::ChildStdin,
+) {
+    let hold = short_write_holds()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(home);
+    if let Some(hold) = hold {
+        // Fill the remaining OS pipe capacity after the short first write so
+        // the next chunk genuinely hits `Poll::Pending` (EAGAIN).
+        saturate_stdin(input).await;
+        hold.entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        hold.hit.notify_waiters();
+    }
+}
+#[cfg(all(test, unix))]
+async fn saturate_stdin(input: &mut tokio::process::ChildStdin) {
+    use tokio::io::AsyncWrite;
+    let pad = " ".repeat(4096);
+    let bytes = pad.as_bytes();
+    let mut stalled = false;
+    while !stalled {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let step = std::future::poll_fn(|cx| {
+                match std::pin::Pin::new(&mut *input).poll_write(cx, &bytes[offset..]) {
+                    std::task::Poll::Pending => std::task::Poll::Ready(None),
+                    std::task::Poll::Ready(Ok(n)) => std::task::Poll::Ready(Some(n)),
+                    std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(None),
+                }
+            })
+            .await;
+            match step {
+                Some(n) if n > 0 => offset += n,
+                _ => {
+                    stalled = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+#[cfg(all(test, unix))]
+pub(crate) async fn maybe_pause_before_write(
+    home: &Path,
+    tool: Option<&str>,
+    input: &mut tokio::process::ChildStdin,
+) {
+    let hold = {
+        let mut map = write_holds().lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(home).is_some_and(|h| tool == Some(h.tool.as_str())) {
+            map.remove(home)
+        } else {
+            None
+        }
+    };
+    if let Some(hold) = hold {
+        if hold.short_write_bytes.is_some() {
+            short_write_holds()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(home.to_owned(), hold);
+            return;
+        }
+        if hold.saturate_pipe {
+            // Fill the real OS stdin pipe buffer with harmless JSON-RPC
+            // notifications until `poll_write` returns `Poll::Pending` (EAGAIN)
+            // so the next write is genuinely unwritable at the kernel level.
+            use tokio::io::AsyncWrite;
+            let pad = format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\",\"params\":{{\"p\":\"{}\"}}}}\n",
+                ".".repeat(4000)
+            );
+            let bytes = pad.as_bytes();
+            let mut stalled = false;
+            while !stalled {
+                let mut offset = 0;
+                while offset < bytes.len() {
+                    let step = std::future::poll_fn(|cx| {
+                        match std::pin::Pin::new(&mut *input).poll_write(cx, &bytes[offset..]) {
+                            std::task::Poll::Pending => std::task::Poll::Ready(None),
+                            std::task::Poll::Ready(Ok(n)) => std::task::Poll::Ready(Some(n)),
+                            std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(None),
+                        }
+                    })
+                    .await;
+                    match step {
+                        Some(n) if n > 0 => offset += n,
+                        _ => {
+                            stalled = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            hold.entered
+                .store(true, std::sync::atomic::Ordering::Release);
+            hold.hit.notify_waiters();
+            return;
+        }
+        hold.entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        hold.hit.notify_waiters();
+        loop {
+            let notified = hold.release.notified();
+            if hold.released.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    }
 }
 fn hubs() -> &'static Mutex<HashMap<PathBuf, EventHub>> {
     static HUBS: OnceLock<Mutex<HashMap<PathBuf, EventHub>>> = OnceLock::new();
@@ -291,12 +729,11 @@ pub(crate) struct Output {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
-pub(crate) async fn cua(
+fn cua_command(
     cfg: &Value,
     env: &BTreeMap<String, String>,
     args: &[&str],
-    seconds: u64,
-) -> Result<Output> {
+) -> Result<tokio::process::Command> {
     let program = command(cfg, env).ok_or_else(unavailable)?;
     let mut cmd = tokio::process::Command::new(program);
     crate::credentials::desktop_environment(&mut cmd);
@@ -308,7 +745,48 @@ pub(crate) async fn cua(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    Ok(cmd)
+}
+pub(crate) async fn cua(
+    cfg: &Value,
+    env: &BTreeMap<String, String>,
+    args: &[&str],
+    seconds: u64,
+) -> Result<Output> {
+    let mut cmd = cua_command(cfg, env, args)?;
     let output = tokio::time::timeout(Duration::from_secs(seconds), cmd.output())
+        .await
+        .map_err(|_| Error::new(4211, "The computer took too long to answer."))??;
+    Ok(Output {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+/// Runs `under_gate` under `dispatch_gate(home)`, then takes
+/// `dispatch_critical(home)` only for the fast `under_critical` Stop check
+/// and `cmd.spawn()`, releasing both before awaiting output so daemon-managed
+/// policy/Stop/grant commits before spawn prevent execution without ever
+/// holding `dispatch_critical` across database or filesystem policy reads.
+pub(crate) async fn spawn_cua_checked(
+    home: &Path,
+    cfg: &Value,
+    env: &BTreeMap<String, String>,
+    args: &[&str],
+    under_gate: impl FnOnce() -> Result<()>,
+    under_critical: impl FnOnce() -> Result<()>,
+) -> Result<tokio::process::Child> {
+    let mut cmd = cua_command(cfg, env, args)?;
+    #[cfg(test)]
+    signal_dispatch_wait(home);
+    let _gate = dispatch_gate(home).lock_owned().await;
+    under_gate()?;
+    let _crit = dispatch_critical(home);
+    under_critical()?;
+    Ok(cmd.spawn()?)
+}
+pub(crate) async fn wait_cua(child: tokio::process::Child, seconds: u64) -> Result<Output> {
+    let output = tokio::time::timeout(Duration::from_secs(seconds), child.wait_with_output())
         .await
         .map_err(|_| Error::new(4211, "The computer took too long to answer."))??;
     Ok(Output {
@@ -943,7 +1421,15 @@ pub async fn call(home: &Path, method: &str, p: &Value) -> Option<Result<Value>>
                     };
                     // `user` pauses the bots, after the action one has under way;
                     // `bot` resumes them.
-                    with(home, |c| c.paused = user);
+                    {
+                        let _gate = dispatch_gate(home).lock_owned().await;
+                        with(home, |c| {
+                            c.paused = user;
+                            if user {
+                                c.desktop_global_epoch = c.desktop_global_epoch.wrapping_add(1);
+                            }
+                        });
+                    }
                     changed(home);
                     if user {
                         settled(home).await;
@@ -1824,7 +2310,19 @@ pub async fn act(
     env: &BTreeMap<String, String>,
     args: &Value,
 ) -> Result<Value> {
+    act_checked(home, bot, cfg, env, args, Arc::new(|| Ok(()))).await
+}
+
+pub async fn act_checked(
+    home: &Path,
+    bot: &str,
+    cfg: &Value,
+    env: &BTreeMap<String, String>,
+    args: &Value,
+    still_stop: Check,
+) -> Result<Value> {
     let (action, tool, params) = translate(args)?;
+    still_stop()?;
     if action == "wait" {
         tokio::time::sleep(Duration::from_secs_f64(
             params["seconds"].as_f64().unwrap_or(1.),
@@ -1843,6 +2341,7 @@ pub async fn act(
     let turn = tokio::time::timeout(TURN_WAIT, turns(home).lock_owned())
         .await
         .map_err(|_| Error::new(4209, "Another bot kept the computer busy. Try again."))?;
+    still_stop()?;
     if with(home, |c| c.paused) {
         return Err(paused_error());
     }
@@ -1853,6 +2352,7 @@ pub async fn act(
     // and a grant taken away meanwhile applies.
     warm(home, bot, &server, &turn).await?;
     still_granted(home, bot)?;
+    still_stop()?;
     let at = point(args, "coordinate").ok();
     aim(home, bot, action, at);
     with(home, |c| {
@@ -1871,12 +2371,14 @@ pub async fn act(
             "computer_move_cursor",
             json!({"x":x,"y":y}),
             &turn,
+            still_stop.clone(),
         )
         .await?;
         // The move took a moment: a grant taken away meanwhile applies.
         still_granted(home, bot)?;
+        still_stop()?;
     }
-    let result = act_request(home, bot, &server, tool, params, &turn).await?;
+    let result = act_request(home, bot, &server, tool, params, &turn, still_stop.clone()).await?;
     if action == "drag" {
         aim(home, bot, action, point(args, "to_coordinate").ok());
     }
@@ -1893,8 +2395,19 @@ pub async fn act(
         // Let the screen draw what the action did.
         tokio::time::sleep(Duration::from_millis(500)).await;
         still_granted(home, bot)?;
-        let capture =
-            look(act_request(home, bot, &server, "computer_screenshot", json!({}), &turn).await?)?;
+        still_stop()?;
+        let capture = look(
+            act_request(
+                home,
+                bot,
+                &server,
+                "computer_screenshot",
+                json!({}),
+                &turn,
+                still_stop.clone(),
+            )
+            .await?,
+        )?;
         let mut content = result["content"].as_array().cloned().unwrap_or_default();
         content.extend(capture["content"].as_array().cloned().unwrap_or_default());
         return Ok(json!({"content":content,"screenshot_path":capture["screenshot_path"]}));
@@ -1927,6 +2440,13 @@ async fn warm(
 #[cfg(test)]
 pub(crate) fn still_granted_for_tests(home: &Path, bot: &str) -> Result<()> {
     still_granted(home, bot)
+}
+#[cfg(test)]
+pub(crate) async fn cua_session_ready_for_tests(home: &Path, bot: &str) -> Result<bool> {
+    let cfg = common::merged_config(home, bot)?;
+    let env = connectors::credentials(home, bot)?;
+    let server = mcp_server(home, bot, &cfg, &env)?;
+    connectors::config_session_ready(home, bot, SERVER, &server).await
 }
 /// Whether `bot` may still use the bots' computer's desktop.
 fn still_granted(home: &Path, bot: &str) -> Result<()> {
@@ -1975,17 +2495,23 @@ fn mcp_server(
 /// by `values` once the turn is held, one for each point, so an item taken
 /// away while the computer was busy types nothing and a one-time code is
 /// fresh (the caller checks there too, before reading them).
-/// `still_allowed` is asked again before each click and each field, with
-/// the computer's connection held, right before the action is sent; its
-/// refusal is said as it is.
+/// `before_gate` runs outside `dispatch_gate` before each click and each
+/// field (for slow I/O such as vault keyring lookup / KDBX decryption, so it
+/// never delays Stop for unrelated bots). `still_policy` runs under
+/// `dispatch_gate` (outside `dispatch_critical`) checking policy/grant/stamp
+/// state, while `still_stop` runs under `dispatch_critical` right before every
+/// write chunk until the complete JSON-RPC line is sent.
+#[allow(clippy::too_many_arguments)]
 pub async fn fill(
     home: &Path,
     bot: &str,
     cfg: &Value,
     env: &BTreeMap<String, String>,
     points: &[Option<(i64, i64)>],
-    values: impl FnOnce() -> Result<Vec<String>>,
-    still_allowed: Check,
+    values: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+    before_gate: Check,
+    still_policy: Check,
+    still_stop: Check,
 ) -> Result<()> {
     if with(home, |c| c.paused) {
         return Err(paused_error());
@@ -2004,7 +2530,11 @@ pub async fn fill(
     let server = mcp_server(home, bot, cfg, env)?;
     warm(home, bot, &server, &turn).await?;
     still_granted(home, bot)?;
-    let secrets = values()?;
+    // Run vault/keyring reads off the async worker threads so a reader
+    // waiting on the vault mutex can never stall an in-flight MCP write.
+    let secrets = tokio::task::spawn_blocking(values)
+        .await
+        .map_err(|e| Error::new(5200, e.to_string()))??;
     if secrets.len() != points.len() {
         return Err(Error::new(
             5200,
@@ -2020,8 +2550,8 @@ pub async fn fill(
     // A refusal from the check is said as it is; anything the computer
     // answers stays unsaid, as it could hold the typed text.
     let refused: Arc<std::sync::Mutex<Option<(i64, String)>>> = Arc::default();
-    let still_allowed: Check = {
-        let (check, refused) = (still_allowed, refused.clone());
+    let capture = |check: Check| -> Check {
+        let refused = refused.clone();
         Arc::new(move || {
             check().inspect_err(|e| {
                 *refused.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -2029,6 +2559,8 @@ pub async fn fill(
             })
         })
     };
+    let still_policy = capture(still_policy);
+    let still_stop = capture(still_stop);
     let said = |_: Error| match refused.lock().unwrap_or_else(|p| p.into_inner()).take() {
         Some((code, message)) => Error::new(code, message),
         None => Error::new(
@@ -2038,7 +2570,14 @@ pub async fn fill(
     };
     for (point, secret) in points.iter().zip(&secrets) {
         // Before every step: a grant taken away mid-fill types nothing more.
+        // Run slow vault/keyring checks outside dispatch_gate on a blocking worker.
         still_granted(home, bot)?;
+        {
+            let check = before_gate.clone();
+            tokio::task::spawn_blocking(move || check())
+                .await
+                .map_err(|e| Error::new(5200, e.to_string()))??;
+        }
         if let Some((x, y)) = *point {
             aim(home, bot, "click", Some((x, y)));
             request_with(
@@ -2048,12 +2587,18 @@ pub async fn fill(
                 "computer_click",
                 json!({"x":x,"y":y,"button":"left"}),
                 &turn,
-                Some(still_allowed.clone()),
+                Some((still_policy.clone(), still_stop.clone())),
             )
             .await
             .map_err(said)?;
         }
         still_granted(home, bot)?;
+        {
+            let check = before_gate.clone();
+            tokio::task::spawn_blocking(move || check())
+                .await
+                .map_err(|e| Error::new(5200, e.to_string()))??;
+        }
         request_with(
             home,
             bot,
@@ -2061,7 +2606,7 @@ pub async fn fill(
             "computer_type",
             json!({"text":secret}),
             &turn,
-            Some(still_allowed.clone()),
+            Some((still_policy.clone(), still_stop.clone())),
         )
         .await
         .map_err(said)?;
@@ -2069,8 +2614,9 @@ pub async fn fill(
     Ok(())
 }
 
-/// An action: like `request`, with the bot's grant checked once its session
-/// is up and held, right before the action is written to it.
+/// An action: like `request`, with the bot's grant and published Stop state
+/// checked once its session is up and held, right before the action is written
+/// to it.
 async fn act_request(
     home: &Path,
     bot: &str,
@@ -2078,6 +2624,7 @@ async fn act_request(
     tool: &str,
     args: Value,
     turn: &Arc<tokio::sync::OwnedMutexGuard<()>>,
+    still_stop: Check,
 ) -> Result<Value> {
     request_with(
         home,
@@ -2086,7 +2633,7 @@ async fn act_request(
         tool,
         args,
         turn,
-        Some(Arc::new(|| Ok(()))),
+        Some((Arc::new(|| Ok(())), still_stop)),
     )
     .await
 }
@@ -2113,8 +2660,8 @@ async fn request_with(
     tool: &str,
     args: Value,
     turn: &Arc<tokio::sync::OwnedMutexGuard<()>>,
-    // An action: the bot's grant, then this, checked with the session held.
-    checked: Option<Check>,
+    // An action: (policy check under dispatch_gate, fast stop check under dispatch_critical).
+    checked: Option<(Check, Check)>,
 ) -> Result<Value> {
     let (home, bot, server, name) = (
         home.to_owned(),
@@ -2125,7 +2672,7 @@ async fn request_with(
     let held = turn.clone();
     let result = tokio::spawn(async move {
         let _held = held;
-        if let Some(also) = checked {
+        if let Some((also_policy, also_stop)) = checked {
             connectors::mcp_call_config_checked(
                 &home,
                 &bot,
@@ -2135,10 +2682,15 @@ async fn request_with(
                 args,
                 true,
                 || {
-                    // The slower check first, the computer's grant last.
-                    also()?;
-                    still_granted(&home, &bot)
+                    // Check pause and desktop grant first so `also_policy`
+                    // (whose last step is the Vault file-stamp check) runs
+                    // immediately before entering the write loop, outside
+                    // dispatch_critical.
+                    refuse_if_paused(&home)?;
+                    still_granted(&home, &bot)?;
+                    also_policy()
                 },
+                || also_stop(),
             )
             .await
         } else {

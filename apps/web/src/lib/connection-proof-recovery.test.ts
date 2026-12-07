@@ -99,7 +99,8 @@ it('a deleted key routes to sign-in with an accurate message and preserves the s
       message: 'The saved device key no longer matches this daemon. Pair it again.'
     })
   })
-  expect(fetch).toHaveBeenCalledTimes(2)
+  // The ticket is the first and only thing asked.
+  expect(fetch).toHaveBeenCalledTimes(1)
   expect(JSON.parse(localStorage.getItem('hexbot.target')!)).toEqual(target)
   supervisor.stop()
 })

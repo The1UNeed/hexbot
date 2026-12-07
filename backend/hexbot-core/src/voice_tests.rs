@@ -8,7 +8,10 @@ use axum::{
     response::IntoResponse,
     routing::post,
 };
-use std::sync::Arc;
+use std::{
+    fs,
+    sync::{Arc, Mutex},
+};
 
 fn fixture() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
@@ -151,13 +154,7 @@ fn only_16_khz_mono_16_bit_wav_is_read() {
 }
 
 #[test]
-fn a_missing_piece_is_an_error_and_pieces_join_as_they_are_written() {
-    assert_eq!(
-        texts(b"{\"text\":\"one\"}\n{\"text\":\"two\"}\n", 2).unwrap(),
-        ["one", "two"]
-    );
-    assert!(texts(b"{\"text\":\"one\"}\n", 2).is_err());
-    assert!(texts(b"log line\n", 1).is_err());
+fn pieces_join_as_they_are_written() {
     let join = |texts: &[&str]| join(&texts.iter().map(|t| t.to_string()).collect::<Vec<_>>());
     assert_eq!(join(&[" One.", "", "Two. "]), "One. Two.");
     assert_eq!(join(&["你好。", "再见。"]), "你好。再见。");
@@ -166,24 +163,71 @@ fn a_missing_piece_is_an_error_and_pieces_join_as_they_are_written() {
 
 #[test]
 fn files_download_only_from_their_own_hosts() {
-    let ok = |url: &str| allowed(&url::Url::parse(url).unwrap());
-    for model in assets().models.values() {
-        assert!(ok(&model.url));
-        assert!(
-            model
-                .files
-                .iter()
-                .all(|f| f.sha256.len() == 64 && f.size > 0)
-        );
-        assert!(
-            model
-                .args
-                .iter()
-                .filter_map(|(_, file)| file.as_ref())
-                .all(|file| model.files.iter().any(|f| &f.name == file))
-        );
+    let ok = |url: &str| local::allowed(&url::Url::parse(url).unwrap());
+    // What each native engine needs to be told, by model type.
+    let roles = |engine: &str, kind: &str| -> &'static [&'static str] {
+        match (engine, kind) {
+            ("sherpa", "nemo_transducer") => &["encoder", "decoder", "joiner", "tokens"],
+            ("sherpa", "whisper") => &["encoder", "decoder", "tokens"],
+            ("sherpa", "sense_voice") => &["model", "tokens"],
+            ("sherpa", "moonshine") => &[
+                "preprocessor",
+                "encoder",
+                "uncached_decoder",
+                "cached_decoder",
+                "tokens",
+            ],
+            ("whisper_cpp", "whisper" | "parakeet") => &["model"],
+            _ => panic!("no engine runs {kind} in {engine}"),
+        }
+    };
+    for model in &assets().models {
+        assert!(!model.builds.is_empty(), "{}", model.id);
+        for (runtime, build) in &model.builds {
+            let rt = local::runtime(runtime).unwrap();
+            assert!(ok(&build.url), "{}", build.url);
+            assert!(
+                build
+                    .files
+                    .iter()
+                    .all(|f| f.sha256.len() == 64 && f.size > 0)
+            );
+            if let Some(engine) = &rt.engine {
+                let mut have = build
+                    .files
+                    .iter()
+                    .filter_map(|f| f.role.as_deref())
+                    .collect::<Vec<_>>();
+                let mut want = roles(engine, &build.kind).to_vec();
+                have.sort();
+                want.sort();
+                assert_eq!(have, want, "{} in {runtime}", model.id);
+            }
+            // Core ML models sit beside whisper.cpp's, as it looks for them.
+            let coreml = build.files.iter().filter(|f| f.unzip).count();
+            assert_eq!(coreml, usize::from(runtime == "neural_engine"));
+        }
     }
-    assert!(ok(&assets().engine.url));
+    for (engine, release) in &assets().engines {
+        assert!(ok(&release.url));
+        for build in release.targets.values() {
+            assert_eq!(build.sha256.len(), 64, "{engine}");
+        }
+    }
+    // Every computer a runtime names has its engine.
+    for rt in &assets().runtimes {
+        assert!(rt.engine.is_some() != rt.python.is_some(), "{}", rt.id);
+        if let Some(engine) = &rt.engine {
+            for target in &rt.targets {
+                assert!(assets().engines[engine].targets.contains_key(target));
+            }
+        }
+    }
+    // Every computer Hexbot is released for runs ONNX Runtime.
+    let onnx = local::runtime("onnx").unwrap();
+    for target in ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"] {
+        assert!(onnx.targets.iter().any(|t| t == target));
+    }
     assert!(ok("https://us.aws.cdn.hf.co/xet-bridge-us/a"));
     for bad in [
         "http://huggingface.co/a",
@@ -195,19 +239,45 @@ fn files_download_only_from_their_own_hosts() {
     ] {
         assert!(!ok(bad), "{bad}");
     }
-    // Every computer Hexbot is released for has an engine.
-    for target in ["darwin-arm64", "darwin-x64", "linux-x64"] {
-        assert_eq!(assets().engine.targets[target].sha256.len(), 64);
-    }
 }
 
-fn archive(path: &Path, entries: &[(&str, tar::EntryType)]) {
+#[test]
+fn python_runtimes_install_only_hash_pinned_packages() {
+    for name in ["voice-mlx", "voice-vllm"] {
+        let text = match name {
+            "voice-mlx" => include_str!("../assets/voice-mlx.requirements.txt"),
+            _ => include_str!("../assets/voice-vllm.requirements.txt"),
+        };
+        let mut packages = 0;
+        let lines = text.lines().collect::<Vec<_>>();
+        for (at, line) in lines.iter().enumerate() {
+            if line.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                packages += 1;
+                assert!(line.contains("=="), "{name}: {line}");
+                assert!(
+                    lines
+                        .get(at + 1)
+                        .is_some_and(|next| next.trim_start().starts_with("--hash=sha256:")),
+                    "{name}: {line} has no hash"
+                );
+            }
+        }
+        assert!(packages > 10, "{name}");
+    }
+    let mlx = include_str!("../assets/voice-mlx.requirements.txt");
+    assert!(mlx.contains("\nparakeet-mlx==") && mlx.contains("\nmlx-whisper=="));
+    // Only model conversion uses torch; the worker never imports it.
+    assert!(!mlx.contains("\ntorch=="));
+    assert!(include_str!("../assets/voice-vllm.requirements.txt").contains("\nvllm=="));
+}
+
+fn archive(path: &Path, entries: &[(&str, tar::EntryType, &str)]) {
     let file = fs::File::create(path).unwrap();
     let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(
         file,
         bzip2::Compression::fast(),
     ));
-    for (name, kind) in entries {
+    for (name, kind, link) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(*kind);
         header.set_mode(0o755);
@@ -216,58 +286,75 @@ fn archive(path: &Path, entries: &[(&str, tar::EntryType)]) {
             tar.append_data(&mut header, name, &b"data"[..]).unwrap();
         } else {
             header.set_size(0);
-            tar.append_link(&mut header, name, "/etc/passwd").unwrap();
+            tar.append_link(&mut header, name, link).unwrap();
         }
     }
     tar.into_inner().unwrap().finish().unwrap();
 }
 
 #[test]
-fn only_the_transcriber_comes_out_of_the_engine_archive() {
+fn only_the_libraries_come_out_of_an_engine_archive() {
     let dir = tempfile::tempdir().unwrap();
-    let build = EngineBuild {
-        name: "engine".into(),
-        library: "libonnxruntime.so".into(),
+    let build = |file: &str| local::EngineBuild {
+        file: file.into(),
+        folder: "engine/lib".into(),
         size: 0,
         sha256: String::new(),
     };
-    let (program, library) = (
-        "engine/bin/sherpa-onnx-offline",
-        "engine/lib/libonnxruntime.so",
-    );
     let file = tar::EntryType::Regular;
+    let link = tar::EntryType::Symlink;
     let path = dir.path().join("a.tar.bz2");
     archive(
         &path,
         &[
-            ("engine/bin/sherpa-onnx-offline-websocket-server", file),
-            (program, file),
-            (library, file),
+            ("engine/bin/sherpa-onnx-offline-websocket-server", file, ""),
+            ("engine/lib/libsherpa-onnx-c-api.so", file, ""),
+            ("engine/lib/libsherpa-onnx-cxx-api.so", file, ""),
+            ("engine/lib/libonnxruntime.so", file, ""),
+            ("engine/libonnxruntime.so", file, ""),
         ],
     );
-    let to = dir.path().join("out");
-    unpack_engine(&path, &build, &to).unwrap();
-    let names = |folder: &str| {
-        fs::read_dir(to.join(folder))
+    let names = |to: &Path| {
+        let mut names = fs::read_dir(to.join("lib"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        names.sort();
+        names
     };
-    assert_eq!(names("bin"), ["sherpa-onnx-offline"]);
-    assert_eq!(names("lib"), ["libonnxruntime.so"]);
+    let to = dir.path().join("sherpa");
+    local::unpack_libraries(&path, "sherpa", &build("e.tar.bz2"), &to).unwrap();
+    assert_eq!(names(&to), ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]);
     use std::os::unix::fs::PermissionsExt;
-    let engine = fs::metadata(to.join("bin/sherpa-onnx-offline")).unwrap();
-    assert_eq!(engine.permissions().mode() & 0o777, 0o755);
+    let library = fs::metadata(to.join("lib/libonnxruntime.so")).unwrap();
+    assert_eq!(library.permissions().mode() & 0o777, 0o644);
+
+    // whisper.cpp's libraries, with the links between them; never its server.
+    archive(
+        &path,
+        &[
+            ("engine/lib/whisper-server", file, ""),
+            ("engine/lib/libwhisper.so.1.9.6", file, ""),
+            ("engine/lib/libwhisper.so", link, "libwhisper.so.1.9.6"),
+        ],
+    );
+    let to = dir.path().join("whisper");
+    local::unpack_libraries(&path, "whisper_cpp", &build("e.tar.bz2"), &to).unwrap();
+    assert_eq!(names(&to), ["libwhisper.so", "libwhisper.so.1.9.6"]);
+    assert_eq!(fs::read(to.join("lib/libwhisper.so")).unwrap(), b"data");
+
+    // A link out of the folder, and an archive without libraries.
     for (at, entries) in [
-        vec![(program, file)],
-        vec![(program, tar::EntryType::Symlink), (library, file)],
+        vec![("engine/lib/libwhisper.so", link, "/etc/passwd")],
+        vec![("engine/lib/libwhisper.so", link, "../../libwhisper.so")],
+        vec![("engine/bin/whisper-cli", file, "")],
     ]
     .iter()
     .enumerate()
     {
         archive(&path, entries);
         let to = dir.path().join(format!("bad{at}"));
-        assert!(unpack_engine(&path, &build, &to).is_err());
+        assert!(local::unpack_libraries(&path, "whisper_cpp", &build("e.tar.bz2"), &to).is_err());
     }
 }
 
@@ -356,9 +443,10 @@ async fn a_saved_key_never_chooses_where_audio_goes() {
 }
 
 #[tokio::test]
-async fn voice_is_no_plugin_and_bots_never_hold_its_keys() {
+async fn bots_never_hold_voice_keys() {
     let home = fixture();
     let h = home.path();
+    rpc(h, "hexbot.voice.add", json!({})).await.unwrap();
     let (base, _) = server().await;
     let saved = rpc(
         h,
@@ -593,54 +681,50 @@ fn a_server_address_is_plain_http_or_https() {
     }
 }
 
-/// Stands in for the engine and Parakeet: files of the right sizes, without
-/// their contents, and a script that prints a line for each recording.
-fn fake_engine(home: &Path) {
-    let model = &assets().models["parakeet"];
-    fs::create_dir_all(model_dir(home, "parakeet")).unwrap();
-    for file in &model.files {
-        fs::File::create(model_dir(home, "parakeet").join(&file.name))
-            .unwrap()
-            .set_len(file.size)
-            .unwrap();
+/// Stands in for ONNX Runtime and a model: the engine's library and the
+/// model's files, of the right sizes without their contents, and a worker
+/// that answers each piece. It notes each load and each piece in `runs`.
+fn fake_runtime(home: &Path, ids: &[&str]) {
+    for id in ids {
+        let build = local::build(id, "onnx").unwrap();
+        let dir = local::model_dir(home, "onnx", id);
+        fs::create_dir_all(&dir).unwrap();
+        for file in &build.files {
+            fs::File::create(dir.join(&file.name))
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
     }
-    let dir = engine_dir(home);
-    fs::create_dir_all(dir.join("bin")).unwrap();
-    fs::create_dir_all(dir.join("lib")).unwrap();
-    fs::write(dir.join("lib").join(&build().unwrap().library), "").unwrap();
-    // Written by a child, so no other test's child can hold it open for
-    // writing as it runs ("text file busy").
-    let script = r#"#!/bin/sh
-files=0
-for arg in "$@"; do case "$arg" in *.wav) files=$((files + 1));; esac; done
-[ "$files" -le 2 ] || exit 9
-[ -z "$HOME" ] || exit 8
-echo run >> ../../runs
-for arg in "$@"; do case "$arg" in *.wav) [ -f "$arg" ] && echo '{"text": " piece"}';; esac; done
-"#;
-    let written = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
-            "sh",
-            script,
-        ])
-        .arg(dir.join("bin/sherpa-onnx-offline"))
-        .status()
-        .unwrap();
-    assert!(written.success());
+    let lib = local::root(home).join("engines/sherpa/2.0.3/lib");
+    fs::create_dir_all(&lib).unwrap();
+    for name in ["libsherpa-onnx-c-api.dylib", "libsherpa-onnx-c-api.so"] {
+        fs::write(lib.join(name), "").unwrap();
+    }
+    fake_worker(home, r#"{"text":" piece"}"#);
+}
+fn fake_worker(home: &Path, answer: &str) {
+    let script = format!(
+        "printf 'load %s\\n' \"$1\" >> runs\nexec awk 'BEGIN {{ print \"{{\\\"ready\\\":true}}\"; fflush() }} {{ print \"run\" >> \"runs\"; close(\"runs\"); print \"{}\"; fflush() }}'\n",
+        answer.replace('"', "\\\"")
+    );
+    fs::write(local::root(home).join("test-worker.sh"), script).unwrap();
+}
+fn runs(home: &Path) -> (usize, usize) {
+    let text = fs::read_to_string(local::root(home).join("runs")).unwrap_or_default();
+    (
+        text.lines().filter(|l| l.starts_with("load")).count(),
+        text.lines().filter(|l| *l == "run").count(),
+    )
 }
 
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
-async fn local_runs_take_two_pieces_and_leave_no_audio() {
+async fn local_runs_send_each_audible_piece_and_unload_after_use() {
     let home = fixture();
     let h = home.path();
-    fake_engine(h);
+    fake_runtime(h, &["parakeet"]);
     pick(h, "parakeet");
-    // Left by a daemon that stopped while transcribing.
-    fs::create_dir_all(root(h).join("audio/old")).unwrap();
-    fs::write(root(h).join("audio/old/0.wav"), "speech").unwrap();
     // Five pieces, the middle of it silent.
     let mut audio = loud(5 * CHUNK - 5 * PAUSE_SEARCH);
     audio.extend(vec![0; 2 * CHUNK]);
@@ -650,24 +734,304 @@ async fn local_runs_take_two_pieces_and_leave_no_audio() {
         .await
         .unwrap();
     assert_eq!(out["text"], vec!["piece"; audible].join(" "));
-    let runs = fs::read_to_string(root(h).join("runs")).unwrap();
-    assert_eq!(runs.lines().count(), audible.div_ceil(CHUNKS_PER_RUN));
-    assert_eq!(fs::read_dir(root(h).join("audio")).unwrap().count(), 0);
+    // The default: the model leaves memory once the recording is done.
+    assert_eq!(runs(h), (1, audible));
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["unload"], "after_use");
+    assert_eq!(status["loaded"], Value::Null);
+    assert_eq!(status["runtime"], "onnx");
+    assert!(!local::root(h).join("audio").exists());
 
     // Test runs the engine, not only a look at its files.
     rpc(h, "hexbot.voice.test", json!({})).await.unwrap();
-    let after = fs::read_to_string(root(h).join("runs")).unwrap();
-    assert_eq!(after.lines().count(), runs.lines().count() + 1);
+    assert_eq!(runs(h), (2, audible + 1));
 
     // Removing the last model takes the engine too, and Voice stops being ready.
     let after = rpc(h, "hexbot.voice.remove", json!({"model":"parakeet"}))
         .await
         .unwrap();
     assert_eq!(after["ready"], false);
-    assert!(!root(h).join("engine").exists());
+    assert!(!local::root(h).join("engines/sherpa").exists());
     assert!(
         rpc(h, "hexbot.voice.remove", json!({"model":"../.."}))
             .await
             .is_err()
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_model_kept_in_memory_loads_once_until_another_is_chosen() {
+    let home = fixture();
+    let h = home.path();
+    fake_runtime(h, &["parakeet", "moonshine"]);
+    pick(h, "parakeet");
+    for (bad, why) in [
+        (json!({"unload":"sometimes"}), "unload"),
+        (json!({"unload":"idle","idle_minutes":7}), "idle_minutes"),
+    ] {
+        let error = rpc(h, "hexbot.voice.configure", bad).await.unwrap_err();
+        assert!(error.message.contains(why), "{}", error.message);
+    }
+    let set = rpc(
+        h,
+        "hexbot.voice.configure",
+        json!({"unload":"idle","idle_minutes":15}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (set["unload"].clone(), set["idle_minutes"].clone()),
+        (json!("idle"), json!(15))
+    );
+    for _ in 0..3 {
+        rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+            .await
+            .unwrap();
+    }
+    assert_eq!(runs(h), (1, 3));
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["loaded"], "onnx/parakeet");
+
+    // Choosing another model frees the one in memory at once, without
+    // waiting for its minutes to run out.
+    let chosen = rpc(h, "hexbot.voice.setup", json!({"provider":"moonshine"}))
+        .await
+        .unwrap();
+    assert_eq!(chosen["loaded"], Value::Null);
+    rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap();
+    assert_eq!(runs(h), (2, 4));
+    let text = fs::read_to_string(local::root(h).join("runs")).unwrap();
+    assert!(text.lines().nth(4).unwrap().contains("moonshine"), "{text}");
+
+    // Unload frees it now; the next recording loads it again.
+    let freed = rpc(h, "hexbot.voice.unload", json!({})).await.unwrap();
+    assert_eq!(freed["loaded"], Value::Null);
+    rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap();
+    assert_eq!(runs(h), (3, 5));
+
+    // Back to after each recording: what is in memory goes at once.
+    let set = rpc(h, "hexbot.voice.configure", json!({"unload":"after_use"}))
+        .await
+        .unwrap();
+    assert_eq!(set["loaded"], Value::Null);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_worker_that_fails_reports_it_and_starts_again() {
+    let home = fixture();
+    let h = home.path();
+    fake_runtime(h, &["parakeet"]);
+    pick(h, "parakeet");
+    rpc(h, "hexbot.voice.configure", json!({"unload":"never"}))
+        .await
+        .unwrap();
+    fake_worker(h, r#"{"error":"The model ran out of memory."}"#);
+    let error = rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "The model ran out of memory.");
+    // It loads fresh instead of reusing a worker that failed.
+    fake_worker(h, r#"{"text":"fine"}"#);
+    let out = rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap();
+    assert_eq!(out["text"], "fine");
+    assert!(runs(h).0 >= 2);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn voice_installs_from_plugins_and_uninstall_takes_everything() {
+    let home = fixture();
+    let h = home.path();
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["installed"], false);
+    let error = rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Plugins"), "{}", error.message);
+    // Nothing is chosen or downloaded around Plugins either.
+    for (method, p) in [
+        ("hexbot.voice.setup", json!({"provider":"parakeet"})),
+        ("hexbot.voice.install", json!({"model":"parakeet"})),
+    ] {
+        let error = rpc(h, method, p).await.unwrap_err();
+        assert!(
+            error.message.contains("Plugins"),
+            "{method}: {}",
+            error.message
+        );
+    }
+    let added = rpc(h, "hexbot.voice.add", json!({})).await.unwrap();
+    assert_eq!(added["installed"], true);
+    // Installing chooses nothing and downloads nothing.
+    assert_eq!(added["provider"], Value::Null);
+    assert!(!local::root(h).exists());
+
+    fake_runtime(h, &["parakeet"]);
+    let (base, _) = server().await;
+    own_server(h, &format!("{base}/v1"));
+    rpc(h, "hexbot.voice.setup", json!({"provider":"parakeet"}))
+        .await
+        .unwrap();
+    let gone = rpc(h, "hexbot.voice.uninstall", json!({})).await.unwrap();
+    assert_eq!(gone["installed"], false);
+    assert_eq!(gone["provider"], Value::Null);
+    assert!(!local::root(h).exists());
+    assert!(
+        !fs::read_to_string(h.join(".env"))
+            .unwrap_or_default()
+            .contains("HEXBOT_VOICE")
+    );
+    let error = rpc(h, "hexbot.voice.install", json!({"model":"parakeet"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Plugins"), "{}", error.message);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_recording_dropped_midway_never_answers_the_next_one() {
+    let home = fixture();
+    let h = home.path();
+    fake_runtime(h, &["parakeet"]);
+    pick(h, "parakeet");
+    rpc(h, "hexbot.voice.configure", json!({"unload":"never"}))
+        .await
+        .unwrap();
+    // The first recording's answer comes late; the app that asked is gone by then.
+    fs::write(
+        local::root(h).join("test-worker.sh"),
+        "printf 'load %s\\n' \"$1\" >> runs\necho '{\"ready\":true}'\nwhile IFS= read -r line; do\n  echo run >> runs\n  if [ -e slow ]; then rm slow; sleep 5; echo '{\"text\":\"old\"}'; else echo '{\"text\":\"new\"}'; fi\ndone\n",
+    )
+    .unwrap();
+    fs::write(local::root(h).join("slow"), "").unwrap();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE))),
+    )
+    .await;
+    assert!(dropped.is_err());
+    // Nothing stays in memory for it either.
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["loaded"], Value::Null);
+    let next = rpc(h, "hexbot.voice.transcribe", encoded(&loud(RATE)))
+        .await
+        .unwrap();
+    assert_eq!(next["text"], "new");
+    assert_eq!(runs(h), (2, 2));
+}
+
+#[tokio::test]
+async fn an_app_from_before_runtimes_deletes_only_onnx_builds() {
+    let home = fixture();
+    let h = home.path();
+    pick(h, "whisper");
+    common::update_config(h, |config| {
+        config["voice_input"]["runtime"] = json!("mlx");
+        Ok(())
+    })
+    .unwrap();
+    for runtime in ["onnx", "mlx"] {
+        fs::create_dir_all(local::model_dir(h, runtime, "whisper")).unwrap();
+    }
+    rpc(h, "hexbot.voice.remove", json!({"model":"whisper"}))
+        .await
+        .unwrap();
+    assert!(!local::model_dir(h, "onnx", "whisper").exists());
+    assert!(local::model_dir(h, "mlx", "whisper").exists());
+}
+
+#[tokio::test]
+async fn voice_set_up_before_plugins_counts_as_installed_and_keeps_its_models() {
+    let home = fixture();
+    let h = home.path();
+    pick(h, "parakeet");
+    assert!(installed(h).unwrap());
+    // Where an earlier build kept the ONNX models and its engine.
+    let old = local::root(h).join("models/parakeet");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("tokens.txt"), "tokens").unwrap();
+    fs::create_dir_all(local::root(h).join("engine/2.0.3/bin")).unwrap();
+    local::migrate(h);
+    assert!(
+        local::model_dir(h, "onnx", "parakeet")
+            .join("tokens.txt")
+            .is_file()
+    );
+    assert!(!old.exists());
+    assert!(!local::root(h).join("engine").exists());
+    assert_eq!(chosen_runtime(h).unwrap(), "onnx");
+    // Turning it off keeps it installed, with the microphone and Settings, Voice.
+    let off = rpc(h, "hexbot.voice.clear", json!({})).await.unwrap();
+    assert_eq!(off["provider"], Value::Null);
+    assert_eq!(off["installed"], true);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
+    let home = fixture();
+    let h = home.path();
+    rpc(h, "hexbot.voice.add", json!({})).await.unwrap();
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    let runtimes = status["runtimes"].as_array().unwrap();
+    let ids = runtimes
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["onnx", "whisper_cpp", "neural_engine", "mlx", "vllm"]);
+    let available =
+        |id: &str| runtimes.iter().find(|r| r["id"] == id).unwrap()["available"] == true;
+    assert!(available("onnx") && available("whisper_cpp"));
+    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    assert_eq!(available("mlx"), apple);
+    assert_eq!(available("neural_engine"), apple);
+    if !available("vllm") {
+        let vllm = runtimes.iter().find(|r| r["id"] == "vllm").unwrap();
+        assert!(vllm["reason"].as_str().unwrap().contains("NVIDIA"));
+    }
+    // A model offers only the runtimes it has a build for.
+    let models = status["models"].as_array().unwrap();
+    let builds = |id: &str| {
+        models.iter().find(|m| m["id"] == id).unwrap()["builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["runtime"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(builds("sense_voice"), ["onnx"]);
+    assert_eq!(builds("whisper_nvfp4"), ["vllm"]);
+    assert!(builds("whisper").contains(&"neural_engine".to_owned()));
+    // Apps from before runtimes read the ONNX build and download into it.
+    let parakeet = models.iter().find(|m| m["id"] == "parakeet").unwrap();
+    assert_eq!(parakeet["size"], 670_576_784_u64);
+    assert!(
+        rpc(
+            h,
+            "hexbot.voice.install",
+            json!({"model":"parakeet","runtime":"warp"})
+        )
+        .await
+        .is_err()
+    );
+    let error = rpc(
+        h,
+        "hexbot.voice.install",
+        json!({"model":"sense_voice","runtime":"whisper_cpp"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.message.contains("doesn't run in whisper.cpp"),
+        "{}",
+        error.message
     );
 }

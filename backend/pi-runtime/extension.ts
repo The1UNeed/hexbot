@@ -16,6 +16,43 @@ export function fastPayload(api: string | undefined, payload: any): any {
   return payload;
 }
 
+/** A chat this large is summarised before a reply that would reread all of it uncached. */
+export const COLD_CHAT_TOKENS = 100_000;
+/** For models whose cache lifetime Pi does not know, longer than providers keep one by default. */
+const UNKNOWN_CACHE_SECONDS = 24 * 60 * 60;
+
+/**
+ * Whether `model`'s provider cache of this conversation has expired since it
+ * was last used. Each model has its own, so a fallback's reply leaves this
+ * one's as old as it was. A model not used here yet goes by the latest request
+ * of any, so choosing one mid-conversation does not summarise it. Takes every
+ * entry, not the branch: a recalled message's request used the cache too. A
+ * failed or stopped request counts only if the provider had read the prompt.
+ * Hexbot never asks for Pi's long retention.
+ */
+export function cacheExpired(entries: any[], model: any, now = Date.now()): boolean {
+  let used = 0;
+  let any = 0;
+  // Whether the latest model switch or reply was this model's. Pi keeps warm
+  // only the model in use, and may save that under the provider's own name.
+  let current = false;
+  for (const entry of entries) {
+    let at = 0;
+    if (entry.type === 'model_change') current = entry.provider === model?.provider && entry.modelId === model?.id;
+    else if (entry.type === 'usage' && entry.kind === 'cache_warm') at = Date.parse(entry.timestamp);
+    else if (entry.type === 'message' && entry.message.role === 'assistant') {
+      const {stopReason, usage, timestamp, provider, model: id} = entry.message;
+      const read = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+      if (read > 0 || !['error', 'aborted'].includes(stopReason)) at = timestamp;
+      current = provider === model?.provider && id === model?.id;
+    }
+    any = Math.max(any, at);
+    if (current) used = Math.max(used, at);
+  }
+  const last = used || any;
+  return last > 0 && now - last > (model?.promptCache?.short ?? UNKNOWN_CACHE_SECONDS) * 1000;
+}
+
 export const FILE_TRANSPORT_LIMIT = 1024 * 1024;
 const FILE_SIZE_ERROR = 'Restricted write/edit exceeds the 1 MiB transport limit (about 767 KiB of file data). Use a command for larger files.';
 export function fileRequestTitle(args: any): string {
@@ -108,6 +145,8 @@ export default function hexbot(pi: any) {
     const native = nativeProviders.find((item: any) => item.id === provider)!;
     pi.registerProvider(provider, {api, streamSimple(model: any, context: any, options: any = {}) {
       return lazyStream(model, async () => {
+        // A run stopped before it began still gets here; it needs no sign-in.
+        if (options.signal?.aborted) throw new Error('The turn was interrupted');
         if (provider === 'xai') {
           const auth = JSON.parse(readFileSync(process.env.PI_CODING_AGENT_DIR + '/auth.json', 'utf8'));
           if (auth.xai?.type !== 'oauth') return native.streamSimple(model, context, options);
@@ -121,7 +160,7 @@ export default function hexbot(pi: any) {
         const apiKey = headers['x-api-key'] || headers.authorization?.replace(/^Bearer /, '');
         if (!apiKey) throw new Error('Provider authentication returned no token');
         return native.streamSimple(model, context, {...options, apiKey, headers: {...options.headers, ...headers}});
-      });
+      }, undefined, options.signal);
     }});
   }
   let fallbackUsed = false;
@@ -344,15 +383,13 @@ export default function hexbot(pi: any) {
           input: {...event.input, vault: titles}, ...(live.approvalMode === 'manual' ? {once: true} : {})};
       }
       const remote = computer !== undefined && computer !== 'host';
+      if (remote && event.input?.full_access === true) return {block: true, reason: `full_access is only for this computer's sandbox. Run the command on ${computer} without it.`};
       if (live.approvalMode === 'off') return;
       if (remote) {
-        if (event.input?.full_access === true) return {block: true, reason: `full_access is only for this computer's sandbox. Run the command on ${computer} without it.`};
         const name = live.computersNow?.find((item: any) => item?.id === computer)?.name ?? computer;
         let remoteAsk: {key: string, command: string, reason: string, once?: boolean} | undefined;
         if (computer === 'vm') {
-          const risky = riskyCommand(event.input.command ?? '');
-          if (live.approvalMode === 'manual') remoteAsk = {key: 'computer:vm', command: event.input.command, reason: "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."};
-          else if (risky) remoteAsk = {key: 'computer:vm:review', command: event.input.command, reason: `On the bots' computer, commands that ${risky} are checked first.`};
+          if (live.approvalMode !== 'smart') remoteAsk = {key: 'computer:vm', command: event.input.command, reason: "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."};
         } else {
           // The user's own computer has no sandbox: each command asks, and
           // Allow for now never covers the next one.
@@ -628,7 +665,44 @@ export default function hexbot(pi: any) {
     if (reply.error) throw new Error(reply.error);
     Object.assign(event.headers, reply.result?.headers ?? {});
   });
+  const selectModel = async (ctx: any) => {
+    primary ??= ctx.model;
+    const model = ctx.modelRegistry.find(live.provider, live.model) ?? primary;
+    if (model && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.id)) await pi.setModel(model);
+  };
+  // The owner's message to a large chat whose cache has expired summarises the
+  // chat first, so the reply does not reread all of it at full price. Nothing
+  // runs until they write. It happens here because Pi is still idle: during
+  // before_agent_start, compact() would wait for the run it is holding up. If
+  // the summary fails, the reply goes ahead without it.
+  let compactSignal: AbortSignal | undefined;
+  let stopped = false;
+  pi.on('session_before_compact', (event: any) => {
+    // Pi checks a full context again before the stopped run begins.
+    if (stopped && event.reason !== 'manual') return {cancel: true};
+    compactSignal = event.signal;
+  });
+  pi.on('input', async (event: any, ctx: any) => {
+    if (event.streamingBehavior) return;
+    stopped = false;
+    if ((ctx.getContextUsage()?.tokens ?? 0) < COLD_CHAT_TOKENS) return;
+    try {
+      await refresh(ctx);
+      if (live.chatMessage !== true) return;
+      await selectModel(ctx);
+      // Pi refuses the message itself when the model has no sign-in.
+      if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return;
+      if (!cacheExpired(ctx.sessionManager.getEntries(), ctx.model)) return;
+      compactSignal = undefined;
+      await new Promise<void>(done => ctx.compact({onComplete: () => done(), onError: () => done()}));
+      stopped = compactSignal?.aborted === true;
+    } catch (error: any) { stopped = error?.interrupted === true; }
+  });
   pi.on('before_agent_start', async (_event: any, ctx: any) => {
+    // Stop came before this run existed, and Pi's abort does not carry over to
+    // it. Aborting now keeps the message and asks the model for nothing. A
+    // prompt offered after a summary waits for a run that sends a request.
+    if (stopped) { stopped = false; ctx.abort(); return {systemPrompt: prompt}; }
     // Pi 1.5.2 drops the result of a handler that throws and runs on its
     // launch prompt, which is stale once a section adopts a refreshed one.
     // Whatever fails here, still return the prompt Pi is running.
@@ -636,9 +710,7 @@ export default function hexbot(pi: any) {
       await refresh(ctx);
       fastModel = live.fast === true ? live.model : undefined;
       await registerMcp(ctx);
-      primary ??= ctx.model;
-      const model = ctx.modelRegistry.find(live.provider, live.model) ?? primary;
-      if (model && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.id)) await pi.setModel(model);
+      await selectModel(ctx);
     } catch (error: any) {
       if (!error?.interrupted) ctx.ui.notify(`Could not load this bot's latest settings, so this message uses the previous ones.\n${error?.message ?? error}`, 'warning');
     }
@@ -944,89 +1016,6 @@ export function mcpReadOnly(toolName: string, tool?: any): boolean {
   return !MCP_WRITE_TOKEN.test(normalized);
 }
 
-// Commands on the bots' computer that Auto checks first: root escalation,
-// pushing to external hosts/repos, uploading data out, piping remote code into
-// a shell, or deleting broadly. Routine dev work (package installs, git
-// clone/fetch/pull, read-only curl/wget GETs) runs freely inside the disposable VM.
-const RISKY_COMMANDS: [RegExp, string][] = [
-  [/(^|[\s;&|(])(sudo|su)\s/, 'run as root'],
-  [/(^|[\s;&|(])(ssh|scp|sftp|rsync|nc|ncat|telnet|ftp)\s/, 'connect to another host'],
-  [/(^|[\s;&|(])git\s+push\b/, 'push to a remote repository'],
-  [/(^|[\s;&|(])curl\b[^;&|\n]*(\s(-[A-Za-z]*[dFT]|--data[^\s]*|--form|--upload-file|--json)\b|\s(-X|--request)\s*(?:[Pp][Oo][Ss][Tt]|[Pp][Uu][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Dd][Ee][Ll][Ee][Tt][Ee])\b)/, 'send data over the network'],
-  [/(^|[\s;&|(])wget\b[^;&|\n]*\s(--post-data|--post-file|--body-data|--body-file|--method=(POST|PUT|PATCH|DELETE))\b/i, 'send data over the network'],
-  [/(^|[\s;&|(])(mkfs|dd\s+if=|shutdown|reboot|:\(\)\s*\{)/, 'delete broadly or stop the computer'],
-  [/\|\s*(sh|bash|zsh|python3?)\b/, 'run downloaded code'],
-];
-// Words that come before a command without being it: shell keywords and
-// grouping, and commands that run another (sudo, xargs, nice…), whose own
-// options and their numbers (nice -n 5, timeout 5) come before it too.
-const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '{', '}', '!']);
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
-// Wrapper options followed by a value (env -u NAME, timeout -s KILL, sudo -u ann).
-const VALUE_OPTIONS = new Set(['-u', '-g', '-n', '-s', '-k', '-c', '-C', '-S']);
-const WRAPPERS = new Set(['sudo', 'doas', 'xargs', 'nice', 'nohup', 'time', 'timeout', 'command', 'exec', 'env', 'builtin', 'stdbuf', 'ionice']);
-// A path that reaches past the folder it runs in: under / or a home folder,
-// a wildcard in the folder itself (*, *.log), or a parent folder anywhere in
-// it, a leading ./ aside (./* and ./../data are both broad; build/* is not).
-function broadPath(path: string): boolean {
-  const bare = path.replace(/^(\.\/)+/, '');
-  return /^(\/|~|\$\{?HOME\b|\*)/.test(bare) || bare.split('/').includes('..');
-}
-// A recursive rm, its options in any order and any of its paths broad, or a
-// find of a broad path that deletes (-delete, -exec rm), also inside sh -c;
-// a relative path inside the folder (rm -rf build) is routine.
-function broadDelete(command: string): boolean {
-  return command.split(/[;&|\n()]+/).some(part => {
-    const words = part.trim().split(/\s+/);
-    // rm as the command, not an argument (echo rm -rf /).
-    let at = 0;
-    let wrapped = false;
-    while (at < words.length) {
-      const word = words[at];
-      if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) {
-        at++;
-      } else if (WRAPPERS.has(word)) {
-        wrapped = true;
-        at++;
-      } else if (wrapped && (word.startsWith('-') || /^\d+[a-z]?$/.test(word))) {
-        at += VALUE_OPTIONS.has(word) ? 2 : 1;
-      } else {
-        break;
-      }
-    }
-    const name = words[at]?.replace(/^["']+/, '').split('/').pop();
-    // sh -c "…" (or -lc, -ec): the command it runs.
-    if (name && SHELLS.has(name) && /^-[a-z]*c$/.test(words[at + 1] ?? '')) {
-      return broadDelete(words.slice(at + 2).join(' ').replace(/["']/g, ''));
-    }
-    if (name === 'find') {
-      const rest = words.slice(at + 1);
-      const start = rest.findIndex(word => word.startsWith('-') || word === '!');
-      const paths = start < 0 ? rest : rest.slice(0, start);
-      const deletes = rest.some((word, i) => word === '-delete' || (/^-exec(dir)?$/.test(word) && rest[i + 1]?.split('/').pop() === 'rm'));
-      return deletes && paths.some(path => broadPath(path.replace(/^["']+|["']+$/g, '')));
-    }
-    if (name !== 'rm') return false;
-    let recursive = false;
-    const paths: string[] = [];
-    let optionsDone = false;
-    for (const word of words.slice(at + 1)) {
-      if (!optionsDone && word === '--') optionsDone = true;
-      else if (!optionsDone && word.startsWith('--')) recursive ||= word === '--recursive';
-      else if (!optionsDone && word.startsWith('-') && word.length > 1) recursive ||= /[rR]/.test(word);
-      else paths.push(word.replace(/^["']+|["';}]+$/g, ''));
-    }
-    return recursive && paths.some(broadPath);
-  });
-}
-export function riskyCommand(command: string): string | undefined {
-  if (broadDelete(command)) return 'delete broadly or stop the computer';
-  // A program named by its path through a bin folder (/usr/bin/curl,
-  // ./node_modules/.bin/npm, | /bin/sh) is checked by its name, and one
-  // in quotes (sh -c "curl …") as if they weren't there.
-  const named = command.replace(/["']/g, ' ').replace(/(^|[\s;&|(])[^\s;&|()]*\bs?bin\//g, '$1');
-  return RISKY_COMMANDS.find(([pattern]) => pattern.test(named))?.[1];
-}
 // The actions of each Google and Microsoft tool that only read; the gate
 // treats every other action as a change. Kept in step with `TOOLS` in
 // runtime_workspace.rs, where a test holds the two together.

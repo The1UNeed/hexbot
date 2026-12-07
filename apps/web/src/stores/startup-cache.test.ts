@@ -425,6 +425,8 @@ it('bounds startup room log fetches, restores and persisted entries across a lar
   await useRooms.getState().refresh()
   expect(useRooms.getState().order).toHaveLength(45)
   expect(roomsLog).toHaveBeenCalledTimes(20)
+  // Read ahead in the background: on a slow link they never hold back a click.
+  expect(vi.mocked(roomsLog).mock.calls.every(([, , background]) => background === true)).toBe(true)
   expect(vi.mocked(roomsLog).mock.calls.map(([id]) => id)).toEqual(
     rooms
       .slice(-20)

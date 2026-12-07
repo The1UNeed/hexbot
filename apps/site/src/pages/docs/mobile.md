@@ -90,8 +90,12 @@ the phone from Devices returns it to pairing.
 
 Bots lists each bot with its role and description. Tap a bot to open your chat
 with it; each bot has one, which keeps going. Long-press a chat in the list to
-pin it, mark it as read, rename it, or open its settings. Pinned chats sit above
-the list as large faces; the primary bot starts pinned. The button at the top
+pin it, mark it as read, rename it, or open its settings. A chat or room with
+messages you have not seen shows how many beside its last line. Pinned chats sit above
+the list as large faces; the primary bot starts pinned. A long chat opens on its
+newest messages; scroll up and tap Load earlier messages for the rest. Chats you
+opened before show at once, even right after the phone closed the app, and only
+what is new comes from the daemon. The button at the top
 right of a chat also opens its settings, where you pick its model and thinking
 level from the providers you have connected, and turn on fast mode where the
 model offers it. A new model applies from the chat's next message.
@@ -118,14 +122,17 @@ leave without sending are removed from the daemon. Older
 daemons show an update notice for unavailable attachment or job controls.
 
 When a bot's [heartbeat](/docs/bots-and-sections#heartbeat) writes to you, a
-bot finishes a reply you have not read within 30 seconds on any device, or a
+bot finishes a reply nobody has seen within a few seconds on any device, or a
 bot has waited 30 seconds for your approval or answer, the phone gets a
 notification, if you allowed notifications, the bot's Notify me is on and the
-daemon is on Hex Connect. A reply counts as read only once you look at it: a
+daemon is on Hex Connect. The app's icon shows how many messages are unread.
+While the app is open, a reply or heartbeat message in another chat, or a bot
+speaking in a room, shows at once with the bot's name and its words, which
+never leave the phone. A reply counts as read only once you look at it: a
 computer whose Hexbot window sits behind another app does not count. Settings,
 Notifications shows whether this phone takes them, sends a test, and has each
 bot's Notify me; while they are off, a banner over the chat list offers to
-turn them on. The notification only says one of your
+turn them on. The notification from the daemon only says one of your
 bots has a message;
 the message stays on your daemon until you open it. Tap it to open that bot's
 chat, on the right daemon if you have several. Each bot's checklist is under

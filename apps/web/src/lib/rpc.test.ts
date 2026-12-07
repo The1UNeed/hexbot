@@ -49,7 +49,9 @@ describe('HexbotRpcClient', () => {
       jsonrpc: '2.0',
       id: 'r1',
       method: 'hexbot.ping',
-      params: { value: 1 }
+      params: { value: 1 },
+      // Names the call across sockets, so one sent again runs once.
+      key: expect.stringMatching(/^[0-9a-f]{18}:r1$/)
     })
 
     rpc.close()

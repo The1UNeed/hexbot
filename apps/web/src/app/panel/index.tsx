@@ -46,6 +46,7 @@ import {
 import { Empty, headingClass, listClass, rowClass, RowIcon, shortTime } from './rows'
 import { chatEntries, type SearchDocument } from './search'
 import { hideBotPanel, SearchField, SearchResults } from './search-panel'
+import { useWholeChat } from './use-whole-chat'
 
 // Stable empty value: a fresh [] per render would re-run the tabs' memos.
 const NO_MESSAGES: TranscriptMessage[] = []
@@ -354,6 +355,8 @@ export function ProfilePanel(): React.JSX.Element {
 
   const running = messages.at(-1)?.toolCalls.findLast(call => call.status === 'running')
   const searching = useSearch(state => state.open)
+  const section = selected?.section ?? null
+  useWholeChat(section, searching || tab === 'library')
   // The open file, and the bot it belongs to: opening another bot's chat closes it.
   const [opened, setOpened] = useState<{ bot: string; file: FingerprintFile } | null>(null)
   const editing = opened && opened.bot === bot?.name ? opened.file : null

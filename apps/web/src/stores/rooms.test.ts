@@ -1603,4 +1603,273 @@ describe('rooms reducer', () => {
       ])
     }
   })
+
+  it('ignores a late failed turn event from an earlier turn once a newer turn is running', () => {
+    useRooms.setState({ byId: {}, eventsByRoom: {}, liveTurnsByRoom: {}, order: [] })
+    useTranscripts.setState({ bySession: {} })
+
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-new',
+      live_session_id: 'live-scout',
+      room_id: 'room-late',
+      status: 'running'
+    })
+    routeEvent({
+      payload: { text: 'Working on the new turn' },
+      session_id: 'live-scout',
+      type: 'message.delta'
+    } as GatewayEvent)
+
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-old',
+      live_session_id: null,
+      room_id: 'room-late',
+      status: 'failed'
+    })
+
+    expect(useRooms.getState().liveTurnsByRoom['room-late']?.scout?.id).toBe('turn-new')
+    expect(useTranscripts.getState().bySession['live-scout']).toBeDefined()
+  })
+
+  it('keeps completing asks and endedByRoom when a delayed older failure arrives after the newer turn completes', () => {
+    useRooms.setState({
+      byId: {},
+      completingAskTurnIdsByRoom: {},
+      completingAsksByRoom: {},
+      endedByRoom: {},
+      eventsByRoom: {},
+      latestTurnIdsByRoom: {},
+      liveTurnsByRoom: {},
+      order: []
+    })
+    useTranscripts.setState({ bySession: {} })
+
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-old',
+      live_session_id: 'live-old',
+      room_id: 'room-order',
+      status: 'running'
+    })
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-new',
+      live_session_id: 'live-new',
+      room_id: 'room-order',
+      status: 'running'
+    })
+    useTranscripts.getState().toolStart('live-new', {
+      args: { text: 'Check', to: 'writer', wait: false },
+      name: 'message_bot',
+      tool_id: 'ask-new'
+    })
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-new',
+      live_session_id: 'live-new',
+      room_id: 'room-order',
+      status: 'complete'
+    })
+
+    expect(useRooms.getState().completingAsksByRoom['room-order']?.scout?.map(a => a.target)).toEqual([
+      'writer'
+    ])
+    expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
+
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-old',
+      live_session_id: 'live-old',
+      room_id: 'room-order',
+      status: 'failed'
+    })
+
+    expect(useRooms.getState().completingAsksByRoom['room-order']?.scout?.map(a => a.target)).toEqual([
+      'writer'
+    ])
+    expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
+  })
+
+  it('keeps endedByRoom after refresh restores a running turn that completes without asks before an older failure arrives', async () => {
+    useRooms.setState({
+      byId: {},
+      completingAskTurnIdsByRoom: {},
+      completingAsksByRoom: {},
+      endedByRoom: {},
+      eventsByRoom: {},
+      latestTurnIdsByRoom: {},
+      liveTurnsByRoom: {},
+      order: []
+    })
+    useTranscripts.setState({ bySession: {} })
+
+    const room = {
+      id: 'room-refresh',
+      members: [],
+      name: 'Lab',
+      turns: [
+        {
+          bot: 'scout',
+          id: 'turn-new',
+          live_session_id: 'live-new',
+          room_id: 'room-refresh',
+          status: 'running'
+        }
+      ]
+    } as unknown as Room
+
+    setActiveRpc({
+      call: vi.fn((method: string) =>
+        Promise.resolve(method === 'hexbot.rooms.list' ? { rooms: [room] } : { events: [] })
+      )
+    } as never)
+
+    await useRooms.getState().refresh()
+    expect(useRooms.getState().liveTurnsByRoom['room-refresh']?.scout?.id).toBe('turn-new')
+
+    // Turn completes with no asks (nothing held in completingAsksByRoom).
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-new',
+      live_session_id: 'live-new',
+      room_id: 'room-refresh',
+      status: 'complete'
+    })
+    expect(useRooms.getState().liveTurnsByRoom['room-refresh']).toEqual({})
+    expect(useRooms.getState().endedByRoom['room-refresh']).toBe('complete')
+
+    // Delayed older failure arrives after completion: endedByRoom must stay 'complete'.
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-old',
+      live_session_id: null,
+      room_id: 'room-refresh',
+      status: 'failed'
+    })
+    expect(useRooms.getState().endedByRoom['room-refresh']).toBe('complete')
+  })
+
+  it('does not let an ignored stale failure during pending refresh hide a daemon running turn', async () => {
+    useRooms.setState({
+      byId: {},
+      completingAskTurnIdsByRoom: {},
+      completingAsksByRoom: {},
+      endedByRoom: {},
+      eventsByRoom: {},
+      latestTurnIdsByRoom: { 'room-reconnect': { scout: 'turn-b' } },
+      liveTurnsByRoom: { 'room-reconnect': {} },
+      order: []
+    })
+    useTranscripts.setState({ bySession: {} })
+
+    let resolveList!: (value: unknown) => void
+
+    const listPending = new Promise(resolve => {
+      resolveList = resolve
+    })
+
+    setActiveRpc({
+      call: vi.fn((method: string) =>
+        method === 'hexbot.rooms.list' ? listPending : Promise.resolve({ events: [] })
+      )
+    } as never)
+
+    const refreshing = useRooms.getState().refresh()
+
+    // While `hexbot.rooms.list` is in flight, a delayed stale failure for turn A
+    // arrives and is ignored because turn B is already the latest known turn.
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-a',
+      live_session_id: null,
+      room_id: 'room-reconnect',
+      status: 'failed'
+    })
+
+    const snapshot = {
+      id: 'room-reconnect',
+      members: [],
+      name: 'Lab',
+      turns: [
+        {
+          bot: 'scout',
+          id: 'turn-c',
+          live_session_id: 'live-c',
+          room_id: 'room-reconnect',
+          status: 'running'
+        }
+      ]
+    } as unknown as Room
+
+    resolveList({ rooms: [snapshot] })
+    await refreshing
+
+    expect(useRooms.getState().liveTurnsByRoom['room-reconnect']?.scout?.id).toBe('turn-c')
+    expect(useRooms.getState().latestTurnIdsByRoom['room-reconnect']?.scout).toBe('turn-c')
+  })
+
+  it('clears superseded completing asks when refresh hydrates a newer turn that finishes silently', async () => {
+    useRooms.setState({
+      byId: {},
+      completingAskTurnIdsByRoom: { 'room-superseded': { scout: 'turn-b' } },
+      completingAsksByRoom: {
+        'room-superseded': {
+          scout: [
+            {
+              sectionId: 'sec-b',
+              sent: false,
+              status: 'ok',
+              target: 'atlas'
+            }
+          ]
+        }
+      },
+      endedByRoom: {},
+      eventsByRoom: {},
+      latestTurnIdsByRoom: { 'room-superseded': { scout: 'turn-b' } },
+      liveTurnsByRoom: { 'room-superseded': {} },
+      order: []
+    })
+    useTranscripts.setState({ bySession: {} })
+
+    const snapshot = {
+      id: 'room-superseded',
+      members: [],
+      name: 'Lab',
+      turns: [
+        {
+          bot: 'scout',
+          id: 'turn-c',
+          live_session_id: 'live-c',
+          room_id: 'room-superseded',
+          status: 'running'
+        }
+      ]
+    } as unknown as Room
+
+    setActiveRpc({
+      call: vi.fn((method: string) =>
+        Promise.resolve(method === 'hexbot.rooms.list' ? { rooms: [snapshot] } : { events: [] })
+      )
+    } as never)
+
+    await useRooms.getState().refresh()
+
+    // Hydrating turn C must clear turn B's superseded completing ask immediately.
+    expect(useRooms.getState().completingAsksByRoom['room-superseded']).toBeUndefined()
+    expect(useRooms.getState().completingAskTurnIdsByRoom['room-superseded']).toBeUndefined()
+
+    // When turn C later completes silently (no asks), nothing stale reappears.
+    useRooms.getState().handleTurn({
+      bot: 'scout',
+      id: 'turn-c',
+      live_session_id: 'live-c',
+      room_id: 'room-superseded',
+      status: 'complete'
+    })
+    expect(useRooms.getState().completingAsksByRoom['room-superseded']).toBeUndefined()
+    expect(useRooms.getState().completingAskTurnIdsByRoom['room-superseded']).toBeUndefined()
+  })
 })

@@ -1065,4 +1065,46 @@ describe('a file beside the chat', () => {
     ).toBeInTheDocument()
     expect(screen.queryByLabelText('Ask Scout about this file')).toBeNull()
   })
+
+  it('shows a PDF in a frame using a typed object URL even when the MIME type is missing', async () => {
+    const made: Blob[] = []
+
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+      made.push(blob as Blob)
+
+      return 'blob:hexbot-app://app/pdf-test'
+    })
+
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    try {
+      api.filesRead.mockResolvedValue({
+        data_url: 'data:application/octet-stream;base64,JVBERi0xLjQ=',
+        mime: 'application/octet-stream',
+        modified: 1,
+        name: 'Pico_Prototype.pdf',
+        path: '/work/Pico_Prototype.pdf',
+        size: 8,
+        version: 'v1'
+      })
+      act(() =>
+        visualsActions().open(
+          fileTab('Pico_Prototype.pdf', {
+            mime: 'application/octet-stream',
+            path: '/work/Pico_Prototype.pdf',
+            sessionId: 's'
+          })
+        )
+      )
+      render(<VisualPanel />)
+
+      const frame = await screen.findByTitle('Pico_Prototype.pdf')
+      expect(frame.tagName).toBe('IFRAME')
+      expect(frame).toHaveAttribute('src', 'blob:hexbot-app://app/pdf-test')
+      expect(made[0]?.type).toBe('application/pdf')
+    } finally {
+      create.mockRestore()
+      revoke.mockRestore()
+    }
+  })
 })

@@ -2,7 +2,8 @@
 //!
 //! - `vm`, the bots' computer: the one Cua sandbox per daemon
 //!   (`computers.rs`), shared by every bot. Easy to reset, so its terminal
-//!   runs without the OS sandbox; Auto reviews only risky commands there.
+//!   runs without the OS sandbox; Auto runs commands there without checks,
+//!   and Manual asks.
 //! - `host`, this computer: the daemon's own. Its terminal is Pi's bash in
 //!   the OS sandbox, as before; its desktop goes through Cua's direct
 //!   connection to this computer (`cua host setup --direct`), once the user
@@ -30,6 +31,7 @@
 //! answer that a computer is offline. Every call checks the grant again, so
 //! taking one away applies at once.
 use crate::{Error, Result, common, db};
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -162,15 +164,19 @@ impl Grants {
                 match capability {
                     TERMINAL => here,
                     // Its screen, through Computer Use, where it is shared.
+                    // Local daemon desktops (`vm`, `host`) require checked
+                    // Unix stdio MCP dispatch; paired `device:*` desktops use
+                    // WebSocket dispatch and remain available on all daemons.
                     _ => {
                         here && names(&c[COMPUTER_USE]).contains(&self.bot)
+                            && (device_id(computer).is_some() || cfg!(unix))
                             && (computer != HOST || c[HOST]["desktop_on"] == true)
                     }
                 }
             }
             None => match (computer, capability) {
                 (VM, TERMINAL) => false,
-                (VM, _) => true,
+                (VM, _) => cfg!(unix),
                 (HOST, TERMINAL) => self.legacy_terminal,
                 _ => false,
             },
@@ -308,12 +314,20 @@ fn change(
 pub fn set(home: &Path, computer: &str, capability: &str, bot: &str, on: bool) -> Result<()> {
     valid_computer(computer)?;
     let capability = self::capability(capability)?;
+    if !on {
+        if computer == VM {
+            crate::computers::bump_desktop_epoch(home, bot);
+        } else if let Some(device) = device_id(computer) {
+            cancel_pending(home, Some(device), Some(bot), capability);
+        }
+    }
     change(home, computer, capability, |bots| {
         bots.retain(|b| b != bot);
         if on {
             bots.push(bot.to_owned());
         }
-    })
+    })?;
+    Ok(())
 }
 /// Whether `bot` has the Computer Use connector.
 pub fn computer_use_on(home: &Path, bot: &str) -> Result<bool> {
@@ -326,6 +340,10 @@ pub fn computer_use_on(home: &Path, bot: &str) -> Result<bool> {
 /// The Computer Use connector's switch for one bot.
 pub fn set_computer_use(home: &Path, bot: &str, on: bool) -> Result<()> {
     migrate(home)?;
+    if !on {
+        crate::computers::bump_desktop_epoch(home, bot);
+        cancel_pending(home, None, Some(bot), DESKTOP);
+    }
     common::update_config(home, |config| {
         let list = &mut config["computers"][COMPUTER_USE];
         let mut bots = names(list);
@@ -336,7 +354,8 @@ pub fn set_computer_use(home: &Path, bot: &str, on: bool) -> Result<()> {
         bots.sort();
         *list = json!(bots);
         Ok(())
-    })
+    })?;
+    Ok(())
 }
 /// The Computer Use connector switched for `bot`, however (the Plugins page,
 /// a bot's settings, the primary bot): which screens it reaches changed, so
@@ -394,6 +413,7 @@ pub fn new_bot(home: &Path, bot: &str) -> Result<()> {
 }
 /// A deleted bot leaves every computer, and its allowed apps go with it.
 pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
+    cancel_pending(home, None, Some(bot), TERMINAL);
     if configured(home)?.is_none() {
         return Ok(());
     }
@@ -430,7 +450,7 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
     session_apps()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|(_, b, _, _), _| b != bot);
+        .retain(|(h, b, _, _), _| !(h == home && b == bot));
     Ok(())
 }
 /// The bot settings' Terminal switch: on gives the bot the default
@@ -501,18 +521,31 @@ fn device_row(home: &Path, owner: &str, device: &str) -> Result<Option<String>> 
 pub fn session_list(home: &Path, owner: &str, bot: &str) -> Result<Value> {
     let mut out = vec![];
     for (id, terminal, desktop) in granted(home, bot)? {
-        let (name, kind, os) = if id == VM {
-            ("The bots' computer".to_owned(), "vm", "Linux".to_owned())
+        let (name, kind, os, desktop) = if id == VM {
+            (
+                "The bots' computer".to_owned(),
+                "vm",
+                "Linux".to_owned(),
+                desktop && cfg!(unix),
+            )
         } else if id == HOST {
-            (host_name(), "host", host_os().to_owned())
+            (
+                host_name(),
+                "host",
+                host_os().to_owned(),
+                desktop && cfg!(unix),
+            )
         } else {
             let device = device_id(&id).unwrap_or_default();
             let Some(name) = device_row(home, owner, device)? else {
                 continue;
             };
             let os = saved_os(home, &id).unwrap_or_else(|| "a desktop".into());
-            (name, "device", os)
+            (name, "device", os, desktop)
         };
+        if !terminal && !desktop {
+            continue;
+        }
         out.push(
             json!({"id":id,"name":name,"kind":kind,"os":os,"terminal":terminal,"desktop":desktop}),
         );
@@ -624,11 +657,11 @@ pub fn prompt_block(list: &Value) -> String {
         }
         let note = match c["kind"].as_str() {
             Some("vm") => {
-                "A Linux computer you share with the other bots, separate from the user's. Run code, install programs and browse there first. It is easy to reset, so commands run there without the sandbox; risky ones may be checked first. Your working directory and file tools are on the computer Hexbot runs on, not here: copy what a command needs."
+                "A Linux computer you share with the other bots, separate from the user's. Run code, install programs and browse there first. It is easy to reset, so commands run there without the sandbox and without checks in Auto. Your working directory and file tools are on the computer Hexbot runs on, not here: copy what a command needs."
                     .to_owned()
             }
             Some("host") if c["os"] == "Windows" => {
-                "The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass. The user allows each app on its desktop the first time."
+                "The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass; Computer Use on this computer and the bots' computer, and Vault fills, are unavailable when Hexbot runs on Windows."
                     .to_owned()
             }
             Some("host") => {
@@ -668,12 +701,122 @@ struct Endpoint {
     sender: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 type Pending = tokio::sync::oneshot::Sender<Result<Value>>;
+#[derive(Clone, Copy, Debug)]
+struct ApprovalSnapshot {
+    global_epoch: Option<u64>,
+    bot_epoch: Option<u64>,
+    room_epoch: Option<u64>,
+}
+/// Captures only the approval epochs that govern the effective approval mode of
+/// `(bot, room)` at admission time:
+/// - Explicit room override (`rooms.approval_mode != 'inherit'`): room only.
+/// - Inheriting room or non-room with explicit bot override: bot (+ room if in a room).
+/// - Otherwise: global + bot (+ room if in a room).
+fn approval_snapshot(
+    home: &Path,
+    bot: Option<&str>,
+    room: Option<&str>,
+) -> Result<Option<ApprovalSnapshot>> {
+    if bot.is_none() && room.is_none() {
+        return Ok(None);
+    }
+    let db = db::open(home)?;
+    let room_mode = match room {
+        Some(room_id) => db
+            .query_row(
+                "SELECT approval_mode FROM rooms WHERE id=?",
+                [room_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten(),
+        None => None,
+    };
+    let room_epoch = room.map(|r| crate::computers::room_approval_epoch(home, r));
+    if room_mode
+        .as_deref()
+        .is_some_and(|mode| !mode.is_empty() && mode != "inherit")
+    {
+        return Ok(Some(ApprovalSnapshot {
+            global_epoch: None,
+            bot_epoch: None,
+            room_epoch,
+        }));
+    }
+    let bot_mode = match bot {
+        Some(bot_name) => db
+            .query_row(
+                "SELECT approval_mode FROM bots WHERE name=?",
+                [bot_name],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten(),
+        None => None,
+    };
+    let bot_explicit = bot_mode
+        .as_deref()
+        .is_some_and(|mode| !mode.is_empty() && mode != "inherit");
+    let (global_ep, bot_ep) = match bot {
+        Some(b) => {
+            let (g, be) = crate::computers::approval_epoch(home, b);
+            (g, Some(be))
+        }
+        None => (crate::computers::global_approval_epoch(home), None),
+    };
+    Ok(Some(ApprovalSnapshot {
+        global_epoch: (!bot_explicit).then_some(global_ep),
+        bot_epoch: bot_ep,
+        room_epoch,
+    }))
+}
+struct PendingRequest {
+    home: PathBuf,
+    device: String,
+    connection: u64,
+    label: String,
+    bot: Option<String>,
+    room: Option<String>,
+    kind: &'static str,
+    approval: Option<ApprovalSnapshot>,
+    stop_check: Option<crate::computers::Check>,
+    cancelled: bool,
+    cancel_notify: std::sync::Arc<tokio::sync::Notify>,
+    sender: Pending,
+}
+impl PendingRequest {
+    fn is_live(&self, home: &Path, device: &str, connection: u64) -> bool {
+        !self.cancelled
+            && self.home == home
+            && self.device == device
+            && self.connection == connection
+            && !self
+                .stop_check
+                .as_ref()
+                .is_some_and(|check| check().is_err())
+            && self.approval.is_none_or(|snap| {
+                snap.global_epoch
+                    .is_none_or(|ep| crate::computers::global_approval_epoch(home) == ep)
+                    && snap.bot_epoch.is_none_or(|ep| {
+                        self.bot
+                            .as_deref()
+                            .is_none_or(|b| crate::computers::approval_epoch(home, b).1 == ep)
+                    })
+                    && snap.room_epoch.is_none_or(|ep| {
+                        self.room
+                            .as_deref()
+                            .is_none_or(|r| crate::computers::room_approval_epoch(home, r) == ep)
+                    })
+            })
+    }
+}
 #[derive(Default)]
 struct Registry {
     endpoints: HashMap<(PathBuf, String), Endpoint>,
-    /// Waiting requests: home, device, the connection they went out on, and
-    /// the computer's name for an error the bot reads.
-    pending: HashMap<String, (PathBuf, String, u64, String, Pending)>,
+    /// Waiting requests keyed by `request_id`.
+    pending: HashMap<String, PendingRequest>,
+    /// Active WebSocket revocation signals keyed by `(home, device, connection)`.
+    revocations: HashMap<(PathBuf, String, u64), tokio::sync::oneshot::Sender<()>>,
 }
 impl Registry {
     /// Fails what went out on one connection of a device: it can't answer
@@ -688,14 +831,164 @@ impl Registry {
         let ids = self
             .pending
             .iter()
-            .filter(|(_, (h, d, c, ..))| h == home && d == device && *c == connection)
+            .filter(|(_, p)| p.home == home && p.device == device && p.connection == connection)
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in ids {
-            if let Some((.., label, sender)) = self.pending.remove(&id) {
-                let _ = sender.send(Err(error(&label)));
+            if let Some(p) = self.pending.remove(&id) {
+                p.cancel_notify.notify_waiters();
+                let _ = p.sender.send(Err(error(&p.label)));
             }
         }
+    }
+}
+/// Marks queued paired-device requests cancelled and wakes any in-flight
+/// WebSocket send so the socket drops/aborts undelivered frames before
+/// delivery (without disturbing requests that have already reached the app or
+/// injecting extra wire frames ahead of `release`). Turning off `TERMINAL`
+/// removes the computer environment entirely, so it cancels both `TERMINAL`
+/// and `DESKTOP` requests.
+fn cancel_pending_in_critical(
+    home: &Path,
+    device: Option<&str>,
+    bot: Option<&str>,
+    capability: &str,
+) {
+    let mut registry = lock();
+    for req in registry.pending.values_mut() {
+        if req.cancelled || req.home != home {
+            continue;
+        }
+        if device.is_some_and(|d| req.device != d) {
+            continue;
+        }
+        if bot.is_some_and(|b| req.bot.as_deref() != Some(b)) {
+            continue;
+        }
+        if capability != TERMINAL && req.kind != DESKTOP {
+            continue;
+        }
+        req.cancelled = true;
+        req.cancel_notify.notify_waiters();
+    }
+}
+fn cancel_pending(home: &Path, device: Option<&str>, bot: Option<&str>, capability: &str) {
+    let _crit = crate::computers::dispatch_critical(home);
+    cancel_pending_in_critical(home, device, bot, capability);
+}
+/// Invalidates queued/in-flight paired-device requests when the global or
+/// per-bot approval mode changes so work queued under an older mode (e.g.
+/// Bypass) cannot reach the paired app after switching to Manual, without
+/// disturbing requests governed by an explicit bot or room override.
+/// Caller holds `crate::computers::dispatch_critical(home)`.
+pub(crate) fn cancel_pending_on_approval_change_in_critical(home: &Path, bot: Option<&str>) {
+    let mut registry = lock();
+    for req in registry.pending.values_mut() {
+        let Some(snap) = req.approval else {
+            continue;
+        };
+        if req.cancelled || req.home != home {
+            continue;
+        }
+        let affected = match bot {
+            None => snap.global_epoch.is_some(),
+            Some(b) => snap.bot_epoch.is_some() && req.bot.as_deref() == Some(b),
+        };
+        if !affected {
+            continue;
+        }
+        req.cancelled = true;
+        req.cancel_notify.notify_waiters();
+    }
+}
+/// Invalidates queued/in-flight paired-device requests belonging to `room`
+/// when that room's approval mode override changes (`hexbot.rooms.update`).
+/// Caller holds `crate::computers::dispatch_critical(home)`.
+pub(crate) fn cancel_pending_on_room_approval_change_in_critical(home: &Path, room: &str) {
+    let mut registry = lock();
+    for req in registry.pending.values_mut() {
+        let Some(snap) = req.approval else {
+            continue;
+        };
+        if req.cancelled || req.home != home || snap.room_epoch.is_none() {
+            continue;
+        }
+        if req.room.as_deref() != Some(room) {
+            continue;
+        }
+        req.cancelled = true;
+        req.cancel_notify.notify_waiters();
+    }
+}
+/// Invalidates queued/in-flight paired-device requests when a bot is deleted.
+/// Caller holds `crate::computers::dispatch_critical(home)`.
+pub(crate) fn cancel_pending_on_bot_delete_in_critical(home: &Path, bot: &str) {
+    cancel_pending_in_critical(home, None, Some(bot), TERMINAL);
+}
+/// Immediately cancels and wakes any queued/in-flight paired-device request
+/// whose lock-free `stop_check` reports Stop intent (even before dialog
+/// cleanup or `Live::state` acquisition runs).
+pub(crate) fn cancel_stopped_pending(home: &Path) {
+    let _crit = crate::computers::dispatch_critical(home);
+    let mut registry = lock();
+    for req in registry.pending.values_mut() {
+        if req.cancelled || req.home != home {
+            continue;
+        }
+        if req
+            .stop_check
+            .as_ref()
+            .is_some_and(|check| check().is_err())
+        {
+            req.cancelled = true;
+            req.cancel_notify.notify_waiters();
+        }
+    }
+}
+/// Removes a dropped/aborted buffered request from `pending` so its caller does
+/// not wait until timeout after the WebSocket drops the undelivered frame.
+pub fn fail_dropped_request(home: &Path, device: &str, request_id: &str) {
+    let removed = {
+        let mut registry = lock();
+        match registry.pending.get(request_id) {
+            Some(p)
+                if p.home == home
+                    && p.device == device
+                    && !p.is_live(home, device, p.connection) =>
+            {
+                registry.pending.remove(request_id)
+            }
+            _ => None,
+        }
+    };
+    if let Some(req) = removed {
+        req.cancel_notify.notify_waiters();
+        let _ = req.sender.send(Err(Error::new(
+            4302,
+            "That computer action was cancelled before it reached the computer.",
+        )));
+    }
+}
+/// Removes and fails a single buffered request when the daemon could not
+/// verify the device token due to a transient database error, without detaching
+/// the device or closing its WebSocket with `4401`.
+pub fn fail_request_on_error(home: &Path, device: &str, connection: u64, request_id: &str) {
+    let removed = {
+        let _crit = crate::computers::dispatch_critical(home);
+        let mut registry = lock();
+        match registry.pending.get(request_id) {
+            Some(p) if p.home == home && p.device == device && p.connection == connection => {
+                registry.pending.remove(request_id)
+            }
+            _ => None,
+        }
+    };
+    if let Some(req) = removed {
+        req.cancel_notify.notify_waiters();
+        let _ = req.sender.send(Err(Error::new(
+            5200,
+            "Could not verify the device before sending that action. Try again.",
+        )));
     }
 }
 fn registry() -> &'static Mutex<Registry> {
@@ -762,7 +1055,7 @@ pub fn attach(
                     registry
                         .pending
                         .values()
-                        .any(|(h, d, c, ..)| h == home && d == device && c == old)
+                        .any(|p| p.home == home && p.device == device && p.connection == *old)
                 });
             registry.endpoints.insert(
                 key,
@@ -817,6 +1110,7 @@ pub fn attach(
 /// The connection closed: its computer goes offline and its waiting work fails.
 pub fn detach(home: &Path, device: &str, connection: u64) {
     let owner = {
+        let _crit = crate::computers::dispatch_critical(home);
         let mut registry = lock();
         let key = (home.to_owned(), device.to_owned());
         // What went out on this connection fails, even when the device is
@@ -842,6 +1136,143 @@ pub fn detach(home: &Path, device: &str, connection: u64) {
         changed(home, &owner);
     }
 }
+/// Drop any attached endpoint for `device` immediately (e.g. on device revocation).
+pub fn detach_device(home: &Path, device: &str) {
+    let connection = lock()
+        .endpoints
+        .get(&(home.to_owned(), device.to_owned()))
+        .map(|e| e.connection);
+    if let Some(connection) = connection {
+        detach(home, device, connection);
+    }
+}
+/// Fence every queued/in-flight computer request for `device` BEFORE a
+/// revocation transaction commits, without detaching its endpoint or firing
+/// the `4401` authentication revocation signal so a rolled-back SQLite revoke
+/// leaves an idle still-paired desktop both signed in and attached.
+pub fn fence_device(home: &Path, device: &str) {
+    cancel_pending(home, Some(device), None, TERMINAL);
+}
+/// Detach `device` AND immediately notify all active WebSocket connections for
+/// that device so revocation closes them without waiting for the 1s poll or
+/// letting a backpressured buffered frame flush.
+pub fn revoke_device(home: &Path, device: &str) {
+    detach_device(home, device);
+    let _crit = crate::computers::dispatch_critical(home);
+    let signals = {
+        let mut registry = lock();
+        let keys: Vec<_> = registry
+            .revocations
+            .keys()
+            .filter(|(h, d, _)| h == home && d == device)
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| registry.revocations.remove(&k))
+            .collect::<Vec<_>>()
+    };
+    for tx in signals {
+        let _ = tx.send(());
+    }
+}
+/// Registers a per-connection revocation signal closed immediately by `revoke_device`.
+pub fn register_revoke_signal(
+    home: &Path,
+    device: &str,
+    connection: u64,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    lock()
+        .revocations
+        .insert((home.to_owned(), device.to_owned(), connection), tx);
+    rx
+}
+/// Removes a connection's revocation signal when the WebSocket closes.
+pub fn unregister_revoke_signal(home: &Path, device: &str, connection: u64) {
+    lock()
+        .revocations
+        .remove(&(home.to_owned(), device.to_owned(), connection));
+}
+/// If `connection` is still the active attached endpoint for `device` AND
+/// `request_id` is still live (not cancelled by Stop, grant removal, approval
+/// mode change, timeout, or detach), returns its per-request cancellation
+/// signal so an in-flight WebSocket write can abort immediately on cancellation.
+pub fn request_cancel_signal(
+    home: &Path,
+    device: &str,
+    connection: u64,
+    request_id: &str,
+) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+    let registry = lock();
+    if !registry
+        .endpoints
+        .get(&(home.to_owned(), device.to_owned()))
+        .is_some_and(|e| e.connection == connection)
+    {
+        return None;
+    }
+    registry
+        .pending
+        .get(request_id)
+        .filter(|p| p.is_live(home, device, connection))
+        .map(|p| p.cancel_notify.clone())
+}
+/// Whether `connection` is still the active attached endpoint for `device` AND
+/// `request_id` is still live on that exact connection.
+pub fn is_request_live(home: &Path, device: &str, connection: u64, request_id: &str) -> bool {
+    request_cancel_signal(home, device, connection, request_id).is_some()
+}
+#[cfg(test)]
+pub(crate) fn insert_pending_for_test(
+    home: &Path,
+    device: &str,
+    connection: u64,
+    request_id: &str,
+    bot: Option<&str>,
+    kind: &'static str,
+) -> tokio::sync::oneshot::Receiver<Result<Value>> {
+    insert_pending_full_for_test(home, device, connection, request_id, bot, None, kind, None)
+}
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_pending_full_for_test(
+    home: &Path,
+    device: &str,
+    connection: u64,
+    request_id: &str,
+    bot: Option<&str>,
+    room: Option<&str>,
+    kind: &'static str,
+    stop_check: Option<crate::computers::Check>,
+) -> tokio::sync::oneshot::Receiver<Result<Value>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let approval = approval_snapshot(home, bot, room).expect("approval_snapshot in test");
+    lock().pending.insert(
+        request_id.to_owned(),
+        PendingRequest {
+            home: home.to_owned(),
+            device: device.to_owned(),
+            connection,
+            label: "Laptop".into(),
+            bot: bot.map(str::to_owned),
+            room: room.map(str::to_owned),
+            kind,
+            approval,
+            stop_check,
+            cancelled: false,
+            cancel_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            sender: tx,
+        },
+    );
+    rx
+}
+#[cfg(test)]
+pub(crate) fn remove_pending_for_test(home: &Path, request_id: &str) {
+    let _crit = crate::computers::dispatch_critical(home);
+    if let Some(req) = lock().pending.remove(request_id) {
+        req.cancel_notify.notify_waiters();
+    }
+}
 /// `hexbot.computers.reply`: the app's answer to one request. Only the device
 /// that was asked can answer it.
 pub fn reply(home: &Path, device: &str, p: &Value) -> Result<Value> {
@@ -849,11 +1280,11 @@ pub fn reply(home: &Path, device: &str, p: &Value) -> Result<Value> {
     let sender = {
         let mut registry = lock();
         match registry.pending.get(id) {
-            Some((h, d, ..)) if h == home && d == device => registry.pending.remove(id),
+            Some(p) if p.home == home && p.device == device => registry.pending.remove(id),
             _ => None,
         }
     };
-    let Some((.., sender)) = sender else {
+    let Some(req) = sender else {
         return Err(Error::new(4204, "request is no longer waiting"));
     };
     let result = match p["error"].as_str() {
@@ -863,7 +1294,7 @@ pub fn reply(home: &Path, device: &str, p: &Value) -> Result<Value> {
         )),
         None => Ok(p["result"].clone()),
     };
-    let _ = sender.send(result);
+    let _ = req.sender.send(result);
     Ok(json!({"ok":true}))
 }
 /// A request on a connection that a newer one replaced, stopped once the
@@ -893,7 +1324,7 @@ async fn device_call(
     home: &Path,
     owner: &str,
     device: &str,
-    kind: &str,
+    kind: &'static str,
     payload: Value,
     wait: Duration,
 ) -> Result<Value> {
@@ -908,15 +1339,133 @@ async fn device_call_until(
     home: &Path,
     owner: &str,
     device: &str,
-    kind: &str,
-    mut payload: Value,
+    kind: &'static str,
+    payload: Value,
     wait: Duration,
     stop: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Value> {
-    let label = device_row(home, owner, device)?.unwrap_or_else(|| "That computer".into());
+    device_call_checked(
+        home,
+        owner,
+        None,
+        None,
+        device,
+        kind,
+        payload,
+        wait,
+        stop,
+        false,
+        None::<fn() -> Result<()>>,
+        None::<fn() -> Result<()>>,
+        None,
+    )
+    .await
+}
+/// `device_call_until` with optional dispatch serialization: `check_policy`
+/// runs under `dispatch_gate` (outside `dispatch_critical`) before the device
+/// row lookup, and `check_stop` + `stop` are ordered with the outbound enqueue
+/// under `dispatch_critical` (the same lock Stop holds when publishing its
+/// epoch) so neither a mode/grant change nor Stop can lose to enqueue.
+/// `stored_stop_check` is also saved on `PendingRequest` so Stop intent wakes
+/// and aborts the paired-device WebSocket sender directly before dialog cleanup.
+/// When `refuse_if_gate_waited` is true and `dispatch_gate` was contended,
+/// policy and Stop are still checked under the gate and `gate_waited_error()`
+/// is returned without enqueueing so desktop callers re-resolve target windows.
+#[allow(clippy::too_many_arguments)]
+async fn device_call_checked<P, S>(
+    home: &Path,
+    owner: &str,
+    bot: Option<&str>,
+    room: Option<&str>,
+    device: &str,
+    kind: &'static str,
+    mut payload: Value,
+    wait: Duration,
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
+    refuse_if_gate_waited: bool,
+    check_policy: Option<P>,
+    check_stop: Option<S>,
+    stored_stop_check: Option<crate::computers::Check>,
+) -> Result<Value>
+where
+    P: Fn() -> Result<()>,
+    S: Fn() -> Result<()>,
+{
     let id = common::id();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    {
+    let label = {
+        let needs_gate = check_policy.is_some() || matches!(kind, TERMINAL | DESKTOP);
+        let (waited, _gate) = if needs_gate {
+            #[cfg(test)]
+            if check_policy.is_some() {
+                crate::computers::signal_dispatch_wait(home);
+            }
+            let gate = crate::computers::dispatch_gate(home);
+            match gate.clone().try_lock_owned() {
+                Ok(guard) => (false, Some(guard)),
+                Err(_) => (true, Some(gate.lock_owned().await)),
+            }
+        } else {
+            (false, None)
+        };
+        if let Some(check) = &check_policy {
+            check()?;
+        }
+        let approval = approval_snapshot(home, bot, room)?;
+        if waited && refuse_if_gate_waited {
+            let _crit = if check_stop.is_some() || stop.is_some() {
+                Some(crate::computers::dispatch_critical(home))
+            } else {
+                None
+            };
+            if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+                return Err(Error::new(5201, "The action was stopped."));
+            }
+            if let Some(check) = &check_stop {
+                check()?;
+            }
+            return Err(crate::connectors::gate_waited_error());
+        }
+        let label = match device_row(home, owner, device)? {
+            Some(label) => label,
+            None if kind == TERMINAL || kind == DESKTOP => {
+                // Require an active, non-revoked device row before enqueuing
+                // terminal or desktop work even if grant cleanup failed or the
+                // WebSocket endpoint has not rechecked its token yet.
+                detach_device(home, device);
+                return Err(Error::new(
+                    4302,
+                    "That computer is no longer paired. Pair it again in Settings, Computers.",
+                ));
+            }
+            None => "That computer".into(),
+        };
+        let _crit = if check_stop.is_some() || stop.is_some() {
+            match crate::computers::try_dispatch_critical(home) {
+                Some(guard) => Some(guard),
+                None => {
+                    if refuse_if_gate_waited {
+                        let _crit = crate::computers::dispatch_critical(home);
+                        if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+                            return Err(Error::new(5201, "The action was stopped."));
+                        }
+                        if let Some(check) = &check_stop {
+                            check()?;
+                        }
+                        return Err(crate::connectors::gate_waited_error());
+                    }
+                    Some(crate::computers::dispatch_critical(home))
+                }
+            }
+        } else {
+            None
+        };
+        if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return Err(Error::new(5201, "The action was stopped."));
+        }
+        if let Some(check) = &check_stop {
+            check()?;
+        }
         let mut registry = lock();
         let key = (home.to_owned(), device.to_owned());
         let Some(endpoint) = registry.endpoints.get(&key).filter(|e| e.owner == owner) else {
@@ -944,21 +1493,31 @@ async fn device_call_until(
         payload["request_id"] = json!(id);
         payload["kind"] = json!(kind);
         let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":payload}});
-        if endpoint.sender.send(frame).is_err() {
-            return Err(offline_error(&label));
-        }
         let connection = endpoint.connection;
+        let endpoint_tx = endpoint.sender.clone();
         registry.pending.insert(
             id.clone(),
-            (
-                home.to_owned(),
-                device.to_owned(),
+            PendingRequest {
+                home: home.to_owned(),
+                device: device.to_owned(),
                 connection,
-                label.clone(),
+                label: label.clone(),
+                bot: bot.map(str::to_owned),
+                room: room.map(str::to_owned),
+                kind,
+                approval,
+                stop_check: stored_stop_check.clone(),
+                cancelled: false,
+                cancel_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
                 sender,
-            ),
+            },
         );
-    }
+        if endpoint_tx.send(frame).is_err() {
+            registry.pending.remove(&id);
+            return Err(offline_error(&label));
+        }
+        label
+    };
     // Dropped before its answer (the user stopped the chat): the computer is
     // told to end that one request.
     struct Cancel<'a> {
@@ -972,8 +1531,11 @@ async fn device_call_until(
             if self.done {
                 return;
             }
+            let _crit = crate::computers::dispatch_critical(self.home);
             let mut registry = lock();
-            registry.pending.remove(&self.id);
+            if let Some(req) = registry.pending.remove(&self.id) {
+                req.cancel_notify.notify_waiters();
+            }
             if let Some(endpoint) = registry
                 .endpoints
                 .get(&(self.home.to_owned(), self.device.to_owned()))
@@ -996,20 +1558,56 @@ async fn device_call_until(
             let deadline = tokio::time::Instant::now() + wait;
             let mut receiver = receiver;
             let mut told = false;
+            let stop_notify = crate::computers::stop_notify(home);
             loop {
+                let stop_intent = async {
+                    if let Some(check) = &stored_stop_check {
+                        loop {
+                            let notified = stop_notify.notified();
+                            if check().is_err() {
+                                return;
+                            }
+                            notified.await;
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
                 tokio::select! {
                     got = &mut receiver => break Some(got),
                     _ = tokio::time::sleep_until(deadline) => break None,
                     changed = stop.changed(), if !told => {
                         if changed.is_err() || *stop.borrow() {
                             told = true;
-                            if let Some(endpoint) = lock()
+                            let _crit = crate::computers::dispatch_critical(home);
+                            let mut registry = lock();
+                            if let Some(req) = registry.pending.get_mut(&id) {
+                                req.cancelled = true;
+                                req.cancel_notify.notify_waiters();
+                            }
+                            if let Some(endpoint) = registry
                                 .endpoints
                                 .get(&(home.to_owned(), device.to_owned()))
                             {
                                 let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":{"kind":"cancel","request_id":common::id(),"cancels":id}}});
                                 let _ = endpoint.sender.send(frame);
                             }
+                        }
+                    }
+                    _ = stop_intent, if !told => {
+                        told = true;
+                        let _crit = crate::computers::dispatch_critical(home);
+                        let mut registry = lock();
+                        if let Some(req) = registry.pending.get_mut(&id) {
+                            req.cancelled = true;
+                            req.cancel_notify.notify_waiters();
+                        }
+                        if let Some(endpoint) = registry
+                            .endpoints
+                            .get(&(home.to_owned(), device.to_owned()))
+                        {
+                            let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":{"kind":"cancel","request_id":common::id(),"cancels":id}}});
+                            let _ = endpoint.sender.send(frame);
                         }
                     }
                 }
@@ -1052,7 +1650,8 @@ pub fn attach_events(home: &Path, events: crate::events::EventHub) {
 /// Runs a command on the bots' computer or a user's computer. This
 /// computer's terminal is Pi's bash, which the extension runs itself.
 /// `still` checks, right before the command is sent, that the approval
-/// mode its gate decided under is still the section's.
+/// mode its gate decided under is still the section's and the section has
+/// not been stopped.
 pub async fn terminal(
     home: &Path,
     owner: &str,
@@ -1061,6 +1660,64 @@ pub async fn terminal(
     command: &str,
     timeout: Option<u64>,
     still: impl Fn() -> Result<()>,
+) -> Result<Value> {
+    terminal_checked_inner(
+        home, owner, bot, None, computer, command, timeout, &still, &still, None,
+    )
+    .await
+}
+
+/// Runs a terminal command on `computer`, checking `still_policy` (mode and
+/// grants) under `dispatch_gate` and reserving `dispatch_critical` only for
+/// the fast in-memory `still_stop` check and `cua sb exec` spawn / paired-device
+/// enqueue. `still_stop` is also stored on the paired-device `PendingRequest`
+/// so Stop intent cancels and wakes the WebSocket sender immediately.
+#[allow(clippy::too_many_arguments)]
+pub async fn terminal_checked(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    room: Option<&str>,
+    computer: &str,
+    command: &str,
+    timeout: Option<u64>,
+    still_policy: impl Fn() -> Result<()>,
+    still_stop: Option<crate::computers::Check>,
+) -> Result<Value> {
+    let stored_stop = still_stop.clone();
+    let check_stop = || {
+        if let Some(check) = &still_stop {
+            check()?;
+        }
+        Ok(())
+    };
+    terminal_checked_inner(
+        home,
+        owner,
+        bot,
+        room,
+        computer,
+        command,
+        timeout,
+        still_policy,
+        check_stop,
+        stored_stop,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn terminal_checked_inner(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    room: Option<&str>,
+    computer: &str,
+    command: &str,
+    timeout: Option<u64>,
+    still_policy: impl Fn() -> Result<()>,
+    still_stop: impl Fn() -> Result<()>,
+    stored_stop_check: Option<crate::computers::Check>,
 ) -> Result<Value> {
     if command.trim().is_empty() {
         return Err(Error::new(4202, "command is empty"));
@@ -1074,19 +1731,29 @@ pub async fn terminal(
         crate::computers::refuse_if_paused(home)?;
         let (cfg, env) = crate::computers::setup(home)?;
         crate::computers::ensure(home, &cfg, &env).await?;
-        crate::computers::refuse_if_paused(home)?;
-        // Starting the computer can take a while: a grant taken away
-        // meanwhile applies.
-        if !has(home, bot, computer, TERMINAL)? {
-            return Err(not_granted(computer, "terminal"));
-        }
-        still()?;
         let sandbox = crate::computers::sandbox(home);
         let limit = seconds.to_string();
         // Its own session there, with its process group's id in a file, so a
         // stopped chat ends the command and what it started.
         let run = common::id();
         let line = vm_line(&run, command);
+        let child = crate::computers::spawn_cua_checked(
+            home,
+            &cfg,
+            &env,
+            &["sb", "exec", &sandbox, "--timeout", &limit, "--", &line],
+            || {
+                crate::computers::refuse_if_paused(home)?;
+                // Starting the computer can take a while: a grant taken away
+                // meanwhile applies.
+                if !has(home, bot, computer, TERMINAL)? {
+                    return Err(not_granted(computer, "terminal"));
+                }
+                still_policy()
+            },
+            &still_stop,
+        )
+        .await?;
         struct Stop {
             cfg: Value,
             env: std::collections::BTreeMap<String, String>,
@@ -1126,13 +1793,7 @@ pub async fn terminal(
             run,
             done: false,
         };
-        let out = crate::computers::cua(
-            &cfg,
-            &env,
-            &["sb", "exec", &sandbox, "--timeout", &limit, "--", &line],
-            seconds + 30,
-        )
-        .await;
+        let out = crate::computers::wait_cua(child, seconds + 30).await;
         stop.done = finished(&out);
         let out = out?;
         let mut text = out.stdout;
@@ -1150,14 +1811,25 @@ pub async fn terminal(
             "This computer's terminal runs through bash itself.",
         ));
     };
-    still()?;
-    let answer = device_call(
+    let answer = device_call_checked(
         home,
         owner,
+        Some(bot),
+        room,
         device,
         TERMINAL,
         json!({"command":command,"timeout":seconds}),
         Duration::from_secs(seconds + 30),
+        None,
+        false,
+        Some(|| {
+            if !has(home, bot, computer, TERMINAL)? {
+                return Err(not_granted(computer, "terminal"));
+            }
+            still_policy()
+        }),
+        Some(&still_stop),
+        stored_stop_check,
     )
     .await?;
     let code = answer["exit_code"].as_i64().unwrap_or(-1) as i32;
@@ -1303,15 +1975,17 @@ pub async fn setup_host_desktop(home: &Path) -> Result<Value> {
 }
 /// Calls one Cua tool on a computer's desktop. `vm` is never asked here;
 /// it has its own path with turns, the viewer and pause (`computers::act`).
+#[allow(clippy::too_many_arguments)]
 async fn desktop_call(
     home: &Path,
     owner: &str,
     bot: &str,
+    room: Option<&str>,
     computer: &str,
     tool: &str,
     params: Value,
 ) -> Result<Value> {
-    desktop_send(home, owner, bot, computer, None, tool, params).await
+    desktop_send(home, owner, bot, room, computer, None, tool, params).await
 }
 fn changed_under() -> Error {
     Error::new(
@@ -1326,19 +2000,18 @@ async fn desktop_send(
     home: &Path,
     owner: &str,
     bot: &str,
+    room: Option<&str>,
     computer: &str,
     target: Option<&str>,
     tool: &str,
     params: Value,
 ) -> Result<Value> {
-    desktop_send_until(
-        home, owner, bot, computer, target, tool, params, None, false,
+    desktop_send_checked(
+        home, owner, bot, room, computer, target, tool, params, None, None, None, false, false,
     )
     .await
 }
-/// The final send of an action: `stop` carries a stopped chat to a user's
-/// computer, and `final_send` requires this computer's Cua session to be the
-/// one already up when the action was last checked.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn desktop_send_until(
     home: &Path,
@@ -1351,6 +2024,43 @@ async fn desktop_send_until(
     stop: Option<tokio::sync::watch::Receiver<bool>>,
     final_send: bool,
 ) -> Result<Value> {
+    desktop_send_checked(
+        home, owner, bot, None, computer, target, tool, params, stop, None, None, final_send, false,
+    )
+    .await
+}
+/// The final send of an action: `stop` carries a stopped chat to a user's
+/// computer, `still_policy` revalidates approval mode, per-app permission and
+/// grants under `dispatch_gate`, `still_stop` checks the published daemon Stop
+/// state under `dispatch_critical`, `final_send` requires this computer's Cua
+/// session to be the one already up when the action was last checked, and
+/// `refuse_if_gate_waited` asks callers to re-resolve target windows if the
+/// action had to wait on `dispatch_gate`.
+#[allow(clippy::too_many_arguments)]
+async fn desktop_send_checked(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    room: Option<&str>,
+    computer: &str,
+    target: Option<&str>,
+    tool: &str,
+    params: Value,
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
+    still_policy: Option<crate::computers::Check>,
+    still_stop: Option<crate::computers::Check>,
+    final_send: bool,
+    refuse_if_gate_waited: bool,
+) -> Result<Value> {
+    let check_stopped = || {
+        if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return Err(Error::new(5201, "The action was stopped."));
+        }
+        if let Some(check) = &still_stop {
+            check()?;
+        }
+        Ok(())
+    };
     let result = if computer == HOST {
         let target = match target {
             Some(target) => target.to_owned(),
@@ -1369,8 +2079,9 @@ async fn desktop_send_until(
             "client_name": "Hexbot",
         });
         // Once this computer's session is up and held: the chat wasn't
-        // stopped, and its switch and the bot's grant are still on.
-        crate::connectors::mcp_call_config_checked(
+        // stopped, and its approval mode, app permission, switch and grant
+        // are still valid under dispatch_gate.
+        crate::connectors::mcp_call_config_checked_fresh(
             home,
             bot,
             "hexbot-this-computer",
@@ -1378,33 +2089,57 @@ async fn desktop_send_until(
             tool,
             params,
             final_send,
+            refuse_if_gate_waited,
             || {
-                if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
-                    return Err(Error::new(5201, "The action was stopped."));
+                if let Some(check) = &still_policy {
+                    check()?;
+                } else {
+                    allowed_here(home, bot, computer)?;
                 }
-                allowed_here(home, bot, computer)
+                Ok(())
             },
+            check_stopped,
         )
         .await?
     } else {
         let device = device_id(computer).ok_or_else(|| not_granted(computer, "desktop"))?;
-        // Right before it is queued: refused, never sent, when the chat was
-        // already stopped or the bot lost the computer meanwhile.
-        if final_send {
-            if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
-                return Err(Error::new(5201, "The action was stopped."));
+        // Always recheck grants/policy under `dispatch_gate` for every paired
+        // desktop request (including warm-up, window lookups, and follow-up
+        // `capture_after` screenshots) so revoking a bot's desktop grant while
+        // the call waits on `dispatch_gate` refuses before enqueue.
+        let check_policy = Some(|| {
+            if let Some(check) = &still_policy {
+                check()?;
+            } else {
+                allowed_here(home, bot, computer)?;
             }
-            allowed_here(home, bot, computer)?;
-        }
-        device_call_until(
+            Ok(())
+        });
+        let check_stop = if final_send || still_stop.is_some() {
+            Some(|| {
+                if let Some(check) = &still_stop {
+                    check()?;
+                }
+                Ok(())
+            })
+        } else {
+            None
+        };
+        device_call_checked(
             home,
             owner,
+            Some(bot),
+            room,
             device,
             DESKTOP,
             // A final action goes only through the Cua session already up there.
             json!({"tool":tool,"args":params,"final":final_send}),
             DESKTOP_WAIT,
             stop,
+            refuse_if_gate_waited,
+            check_policy,
+            check_stop,
+            still_stop.clone(),
         )
         .await?
     };
@@ -1811,10 +2546,12 @@ fn looks_only(action: &str) -> bool {
 /// launches, the window under each point of a click, scroll or drag, and the
 /// focused window for typing and keys, which ignore coordinates. An action
 /// whose app can't be told is refused, never approved under another name.
+#[allow(clippy::too_many_arguments)]
 async fn target_apps(
     home: &Path,
     owner: &str,
     bot: &str,
+    room: Option<&str>,
     computer: &str,
     action: &str,
     args: &Value,
@@ -1996,6 +2733,7 @@ async fn target_apps(
         home,
         owner,
         bot,
+        room,
         computer,
         "computer_window_list",
         json!({}),
@@ -2010,7 +2748,7 @@ async fn target_apps(
         .find_map(|v| v["windows"].as_array().cloned())
         .unwrap_or_default();
     let scale = if points.iter().any(Option::is_some) {
-        screen_scale(home, owner, bot, computer).await?
+        screen_scale(home, owner, bot, room, computer).await?
     } else {
         1.
     };
@@ -2103,7 +2841,13 @@ fn apps_at(windows: &[Value], point: Option<(f64, f64)>) -> Vec<String> {
 /// Screenshot pixels to screen points, from the last screenshot's size. With
 /// no screenshot or no screen size the scale is unknown, and the action is
 /// refused rather than checked at a point it may not land on.
-async fn screen_scale(home: &Path, owner: &str, bot: &str, computer: &str) -> Result<f64> {
+async fn screen_scale(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    room: Option<&str>,
+    computer: &str,
+) -> Result<f64> {
     let unknown = || {
         Error::new(
             4302,
@@ -2121,7 +2865,7 @@ async fn screen_scale(home: &Path, owner: &str, bot: &str, computer: &str) -> Re
     // since then makes the screenshot's coordinates mean something else.
     // Cua maps screenshot pixels to points by the screen's size in points
     // (its screenshots are scaled to 1200 px), so density alone doesn't.
-    let now = screen_points(home, owner, bot, computer)
+    let now = screen_points(home, owner, bot, room, computer)
         .await
         .ok_or_else(unknown)?;
     if (now.0 - then.0).abs() > 0.5 || (now.1 - then.1).abs() > 0.5 {
@@ -2138,11 +2882,18 @@ async fn screen_scale(home: &Path, owner: &str, bot: &str, computer: &str) -> Re
 }
 /// The screen's width and height in points, as Cua reports them (height 0
 /// when it doesn't say).
-async fn screen_points(home: &Path, owner: &str, bot: &str, computer: &str) -> Option<(f64, f64)> {
+async fn screen_points(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    room: Option<&str>,
+    computer: &str,
+) -> Option<(f64, f64)> {
     let size = desktop_call(
         home,
         owner,
         bot,
+        room,
         computer,
         "computer_get_screen_size",
         json!({}),
@@ -2233,6 +2984,9 @@ pub fn allow_app(
     Ok(())
 }
 pub fn remove_app(home: &Path, computer: &str, bot: &str, app: &str) -> Result<()> {
+    if let Some(device) = device_id(computer) {
+        cancel_pending(home, Some(device), Some(bot), DESKTOP);
+    }
     if configured(home)?.is_none() {
         return Ok(());
     }
@@ -2263,10 +3017,12 @@ pub enum Needs {
 /// grant and this computer's switch first, then refused actions, then the
 /// apps it reaches, none of which may be blocked. Empty apps: it only looks,
 /// or it is on the bots' computer, which has no app checks.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_desktop(
     home: &Path,
     owner: &str,
     bot: &str,
+    room: Option<&str>,
     computer: &str,
     args: &Value,
 ) -> Result<Vec<String>> {
@@ -2284,7 +3040,7 @@ async fn resolve_desktop(
     if looks_only(action) {
         return Ok(vec![]);
     }
-    let apps = target_apps(home, owner, bot, computer, action, args).await?;
+    let apps = target_apps(home, owner, bot, room, computer, action, args).await?;
     for app in &apps {
         if let Some(why) = blocked_app(app) {
             return Err(Error::new(4302, format!("{app}: {why}")));
@@ -2349,7 +3105,8 @@ pub async fn check_desktop(
     let _turn = tokio::time::timeout(Duration::from_secs(120), lock.lock())
         .await
         .map_err(|_| Error::new(4209, "Another bot kept that computer busy. Try again."))?;
-    let apps = resolve_desktop(home, owner, bot, computer, args).await?;
+    let room = crate::runtime::session_room_id(home, owner, section)?;
+    let apps = resolve_desktop(home, owner, bot, room.as_deref(), computer, args).await?;
     let Some(app) = waiting_app(home, bot, section, computer, mode, &apps)? else {
         return Ok(Needs::Nothing);
     };
@@ -2405,9 +3162,29 @@ pub async fn act(
     bot: &str,
     section: &str,
     computer: &str,
-    mode: impl Fn() -> Result<String>,
+    mode: impl Fn() -> Result<String> + Send + Sync + 'static,
     args: &Value,
 ) -> Result<Value> {
+    act_checked(home, owner, bot, section, computer, mode, args, None).await
+}
+
+/// Runs a desktop action on `computer`, revalidating approval mode, per-app
+/// permission and grants under `dispatch_gate` and checking `still_stop` (the
+/// session's published Stop state) under `dispatch_critical` on the final send
+/// so a queued action never retains a stale mode or dispatches after Stop.
+#[allow(clippy::too_many_arguments)]
+pub async fn act_checked(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    section: &str,
+    computer: &str,
+    mode: impl Fn() -> Result<String> + Send + Sync + 'static,
+    args: &Value,
+    still_stop: Option<crate::computers::Check>,
+) -> Result<Value> {
+    let mode = std::sync::Arc::new(mode);
+    let room = crate::runtime::session_room_id(home, owner, section)?;
     let lock = desktop_lock(home, computer);
     // Owned, so the action sent below keeps the computer until it is done,
     // even when the chat is stopped while it runs.
@@ -2429,107 +3206,195 @@ pub async fn act(
     // Cua's session on this computer or the user's starts here, before the
     // last check, so sending the action waits on nothing else.
     if computer != VM {
-        desktop_send(
+        desktop_send_checked(
             home,
             owner,
             bot,
+            room.as_deref(),
             computer,
             target.as_deref(),
             "computer_get_screen_size",
             json!({}),
+            None,
+            None,
+            still_stop.clone(),
+            false,
+            false,
         )
         .await?;
     }
+    const MAX_DISPATCH_RETRIES: usize = 4;
     // A scroll moves the pointer over its point before it is checked.
     if action == "scroll"
         && let Some(point) = args["coordinate"].as_array()
     {
-        let apps = resolve_desktop(home, owner, bot, computer, args).await?;
-        if waiting_app(home, bot, section, computer, &mode()?, &apps)?.is_some() {
-            return Err(changed_under());
-        }
-        desktop_send(
-            home,
-            owner,
-            bot,
-            computer,
-            target.as_deref(),
-            "computer_move_cursor",
-            json!({"x":point.first(),"y":point.get(1)}),
-        )
-        .await?;
-    }
-    // Where it lands now, then the mode, grant, switch and apps as they are
-    // after that lookup; the next await is the action being sent.
-    let apps = resolve_desktop(home, owner, bot, computer, args).await?;
-    let mode_now = mode()?;
-    if let Some(app) = waiting_app(home, bot, section, computer, &mode_now, &apps)? {
-        if mode_now != mode_before {
-            return Err(Error::new(
-                4302,
-                format!(
-                    "The approval mode changed before this ran, and {app} hasn't been allowed in this one. Take a screenshot and try again."
-                ),
-            ));
-        }
-        return Err(Error::new(
-            4302,
-            format!(
-                "The screen changed before this ran: it now reaches {app}, which you haven't been allowed to use. Take a screenshot and try again."
-            ),
-        ));
-    }
-    if action == "wait" {
-        tokio::time::sleep(Duration::from_secs_f64(
-            params["seconds"].as_f64().unwrap_or(1.),
-        ))
-        .await;
-        return Ok(json!({"ok":true,"action":"wait"}));
-    }
-    // Sent from a task that holds the computer until the action is done: a
-    // stopped chat can't let another bot's action in while this one lands.
-    // A stopped chat drops this future: the guard tells the task, which
-    // cancels the request on a user's computer and still holds the computer
-    // until the request has settled.
-    struct Stopped(Option<tokio::sync::watch::Sender<bool>>);
-    impl Drop for Stopped {
-        fn drop(&mut self) {
-            if let Some(sender) = self.0.take() {
-                let _ = sender.send(true);
+        let mut attempt = 0;
+        loop {
+            if let Some(check) = &still_stop {
+                check()?;
+            }
+            let apps = resolve_desktop(home, owner, bot, room.as_deref(), computer, args).await?;
+            let refuse_if_waited = !apps.is_empty();
+            let move_policy: crate::computers::Check = {
+                let (home, bot, section, computer, mode) = (
+                    home.to_owned(),
+                    bot.to_owned(),
+                    section.to_owned(),
+                    computer.to_owned(),
+                    mode.clone(),
+                );
+                std::sync::Arc::new(move || {
+                    if waiting_app(&home, &bot, &section, &computer, &mode()?, &apps)?.is_some() {
+                        return Err(changed_under());
+                    }
+                    Ok(())
+                })
+            };
+            move_policy()?;
+            match desktop_send_checked(
+                home,
+                owner,
+                bot,
+                room.as_deref(),
+                computer,
+                target.as_deref(),
+                "computer_move_cursor",
+                json!({"x":point.first(),"y":point.get(1)}),
+                None,
+                Some(move_policy),
+                still_stop.clone(),
+                false,
+                refuse_if_waited,
+            )
+            .await
+            {
+                Ok(_) => break,
+                Err(err) if crate::connectors::is_gate_waited(&err) => {
+                    attempt += 1;
+                    if attempt >= MAX_DISPATCH_RETRIES {
+                        return Err(changed_under());
+                    }
+                }
+                Err(err) => return Err(err),
             }
         }
     }
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let mut stopped = Stopped(Some(stop_tx));
+    // Where it lands now, then the mode, grant, switch and apps as they are
+    // after that lookup; the same policy closure also runs under dispatch_gate
+    // right before the action is sent, and if dispatch_gate was contended we
+    // re-resolve the screen before sending so focus cannot have moved to a
+    // different or blocked app while queued.
     let result = {
-        let held = turn.clone();
-        let (home2, owner2, bot2, computer2, target2) = (
-            home.to_owned(),
-            owner.to_owned(),
-            bot.to_owned(),
-            computer.to_owned(),
-            target.clone(),
-        );
-        tokio::spawn(async move {
-            let _held = held;
-            desktop_send_until(
-                &home2,
-                &owner2,
-                &bot2,
-                &computer2,
-                target2.as_deref(),
-                tool,
-                params,
-                Some(stop_rx),
-                true,
-            )
-            .await
-        })
-        .await
-        .map_err(|_| Error::new(4211, "The computer action stopped unexpectedly."))??
+        let mut attempt = 0;
+        loop {
+            if let Some(check) = &still_stop {
+                check()?;
+            }
+            let apps = resolve_desktop(home, owner, bot, room.as_deref(), computer, args).await?;
+            let refuse_if_waited = !apps.is_empty();
+            let final_policy: crate::computers::Check = {
+                let (home, bot, section, computer, mode, mode_before) = (
+                    home.to_owned(),
+                    bot.to_owned(),
+                    section.to_owned(),
+                    computer.to_owned(),
+                    mode.clone(),
+                    mode_before.clone(),
+                );
+                std::sync::Arc::new(move || {
+                    let mode_now = mode()?;
+                    if let Some(app) =
+                        waiting_app(&home, &bot, &section, &computer, &mode_now, &apps)?
+                    {
+                        if mode_now != mode_before {
+                            return Err(Error::new(
+                                4302,
+                                format!(
+                                    "The approval mode changed before this ran, and {app} hasn't been allowed in this one. Take a screenshot and try again."
+                                ),
+                            ));
+                        }
+                        return Err(Error::new(
+                            4302,
+                            format!(
+                                "The screen changed before this ran: it now reaches {app}, which you haven't been allowed to use. Take a screenshot and try again."
+                            ),
+                        ));
+                    }
+                    Ok(())
+                })
+            };
+            final_policy()?;
+            if action == "wait" {
+                tokio::time::sleep(Duration::from_secs_f64(
+                    params["seconds"].as_f64().unwrap_or(1.),
+                ))
+                .await;
+                return Ok(json!({"ok":true,"action":"wait"}));
+            }
+            // Sent from a task that holds the computer until the action is done: a
+            // stopped chat can't let another bot's action in while this one lands.
+            // A stopped chat drops this future: the guard tells the task, which
+            // cancels the request on a user's computer and still holds the computer
+            // until the request has settled.
+            struct Stopped(Option<tokio::sync::watch::Sender<bool>>);
+            impl Drop for Stopped {
+                fn drop(&mut self) {
+                    if let Some(sender) = self.0.take() {
+                        let _ = sender.send(true);
+                    }
+                }
+            }
+            let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+            let mut stopped = Stopped(Some(stop_tx));
+            let send_result = {
+                let held = turn.clone();
+                let (home2, owner2, bot2, room2, computer2, target2) = (
+                    home.to_owned(),
+                    owner.to_owned(),
+                    bot.to_owned(),
+                    room.clone(),
+                    computer.to_owned(),
+                    target.clone(),
+                );
+                let params2 = params.clone();
+                let still_stop2 = still_stop.clone();
+                tokio::spawn(async move {
+                    let _held = held;
+                    desktop_send_checked(
+                        &home2,
+                        &owner2,
+                        &bot2,
+                        room2.as_deref(),
+                        &computer2,
+                        target2.as_deref(),
+                        tool,
+                        params2,
+                        Some(stop_rx),
+                        Some(final_policy),
+                        still_stop2,
+                        true,
+                        refuse_if_waited,
+                    )
+                    .await
+                })
+                .await
+                .map_err(|_| Error::new(4211, "The computer action stopped unexpectedly."))?
+            };
+            // Finished (or retrying after contention): nothing to cancel.
+            stopped.0 = None;
+            match send_result {
+                Ok(value) => break value,
+                Err(err) if crate::connectors::is_gate_waited(&err) => {
+                    attempt += 1;
+                    if attempt >= MAX_DISPATCH_RETRIES {
+                        return Err(changed_under());
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
     };
-    // Finished: nothing to stop.
-    stopped.0 = None;
     // Remembers the screenshot's width with the screen's width then; without
     // both, no scale is kept and the next pointed action asks for another.
     let look = |result: Value, points: Option<(f64, f64)>| {
@@ -2550,24 +3415,32 @@ pub async fn act(
         crate::native_tools::save_capture(home, bot, result)
     };
     if action == "screenshot" {
-        let points = screen_points(home, owner, bot, computer).await;
+        let points = screen_points(home, owner, bot, room.as_deref(), computer).await;
         return look(result, points);
     }
     if args["capture_after"] == true {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        // A grant or switch taken away during that wait applies to the look.
+        // A grant or switch taken away during that wait applies to the look,
+        // and `desktop_send_checked` also rechecks `allowed_here` under
+        // `dispatch_gate` and `still_stop` under `dispatch_critical`.
         allowed_here(home, bot, computer)?;
-        let shot = desktop_send(
+        let shot = desktop_send_checked(
             home,
             owner,
             bot,
+            room.as_deref(),
             computer,
             target.as_deref(),
             "computer_screenshot",
             json!({}),
+            None,
+            None,
+            still_stop.clone(),
+            false,
+            false,
         )
         .await?;
-        let points = screen_points(home, owner, bot, computer).await;
+        let points = screen_points(home, owner, bot, room.as_deref(), computer).await;
         let capture = look(shot, points)?;
         let mut content = result["content"].as_array().cloned().unwrap_or_default();
         content.extend(capture["content"].as_array().cloned().unwrap_or_default());
@@ -2625,6 +3498,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
     };
     let (cfg, env) = crate::computers::setup(home)?;
     let cua = crate::computers::command(&cfg, &env).is_some();
+    let local_desktop = cfg!(unix);
     let vm_on = vm_on(home)?;
     let mut out = vec![json!({
         "id": VM,
@@ -2635,10 +3509,14 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         "on": vm_on,
         "available": cua,
         "terminal": {"available": cua, "bots": bots_for(VM, TERMINAL)?},
-        "desktop": {"available": cua, "bots": bots_for(VM, DESKTOP)?},
+        "desktop": {
+            "available": cua && local_desktop,
+            "bots": if local_desktop { bots_for(VM, DESKTOP)? } else { vec![] },
+            "note": if !local_desktop { Some("Computer Use on the bots' computer and Vault fills are unavailable when Hexbot runs on Windows.") } else { None },
+        },
         "apps": {},
     })];
-    let host_desktop = host_desktop_on(home)?;
+    let host_desktop = local_desktop && host_desktop_on(home)?;
     let host_screen = cfg!(target_os = "macos")
         || cfg!(target_os = "windows")
         || std::env::var_os("DISPLAY").is_some()
@@ -2654,11 +3532,12 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         "available": true,
         "terminal": {"available": true, "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
         "desktop": {
-            "available": host_screen && cua,
+            "available": local_desktop && host_screen && cua,
             "on": host_desktop,
             "ready": host_ready,
-            "bots": bots_for(HOST, DESKTOP)?,
-            "note": if !host_screen { Some(format!("{} has no screen. Use the bots' computer for a desktop.", host_name())) }
+            "bots": if local_desktop { bots_for(HOST, DESKTOP)? } else { vec![] },
+            "note": if !local_desktop { Some("Computer Use is unavailable when Hexbot runs on Windows.".to_owned()) }
+                else if !host_screen { Some(format!("{} has no screen. Use the bots' computer for a desktop.", host_name())) }
                 else if !cua { Some(format!("Install Cua on {} to share its desktop.", host_name())) }
                 else { None },
         },
@@ -2719,30 +3598,46 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
 pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     Some(match method {
         "hexbot.computers.list" => list(home, owner).await,
-        "hexbot.computers.grant" => (|| {
-            let computer = common::required(p, "computer")?;
-            let capability = common::required(p, "capability")?;
-            let bot = common::required(p, "bot")?;
-            common::bot_owner(home, owner, bot)?;
-            let on = p["on"] != false;
-            // A user's computer must be one of the owner's paired devices: a
-            // mistyped id would give a tool for a computer nobody can see.
-            if on
-                && let Some(device) = device_id(computer)
-                && device_row(home, owner, device)?.is_none()
-            {
-                return Err(Error::new(
-                    4204,
-                    format!(
-                        "No paired computer is called {computer}. hexbot computers lists them."
-                    ),
-                ));
+        "hexbot.computers.grant" => {
+            async {
+                let computer = common::required(p, "computer")?;
+                let capability = common::required(p, "capability")?;
+                let bot = common::required(p, "bot")?;
+                let delete_epoch = crate::computers::bot_delete_epoch(home, bot);
+                common::bot_owner(home, owner, bot)?;
+                let on = p["on"] != false;
+                // A user's computer must be one of the owner's paired devices: a
+                // mistyped id would give a tool for a computer nobody can see.
+                let device = on.then(|| device_id(computer)).flatten();
+                let check_device = || {
+                    if let Some(device) = device
+                        && device_row(home, owner, device)?.is_none()
+                    {
+                        return Err(Error::new(
+                            4204,
+                            format!(
+                                "No paired computer is called {computer}. hexbot computers lists them."
+                            ),
+                        ));
+                    }
+                    Ok(())
+                };
+                check_device()?;
+                {
+                    let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+                    if crate::computers::bot_delete_epoch(home, bot) != delete_epoch {
+                        return Err(Error::new(4204, format!("Bot not found: {bot}")));
+                    }
+                    common::bot_owner(home, owner, bot)?;
+                    check_device()?;
+                    set(home, computer, capability, bot, on)?;
+                }
+                changed(home, owner);
+                bots_changed(home, owner, bot);
+                Ok(json!({"ok":true}))
             }
-            set(home, computer, capability, bot, on)?;
-            changed(home, owner);
-            bots_changed(home, owner, bot);
-            Ok(json!({"ok":true}))
-        })(),
+            .await
+        }
         "hexbot.computers.set" => set_computer(home, owner, p).await,
         // Setup's choice for every bot made from now on, HexBot first.
         "hexbot.computers.defaults" => (|| {
@@ -2761,16 +3656,24 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
                 .map(|c| c["defaults"].clone())
                 .unwrap_or(json!({})))
         })(),
-        "hexbot.computers.remove_app" => (|| {
-            let computer = common::required(p, "computer")?;
-            valid_computer(computer)?;
-            let bot = common::required(p, "bot")?;
-            let app = common::required(p, "app")?;
-            common::bot_owner(home, owner, bot)?;
-            remove_app(home, computer, bot, app)?;
-            changed(home, owner);
-            Ok(json!({"ok":true}))
-        })(),
+        "hexbot.computers.remove_app" => {
+            async {
+                let computer = common::required(p, "computer")?;
+                valid_computer(computer)?;
+                let bot = common::required(p, "bot")?;
+                let app = common::required(p, "app")?;
+                common::bot_owner(home, owner, bot)?;
+                {
+                    #[cfg(test)]
+                    crate::computers::signal_dispatch_wait(home);
+                    let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+                    remove_app(home, computer, bot, app)?;
+                }
+                changed(home, owner);
+                Ok(json!({"ok":true}))
+            }
+            .await
+        }
         "hexbot.computers.forget" => forget(home, owner, p).await,
         _ => return None,
     })
@@ -2779,6 +3682,7 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
 /// by Forget and when the device is revoked, so no bot keeps a tool for a
 /// computer nobody can see any more.
 pub fn forget_device(home: &Path, owner: &str, device: &str) -> Result<()> {
+    cancel_pending(home, Some(device), None, TERMINAL);
     let computer = format!("device:{device}");
     let Some(config) = configured(home)? else {
         return Ok(());
@@ -2818,7 +3722,10 @@ async fn forget(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     let Some(device) = device_id(computer) else {
         return Err(Error::new(4202, "only a user's computer can be forgotten"));
     };
-    forget_device(home, owner, device)?;
+    {
+        let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+        forget_device(home, owner, device)?;
+    }
     let connection = lock()
         .endpoints
         .get(&(home.to_owned(), device.to_owned()))
@@ -2878,10 +3785,16 @@ async fn set_computer(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     match computer {
         VM => {
             let on = p["on"] != false;
-            common::update_config(home, |config| {
-                config["computers"][VM]["off"] = json!(!on);
-                Ok(())
-            })?;
+            {
+                let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+                common::update_config(home, |config| {
+                    config["computers"][VM]["off"] = json!(!on);
+                    Ok(())
+                })?;
+                if !on {
+                    crate::computers::bump_all_desktop_epochs(home);
+                }
+            }
             if !on {
                 // Nothing keeps the computer running for no one.
                 let _ = crate::computers::call(home, "hexbot.computer.stop", &json!({})).await;
@@ -2894,21 +3807,33 @@ async fn set_computer(home: &Path, owner: &str, p: &Value) -> Result<Value> {
             // it off always wins over a setup still running.
             let generation = next_switch(home);
             if !on {
+                #[cfg(test)]
+                crate::computers::signal_dispatch_wait(home);
+                let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
                 common::update_config(home, |config| {
                     config["computers"][HOST]["desktop_on"] = json!(false);
                     Ok(())
                 })?;
             } else {
+                if cfg!(not(unix)) {
+                    return Err(Error::new(
+                        4302,
+                        crate::connectors::WINDOWS_CHECKED_MCP_UNAVAILABLE,
+                    ));
+                }
                 setup_host_desktop(home).await?;
                 let mut stale = false;
-                common::update_config(home, |config| {
-                    if switch_now(home) != generation {
-                        stale = true;
-                        return Ok(());
-                    }
-                    config["computers"][HOST]["desktop_on"] = json!(true);
-                    Ok(())
-                })?;
+                {
+                    let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+                    common::update_config(home, |config| {
+                        if switch_now(home) != generation {
+                            stale = true;
+                            return Ok(());
+                        }
+                        config["computers"][HOST]["desktop_on"] = json!(true);
+                        Ok(())
+                    })?;
+                }
                 if stale {
                     return Err(Error::new(
                         4209,

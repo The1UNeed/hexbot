@@ -124,6 +124,7 @@ vi.mock('../ui', async () => {
   return {
     ...format,
     Text: text, Screen: view, Glass: view, TopBar: () => null,
+    EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, RoomFace: () => null, LoadingFace: () => null,
     Button: ({ accessibilityLabel, onPress, disabled, busy }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; busy?: boolean }) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress, disabled: disabled || busy }),

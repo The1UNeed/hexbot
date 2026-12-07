@@ -12,7 +12,8 @@ import {
   selectDaemon
 } from './storage'
 import { pair } from './transport'
-import { registerPush } from './push'
+import { presentNotice, registerPush } from './push'
+import { noticeFor, noticeShown, setOnScreen, settleFrom, settled } from './notices'
 import { parsePairing, normalizeOrigin } from './links'
 import {
   answeredApproval,
@@ -24,12 +25,15 @@ import {
   latestRunEvents,
   mergeTurnTools,
   pendingTurnTools,
+  prependHistory,
   reduceChat,
   replayChat,
   settleTurnTools,
   unconfirmedTurnTools
 } from './chat'
 import {
+  OPEN_ROWS,
+  afterEarlier,
   afterRead,
   cursorFor,
   fingerprint,
@@ -39,7 +43,9 @@ import {
   type HeldRows,
   type HistoryRead
 } from './chat-cache'
+import { forgetChats, loadChat, loadIndex, saveChat, type DiskIndex } from './chat-disk'
 import { mergeAsked, reduceRoom, restoreRoom, roomChat, roomMessage } from './room-chat'
+import { ALL_LISTS, listsFor, type ListPart } from './list-refresh'
 import { attachmentPrompt, unknownMethod } from './chat-send'
 import { addNotice, type ComputersListed, latestReads } from './computer'
 import {
@@ -57,6 +63,7 @@ import {
   listSections,
   ownerChat,
   rebind,
+  routeId,
   stoppedIn,
   type ChatRoute
 } from './routes'
@@ -82,6 +89,7 @@ import type {
 } from './types'
 import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
+import { voiceInstalled, type VoiceStatus } from '../../../web/src/lib/voice'
 export type { ChatRoute }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** A room opens at its latest events and pages back this many at a time. */
@@ -93,7 +101,28 @@ const postedOnItsOwn = (type: string) =>
 export function useMobile() {
   const [saved, setSaved] = useState<SavedDaemon[]>([])
   const [active, setActive] = useState<SavedDaemon | null>(null)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  /**
+   * What chat-disk.ts keeps for the saved daemon now active, read as it is
+   * chosen; used once the daemon's install id matches the one kept with it.
+   */
+  const disk = useRef<{ daemon: string; index: Promise<DiskIndex | null> } | null>(null)
+  /** Chats with rows on disk not yet read into memory. */
+  const onDisk = useRef(new Set<string>())
   const [connection, setConnection] = useState<MobileConnectionState>('offline')
+  // The socket under a connected session is being replaced. Said only after
+  // a moment: most of these are over before anyone would read about them.
+  const [linkDown, setLinkDown] = useState(false)
+  const linkTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const linkChanged = useCallback((link: 'up' | 'down') => {
+    if (linkTimer.current) clearTimeout(linkTimer.current)
+    linkTimer.current = null
+    // A socket coming back replays what it missed; those are old news.
+    if (link === 'up') settleFrom()
+    if (link === 'down') linkTimer.current = setTimeout(() => setLinkDown(true), 1500)
+    else setLinkDown(false)
+  }, [])
   const [error, setError] = useState<string | null>(null)
   const [bots, setBots] = useState<Bot[]>([])
   const botsRef = useRef(bots)
@@ -107,6 +136,8 @@ export function useMobile() {
   const [info, setInfo] = useState<DaemonInfo | null>(null)
   const infoRef = useRef<DaemonInfo | null>(null)
   const refreshSequence = useRef(0)
+  /** The read that last asked who the daemon is: a full refresh, or a reset. */
+  const infoRead = useRef(0)
   const [settings, setSettings] = useState<Settings | null>(null)
   /** The bots' shared computer, once something shows it; events keep it current. */
   const [computer, setComputer] = useState<ComputerStatus | null>(null)
@@ -157,6 +188,11 @@ export function useMobile() {
   const [vaultChanges, setVaultChanges] = useState(0)
   /** Counts changes to Voice, so its open page reads it again. */
   const [voiceChanges, setVoiceChanges] = useState(0)
+  /**
+   * Voice is installed on this daemon: the microphone beside Send and
+   * Settings, Voice show only then. Null until this connection says.
+   */
+  const [voiceOn, setVoiceOn] = useState<boolean | null>(null)
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
@@ -213,6 +249,10 @@ export function useMobile() {
   const navigation = useRef(0)
   const threadLookupSequence = useRef(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** The lists change events made stale since the last read of them. */
+  const staleLists = useRef(new Set<ListPart>())
+  /** Each list's latest read, by refresh count. */
+  const listRead = useRef(new Map<ListPart, number>())
   /**
    * Changes shown before the daemon answered, by `bot:<name>` or `room:<id>`.
    * Lists read before the change settled keep showing them; `settled` is the
@@ -253,7 +293,29 @@ export function useMobile() {
     const daemon = infoRef.current?.install_id
     if (!daemon || daemon !== heldFor.current) return
     keep(held.current, id, rows)
+    onDisk.current.delete(id)
+    const saved = disk.current?.daemon
+    const kept = held.current.get(id)
+    if (saved && kept) void saveChat(saved, daemon, id, kept, named.current)
   }
+  /** Held rows, else the ones on disk, read into memory once. */
+  const heldOrDisk = async (id: string): Promise<HeldRows | undefined> => {
+    const inMemory = heldRows(id)
+    const saved = disk.current?.daemon
+    if (inMemory || !saved || !onDisk.current.has(id)) return inMemory
+    const install = heldFor.current
+    const rows = await loadChat(saved, id)
+    onDisk.current.delete(id)
+    // Another daemon since, or a read that holds newer rows.
+    if (!rows || heldFor.current !== install || disk.current?.daemon !== saved) return heldRows(id)
+    if (!heldRows(id)) keep(held.current, id, rows)
+    return heldRows(id)
+  }
+  /**
+   * Where the rows before the open chat's earliest end, on a daemon with
+   * `history_pages`; null when it shows the whole history.
+   */
+  const screenBefore = useRef<string | null>(null)
   /** What each bot looked like when its chat was last read ahead. */
   const prefetched = useRef(new Map<string, string>())
   const prefetchRef = useRef<(bots: Bot[]) => void>(() => {})
@@ -274,15 +336,17 @@ export function useMobile() {
     setChoosing(null)
     setLoading(false)
   }, [])
-  const rpc: Rpc = useCallback(async (method, params = {}, timeoutMs) => {
+  const rpc: Rpc = useCallback(async (method, params = {}, timeoutMs, options) => {
     const current = session.current
     if (!current || current.client.connectionState !== 'open')
       throw new Error('Connect to a daemon first.')
     let value: unknown
     try {
-      value = await (timeoutMs === undefined
-        ? current.client.request(method, params)
-        : current.client.request(method, params, timeoutMs))
+      value = await (options
+        ? current.client.request(method, params, timeoutMs, undefined, options)
+        : timeoutMs === undefined
+          ? current.client.request(method, params)
+          : current.client.request(method, params, timeoutMs))
     } catch (error) {
       if (
         (method === 'attachments.clear' ||
@@ -337,22 +401,53 @@ export function useMobile() {
     setRoute(null)
     setHasEarlier(false)
   }, [releaseStaged, cancelNavigation, setReturn])
+  /** The lists change events made stale, read together a moment after the first. */
+  const readStaleLists = useCallback(() => {
+    if (!staleLists.current.size || refreshTimer.current) return
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null
+      const parts = new Set(staleLists.current)
+      staleLists.current.clear()
+      void refreshRef.current(false, parts).catch(e => setError(errorText(e)))
+    }, 200)
+  }, [])
+  /**
+   * Reads the daemon's lists: all of them on a connect, else only `parts`,
+   * the ones a change event made stale (list-refresh.ts). A narrower read
+   * started after a wider one still lands; only a read of the same list that
+   * started later makes an earlier one's answer stale.
+   */
   const refresh = useCallback(
-    async (reconnecting = false) => {
+    async (reconnecting = false, parts?: ReadonlySet<ListPart>) => {
       const current = session.current
-      clearModels()
+      // Before the daemon's information arrives a full read is under way; a
+      // narrower one now would only get in its way, so it waits for that read.
+      if (parts && !infoRef.current) {
+        for (const part of parts) staleLists.current.add(part)
+        return
+      }
+      const want = (part: ListPart | 'info') =>
+        part === 'info' ? !parts : !parts || parts.has(part)
+      if (want('bots') || want('settings')) clearModels()
       const sequence = ++refreshSequence.current
+      if (!parts) infoRead.current = sequence
+      const asked = (parts ?? new Set(ALL_LISTS)) as ReadonlySet<ListPart>
+      for (const part of asked) listRead.current.set(part, sequence)
       const before = routeRef.current
       const [b, r, s, i, config, me] = await Promise.all([
-        rpc<{ bots: Bot[] }>('hexbot.bots.list'),
-        rpc<{ rooms: Room[] }>('hexbot.rooms.list', ROOMS_QUERY),
-        listSections(rpc, SECTIONS_QUERY).then(sections => ({ sections })),
-        rpc<DaemonInfo>('hexbot.info'),
-        rpc<Settings>('hexbot.settings.get'),
-        rpc<CurrentUser>('hexbot.users.me')
+        want('bots') ? rpc<{ bots: Bot[] }>('hexbot.bots.list') : null,
+        want('rooms') ? rpc<{ rooms: Room[] }>('hexbot.rooms.list', ROOMS_QUERY) : null,
+        want('sections')
+          ? listSections(rpc, SECTIONS_QUERY).then(sections => ({ sections }))
+          : null,
+        want('info') ? rpc<DaemonInfo>('hexbot.info') : infoRef.current,
+        want('settings') ? rpc<Settings>('hexbot.settings.get') : null,
+        want('me') ? rpc<CurrentUser>('hexbot.users.me') : null
       ])
-      if (!mounted.current || session.current !== current || sequence !== refreshSequence.current)
-        return
+      // Only a later read of the same list makes this one stale.
+      const latest = (part: ListPart) => listRead.current.get(part) === sequence
+      if (!mounted.current || session.current !== current || !i) return
+      if (![...asked].some(latest)) return
       const previousInfo = infoRef.current
       if (
         previousInfo &&
@@ -370,31 +465,68 @@ export function useMobile() {
         held.current.clear()
         prefetched.current.clear()
         changed.current.clear()
+        onDisk.current = new Set()
         heldFor.current = i.install_id ?? null
+        // What the disk kept for this daemon: its chats open at once, and read only what is new.
+        const saved = disk.current
+        const kept = await saved?.index
+        if (!mounted.current || session.current !== current) return
+        if (saved && kept && kept.install !== i.install_id) void forgetChats(saved.daemon)
+        else if (saved && kept && heldFor.current === kept.install) {
+          onDisk.current = new Set(kept.chats)
+          for (const [bot, chat] of kept.named) if (!named.current.has(bot)) named.current.set(bot, chat)
+        }
       }
+      const fresh = {
+        bots: b && latest('bots') ? b.bots : null,
+        rooms: r && latest('rooms') ? r.rooms : null
+      }
+      // A change shown early gives way only to a list of its kind read after it settled.
       for (const [key, change] of shown.current)
-        if (change.settled !== undefined && sequence > change.settled) shown.current.delete(key)
+        if (
+          change.settled !== undefined &&
+          sequence > change.settled &&
+          (key.startsWith('bot:') ? fresh.bots : fresh.rooms)
+        )
+          shown.current.delete(key)
       const overlay = <T extends object>(key: string, row: T): T => {
         const change = shown.current.get(key)
         return change ? { ...row, ...change.patch } : row
       }
-      b.bots = b.bots.map(bot => overlay(`bot:${bot.name}`, bot))
-      r.rooms = r.rooms.map(room => overlay(`room:${room.id}`, room))
-      botsRef.current = b.bots
-      setBots(b.bots)
-      prefetchRef.current(b.bots)
-      setRooms(r.rooms)
-      setSections(s.sections)
-      setInfo(i)
-      setSettings(config)
-      setUser(me)
+      if (fresh.bots) {
+        const next = fresh.bots.map(bot => overlay(`bot:${bot.name}`, bot))
+        botsRef.current = next
+        setBots(next)
+        prefetchRef.current(next)
+      }
+      if (fresh.rooms) {
+        const next = fresh.rooms.map(room => overlay(`room:${room.id}`, room))
+        roomsRef.current = next
+        setRooms(next)
+      }
+      if (s && latest('sections')) {
+        sectionsRef.current = s.sections
+        setSections(s.sections)
+      }
+      if (want('info')) setInfo(i)
+      // Changes that came while the daemon's information was on its way: their
+      // lists may be newer than the ones just read.
+      if (!parts) readStaleLists()
+      if (config && latest('settings')) setSettings(config)
+      if (me && latest('me')) setUser(me)
       // The open conversation follows renames and edits, and closes once it is gone.
-      // A route that changed while the lists loaded may be newer than them.
-      if (!before || routeRef.current !== before) return i
+      // A route that moved to another conversation while the lists loaded may
+      // be newer than them; the same one, copied by another read, rebinds again.
+      const now = routeRef.current
+      if (!before || !now || routeId(now) !== routeId(before)) return i
       // Reconnect resolves owner chats before restoring history, even if the
       // old row survived migration. It may also have disappeared from this list.
-      if (reconnecting && before.kind === 'section' && ownerChat(before.section)) return i
-      const next = rebind(before, { bots: b.bots, rooms: r.rooms, sections: s.sections })
+      if (reconnecting && now.kind === 'section' && ownerChat(now.section)) return i
+      const next = rebind(now, {
+        bots: botsRef.current,
+        rooms: roomsRef.current,
+        sections: sectionsRef.current
+      })
       if (!next) {
         leave()
         return i
@@ -403,7 +535,7 @@ export function useMobile() {
       setRoute(next)
       return i
     },
-    [rpc, clearModels, leave, cancelNavigation]
+    [rpc, clearModels, leave, cancelNavigation, readStaleLists]
   )
   /**
    * Shows a change to a bot or a room at once, such as a pin or a new name,
@@ -525,12 +657,25 @@ export function useMobile() {
             }
           }
           const completingAsks: Record<string, ChatTool[]> = {}
+          const completingAskTurnIds: Record<string, string> = {}
           for (const [bot, asks] of Object.entries(cached.state.completingAsks ?? {})) {
             if (!settledBots.has(bot) && !Object.values(turns).some(t => t.bot === bot)) {
               completingAsks[bot] = asks
+              const turnId = cached.state.completingAskTurnIds?.[bot]
+              if (turnId) completingAskTurnIds[bot] = turnId
             }
           }
-          mergedBase = roomChat({ ...base, turns, completingAsks })
+          const latestRoomTurnIds = {
+            ...(cached.state.latestRoomTurnIds ?? {}),
+            ...(base.latestRoomTurnIds ?? {})
+          }
+          mergedBase = roomChat({
+            ...base,
+            turns,
+            completingAsks,
+            completingAskTurnIds,
+            latestRoomTurnIds
+          })
         }
         setChat(mergedBase)
         routeRef.current = { kind: 'room', room }
@@ -546,6 +691,7 @@ export function useMobile() {
         setRoute(updated)
         if (events.length)
           void rpc('hexbot.rooms.mark_read', { id, seq: events.at(-1)!.seq }).catch(() => {})
+          setRooms(list => list.map(r => (r.id === id && r.unread_count ? { ...r, unread_count: 0 } : r)))
       } finally {
         if (sequence === openSequence.current) {
           loadingEvents.current = null
@@ -623,7 +769,8 @@ export function useMobile() {
               ? preloaded.result
               : await rpc<SectionOpenResult>('hexbot.sections.open', {
                   id: target.section.id,
-                  ...(cursor && { history_cursor: cursor })
+                  ...(cursor && { history_cursor: cursor }),
+                  ...(infoRef.current?.history_pages && { history_limit: OPEN_ROWS })
                 })
           if (
             sequence !== openSequence.current ||
@@ -634,7 +781,8 @@ export function useMobile() {
           const restoredLiveId = result.section.live_session_id
           if (!restoredLiveId) throw new Error('Open this conversation again before sending.')
           const rows = afterRead(kept, result, cursor, Date.now())
-          setHasEarlier(false)
+          screenBefore.current = rows.complete ? null : (rows.before ?? null)
+          setHasEarlier(Boolean(screenBefore.current))
           const busy =
             typeof result.busy === 'boolean'
               ? result.busy
@@ -783,7 +931,7 @@ export function useMobile() {
         return
       const holds = (bot: Bot) => {
         const chat = named.current.get(bot.name)
-        return Boolean(chat && heldRows(chat.id))
+        return Boolean(chat && (heldRows(chat.id) || onDisk.current.has(chat.id)))
       }
       const queue = readAhead(list, holds).filter(
         bot => prefetched.current.get(bot.name) !== fingerprint(bot)
@@ -803,12 +951,21 @@ export function useMobile() {
             if (stale()) return
             named.current.set(bot.name, chat)
             if (open(chat.id)) continue
-            const kept = heldRows(chat.id)
+            const kept = await heldOrDisk(chat.id)
+            if (stale() || open(chat.id)) continue
             const cursor = cursorFor(kept, true)
-            const read = await rpc<HistoryRead>('hexbot.sections.history', {
-              id: chat.id,
-              ...(cursor && { history_cursor: cursor })
-            })
+            // Read ahead in the background: on mobile data it must never
+            // arrive in front of a reply the person is waiting for.
+            const read = await rpc<HistoryRead>(
+              'hexbot.sections.history',
+              {
+                id: chat.id,
+                ...(cursor && { history_cursor: cursor }),
+                ...(info.history_pages && { history_limit: OPEN_ROWS })
+              },
+              undefined,
+              { background: true }
+            )
             // An open read, or the chat opening, holds newer rows than these.
             if (stale() || open(chat.id) || heldRows(chat.id) !== kept) continue
             const touched = kept?.touched ?? -(rank.get(bot.name) ?? 0)
@@ -834,7 +991,16 @@ export function useMobile() {
       return
     }
     const cursor = cursorFor(kept, true)
-    void rpc<HistoryRead>('hexbot.sections.history', { id, ...(cursor && { history_cursor: cursor }) })
+    void rpc<HistoryRead>(
+      'hexbot.sections.history',
+      {
+        id,
+        ...(cursor && { history_cursor: cursor }),
+        ...(infoRef.current?.history_pages && { history_limit: OPEN_ROWS })
+      },
+      undefined,
+      { background: true }
+    )
       .then(read => {
         const open = routeRef.current?.kind === 'section' && routeRef.current.section.id === id
         // An open of it since holds newer rows than these.
@@ -853,11 +1019,19 @@ export function useMobile() {
       return
     void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
   }, [rpc])
+  /** The conversation on screen, a section or room id; null under a page or on the list. */
+  const onScreenId = () => {
+    const target = routeRef.current
+    if (!target || chatCovered.current) return null
+    return target.kind === 'section' ? target.section.id : target.room.id
+  }
+  useEffect(() => setOnScreen(onScreenId()), [route])
   /** A page went over the open chat, or came off it; what landed meanwhile is seen now. */
   const setChatCovered = useCallback(
     (covered: boolean) => {
       if (chatCovered.current === covered) return
       chatCovered.current = covered
+      setOnScreen(onScreenId())
       if (covered) return
       readOpenChat()
       const target = routeRef.current
@@ -875,6 +1049,43 @@ export function useMobile() {
         threadLookupCapture.current.events.push(event)
       const target = routeRef.current
       const p = (event.payload ?? {}) as Record<string, unknown>
+      // A message for a conversation not on screen pops up now, while the app is
+      // open; not again when a room that loaded meanwhile replays what it held.
+      if (!replayingRoom.current && AppState.currentState === 'active' && settled()) {
+        const notice = noticeFor(event, {
+          bots: botsRef.current,
+          rooms: roomsRef.current,
+          open: onScreenId()
+        })
+        if (notice) {
+          noticeShown(notice.section ?? notice.room ?? '')
+          void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
+        }
+      }
+      // A room's count goes up as its messages land past what its list counted.
+      if (
+        !replayingRoom.current &&
+        event.type === 'hexbot.rooms.event' &&
+        typeof p.room_id === 'string'
+      ) {
+        const landed = p.event as RoomEvent | undefined
+        const counts =
+          landed?.kind === 'message.bot' ||
+          (landed?.kind === 'message.user' && landed.actor_kind !== 'human')
+        if (landed && counts && p.room_id !== onScreenId())
+          setRooms(list =>
+            list.map(r =>
+              r.id === p.room_id && landed.seq > (r.unread_seq ?? 0)
+                ? {
+                    ...r,
+                    unread_count: (r.unread_count ?? 0) + 1,
+                    unread_seq: landed.seq,
+                    last_activity_at: Math.max(r.last_activity_at ?? 0, landed.created_at ?? 0)
+                  }
+                : r
+            )
+          )
+      }
       // A card settled anywhere drops its kept edits, whatever is on screen.
       if (
         (event.type === 'approval.resolved' || event.type === 'approval.expire') &&
@@ -917,11 +1128,8 @@ export function useMobile() {
         setChat(c => (c.error ? { ...c, error: null } : c))
       }
       if (event.type.endsWith('.changed')) {
-        if (!refreshTimer.current)
-          refreshTimer.current = setTimeout(() => {
-            refreshTimer.current = null
-            void refreshRef.current().catch(e => setError(errorText(e)))
-          }, 200)
+        for (const part of listsFor(event.type)) staleLists.current.add(part)
+        readStaleLists()
       }
       // A dream report landed in this chat; read it again.
       if (
@@ -1154,13 +1362,16 @@ export function useMobile() {
       setSections([])
       setInfo(null)
       infoRef.current = null
-      refreshSequence.current++
+      infoRead.current = ++refreshSequence.current
       setSettings(null)
       setUser(null)
       setChoosing(null)
       picked.current.clear()
       named.current.clear()
       held.current.clear()
+      heldFor.current = null
+      onDisk.current = new Set()
+      disk.current = { daemon: daemon.id, index: loadIndex(daemon.id) }
       prefetched.current.clear()
       pendingAsksBySection.current.clear()
       roomLiveByRoom.current.clear()
@@ -1179,12 +1390,15 @@ export function useMobile() {
         token,
         (state, failure) => {
           if (session.current !== next || !mounted.current) return
+          // Any other state is its own story: the link matters only while connected.
+          if (state !== 'connected') linkChanged('up')
           setConnection(state)
           if (failure) setError(failure.message)
           if (state === 'connected') setError(null)
           if (state === 'revoked') {
             leave()
             void forgetDaemon(daemon.id).then(loadDaemons).then(setSaved)
+            void forgetChats(daemon.id)
             setActive(null)
             setRoute(null)
             routeRef.current = null
@@ -1193,6 +1407,9 @@ export function useMobile() {
         async () => {
           if (session.current !== next || !mounted.current) return
           setConnects(count => count + 1)
+          settleFrom()
+          // Voice may have been installed or removed while away.
+          setVoiceChanges(n => n + 1)
           // Grants may have changed while away: the list waits for this connection's read.
           computersRead.drop()
           setComputersListed('loading')
@@ -1218,10 +1435,11 @@ export function useMobile() {
           setLoading(true)
           try {
             const refreshing = refreshRef.current(true)
-            const sequence = refreshSequence.current
+            // A narrower read of some lists since leaves this one standing.
+            const sequence = infoRead.current
             const refreshed = await refreshing
             if (!current()) return
-            if (!refreshed || sequence !== refreshSequence.current) {
+            if (!refreshed || sequence !== infoRead.current) {
               setError('Daemon information changed. Retry opening the conversation.')
               return
             }
@@ -1245,7 +1463,14 @@ export function useMobile() {
             if (current()) setLoading(false)
           }
         },
-        onEvent
+        onEvent,
+        link => {
+          if (session.current !== next || !mounted.current) return
+          linkChanged(link)
+          // A new socket: the daemon let go of the old one's media links, so an
+          // open player asks for new ones. Nothing else is read again.
+          if (link === 'up') setConnects(count => count + 1)
+        }
       )
       session.current = next
       clearModels()
@@ -1265,6 +1490,8 @@ export function useMobile() {
     })().catch(e => setError(errorText(e)))
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
+        // What replays now was told of by the push while the app was away.
+        settleFrom()
         const alreadyOpen = session.current?.client.connectionState === 'open'
         void session.current?.connect().catch(e => setError(errorText(e)))
         readRef.current()
@@ -1430,7 +1657,14 @@ export function useMobile() {
       liveId.current = null
       liveTurnEvents.current = null
       // What is held shows now; sending waits for the read that makes the chat live.
-      const kept = changed.current.has(selected.id) ? undefined : heldRows(selected.id)
+      // Only rows still on disk wait for a read; held ones show in this same step.
+      let kept = changed.current.has(selected.id) ? undefined : heldRows(selected.id)
+      if (!kept && !changed.current.has(selected.id) && onDisk.current.has(selected.id)) {
+        kept = await heldOrDisk(selected.id)
+        // A list read meanwhile may have put a renamed copy of the same chat in its place.
+        const here = routeRef.current
+        if (stale() || here?.kind !== 'section' || here.section.id !== selected.id) return
+      }
       setChat(
         kept
           ? { ...emptyChat(), messages: historyMessages(kept.rows, selected.peer_bot) }
@@ -1684,8 +1918,53 @@ export function useMobile() {
       throw error
     }
   }
-  const loadEarlier = async () => {
+  /** The page before the open bot chat's earliest message, on a daemon with `history_pages`. */
+  const loadEarlierRows = async (
+    target: Extract<ChatRoute, { kind: 'section' }>,
+    rows = OPEN_ROWS
+  ) => {
+    const before = screenBefore.current
+    if (!before || loadingEarlier) return
+    const id = target.section.id
+    setLoadingEarlier(true)
+    try {
+      let page: HistoryRead
+      try {
+        page = await rpc<HistoryRead>('hexbot.sections.history', {
+          id,
+          history_before: before,
+          history_limit: rows
+        })
+      } catch (e) {
+        // The chat changed under it, such as a message taken back: read it again.
+        if ((e as { code?: number } | null)?.code === 4247) {
+          // The page back is gone with it; reading again gives a new one.
+          if (screenBefore.current === before) {
+            screenBefore.current = null
+            setHasEarlier(false)
+          }
+          void syncChatRef.current().catch(error => setError(errorText(error)))
+          return
+        }
+        throw e
+      }
+      const here = routeRef.current
+      if (here?.kind !== 'section' || here.section.id !== id || screenBefore.current !== before)
+        return
+      screenBefore.current = page.history_before ?? null
+      setHasEarlier(Boolean(page.history_before))
+      setChat(c => prependHistory(c, historyMessages(page.messages ?? [], here.section.peer_bot)))
+      // Held as well while they start where the held rows do.
+      const kept = heldRows(id)
+      if (kept?.before === before) keepRows(id, afterEarlier(kept, page))
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }
+  /** Older messages; a bot's chat reads `rows` of them, more when a search needs them all. */
+  const loadEarlier = async (rows?: number) => {
     const target = routeRef.current
+    if (target?.kind === 'section') return loadEarlierRows(target, rows)
     const first = roomEvents.current[0]
     if (target?.kind !== 'room' || !first || loadingEarlier) return
     setLoadingEarlier(true)
@@ -1817,10 +2096,31 @@ export function useMobile() {
     })
   }
 
+  // Read for each connection, which counts as a change, and each change to
+  // Voice. Another daemon starts
+  // unknown, so its microphone never shows on this one's word.
+  const activeId = active?.id
+  useEffect(() => setVoiceOn(null), [activeId])
+  useEffect(() => {
+    const current = session.current
+    if (!current || !voiceChanges) return
+    void rpc<VoiceStatus>('hexbot.voice.status').then(
+      status => {
+        if (session.current === current) setVoiceOn(voiceInstalled(status))
+      },
+      // A daemon from before Voice.
+      () => {
+        if (session.current === current) setVoiceOn(false)
+      }
+    )
+  }, [rpc, voiceChanges])
+
   return {
     saved,
     active,
     connection,
+    /** True while a connected session waits for a new socket; calls made then wait with it. */
+    reconnecting: connection === 'connected' && linkDown,
     error,
     setError,
     bots,
@@ -1867,6 +2167,10 @@ export function useMobile() {
     discordChanges,
     vaultChanges,
     voiceChanges,
+    /** Voice is installed on this daemon; null until it says. */
+    voiceOn,
+    /** What a Voice change answered with, so the microphone follows at once. */
+    voiceShown: (status: VoiceStatus) => setVoiceOn(voiceInstalled(status)),
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */
@@ -1954,6 +2258,7 @@ export function useMobile() {
         routeRef.current = null
       }
       await forgetDaemon(id)
+      void forgetChats(id)
       setSaved(await loadDaemons())
     },
     retry: () => session.current?.connect()

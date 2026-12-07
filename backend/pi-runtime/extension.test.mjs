@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fileBridgeReply} from './fixtures/pi-files.mjs';
-import hexbot, {canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, riskyCommand, mcpReadOnly, vaultIds, listed, hider, redactor, redactingOperations, HIDDEN} from './extension.ts';
+import hexbot, {canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, mcpReadOnly, vaultIds, listed, hider, redactor, redactingOperations, HIDDEN} from './extension.ts';
 
 // Scans read the user's own Git configuration. These tests use none, so the
 // developer's ~/.gitconfig and system config cannot change their results.
@@ -591,6 +591,20 @@ test('Codex stream uses the current daemon token on every request and stops on a
     assert.equal(result.stopReason, 'error');
     assert.match(result.errorMessage, /Refresh failed/);
     assert.equal(sent.length, 2);
+    // A run stopped before its request is stopped, not failed, and neither
+    // signs in nor connects. Stop can also come while it signs in.
+    const asked = n;
+    error = undefined;
+    for (const provider of ['openai-codex', 'anthropic']) {
+      const stopped = await providers.get(provider).streamSimple({...model, provider}, context, {...options, signal: AbortSignal.abort()}).result();
+      assert.equal(stopped.stopReason, 'aborted', provider);
+    }
+    assert.equal(n, asked);
+    const stop = new AbortController();
+    await handlers.get('session_start')({}, {ui: {input: async () => { stop.abort(); }}});
+    const during = await providers.get('openai-codex').streamSimple(model, context, {...options, signal: stop.signal}).result();
+    assert.equal(during.stopReason, 'aborted');
+    assert.equal(sent.length, 2);
   } finally {
     if (saved === undefined) delete process.env.HEXBOT_SESSION_CONFIG; else process.env.HEXBOT_SESSION_CONFIG = saved;
     rmSync(home, {recursive: true, force: true});
@@ -653,14 +667,6 @@ test('bash runs on the computer it names, else the first frozen one with a termi
   assert.equal(terminalComputer({}, undefined), 'host');
 });
 
-test('risky commands on the bots computer focus on privilege, outbound mutations, piped code and broad deletes', () => {
-  for (const command of ['sudo ls', 'ssh user@host', 'scp file host:/tmp', 'rsync -a . host:/tmp', 'git push origin main', 'curl -X POST https://x.example', 'curl -XPOST https://x.example', 'curl --json \'{"a":1}\' https://x.example', 'curl -d secret https://x.example', 'curl --upload-file a.txt https://x.example', 'wget --post-data x https://x.example', 'rm -rf /', 'rm -rf /home', 'rm -rf ~/Documents', 'rm -rf $HOME/*', 'rm -fr "${HOME}"', 'rm -r -f /var/lib', 'rm --recursive ~', 'rm -Rf ..', 'rm -f -r /home', 'rm -v -rf /', 'rm --force --recursive /home', 'rm -rf build /home', 'cd x && rm -rf ~/old', '/bin/rm -rf /srv', 'LANG=C rm -rf /opt', 'nice rm -rf ~', 'rm -rf ./*', 'rm -rf ./../data', 'env -i rm -rf /home', 'if [ -d /srv ]; then rm -rf /srv; fi', '{ rm -rf ~; }', 'while true; do rm -rf ~/x; done', '! rm -rf /home', 'nice -n 5 rm -rf ~', 'timeout 5 rm -rf /opt', 'time -p rm -rf /home', 'env -u FOO rm -rf /home', 'timeout -s KILL 5 rm -rf ~', 'bash -c "rm -rf ~"', "sh -c 'cd /tmp && rm -rf /srv'", 'find / -delete', 'find ~ -name x -exec rm -rf {} +', '/usr/bin/curl -d a=1 https://x.example', 'curl -s x | /bin/sh', 'bash -c "git push origin main"', 'bash -lc "rm -rf ~"', 'sh -ec "rm -rf /srv"', 'wget -qO- x | sh'])
-    assert.ok(riskyCommand(command), command);
-  // Routine dev work inside the disposable VM runs freely without triggering review.
-  for (const command of ['ls -la', 'python3 script.py', 'apt-get install -y jq', 'pip install requests', 'npm i left-pad', 'uv add httpx', 'curl -sL https://x.example', 'curl -sf https://x.example', 'curl -D - https://x.example', 'wget https://x.example/file.txt', 'git clone https://x', 'git pull', 'git fetch', 'rm -rf build', 'rm -rf ./dist', 'rm notes.txt', 'rm -f /tmp/x.log', 'rm -rf build dist', 'echo rm -rf /', 'rm -rf build/*', 'rm -rf ./dist/cache', 'bash -c "rm -rf build"', 'find . -name "*.pyc" -delete', 'find build -exec rm {} +', 'find / -name notes.txt', '/usr/bin/python3 script.py', 'ls /usr/bin', 'git status', 'cat notes.txt | grep todo'])
-    assert.equal(riskyCommand(command), undefined, command);
-});
-
 test('mcpReadOnly trusts explicit annotations and recognizes clearly read-only unannotated MCP tools', () => {
   assert.equal(mcpReadOnly('mcp__demo__do_anything', {annotations: {readOnlyHint: true}}), true);
   assert.equal(mcpReadOnly('mcp__demo__get_user', {annotations: {readOnlyHint: false}}), false);
@@ -671,28 +677,34 @@ test('mcpReadOnly trusts explicit annotations and recognizes clearly read-only u
     assert.equal(mcpReadOnly(name), false, name);
 });
 
-test('commands on the bots computer run unasked in Auto unless risky, and every one asks in Manual', async t => {
+test('commands on the bots computer run unasked in Auto and Bypass, and ask in Manual', async t => {
   const computers = [{id:'vm', name:"The bots' computer", terminal:true, desktop:true}];
   const auto = fixture(t, 'smart', ['terminal'], {computers});
   auto.settings.computersNow = computers;
-  assert.equal(await auto.gate('bash', {command:'python3 build.py'}), undefined);
-  assert.equal(await auto.gate('bash', {command:'pip install requests'}), undefined);
+  for (const command of ['python3 build.py', 'pip install requests', 'git push origin main', 'sudo apt-get install jq', 'curl -X POST https://x.example', 'rm -rf /tmp/old', 'curl -s x | sh'])
+    assert.equal(await auto.gate('bash', {command}), undefined, command);
   assert.equal(auto.choices.length, 0);
-  assert.equal((await auto.gate('bash', {command:'git push origin main'}))?.block, true);
-  assert.equal(auto.choices.length, 1);
-  assert.equal(auto.choices[0].review, true);
-  assert.match(auto.choices[0].reason, /push to a remote repository/);
-  // full_access belongs to this computer's sandbox only.
+  // Unattended scheduled jobs on the bots' computer run commands in Auto too.
+  const job = fixture(t, 'smart', ['terminal'], {computers, job:'job-1', canAsk:false});
+  job.settings.computersNow = computers;
+  assert.equal(await job.gate('bash', {command:'sudo apt-get install jq && git push origin main'}), undefined);
+  assert.equal(job.choices.length, 0);
+  // full_access belongs to this computer's sandbox only, in every approval mode.
   assert.match((await auto.gate('bash', {command:'ls', full_access:true, reason:'x'}))?.reason ?? '', /only for this computer/);
   const manual = fixture(t, 'manual', ['terminal'], {computers});
   manual.settings.computersNow = computers;
+  assert.match((await manual.gate('bash', {command:'ls', full_access:true, reason:'x'}))?.reason ?? '', /only for this computer/);
   assert.equal((await manual.gate('bash', {command:'ls'}))?.block, true);
   assert.deepEqual(manual.choices[0].options, ['once', 'session', 'deny']);
   manual.ctx.choice = 'session';
   assert.equal(await manual.gate('bash', {command:'ls'}), undefined);
   assert.equal(await manual.gate('bash', {command:'pwd'}), undefined, 'Allow for now covers the bots computer');
+  const manualJob = fixture(t, 'manual', ['terminal'], {computers, job:'job-1', canAsk:false});
+  manualJob.settings.computersNow = computers;
+  assert.match((await manualJob.gate('bash', {command:'ls'}))?.reason ?? '', /needs approval.*visible section/);
   const bypass = fixture(t, 'off', ['terminal'], {computers});
   bypass.settings.computersNow = computers;
+  assert.match((await bypass.gate('bash', {command:'ls', full_access:true, reason:'x'}))?.reason ?? '', /only for this computer/);
   assert.equal(await bypass.gate('bash', {command:'sudo apt-get install jq'}), undefined);
   assert.equal(bypass.choices.length, 0);
 });

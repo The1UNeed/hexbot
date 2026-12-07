@@ -234,7 +234,10 @@ async fn actual_fixture() -> (
             .iter()
             .rev()
             .find(|m| m["role"] == "user")
-            .is_some_and(|m| store::text(&m["content"]) == "hold");
+            .is_some_and(|m| {
+                let text = store::text(&m["content"]);
+                text == "hold" || is_summary(&body) && text.contains("HOLD_SUMMARY")
+            });
         tx.send(body).unwrap();
         if hold {
             release.acquire().await.unwrap().forget();
@@ -305,6 +308,661 @@ async fn provider_request(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) 
         .await
         .unwrap()
         .unwrap()
+}
+
+/// Pi's own request for a summary of older messages.
+fn is_summary(body: &Value) -> bool {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "user" && store::text(&m["content"]).starts_with("<conversation>"))
+}
+
+/// A chat over the size worth summarising, and a Pi whose clock `later` moves.
+async fn large_chat(
+    home: &Path,
+    runtime: &Arc<Runtime>,
+    hub: &EventHub,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+    marker: &str,
+) -> String {
+    let extension = home.join("admission.mjs");
+    let source = fs::read_to_string(&extension).unwrap();
+    fs::write(
+        &extension,
+        format!(
+            "{source}\nconst now=Date.now;Date.now=()=>now()+(fs.existsSync({0})?Number(fs.readFileSync({0},'utf8')):0);\n",
+            json!(home.join("clock"))
+        ),
+    )
+    .unwrap();
+    let id = open(runtime).await;
+    let mut events = hub.subscribe();
+    for part in ["OLD", "RECENT"] {
+        let text = (0..14000)
+            .map(|i| format!("{part}_{marker}_{i} "))
+            .collect::<String>();
+        runtime
+            .call_inner(
+                "alice",
+                "prompt.submit",
+                &json!({"session_id":id,"text":text}),
+            )
+            .await
+            .unwrap();
+        assert!(!is_summary(&provider_request(rx).await));
+        stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
+    }
+    id
+}
+
+fn later(home: &Path, hours: u64) {
+    fs::write(home.join("clock"), (hours * 3_600_000).to_string()).unwrap();
+}
+
+fn said(home: &Path) -> Vec<String> {
+    store::history(home, "first")
+        .unwrap()
+        .iter()
+        .filter(|row| row["role"] == "user" || row["role"] == "assistant")
+        .map(|row| row["text"].as_str().unwrap_or("").to_owned())
+        .filter(|text| !text.contains("_CONTEXT_") && !text.contains("_HOLD_SUMMARY_"))
+        .collect()
+}
+
+/// A Pi with a conversation file that starts a summary before an owner's
+/// message. Then, at once when `fast` and otherwise once told to, it refuses
+/// the message, exits, or saves the message and exits before saying so.
+fn install_summary_pi(home: &Path, fast: bool, summarise: bool, end: &str) {
+    fs::write(
+        home.join("pi.cjs"),
+        format!(
+            r#"#!/usr/bin/env node
+const fs = require('node:fs');
+const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
+const file = process.argv[process.argv.indexOf('--session') + 1];
+const now = new Date().toISOString();
+if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({{type:'session', version:3, id:'s', timestamp:now, cwd:'/'}}) + '\n');
+let held;
+const end = () => {{
+  if ({end:?} === 'refuse') return emit({{type:'response', id:held.id, command:'prompt', success:false, error:'refused'}});
+  const note = {{
+    'save resized': '\n\n[Image: original 3000x3000, displayed at 2048x2048]',
+    'save omitted': '\n\n[Image omitted: could not be resized below the inline image size limit.]',
+  }}[{end:?}] ?? '';
+  const images = {end:?} === 'save omitted' ? [] : {end:?} === 'save resized' ? held.images.map(image => ({{...image, data:'smaller'}})) : held.images;
+  if ({end:?}.startsWith('save')) fs.appendFileSync(file, JSON.stringify({{type:'message', id:'e1', parentId:null, timestamp:now, message:{{role:'user', content:[{{type:'text', text:held.message + note}}, ...images], timestamp:Date.now()}}}}) + '\n');
+  process.exit(1);
+}};
+require('node:readline').createInterface({{input:process.stdin}}).on('line', line => {{
+  const c = JSON.parse(line);
+  if (c.type === 'prompt') {{
+    held = c;
+    if ({summarise}) emit({{type:'compaction_start', reason:'manual'}});
+    if ({fast}) end();
+    return;
+  }}
+  if (c.type === 'end') return end();
+  emit({{type:'response', id:c.id, command:c.type, success:true, data:{{}}}});
+}});
+"#
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_message_answered_as_its_summary_starts_is_kept_and_its_turn_ends_once() {
+    const INPUT: &str = "00000000-0000-4000-8000-000000000001";
+    const OLDER: &str = "00000000-0000-4000-8000-000000000002";
+    // A Pi that exits at once may be gone before its summary is seen. Then the
+    // sender is told that instead, so only a refusal is also tried fast.
+    for (fast, end) in [
+        (false, "refuse"),
+        (true, "refuse"),
+        (false, "exit"),
+        (false, "save"),
+        (false, "save resized"),
+        (false, "save omitted"),
+    ] {
+        let (home, runtime, hub) = setup();
+        install_summary_pi(home.path(), fast, true, end);
+        let id = open(&runtime).await;
+        let s = runtime.sessions.lock().unwrap()["first"].clone();
+        let file = home.path().join("sent.txt");
+        fs::write(&file, "sent").unwrap();
+        let image = json!({"type":"image","mimeType":"image/png","data":"photo"});
+        s.state.lock().unwrap().staged.push(Staged {
+            id: "sent".into(),
+            images: vec![image.clone()],
+            refs: vec![file.to_string_lossy().into_owned()],
+            files: vec![file.clone()],
+            at: common::now(),
+        });
+        let mut events = hub.subscribe();
+        let sent = tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.call_inner(
+                "alice",
+                "prompt.submit",
+                &json!({"session_id":id,"text":"hello","input_id":INPUT,"attachments":["sent"]}),
+            ),
+        )
+        .await
+        .expect("a held summary must not hold up the answer");
+        // However fast it is refused, the sender hears one answer.
+        assert_eq!(
+            sent.unwrap(),
+            json!({"status":"submitted","input_id":INPUT}),
+            "{end}, fast: {fast}"
+        );
+        let kept = || {
+            store::history(home.path(), "first")
+                .unwrap()
+                .into_iter()
+                .filter(|row| row["role"] == "user")
+                .collect::<Vec<_>>()
+        };
+        // An app that opens the chat during the summary finds the message.
+        let during = kept();
+        assert_eq!(during.len(), 1, "{end}, fast: {fast}");
+        assert_eq!(during[0]["input_id"], INPUT);
+        assert_eq!(during[0]["content"][1], image);
+        if !fast {
+            let _ = s
+                .process
+                .request(json!({"type":"end"}), Duration::from_millis(1))
+                .await;
+        }
+        stop_tests::stop_event(&mut events, |e| e["type"] == "message.start").await;
+        let failed = stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
+        assert_eq!(failed["payload"]["status"], "error");
+        // Marked unread first, as every other turn's end is, and counted.
+        let (done, unread): (Option<f64>, i64) = db::open(home.path())
+            .unwrap()
+            .query_row(
+                "SELECT done_at,unread_count FROM sections WHERE id='first'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(done.is_some(), "{end}, fast: {fast}");
+        assert_eq!(unread, 1, "{end}, fast: {fast}");
+        {
+            let state = s.state.lock().unwrap();
+            assert!(!state.busy);
+            assert!(state.staged.is_empty(), "its files must not go again");
+        }
+        runtime.shutdown().await;
+        while let Ok(event) = events.try_recv() {
+            assert_ne!(event.frame["params"]["type"], "message.complete");
+        }
+        // The message outlives the failure and a restart with its files, once,
+        // whether or not Pi had saved it. It is the same row throughout.
+        for _ in 0..2 {
+            let restarted =
+                Runtime::new(home.path().into(), hub.clone(), home.path().join("pi.cjs")).unwrap();
+            let rows = kept();
+            assert_eq!(rows.len(), 1, "{end}, fast: {fast}");
+            // Its words end with its list of files, where apps look for them.
+            let sent = format!("hello\n\nAttached files:\n{}", file.display());
+            assert_eq!(rows[0]["text"], sent, "{end}, fast: {fast}");
+            assert_eq!(rows[0]["content"][0]["text"], sent, "{end}, fast: {fast}");
+            assert_eq!(rows[0]["row_id"], during[0]["row_id"]);
+            assert_eq!(rows[0]["input_id"], INPUT, "{end}, fast: {fast}");
+            // Pi's smaller image, unless it left the image out.
+            let mut shown = image.clone();
+            if end == "save resized" {
+                shown["data"] = json!("smaller");
+            }
+            assert_eq!(rows[0]["content"][1], shown, "{end}, fast: {fast}");
+            restarted.shutdown().await;
+        }
+        assert!(file.exists(), "{end}, fast: {fast}");
+        if end.starts_with("save") {
+            continue;
+        }
+        // Retry takes it back first. Pi never had it, so only its row goes,
+        // and no older message can be taken back in its place.
+        let restarted =
+            Runtime::new(home.path().into(), hub.clone(), home.path().join("pi.cjs")).unwrap();
+        let id = open(&restarted).await;
+        let recall = async |input: &str| {
+            restarted
+                .call_inner(
+                    "alice",
+                    "session.recall",
+                    &json!({"session_id":id,"input_id":input}),
+                )
+                .await
+        };
+        assert_eq!(recall(OLDER).await.unwrap_err().code, 4202);
+        assert_eq!(recall(INPUT).await.unwrap()["recalled"], true);
+        assert!(kept().is_empty());
+        restarted.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn earlier_unsaved_messages_come_before_an_answered_one() {
+    for recovers in [true, false] {
+        let (home, runtime, hub) = setup();
+        // Held once its summary starts, unless that could wait for an answer.
+        install_summary_pi(home.path(), !recovers, true, "refuse");
+        let id = open(&runtime).await;
+        let s = runtime.sessions.lock().unwrap()["first"].clone();
+        if !recovers {
+            store::open(home.path())
+                .unwrap()
+                .execute_batch("CREATE TRIGGER refuse_journal BEFORE INSERT ON native_pi_journal BEGIN SELECT RAISE(ABORT,'refused'); END;")
+                .unwrap();
+        }
+        s.state.lock().unwrap().unsaved.push_back((
+            json!({"role":"assistant","content":[{"type":"text","text":"old reply"}],"stopReason":"stop","timestamp":1000}),
+            None,
+            None,
+        ));
+        let mut events = hub.subscribe();
+        let sent = tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.call_inner(
+                "alice",
+                "prompt.submit",
+                &json!({"session_id":id,"text":"new question"}),
+            ),
+        )
+        .await
+        .unwrap();
+        let texts = store::history(home.path(), "first")
+            .unwrap()
+            .iter()
+            .map(|row| row["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        if recovers {
+            assert_eq!(sent.unwrap()["status"], "submitted");
+            assert_eq!(texts, ["old reply", "new question"]);
+        } else {
+            // It waits for Pi's own answer, as it would without a summary.
+            assert_eq!(sent.unwrap_err().code, 5201);
+            assert!(texts.is_empty());
+            while let Ok(event) = events.try_recv() {
+                assert_ne!(event.frame["params"]["type"], "message.start");
+            }
+        }
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn only_a_sent_message_lets_the_extension_summarise() {
+    for steer in [false, true] {
+        let (home, runtime, hub) = setup();
+        install_summary_pi(home.path(), false, true, "refuse");
+        let id = open(&runtime).await;
+        let s = runtime.sessions.lock().unwrap()["first"].clone();
+        let mut events = hub.subscribe();
+        let sending = {
+            let runtime = runtime.clone();
+            tokio::spawn(async move {
+                runtime
+                    .call_inner(
+                        "alice",
+                        if steer {
+                            "session.steer"
+                        } else {
+                            "prompt.submit"
+                        },
+                        &json!({"session_id":id,"text":"hello"}),
+                    )
+                    .await
+            })
+        };
+        stop_tests::stop_event(&mut events, |e| {
+            e["payload"]["text"] == "Summarising older messages"
+        })
+        .await;
+        assert_eq!(runtime.session_settings(&s).unwrap()["chatMessage"], !steer);
+        runtime.shutdown().await;
+        let _ = sending.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_summary_seen_after_its_turn_ended_leaves_the_bot_idle() {
+    let (_home, runtime, hub) = setup();
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    for busy in [true, false] {
+        s.state.lock().unwrap().busy = busy;
+        let mut events = hub.subscribe();
+        runtime
+            .event(&s, json!({"type":"compaction_start","reason":"manual"}))
+            .unwrap();
+        let mut working = false;
+        while let Ok(event) = events.try_recv() {
+            working |= event.frame["params"]["type"] == "status.update";
+        }
+        assert_eq!(working, busy);
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_visible_room_message_is_not_answered_as_its_summary_starts() {
+    let (home, runtime, hub) = setup();
+    install_summary_pi(home.path(), true, true, "refuse");
+    let id = open(&runtime).await;
+    db::open(home.path())
+        .unwrap()
+        .execute("DELETE FROM sections WHERE id='first'", [])
+        .unwrap();
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    assert_eq!(s.id, id);
+    let mut events = hub.subscribe();
+    let error = runtime
+        .submit(&s, "visible", false, false, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, 5201);
+    runtime.shutdown().await;
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.frame["params"]["type"], "message.start");
+    }
+}
+
+#[tokio::test]
+async fn a_message_refused_without_a_summary_is_refused_to_its_sender() {
+    let (home, runtime, hub) = setup();
+    install_summary_pi(home.path(), true, false, "refuse");
+    let id = open(&runtime).await;
+    let mut events = hub.subscribe();
+    let error = runtime
+        .call_inner(
+            "alice",
+            "prompt.submit",
+            &json!({"session_id":id,"text":"hello"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, 5201);
+    runtime.shutdown().await;
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !["message.start", "message.complete"]
+                .contains(&event.frame["params"]["type"].as_str().unwrap_or(""))
+        );
+    }
+    assert!(store::history(home.path(), "first").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hidden_input_is_not_answered_as_its_summary_starts() {
+    let (home, runtime, hub) = setup();
+    install_summary_pi(home.path(), true, true, "refuse");
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let mut events = hub.subscribe();
+    let error = runtime
+        .submit(&s, "room turn", true, false, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, 5201);
+    runtime.shutdown().await;
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.frame["params"]["type"], "message.start");
+    }
+    assert!(store::history(home.path(), "first").unwrap().is_empty());
+}
+
+/// A daemon killed during a summary never hears how it ended.
+#[tokio::test]
+async fn recovery_keeps_only_the_prompts_their_senders_were_told_about() {
+    let (home, runtime, _hub) = setup();
+    open(&runtime).await;
+    runtime.shutdown().await;
+    let log = store::session_dir(home.path(), "first")
+        .unwrap()
+        .join("conversation.jsonl");
+    fs::write(&log, "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"/\"}\n").unwrap();
+    let told = store::stage_prompt(home.path(), "first", "told", "normal").unwrap();
+    store::stage_prompt(home.path(), "first", "not told", "normal").unwrap();
+    store::answer_prompt(home.path(), "first", &told, &[]).unwrap();
+    for _ in 0..2 {
+        store::reconcile(home.path(), "owl", "first", "alice").unwrap();
+        let texts = store::history(home.path(), "first")
+            .unwrap()
+            .iter()
+            .map(|row| row["text"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["told"]);
+    }
+    assert!(store::answer_prompt(home.path(), "first", &told, &[]).is_err());
+}
+
+/// Pi may have saved a message the history missed. Only one saved since the
+/// answered message was sent can be it, even when the words are the same.
+#[tokio::test]
+async fn recovery_never_takes_an_older_message_for_the_answered_one() {
+    let image = |data: &str| json!({"type":"image","mimeType":"image/png","data":data});
+    for (older, text, note, images) in [
+        (true, "look", "", vec![]),
+        (true, "look", "\n\n[Image: original]", vec![image("new")]),
+        // Saved in the very millisecond it was sent.
+        (false, "look", "", vec![]),
+        (false, "lo\0ok", "\n\n[Image: original]", vec![image("new")]),
+    ] {
+        let (home, runtime, _hub) = setup();
+        open(&runtime).await;
+        runtime.shutdown().await;
+        let told = store::stage_prompt(home.path(), "first", text, "normal").unwrap();
+        // Any fraction of a millisecond is lost in Pi's own timestamps.
+        store::open(home.path())
+            .unwrap()
+            .execute(
+                "UPDATE native_prompt_intents SET created_at=1796000000.1239 WHERE id=?",
+                [&told],
+            )
+            .unwrap();
+        store::answer_prompt(home.path(), "first", &told, &images).unwrap();
+        let at = 1_796_000_000_123_u64 - u64::from(older);
+        let saved = if older {
+            vec![image("old")]
+        } else {
+            images.clone()
+        };
+        let mut content = vec![json!({"type":"text","text":format!("{text}{note}")})];
+        content.extend(saved);
+        let log = store::session_dir(home.path(), "first")
+            .unwrap()
+            .join("conversation.jsonl");
+        let header = json!({"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00Z","cwd":"/"});
+        let entry = json!({"type":"message","id":"e1","parentId":null,"timestamp":"2026-11-30T00:00:00Z","message":{"role":"user","content":content,"timestamp":at}});
+        fs::write(&log, format!("{header}\n{entry}\n")).unwrap();
+        for _ in 0..2 {
+            store::reconcile(home.path(), "owl", "first", "alice").unwrap();
+            let rows = store::history(home.path(), "first").unwrap();
+            let named = rows
+                .iter()
+                .filter(|row| row["input_id"] == told)
+                .collect::<Vec<_>>();
+            assert_eq!(named.len(), 1, "older: {older}, {note:?}");
+            assert_eq!(rows.len(), 1 + usize::from(older), "{note:?}");
+            // It is the latest, and only when Pi never had it can Recall
+            // remove its row alone.
+            assert_eq!(rows.last().unwrap()["input_id"], told, "{note:?}");
+            let kept = store::latest_kept(home.path(), "first").unwrap();
+            assert_eq!(
+                kept.map(|row| row["input_id"].clone()),
+                older.then(|| json!(told)),
+                "{note:?}"
+            );
+            // The answered message keeps its own images, never the older one's.
+            let shown = named[0]["content"].as_array().unwrap();
+            assert_eq!(shown[1..], images[..], "older: {older}, {note:?}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires HEXBOT_TEST_PI to the pinned Pi executable; uses a local provider"]
+async fn actual_pi_only_the_owners_message_summarises_a_cold_chat_before_the_reply() {
+    let (home, runtime, hub, mut rx, server, _release) = actual_fixture().await;
+    let id = large_chat(home.path(), &runtime, &hub, &mut rx, "CONTEXT").await;
+    let mut events = hub.subscribe();
+    // A background result also finds the chat cold, and leaves it whole.
+    later(home.path(), 25);
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    runtime
+        .submit(&s, "background result", true, true, None, None)
+        .await
+        .unwrap();
+    assert!(!is_summary(&provider_request(&mut rx).await));
+    stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
+    // That request used the cache, so the chat is warm again.
+    runtime
+        .call_inner(
+            "alice",
+            "prompt.submit",
+            &json!({"session_id":id,"text":"still warm"}),
+        )
+        .await
+        .unwrap();
+    assert!(!is_summary(&provider_request(&mut rx).await));
+    stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
+
+    later(home.path(), 50);
+    runtime
+        .call_inner(
+            "alice",
+            "prompt.submit",
+            &json!({"session_id":id,"text":"back again"}),
+        )
+        .await
+        .unwrap();
+    let summary = provider_request(&mut rx).await;
+    assert!(is_summary(&summary));
+    assert!(summary["messages"].to_string().contains("OLD_CONTEXT_0 "));
+    assert!(!summary["messages"].to_string().contains("back again"));
+    let reply = provider_request(&mut rx).await;
+    assert!(!is_summary(&reply));
+    assert!(!reply["messages"].to_string().contains("OLD_CONTEXT_0 "));
+    assert_eq!(
+        store::text(&reply["messages"].as_array().unwrap().last().unwrap()["content"]),
+        "back again"
+    );
+    stop_tests::stop_event(&mut events, |e| {
+        e["type"] == "status.update" && e["payload"]["text"] == "Summarising older messages"
+    })
+    .await;
+    stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
+    // The chat shows the message and its reply, and nothing about a summary.
+    let said = said(home.path());
+    assert_eq!(said[said.len() - 2..], ["back again", "finished"]);
+    assert_eq!(said.iter().filter(|text| *text == "back again").count(), 1);
+    assert!(rx.try_recv().is_err());
+    runtime.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires HEXBOT_TEST_PI to the pinned Pi executable; uses a local provider"]
+async fn actual_pi_recall_and_a_new_message_stop_a_cold_chats_summary() {
+    const INPUT: &str = "00000000-0000-4000-8000-000000000001";
+    for recall in [true, false] {
+        let (home, runtime, hub, mut rx, server, release) = actual_fixture().await;
+        let id = large_chat(home.path(), &runtime, &hub, &mut rx, "HOLD_SUMMARY").await;
+        let mut events = hub.subscribe();
+        later(home.path(), 25);
+        let sending = {
+            let (runtime, id) = (runtime.clone(), id.clone());
+            tokio::spawn(async move {
+                runtime
+                    .call_inner(
+                        "alice",
+                        "prompt.submit",
+                        &json!({"session_id":id,"text":"stopped","input_id":INPUT}),
+                    )
+                    .await
+            })
+        };
+        assert!(is_summary(&provider_request(&mut rx).await));
+        // Nothing frees the summary yet, and the app already has its answer.
+        let sent = tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("a summary must not hold up the answer to a send");
+        assert_eq!(
+            sent.unwrap().unwrap(),
+            json!({"status":"submitted","input_id":INPUT})
+        );
+        stop_tests::stop_event(&mut events, |e| e["type"] == "message.start").await;
+        // A phone that reconnects now sees the message it sent, once.
+        let reopened = runtime
+            .call("alice", "hexbot.sections.open", &json!({"id":"first"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let shown = reopened["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["role"] == "user")
+            .collect::<Vec<_>>();
+        let shown = *shown.last().unwrap();
+        assert_eq!(shown["text"], "stopped");
+        assert_eq!(shown["input_id"], INPUT);
+        if recall {
+            // A client may name its history row alone.
+            let recalled = runtime
+                .call_inner(
+                    "alice",
+                    "session.recall",
+                    &json!({"session_id":id,"row_id":shown["row_id"]}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(recalled, json!({"recalled":true,"text":"stopped"}));
+            assert!(!said(home.path()).contains(&"stopped".to_owned()));
+            // Stopped or recalled, the message asked the model for no reply.
+            assert!(rx.try_recv().is_err());
+        }
+        // The stopped summary changed nothing, so the next message makes one.
+        let next = {
+            let (runtime, id) = (runtime.clone(), id.clone());
+            tokio::spawn(async move {
+                runtime
+                    .call_inner(
+                        "alice",
+                        "prompt.submit",
+                        &json!({"session_id":id,"text":"next","interrupt":true}),
+                    )
+                    .await
+            })
+        };
+        assert!(is_summary(&provider_request(&mut rx).await));
+        // Only now, so the first summary can end only by being stopped. Its
+        // request may still be waiting for a permit.
+        release.add_permits(2);
+        next.await.unwrap().unwrap();
+        let reply = provider_request(&mut rx).await;
+        assert!(!is_summary(&reply));
+        let messages = reply["messages"].as_array().unwrap();
+        assert_eq!(store::text(&messages.last().unwrap()["content"]), "next");
+        assert_eq!(reply["messages"].to_string().contains("stopped"), !recall);
+        stop_tests::stop_event(&mut events, |e| {
+            e["type"] == "message.complete" && e["payload"]["text"] == "finished"
+        })
+        .await;
+        let said = said(home.path());
+        assert_eq!(said[said.len() - 2..], ["next", "finished"]);
+        assert_eq!(
+            said.iter().filter(|text| *text == "stopped").count(),
+            usize::from(!recall)
+        );
+        assert!(rx.try_recv().is_err());
+        runtime.shutdown().await;
+        server.abort();
+    }
 }
 
 #[tokio::test]

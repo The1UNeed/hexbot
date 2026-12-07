@@ -3,7 +3,9 @@ import {
   type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
-  JsonRpcGatewayClient
+  JsonRpcGatewayClient,
+  type LinkState,
+  type RequestOptions
 } from '@hermes/shared'
 
 export class HexbotRpcClient {
@@ -28,14 +30,39 @@ export class HexbotRpcClient {
     return this.client.connect(this.wsUrl)
   }
 
+  /** `down` while this connection waits for a new socket; calls made then wait with it. */
+  get linkState(): LinkState {
+    return this.client.linkState
+  }
+
+  /** Which socket the connection is on; it moves on when a dropped one is replaced. */
+  get socketId(): number {
+    return this.client.socketId
+  }
+
   call<T>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs?: number
+    timeoutMs?: number,
+    options?: RequestOptions
   ): Promise<T> {
+    if (options) {
+      return this.client.request<T>(method, params, timeoutMs, undefined, options)
+    }
+
     return timeoutMs === undefined
       ? this.client.request<T>(method, params)
       : this.client.request<T>(method, params, timeoutMs)
+  }
+
+  /** Hears the socket under this connection go and come back. */
+  onLink(handler: (link: LinkState) => void): () => void {
+    return this.client.onLink(handler)
+  }
+
+  /** Check the link now: the network changed, or the app came back to the front. */
+  probe(): void {
+    this.client.probe()
   }
 
   subscribe<P = unknown>(
@@ -122,12 +149,17 @@ export async function rpcCall<T>(
   method: string,
   params: Record<string, unknown> = {},
   waitMs = CONNECT_WAIT_MS,
-  timeoutMs?: number
+  timeoutMs?: number,
+  options?: RequestOptions
 ): Promise<T> {
   const client = active ?? (waitMs > 0 ? await waitForActive(waitMs).catch(() => null) : null)
 
   if (!client) {
     throw new NotConnectedError(method)
+  }
+
+  if (options) {
+    return client.call<T>(method, params, timeoutMs, options)
   }
 
   return timeoutMs === undefined

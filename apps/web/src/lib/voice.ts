@@ -36,18 +36,62 @@ export interface VoiceProvider {
   model: null | string
 }
 
+/** A local model as one runtime runs it. */
+export interface VoiceBuild {
+  /** Bytes still to download: its files, and the runtime's engine if missing. */
+  download: number
+  installed: boolean
+  /** Why it can't run here, or null. */
+  reason: null | string
+  runtime: string
+  /** Bytes of its files. */
+  size: number
+}
+
 export interface VoiceModel {
+  /** Each runtime it runs in. Missing from daemons before runtimes. */
+  builds?: VoiceBuild[]
+  description: string
+  id: string
+  /** Its ONNX Runtime build is downloaded (what daemons before runtimes had). */
+  installed: boolean
+  label: string
+  /** Bytes of its ONNX Runtime build. */
+  size: number
+}
+
+/** Where a local model runs: an engine, or a Python runtime of its own. */
+export interface VoiceRuntime {
+  available: boolean
   description: string
   id: string
   installed: boolean
   label: string
-  /** Bytes to download. */
-  size: number
+  /** Why it can't run on the daemon's computer, or null. */
+  reason: null | string
+}
+
+/** How long a local model stays in memory after a recording. */
+export type VoiceUnload = 'after_use' | 'idle' | 'never'
+
+export interface VoiceDownload {
+  error: null | string
+  model: string
+  percent: number
+  runtime?: string
+  /** Packages install, or the model is prepared for this computer: no percent. */
+  stage?: 'download' | 'packages' | 'preparing'
 }
 
 /** `hexbot.voice.status` */
 export interface VoiceStatus {
-  download: null | { error: null | string; model: string; percent: number }
+  download: null | VoiceDownload
+  idle_choices?: number[]
+  idle_minutes?: number
+  /** Installed from Plugins. Daemons from before had Voice always. */
+  installed?: boolean
+  /** The model in memory now, as `runtime/model`. */
+  loaded?: null | string
   /** The chosen provider runs on the daemon's computer. */
   local: boolean
   max_seconds: number
@@ -55,10 +99,85 @@ export interface VoiceStatus {
   /** What the user chose; null until they set Voice up. */
   provider: null | string
   ready: boolean
+  /** The runtime to offer first on the daemon's computer. */
+  recommended?: string
+  /** The runtime the chosen model runs in. */
+  runtime?: string
+  runtimes?: VoiceRuntime[]
   server: VoiceProvider
   services: VoiceProvider[]
   /** The daemon's computer can run the local models. */
   supported: boolean
+  unload?: VoiceUnload
+}
+
+/** Voice is installed. Daemons from before Plugins had it always. */
+export function voiceInstalled(status: null | VoiceStatus | undefined): boolean {
+  return Boolean(status) && status!.installed !== false
+}
+
+const ONNX: VoiceRuntime = {
+  available: true,
+  description: 'Runs on the processor.',
+  id: 'onnx',
+  installed: true,
+  label: 'ONNX Runtime',
+  reason: null
+}
+
+/** The runtimes the daemon's computer can use, in the order it lists them. */
+export function voiceRuntimes(status: VoiceStatus): VoiceRuntime[] {
+  return status.runtimes ? status.runtimes.filter(runtime => runtime.available) : [ONNX]
+}
+
+/** A model's build for a runtime. Daemons from before runtimes had ONNX alone. */
+export function voiceBuild(model: VoiceModel, runtime: string): null | VoiceBuild {
+  if (model.builds) {
+    return model.builds.find(build => build.runtime === runtime) ?? null
+  }
+
+  return runtime === 'onnx'
+    ? {
+        download: model.installed ? 0 : model.size,
+        installed: model.installed,
+        reason: null,
+        runtime: 'onnx',
+        size: model.size
+      }
+    : null
+}
+
+/** The runtime to show first: the one in use, or the one suggested for this computer. */
+export function voiceRuntimeShown(status: VoiceStatus): string {
+  const runtimes = voiceRuntimes(status)
+  const wanted = status.local ? status.runtime : status.recommended
+
+  return runtimes.find(runtime => runtime.id === wanted)?.id ?? runtimes[0]?.id ?? 'onnx'
+}
+
+export function voiceRuntimeLabel(status: VoiceStatus, id: string | undefined): string {
+  return status.runtimes?.find(runtime => runtime.id === id)?.label ?? ONNX.label
+}
+
+/** How long the model stays in memory, as the user chose it. */
+export function voiceUnloadText(status: VoiceStatus): string {
+  switch (status.unload) {
+    case 'never':
+      return 'Always in memory'
+
+    case 'idle':
+      return `Leaves memory after ${status.idle_minutes ?? 30} minutes unused`
+
+    default:
+      return 'Leaves memory after each recording'
+  }
+}
+
+/** The bytes as people read them. */
+export function voiceSize(bytes: number): string {
+  return bytes >= 1e9
+    ? `${(bytes / 1e9).toFixed(1)} GB`
+    : `${Math.max(1, Math.round(bytes / 1e6))} MB`
 }
 
 export type VoiceKind = 'cloud' | 'local' | 'server'
@@ -116,7 +235,9 @@ export function voiceSummary(status: VoiceStatus): { detail: string; title: stri
   if (model) {
     return {
       detail: blocked ?? "Recordings go to the daemon's computer and no further.",
-      title: model.label
+      title: status.runtimes
+        ? `${model.label} on ${voiceRuntimeLabel(status, status.runtime)}`
+        : model.label
     }
   }
 
@@ -341,19 +462,28 @@ export function voiceTime(seconds: number): string {
  * chosen, the microphone button opens Voice's set-up instead.
  */
 export function voiceBlocked(status: VoiceStatus): null | string {
+  if (!voiceInstalled(status)) {
+    return 'Install Voice in Settings, Plugins.'
+  }
+
   if (status.ready) {
     return null
   }
 
   const label = status.models.find(model => model.id === status.provider)?.label
-  const download = status.download?.model === status.provider ? status.download : null
+
+  const download =
+    status.download?.model === status.provider &&
+    (!status.download?.runtime || status.download.runtime === status.runtime)
+      ? status.download
+      : null
 
   if (download?.error) {
     return `${label} could not be downloaded. ${download.error}`
   }
 
   if (download) {
-    return `${label} is downloading, ${download.percent}% done. Voice works once it is here.`
+    return `${label} is ${voiceDownloadText(download)}. Voice works once it is here.`
   }
 
   return label
@@ -361,27 +491,55 @@ export function voiceBlocked(status: VoiceStatus): null | string {
     : 'Finish setting up Voice in Settings.'
 }
 
+/** A download in progress, in a few words: "downloading, 40% done". */
+export function voiceDownloadText(download: VoiceDownload): string {
+  switch (download.stage) {
+    case 'packages':
+      return 'installing its runtime'
+
+    case 'preparing':
+      return 'getting ready for this computer'
+
+    default:
+      return `downloading, ${download.percent}% done`
+  }
+}
+
 /** A daemon from before Voice doesn't know its methods. */
 export function voiceMissing(error: unknown): boolean {
   return /unknown method|method not found/i.test(error instanceof Error ? error.message : '')
 }
 
-/** A local model's state in a few words, for both apps' model lists. */
-export function voiceModelText(model: VoiceModel, status: VoiceStatus): string {
-  const download = status.download?.model === model.id ? status.download : null
+/** A local model's state in a runtime, in a few words, for both apps' model lists. */
+export function voiceModelText(model: VoiceModel, status: VoiceStatus, runtime = 'onnx'): string {
+  const build = voiceBuild(model, runtime)
 
-  const size =
-    model.size >= 1e9
-      ? `${(model.size / 1e9).toFixed(1)} GB`
-      : `${Math.round(model.size / 1e6)} MB`
+  const download =
+    status.download?.model === model.id && (status.download.runtime ?? 'onnx') === runtime
+      ? status.download
+      : null
+
+  if (!build) {
+    return "Doesn't run here"
+  }
 
   if (download?.error) {
     return download.error
   }
 
-  return download
-    ? `Downloading, ${download.percent}% done`
-    : model.installed
-      ? `Downloaded, ${size}`
-      : `Not downloaded, ${size}`
+  if (download) {
+    const text = voiceDownloadText(download)
+
+    return text.charAt(0).toUpperCase() + text.slice(1)
+  }
+
+  if (build.installed) {
+    return `Downloaded, ${voiceSize(build.size)}`
+  }
+
+  if (build.reason) {
+    return build.reason
+  }
+
+  return `Not downloaded, ${voiceSize(build.download || build.size)}`
 }

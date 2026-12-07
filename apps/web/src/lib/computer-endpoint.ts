@@ -96,13 +96,16 @@ export async function handleComputerRequest(payload: Record<string, unknown>): P
   // Answers go back only on the connection that asked: after a switch to
   // another daemon, or a reconnect, they are dropped, never sent elsewhere.
   const asked = activeRpc()
+  // A connection that got a new socket is a new connection to the daemon,
+  // which failed this request when the old one went.
+  const socket = asked?.socketId
 
   if (!id) {
     return
   }
 
   const answer = async (body: { error?: string; result?: unknown }): Promise<void> => {
-    if (asked && activeRpc() === asked) {
+    if (asked && activeRpc() === asked && asked.socketId === socket) {
       await computersReply(asked, id, body)
     }
   }

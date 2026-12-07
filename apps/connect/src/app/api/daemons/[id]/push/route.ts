@@ -7,6 +7,7 @@ import { daemonIdPattern, PUSH_TARGETS_MAX, PUSHES_PER_MINUTE, pushTokenPattern,
 const schema = z.object({
   targets: z.array(z.object({ token: z.string().regex(pushTokenPattern), device: z.string().regex(daemonIdPattern) }).strict()).min(1).max(PUSH_TARGETS_MAX),
   section: z.string().regex(daemonIdPattern),
+  badge: z.number().int().min(0).max(9999).optional(),
 }).strict();
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const daemon = await requireDaemon(request); if (daemon instanceof NextResponse) return daemon;

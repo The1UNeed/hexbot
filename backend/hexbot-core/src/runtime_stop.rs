@@ -234,7 +234,7 @@ impl Runtime {
                     state.display.remove(index);
                 }
                 if state.input_run.as_deref() == Some(&input.intent) {
-                    if state.end_turn() {
+                    if s.end_turn(&mut state) {
                         self.reload(s);
                     }
                     state.input_run = None;
@@ -248,20 +248,42 @@ impl Runtime {
                     // still considered the previous operation busy at enqueue.
                     state.busy = true;
                     state.input_run = Some(input.intent.clone());
+                    // Restore the room generation captured when this input was
+                    // admitted if an earlier settlement cleared it to 0, and
+                    // check the room fence in the SAME `dispatch_critical`
+                    // section so a concurrent Room Stop cannot advance the
+                    // fence, observe 0, skip this session, and leave Pi running.
+                    let stale_room_gen = if input.room_generation != 0 {
+                        #[cfg(test)]
+                        if let Some(hook) = s.before_accept_critical.lock().unwrap().take() {
+                            hook();
+                        }
+                        let _crit = crate::computers::dispatch_critical(&self.home);
+                        if s.room_generation_atomic.load(Ordering::Acquire) == 0 {
+                            s.room_generation_atomic
+                                .store(input.room_generation, Ordering::Release);
+                        }
+                        s.room_fence
+                            .get()
+                            .is_some_and(|fence| !fence.is_live_generation(input.room_generation))
+                    } else {
+                        false
+                    };
                     // Pi's word on where a run starts: an idle steer, a queued
                     // message after a settling run, or a replay after Stop.
                     state.owner_run = input.display != "hidden";
                     state.announced = false;
                     let late = state.stop_epoch != input.stop_epoch;
-                    if late && (state.stops != 0 || input.replaying) {
-                        // An active Stop, or a second Stop of replay, still owns
-                        // this operation. Claim before waking its acknowledgement.
-                        state.interrupted = true;
+                    if stale_room_gen || (late && (state.stops != 0 || input.replaying)) {
+                        // A stopped room generation, an active Stop, or a second
+                        // Stop of replay still owns this operation. Claim before
+                        // waking its acknowledgement so Pi aborts immediately.
+                        s.set_interrupted(&mut state, true);
                         stop = Some(StopGuard::claim(s, &mut state));
                     } else if state.stops == 0 {
                         state.output.clear();
                         state.error = None;
-                        state.interrupted = false;
+                        s.set_interrupted(&mut state, false);
                         state.chain = input.chain.clone();
                         if !input.replaying && input.command["streamingBehavior"] == "followUp" {
                             state.chain.askers.clear();
@@ -290,6 +312,7 @@ impl Runtime {
             stop
         };
         if let Some(stop) = stop {
+            vault_tool::release_conversation(&s.stored);
             let runtime = self.weak.upgrade().unwrap();
             tokio::spawn(async move {
                 let _ = runtime.finish_stop(stop, DEADLINE).await;
@@ -329,12 +352,19 @@ impl Runtime {
         let result = async {
             loop {
                 loop {
+                    // Mark the current watch value seen BEFORE reading `state`
+                    // and `stop_pending_atomic` so any Stop/settlement update
+                    // racing after our check still wakes `ended.changed()`.
+                    let _ = ended.borrow_and_update();
                     let ready = {
                         let state = s.state.lock().unwrap();
                         if state.closed || !state.recovering {
                             return Ok(());
                         }
-                        state.stops == 0 && !state.busy && state.submitting == 0
+                        state.stops == 0
+                            && s.stop_pending_atomic.load(Ordering::Acquire) == 0
+                            && !state.busy
+                            && state.submitting == 0
                     };
                     if ready {
                         break;
@@ -353,7 +383,10 @@ impl Runtime {
                         if state.closed {
                             return Err(Error::new(4001, "session not found"));
                         }
-                        if state.stops != 0 || state.stop_epoch != epoch {
+                        if state.stops != 0
+                            || state.stop_epoch != epoch
+                            || s.stop_pending_atomic.load(Ordering::Acquire) != 0
+                        {
                             break;
                         }
                         let Some(index) = state.inputs.iter().position(|input| !input.in_pi) else {
@@ -361,24 +394,61 @@ impl Runtime {
                             s.run_ended.send_modify(|v| *v += 1);
                             return Ok(());
                         };
+                        let saved_room_gen = state.inputs[index].room_generation;
+                        // In rooms, Room Stop advances the room fence: discard
+                        // queued background replies from the stopped generation
+                        // instead of replaying them under the newer generation.
+                        if saved_room_gen != 0
+                            && s.room_fence
+                                .get()
+                                .is_some_and(|fence| !fence.is_live_generation(saved_room_gen))
+                        {
+                            let intent = state.inputs[index].intent.clone();
+                            store::reject_prompt(&self.home, &s.stored, &intent)?;
+                            state.inputs.remove(index);
+                            continue;
+                        }
                         let mut input = state.inputs[index].clone();
                         input.command["type"] = json!("prompt");
                         input.command["streamingBehavior"] = json!("followUp");
-                        let reply = s
-                            .process
-                            .try_input(&input.command, &input.intent)
-                            .map_err(pi_error)?;
+                        let fresh = !state.busy;
+                        let (reply, room_generation) = match s.try_input_tagged(
+                            &self.home,
+                            &input.command,
+                            &input.intent,
+                            fresh,
+                            None,
+                            (saved_room_gen != 0).then_some(saved_room_gen),
+                        ) {
+                            Ok(tagged) => tagged,
+                            Err(InputTagError::StaleRoomGen) => {
+                                let intent = state.inputs[index].intent.clone();
+                                store::reject_prompt(&self.home, &s.stored, &intent)?;
+                                state.inputs.remove(index);
+                                continue;
+                            }
+                            Err(InputTagError::StopPending) => {
+                                // A concurrent Stop published `stop_pending_atomic`
+                                // before replay acquired `dispatch_critical`: keep
+                                // the input and wait in the outer loop for Stop to
+                                // settle without shutting Pi down.
+                                #[cfg(test)]
+                                s.replay_stop_pending.notify_waiters();
+                                break;
+                            }
+                            Err(InputTagError::Other(err)) => return Err(err),
+                        };
                         input.in_pi = true;
                         input.queued = false;
                         input.stop_epoch = state.stop_epoch;
+                        input.room_generation = room_generation;
                         input.preflight = false;
                         input.replaying = true;
                         state.inputs[index] = input.clone();
-                        let fresh = !state.busy;
                         if fresh {
                             state.output.clear();
                             state.error = None;
-                            state.interrupted = false;
+                            s.set_interrupted(&mut state, false);
                             state.chain = input.chain;
                             state.input_run = Some(input.intent.clone());
                         }
@@ -405,7 +475,7 @@ impl Runtime {
                                 input.in_pi = false;
                                 input.queued = false;
                             }
-                            if next.2 && state.end_turn() {
+                            if next.2 && s.end_turn(&mut state) {
                                 self.reload(&s);
                             }
                         }
@@ -517,6 +587,7 @@ impl Runtime {
                     return Err(Error::new(4001, "session not found"));
                 }
                 if state.stops != 0
+                    || s.stop_pending_atomic.load(Ordering::Acquire) != 0
                     || state.recovering
                     || state.compacting
                     || (state.busy && state.interrupted)
@@ -536,11 +607,14 @@ impl Runtime {
                     let intent = store::stage_prompt_with_id(
                         &self.home, &s.stored, text, "normal", input_id,
                     )?;
-                    let reply = match s.process.try_input(&command, &intent) {
+                    let (reply, room_generation) = match s
+                        .try_input_tagged(&self.home, &command, &intent, fresh, None, None)
+                        .map_err(InputTagError::into_error)
+                    {
                         Ok(reply) => reply,
                         Err(error) => {
                             store::reject_prompt(&self.home, &s.stored, &intent)?;
-                            return Err(pi_error(error));
+                            return Err(error);
                         }
                     };
                     let chain = if fresh {
@@ -554,8 +628,10 @@ impl Runtime {
                         in_pi: true,
                         queued: false,
                         stop_epoch,
+                        room_generation,
                         preflight: false,
                         replaying: false,
+                        answered: None,
                         command,
                         display: "normal".into(),
                         chain: chain.clone(),
@@ -564,7 +640,7 @@ impl Runtime {
                     if fresh {
                         state.output.clear();
                         state.error = None;
-                        state.interrupted = false;
+                        s.set_interrupted(&mut state, false);
                         state.chain = chain;
                         state.input_run = Some(intent.clone());
                     }
@@ -614,7 +690,7 @@ impl Runtime {
                                 state.display.remove(index);
                             }
                         }
-                        if fresh && state.end_turn() {
+                        if fresh && s.end_turn(&mut state) {
                             runtime.reload(&s);
                         }
                         rejected

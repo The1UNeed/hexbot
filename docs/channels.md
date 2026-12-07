@@ -11,7 +11,7 @@ its desktop app (see "Borrowed from T3 Code" at the end).
 | App name | `Hexbot [alpha]`, `Hexbot Client [alpha]` until 1.0, then `Hexbot`, `Hexbot Client` | `Hexbot Nightly`, `Hexbot Client Nightly` | `Hexbot (dev)` (packaged) or the source tree |
 | Version | `X.Y.Z` or `X.Y.Z-alpha.N`, from `apps/desktop/package.json` | `X.Y.Z-nightly.YYYYMMDD.<run>` | whatever `apps/desktop/package.json` says |
 | App id | `app.hexbot.desktop`, `app.hexbot.client` | `app.hexbot.desktop.nightly`, `app.hexbot.client.nightly` | `app.hexbot.desktop.dev`, `app.hexbot.client.dev` |
-| Trigger | Push of a `v<version>` tag, or by hand on `main` | 09:00 UTC daily when `main` moved, or by hand | You |
+| Trigger | Push of a `v<version>` tag, or by hand on `main` | 09:00 UTC daily when `main` changed a package, or by hand | You |
 | GitHub release | `v<version>`; "latest" for a plain `X.Y.Z`, prerelease otherwise | `v<version>` prerelease, last 14 kept | None |
 | Update feed | `latest-*.yml` on `updates.hexbot.app` | `nightly-*.yml` and `nightlies.json` on `updates.hexbot.app` | None |
 | Auto-updates | Yes, stable track | Yes, nightly track | No |
@@ -48,6 +48,7 @@ lives in a small set of files:
 | `.github/workflows/release.yml` | stable, nightly | One workflow for both channels: `preflight` picks the channel and version, `check` runs CI, `build` makes six packages, `installer` builds terminal and windowed installers, `publish` uploads the feeds and installers, creates the GitHub release, and after a nightly redeploys the site, `finalize` (stable only) commits the website manifest and casks |
 | `scripts/desktop/release-version.mjs` | stable, nightly | Channel and version rules: tag must match `package.json`, nightly version format, product names. Tested in `packaging.test.mjs` |
 | `scripts/desktop/set-version.mjs` | all | Writes one version into `apps/desktop/package.json`, which Rust reads at build time |
+| `scripts/desktop/nightly-changes.mjs` | nightly | Decides whether a scheduled nightly has anything to ship: commits since the last nightly that change a file outside `docs/`, the site, Connect, `scripts/dev/` and the agent guides. Tested in `nightly-changes.test.mjs` |
 | `scripts/desktop/dist.mjs` | all | `--channel stable\|nightly\|dev` sets the product name and app id passed to electron-builder |
 | `scripts/desktop/make-update-feed.mjs` | stable, nightly | Builds the `updates.hexbot.app` directory tree from a build output: artifacts plus `latest-*.yml` or `nightly-*.yml` |
 | `scripts/desktop/make-install-manifest.mjs` | stable, nightly | Reads the update tree and writes `install/<track>.json` for Headless, Client and Full, plus `install/<track>.txt` with terminal installer URLs and SHA-256 checksums |
@@ -88,8 +89,11 @@ and the casks.
 
 ## Nightly
 
-`release.yml` runs at 09:00 UTC. If `main` has not moved since the last
-nightly it stops in `preflight`. Otherwise it builds all six packages as
+`release.yml` runs at 09:00 UTC. If no commit since the last nightly
+changes a file that ships, it stops in `preflight`
+(`scripts/desktop/nightly-changes.mjs`): commits that touch only `docs/`, the
+site, Connect, `scripts/dev/` or the agent guides publish nothing, since they
+ship separately or not at all. A run by hand always builds. Otherwise it builds all six packages as
 `<base>-nightly.<YYYYMMDD>.<run number>` and publishes a GitHub prerelease
 with that tag. `<base>` is the version the nightly leads to: the next patch
 after a plain `X.Y.Z` in `package.json`, or the same `X.Y.Z` when

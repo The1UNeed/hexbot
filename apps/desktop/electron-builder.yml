@@ -17,7 +17,8 @@ deb:
     - bubblewrap
 mac:
   # Paths are relative to Contents. mac-sign.cjs gives only Node the Intel V8
-  # memory exception; the daemon and search tools use the app entitlements.
+  # memory exception, and only the daemon leave to load Voice's downloaded
+  # engines; the search tools use the app entitlements.
   binaries:
     - Resources/hexbot-native/node
     - Resources/hexbot-native/hexbot-core

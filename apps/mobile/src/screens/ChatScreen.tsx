@@ -16,6 +16,7 @@ import {
   Alert,
   Animated,
   FlatList,
+  type LayoutChangeEvent,
   type ListRenderItemInfo,
   Platform,
   Pressable,
@@ -39,6 +40,8 @@ import {
   type BotStatus,
   bubbleFill,
   Button,
+  EdgeFade,
+  FLOAT_GAP,
   faceColor,
   faceWash,
   dividesChat,
@@ -52,9 +55,12 @@ import {
   radius,
   RoomFace,
   Screen,
+  SoftEdges,
   Text,
+  useFloatHeight,
   useKeyboardVisible,
   useTheme,
+  useUnderBar,
   withAlpha
 } from '../ui'
 import type { AttachSource } from '../core/pickFile'
@@ -369,7 +375,15 @@ function ChatBody(props: ChatScreenProps) {
   const theme = useTheme()
   const keyboard = useKeyboardVisible()
   const insets = useSafeAreaInsets()
+  // The system's bar above, which the transcript runs under on iOS.
+  const top = useUnderBar()
   const bottom = keyboard ? 8 : Math.max(insets.bottom, 8)
+  const [measuredDock, onDock] = useFloatHeight()
+  // The message box's own row; anything above it in the dock is words.
+  const [row, onRow] = useFloatHeight()
+  // Before the composer is measured, keep the last message clear of where it will be.
+  const dockHeight = measuredDock || 56 + bottom
+  const clear = { paddingBottom: dockHeight + FLOAT_GAP, paddingTop: top + FLOAT_GAP }
 
   // Inverted list: newest first, so the view starts at the bottom and stays there.
   const entries = useMemo<ListEntry[]>(() => {
@@ -552,138 +566,165 @@ function ChatBody(props: ChatScreenProps) {
         onReact={emoji => reacting && onReact?.(reacting.rowId, emoji)}
         onSelect={() => reacting && setSelecting(reacting.text)}
       />
-      {items.length === 0 && !waiting && opening ? (
-        <View style={styles.empty} testID="chat-opening">
-          <LoadingFace {...(face ?? { name: title })} name={title} />
-        </View>
-      ) : items.length === 0 && !waiting ? (
-        <ScrollView
-          contentContainerStyle={styles.empty}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          testID="chat-empty"
-        >
-          {room ? (
-            <RoomFace discord={props.discord} members={members} name={title} size={88} />
-          ) : (
-            <BotFace {...(face ?? { name: title })} mood="happy" name={title} size={88} />
-          )}
-          <Text align="center" variant="headline">
-            {`Say hello to ${title}`}
-          </Text>
-          {room ? (
-            <Text align="center" tone="muted" variant="callout">
-              Mention a bot with @ to ask it directly. Otherwise the main bot answers.
-            </Text>
+      <View style={styles.fill}>
+        {items.length === 0 && !waiting && opening ? (
+          <View style={[styles.empty, clear]} testID="chat-opening">
+            <LoadingFace {...(face ?? { name: title })} name={title} />
+          </View>
+        ) : items.length === 0 && !waiting ? (
+          // Keyed apart: the native marker sets up only the scroll view it first holds.
+          <SoftEdges key="empty">
+            <ScrollView
+              contentContainerStyle={[styles.empty, clear]}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              testID="chat-empty"
+            >
+              {room ? (
+                <RoomFace discord={props.discord} members={members} name={title} size={88} />
+              ) : (
+                <BotFace {...(face ?? { name: title })} mood="happy" name={title} size={88} />
+              )}
+              <Text align="center" variant="headline">
+                {`Say hello to ${title}`}
+              </Text>
+              {room ? (
+                <Text align="center" tone="muted" variant="callout">
+                  Mention a bot with @ to ask it directly. Otherwise the main bot answers.
+                </Text>
+              ) : null}
+              {props.intro}
+            </ScrollView>
+          </SoftEdges>
+        ) : (
+          <SoftEdges key="transcript">
+            <FlatList
+              ListFooterComponent={
+                hasEarlier && onLoadEarlier ? (
+                  <View style={styles.earlier}>
+                    <Button
+                      busy={loadingEarlier}
+                      busyLabel="Loading…"
+                      label="Show earlier messages"
+                      onPress={onLoadEarlier}
+                      testID="chat-load-earlier"
+                      variant="plain"
+                    />
+                  </View>
+                ) : undefined
+              }
+              // Inverted, so the top padding is the bottom of the screen.
+              contentContainerStyle={[
+                styles.transcript,
+                { paddingBottom: top + FLOAT_GAP, paddingTop: dockHeight + FLOAT_GAP }
+              ]}
+              contentInsetAdjustmentBehavior="never"
+              data={entries}
+              inverted
+              keyExtractor={entryKey}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              onScrollToIndexFailed={info => {
+                // Rows far up are not measured yet: get near, then try again.
+                list.current?.scrollToOffset({
+                  animated: false,
+                  offset: info.averageItemLength * info.index
+                })
+                setTimeout(
+                  () =>
+                    list.current?.scrollToIndex({
+                      animated: true,
+                      index: info.index,
+                      viewPosition: 0.5
+                    }),
+                  100
+                )
+              }}
+              ref={list}
+              renderItem={renderItem}
+              scrollIndicatorInsets={{ bottom: top, top: dockHeight }}
+              testID="chat-transcript"
+            />
+          </SoftEdges>
+        )}
+        {/* The system's bar above and the composer below float over the
+            transcript as glass, and it fades out under them, as on the desktop. */}
+        <EdgeFade edge="top" size={top ? top + FLOAT_GAP : 0} />
+        <EdgeFade
+          edge="bottom"
+          // Words in the dock (archived, elsewhere, a note) sit on a solid stretch.
+          hold={
+            archived || props.elsewhere || (row && dockHeight - row - bottom > 12)
+              ? dockHeight - 8
+              : 0
+          }
+          size={dockHeight + FLOAT_GAP}
+        />
+        <View onLayout={onDock} pointerEvents="box-none" style={styles.dock}>
+          {error ? (
+            // Notices float above the composer, never in the chat (the web's NoticeDock).
+            <View style={styles.error}>
+              <NoticeStack
+                notices={[
+                  {
+                    actions: onRetry ? [{ label: 'Retry', onPress: onRetry, primary: true }] : [],
+                    detail: props.errorTitle ? plainError(error) : undefined,
+                    id: 'chat-error',
+                    onDismiss: onDismissError,
+                    testID: 'chat-error',
+                    time: props.errorAt,
+                    title: props.errorTitle ?? plainError(error),
+                    tone: 'danger'
+                  }
+                ]}
+              />
+            </View>
           ) : null}
-          {props.intro}
-        </ScrollView>
-      ) : (
-        <FlatList
-          ListFooterComponent={
-            hasEarlier && onLoadEarlier ? (
-              <View style={styles.earlier}>
+
+          {archived ? (
+            <View style={[styles.archived, { paddingBottom: bottom }]} testID="chat-archived">
+              <Text style={styles.archivedText} tone="muted" variant="callout">
+                {room ? 'This room is archived.' : 'This chat is archived.'}
+              </Text>
+              {props.onUnarchive ? (
                 <Button
-                  busy={loadingEarlier}
-                  busyLabel="Loading…"
-                  label="Show earlier messages"
-                  onPress={onLoadEarlier}
-                  testID="chat-load-earlier"
-                  variant="plain"
+                  label="Restore"
+                  onPress={props.onUnarchive}
+                  testID="chat-unarchive"
+                  variant="secondary"
+                />
+              ) : null}
+            </View>
+          ) : props.elsewhere ? (
+            <View style={[styles.archived, { paddingBottom: bottom }]} testID="chat-elsewhere">
+              <Text style={styles.archivedText} tone="muted" variant="callout">
+                {props.elsewhere.text}
+              </Text>
+              <View style={styles.elsewhereActions}>
+                {busy && props.onStop ? (
+                  <Button
+                    label="Stop"
+                    onPress={props.onStop}
+                    testID="chat-elsewhere-stop"
+                    variant="secondary"
+                  />
+                ) : null}
+                <Button
+                  label={props.elsewhere.actionLabel}
+                  onPress={props.elsewhere.onAction}
+                  testID="chat-elsewhere-open"
+                  variant="secondary"
                 />
               </View>
-            ) : undefined
-          }
-          contentContainerStyle={styles.transcript}
-          data={entries}
-          inverted
-          keyExtractor={entryKey}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          onScrollToIndexFailed={info => {
-            // Rows far up are not measured yet: get near, then try again.
-            list.current?.scrollToOffset({
-              animated: false,
-              offset: info.averageItemLength * info.index
-            })
-            setTimeout(
-              () =>
-                list.current?.scrollToIndex({
-                  animated: true,
-                  index: info.index,
-                  viewPosition: 0.5
-                }),
-              100
-            )
-          }}
-          ref={list}
-          renderItem={renderItem}
-          testID="chat-transcript"
-        />
-      )}
-
-      {error ? (
-        // Notices float above the composer, never in the chat (the web's NoticeDock).
-        <View style={styles.error}>
-          <NoticeStack
-            notices={[
-              {
-                actions: onRetry ? [{ label: 'Retry', onPress: onRetry, primary: true }] : [],
-                detail: props.errorTitle ? plainError(error) : undefined,
-                id: 'chat-error',
-                onDismiss: onDismissError,
-                testID: 'chat-error',
-                time: props.errorAt,
-                title: props.errorTitle ?? plainError(error),
-                tone: 'danger'
-              }
-            ]}
-          />
+            </View>
+          ) : (
+            <>
+              {props.notice ? <View style={styles.modelNotice}>{props.notice}</View> : null}
+              <Composer {...props} bottom={bottom} busy={busy} onRowLayout={onRow} />
+            </>
+          )}
         </View>
-      ) : null}
-
-      {archived ? (
-        <View style={[styles.archived, { paddingBottom: bottom }]} testID="chat-archived">
-          <Text style={styles.archivedText} tone="muted" variant="callout">
-            {room ? 'This room is archived.' : 'This chat is archived.'}
-          </Text>
-          {props.onUnarchive ? (
-            <Button
-              label="Restore"
-              onPress={props.onUnarchive}
-              testID="chat-unarchive"
-              variant="secondary"
-            />
-          ) : null}
-        </View>
-      ) : props.elsewhere ? (
-        <View style={[styles.archived, { paddingBottom: bottom }]} testID="chat-elsewhere">
-          <Text style={styles.archivedText} tone="muted" variant="callout">
-            {props.elsewhere.text}
-          </Text>
-          <View style={styles.elsewhereActions}>
-            {busy && props.onStop ? (
-              <Button
-                label="Stop"
-                onPress={props.onStop}
-                testID="chat-elsewhere-stop"
-                variant="secondary"
-              />
-            ) : null}
-            <Button
-              label={props.elsewhere.actionLabel}
-              onPress={props.elsewhere.onAction}
-              testID="chat-elsewhere-open"
-              variant="secondary"
-            />
-          </View>
-        </View>
-      ) : (
-        <>
-          {props.notice ? <View style={styles.modelNotice}>{props.notice}</View> : null}
-          <Composer {...props} bottom={bottom} busy={busy} />
-        </>
-      )}
+      </View>
     </>
   )
 }
@@ -1107,9 +1148,7 @@ function AskRow({
   const open =
     onOpen && ask.bot && ask.peer
       ? () =>
-          ask.sectionId
-            ? onOpen(ask.bot!, ask.peer!, ask.sectionId)
-            : onOpen(ask.bot!, ask.peer!)
+          ask.sectionId ? onOpen(ask.bot!, ask.peer!, ask.sectionId) : onOpen(ask.bot!, ask.peer!)
       : undefined
 
   return (
@@ -1290,11 +1329,7 @@ export function ApprovalCard({
             </Text>
           ) : null}
           {hasDetails ? (
-            <Ionicons
-              color={theme.muted}
-              name={open ? 'chevron-up' : 'chevron-down'}
-              size={14}
-            />
+            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={14} />
           ) : null}
         </Pressable>
         {open && hasDetails ? (
@@ -1405,8 +1440,9 @@ function Composer({
   onStop,
   sendDisabledReason,
   title,
-  voice
-}: ChatScreenProps & { bottom: number }) {
+  voice,
+  onRowLayout
+}: ChatScreenProps & { bottom: number; onRowLayout?: (event: LayoutChangeEvent) => void }) {
   const theme = useTheme()
   // A phone held sideways is short: the field grows to a third of it at most.
   const { height } = useWindowDimensions()
@@ -1452,7 +1488,8 @@ function Composer({
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
       {sendDisabledReason || commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          {sendDisabledReason ?? 'Answer the question first. Your comments go with your next message.'}
+          {sendDisabledReason ??
+            'Answer the question first. Your comments go with your next message.'}
         </Text>
       ) : null}
       {voiceError ? (
@@ -1598,7 +1635,7 @@ function Composer({
           ))}
         </ScrollView>
       ) : null}
-      <View style={styles.composerRow}>
+      <View onLayout={onRowLayout} style={styles.composerRow}>
         {onAttach && !speaking ? (
           <View collapsable={false} ref={plus}>
             <IconButton
@@ -1691,7 +1728,9 @@ const styles = StyleSheet.create({
   approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   approvalSummary: { flexShrink: 1 },
   archived: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 },
+  dock: { bottom: 0, left: 0, position: 'absolute', right: 0 },
   elsewhereActions: { flexDirection: 'row', gap: 8 },
+  fill: { flex: 1 },
   // In the middle of the column, like the time between messages.
   ask: {
     alignItems: 'center',

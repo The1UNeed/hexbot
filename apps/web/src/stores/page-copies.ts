@@ -5,6 +5,8 @@
  * every one of them for as long as the page is open.
  */
 
+import { mimeOf } from '../lib/media'
+
 import { useTranscripts } from './transcripts'
 import { isFileTab, useVisuals } from './visuals'
 
@@ -14,10 +16,25 @@ let timer: ReturnType<typeof setTimeout> | undefined
 /** How long a copy outlives its last message or tab, so a row that is replaced in place keeps it. */
 export const RELEASE_AFTER_MS = 5000
 
+/**
+ * Give an untyped PDF file its MIME type from its name, so a PDF dropped
+ * without a MIME type still opens in the browser's viewer.
+ */
+function typedCopy(file: Blob): Blob {
+  if (file.type && file.type !== 'application/octet-stream') {
+    return file
+  }
+
+  const name = 'name' in file && typeof file.name === 'string' ? file.name : ''
+
+  return mimeOf(name) === 'application/pdf' ? file.slice(0, file.size, 'application/pdf') : file
+}
+
 /** A URL for `file` that is released when nothing shows it. */
 export function holdCopy(file: Blob): string {
-  const url = URL.createObjectURL(file)
-  held.set(url, file)
+  const copy = typedCopy(file)
+  const url = URL.createObjectURL(copy)
+  held.set(url, copy)
   schedule()
 
   return url

@@ -13,7 +13,7 @@ describe('connection gate', () => {
     const action = supervisor.start(target)
     const root = supervisor.start(target)
     expect(root).toBe(action)
-    expect(fetch).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
     supervisor.stop()
     rejectFetch(new Error('test stopped'))
     await action

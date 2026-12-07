@@ -919,6 +919,8 @@ async fn a_fill_stops_at_a_refusal_and_hides_what_the_computer_says() {
         &[json!([1, 2]), json!([666, 2])],
         secrets,
         Arc::new(|| Ok(())),
+        Arc::new(|| Ok(())),
+        Arc::new(|| Ok(())),
     )
     .await
     .unwrap_err();
@@ -941,12 +943,14 @@ async fn a_fill_stops_at_a_refusal_and_hides_what_the_computer_says() {
         "tester",
         &[json!([1, 2]), json!([3, 4])],
         secrets,
+        Arc::new(|| Ok(())),
         Arc::new(move || {
             if counted.fetch_add(1, Ordering::SeqCst) == 2 {
                 return Err(hexbot_core::Error::new(4302, "Bypass was turned off."));
             }
             Ok(())
         }),
+        Arc::new(|| Ok(())),
     )
     .await
     .unwrap_err();

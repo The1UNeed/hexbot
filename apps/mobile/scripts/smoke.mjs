@@ -962,6 +962,12 @@ try {
       await page.getByTestId('management-sheet-back').click()
     }
     if (area === 'plugins') {
+      // Voice installs here, the user's and no bot's; then Settings has Voice.
+      // The row around the button is not pressable itself, which React Native
+      // Web marks aria-disabled; Playwright counts that for the button too.
+      await page.getByTestId('plugin-voice-install').click({ force: true })
+      await expect(page.getByTestId('plugin-voice')).toContainText('Installed')
+      assert.equal((await rpc('hexbot.voice.status')).installed, true)
       // Gmail's panel says who is signed in, and Disconnect shows it at once.
       await page.getByTestId('plugin-connector:gmail').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })

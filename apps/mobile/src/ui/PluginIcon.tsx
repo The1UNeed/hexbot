@@ -36,6 +36,7 @@ const GLYPHS: Record<string, IconName> = {
   'layout-template': 'albums-outline',
   'list-checks': 'checkbox-outline',
   mail: 'mail-outline',
+  mic: 'mic-outline',
   monitor: 'desktop-outline',
   music: 'musical-notes-outline',
   network: 'git-network-outline',

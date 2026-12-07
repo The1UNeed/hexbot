@@ -1092,6 +1092,28 @@ describe('sending in a room', () => {
     }
   })
 
+  it('keeps sending while the app waits for a new socket', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      await mount(() => new Promise(() => {}))
+      act(() => useConnection.setState({ link: 'down', status: 'connected' }))
+      // The send waits for the next socket and goes out then, by itself.
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS * 3))
+      expect(screen.getByRole('status', { name: 'Sending' })).toBeInTheDocument()
+      expect(screen.queryByText('Not sent')).toBeNull()
+      // Back: it gets its whole time from now.
+      act(() => useConnection.getState().setLink('up'))
+      act(() => vi.advanceTimersByTime(SEND_TIMEOUT_MS - 1))
+      expect(screen.queryByText('Not sent')).toBeNull()
+      act(() => vi.advanceTimersByTime(1))
+      expect(await screen.findByText('Not sent')).toBeVisible()
+    } finally {
+      useConnection.setState({ link: 'up', linkUpAt: 0, status: 'idle' })
+      vi.useRealTimers()
+    }
+  })
+
   it('sends again once a late first try fails', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let answer!: (ok: boolean) => void
