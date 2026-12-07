@@ -8,6 +8,12 @@
  * before it runs: a command in the user's shell, or one Cua desktop action
  * through Cua's direct connection to this computer (`cua host setup
  * --direct`). The tray says while a bot is acting here and stops it.
+ *
+ * On a Mac it can also share Mac apps (Calendar, Reminders, Contacts, Notes,
+ * Mail, Messages, and where the Mac is) with bots, each its own switch on
+ * Let bots work here, asked natively like the rest. A request for one runs
+ * the daemon's own script (`backend/hexbot-core/assets/mac.js`) under
+ * `osascript`, which macOS asks about once per app the first time.
  */
 import {
   type ChildProcessWithoutNullStreams,
@@ -20,16 +26,25 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 
+import MAC_SCRIPT from '../../../../backend/hexbot-core/assets/mac.js?raw'
+
 export interface ComputerShare {
   desktop: boolean
   desktopReady: boolean
   desktopNote?: null | string
+  /** The Mac apps this Mac shares with bots; always empty off a Mac. */
+  macApps: string[]
+  /** Whether this computer is a Mac, so it can share Mac apps at all. */
+  macAppsAvailable: boolean
   name: string
   os: string
   terminal: boolean
 }
 
 export interface ComputerRequest {
+  /** With kind `mac`: the Mac app and its action. */
+  action?: string
+  app?: string
   args?: Record<string, unknown>
   command?: string
   /** The action the daemon last checked: only an already running Cua may send it. */
@@ -81,6 +96,31 @@ export const DESKTOP_TOOLS = new Set([
   'computer_window_list',
   'computer_get_screen_size'
 ])
+/** The Mac apps a Mac can share, by the ids the daemon uses (`apple.rs`). */
+export const MAC_APPS: Record<string, string> = {
+  calendar: 'Calendar',
+  reminders: 'Reminders',
+  contacts: 'Contacts',
+  notes: 'Notes',
+  mail: 'Mail',
+  messages: 'Messages',
+  location: 'Location'
+}
+/** Under the daemon's 150 s wait: the first use may wait on macOS's question. */
+const MAC_WAIT_MS = 140_000
+
+export interface Allowed {
+  desktop: boolean
+  macApps: string[]
+  terminal: boolean
+}
+
+/** Only known Mac apps, once each, in a steady order. */
+export function macAppsOf(value: unknown): string[] {
+  const given = Array.isArray(value) ? value : []
+  return Object.keys(MAC_APPS).filter(id => given.includes(id))
+}
+
 const TERMINAL_DEFAULT = 120
 const TERMINAL_MAX = 1800
 export const OUTPUT_CAP = 200_000
@@ -96,23 +136,41 @@ export function osName(platform: NodeJS.Platform = process.platform): string {
 }
 
 /** What the user allowed, from its file; anything unreadable is off. */
-export function readAllowed(path: string): { desktop: boolean; terminal: boolean } {
+export function readAllowed(
+  path: string,
+  platform: NodeJS.Platform = process.platform
+): Allowed {
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const terminal = saved.terminal === true
-    // Computer Use here sits on Let bots work here; a file an earlier build
-    // saved with only the screen on loads with neither.
-    return { desktop: terminal && saved.desktop === true, terminal }
+    // Computer Use here and Mac apps sit on Let bots work here; a file an
+    // earlier build saved with only the screen on loads with neither.
+    return {
+      desktop: terminal && saved.desktop === true,
+      macApps: terminal && platform === 'darwin' ? macAppsOf(saved.mac_apps) : [],
+      terminal
+    }
   } catch {
-    return { desktop: false, terminal: false }
+    return { desktop: false, macApps: [], terminal: false }
   }
 }
 
 /** A request this computer refuses before it runs, or null when it may run. */
 export function refusal(
   request: ComputerRequest,
-  allowed: { desktop: boolean; terminal: boolean }
+  allowed: Allowed,
+  platform: NodeJS.Platform = process.platform
 ): null | string {
+  if (request.kind === 'mac') {
+    const name = typeof request.app === 'string' ? MAC_APPS[request.app] : undefined
+    if (platform !== 'darwin') return 'Mac apps are only on a Mac.'
+    if (!name || !Object.hasOwn(MAC_APPS, request.app!)) return 'That Mac app is not one Hexbot knows.'
+    if (!allowed.terminal || !allowed.macApps.includes(request.app!))
+      return `This Mac does not share ${name} with bots.`
+    if (typeof request.action !== 'string' || !/^[a-z]+$/.test(request.action))
+      return 'That action is not allowed on this computer.'
+    return null
+  }
   if (request.kind === 'terminal') {
     if (!allowed.terminal) return 'This computer does not let bots work on it.'
     if (typeof request.command !== 'string' || !request.command.trim())
@@ -570,9 +628,56 @@ export class DesktopClient {
   }
 }
 
+/**
+ * Runs one Mac app action with the daemon's script, the request on stdin so
+ * no other user's `ps` sees it, and answers with its result or its refusal.
+ */
+export function runMacScript(
+  request: { action: string; app: string; args?: unknown },
+  waitMs = MAC_WAIT_MS,
+  script = MAC_SCRIPT
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`${MAC_APPS[request.app] ?? 'The Mac app'} took too long to answer.`))
+    }, waitMs)
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (out.length < 4 * 1024 * 1024) out += chunk
+    })
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (err.length < 64 * 1024) err += chunk
+    })
+    child.on('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      let answer: { error?: unknown; ok?: unknown; result?: unknown }
+      try {
+        answer = JSON.parse(out.trim())
+      } catch {
+        const reason = err.trim().split('\n').pop() ?? ''
+        reject(new Error(`${MAC_APPS[request.app] ?? 'The Mac app'} could not run here (${code})${reason ? `: ${reason.slice(0, 500)}` : ''}`))
+        return
+      }
+      if (answer.ok === true) resolve(answer.result ?? null)
+      else reject(new Error(typeof answer.error === 'string' && answer.error.trim() ? answer.error.slice(0, 2000) : 'The Mac app gave no answer.'))
+    })
+    child.stdin.end(JSON.stringify({ action: request.action, app: request.app, args: request.args ?? {} }))
+  })
+}
+
 export interface ComputerHost {
-  /** Asks the user natively; resolves true when they allow it. */
-  confirm(what: 'desktop' | 'terminal'): Promise<boolean>
+  /** Asks the user natively; resolves true when they allow it. With `mac`,
+   * `apps` names the Mac apps being turned on. */
+  confirm(what: 'desktop' | 'mac' | 'terminal', apps?: string[]): Promise<boolean>
   /** Tells the page and the tray what changed. */
   changed(share: ComputerShare): void
   /** A bot started or finished acting here. */
@@ -580,9 +685,9 @@ export interface ComputerHost {
 }
 
 export class ThisComputer {
-  private allowed: { desktop: boolean; terminal: boolean }
+  private allowed: Allowed
   /** What was on when last saved, so a save ends only what it takes away. */
-  private on: { desktop: boolean; terminal: boolean }
+  private on: Allowed
   private client: DesktopClient | null = null
   /** Commands running now, ended when the terminal is turned off or Stop. */
   private readonly running = new Set<ChildProcessWithoutNullStreams>()
@@ -620,9 +725,11 @@ export class ThisComputer {
     private readonly write: (file: string, text: string) => Promise<void> = async (path, text) => {
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, text, { mode: 0o600 })
-    }
+    },
+    private readonly platform: NodeJS.Platform = process.platform,
+    private readonly mac: typeof runMacScript = runMacScript
   ) {
-    this.allowed = readAllowed(file)
+    this.allowed = readAllowed(file, platform)
     this.on = { ...this.allowed }
   }
 
@@ -654,6 +761,8 @@ export class ThisComputer {
       desktop: this.allowed.desktop,
       desktopNote: note,
       desktopReady: Boolean(target),
+      macApps: this.allowed.macApps,
+      macAppsAvailable: this.platform === 'darwin',
       name: hostname().replace(/\.local$/, ''),
       os: osName(),
       terminal: this.allowed.terminal
@@ -695,11 +804,16 @@ export class ThisComputer {
       desktop: this.on.desktop && !this.allowed.desktop,
       terminal: this.on.terminal && !this.allowed.terminal
     }
+    // A Mac app taken away refuses its next request; the one running
+    // finishes, as a command does when the screen alone is turned off.
     this.on = { ...this.allowed }
     if (off.terminal || off.desktop) this.end(off.terminal, off.desktop)
+    const { desktop, macApps, terminal } = this.allowed
     this.saving = this.saving
       .catch(() => {})
-      .then(() => this.write(this.file, JSON.stringify(this.allowed)))
+      .then(() =>
+        this.write(this.file, JSON.stringify({ desktop, mac_apps: macApps, terminal }))
+      )
     await this.saving
     const share = await this.state()
     this.host.changed(share)
@@ -711,7 +825,11 @@ export class ThisComputer {
    * after bots lost this computer while the question was open (Stop, the
    * connection ending) is dropped: Stop is never undone by a dialog.
    */
-  async allow(change: { desktop?: unknown; terminal?: unknown }): Promise<ComputerShare> {
+  async allow(change: {
+    desktop?: unknown
+    mac_apps?: unknown
+    terminal?: unknown
+  }): Promise<ComputerShare> {
     for (const what of ['terminal', 'desktop'] as const) {
       const next = change[what]
       if (typeof next !== 'boolean' || next === this.allowed[what]) continue
@@ -724,8 +842,27 @@ export class ThisComputer {
       }
       this.allowed = { ...this.allowed, [what]: next }
     }
+    if (Array.isArray(change.mac_apps) && this.platform === 'darwin') {
+      const next = macAppsOf(change.mac_apps)
+      const added = next.filter(id => !this.allowed.macApps.includes(id))
+      // Taking one away never asks. Mac apps sit on Let bots work here too;
+      // turning one on asks, and the answer counts only if bots weren't
+      // stopped while it was open.
+      let macApps = this.allowed.macApps.filter(id => next.includes(id))
+      if (added.length && this.allowed.terminal) {
+        const asked = this.generations.terminal
+        const yes = await this.host.confirm(
+          'mac',
+          added.map(id => MAC_APPS[id]!)
+        )
+        if (yes && asked === this.generations.terminal) macApps = next
+      }
+      this.allowed = { ...this.allowed, macApps }
+    }
     if (!this.allowed.terminal && this.allowed.desktop)
       this.allowed = { ...this.allowed, desktop: false }
+    if (!this.allowed.terminal && this.allowed.macApps.length)
+      this.allowed = { ...this.allowed, macApps: [] }
     return this.save()
   }
 
@@ -754,7 +891,7 @@ export class ThisComputer {
   async stop(): Promise<ComputerShare> {
     // Always ends everything, so a dialog left open can't undo it.
     this.end(true, true)
-    this.allowed = { desktop: false, terminal: false }
+    this.allowed = { desktop: false, macApps: [], terminal: false }
     return this.save()
   }
 
@@ -783,7 +920,7 @@ export class ThisComputer {
   }
 
   async run(request: ComputerRequest): Promise<unknown> {
-    const refused = refusal(request, this.allowed)
+    const refused = refusal(request, this.allowed, this.platform)
     if (refused) throw new Error(refused)
     const kind = request.kind === 'desktop' ? 'desktop' : 'terminal'
     const generation = this.generations[kind]
@@ -794,7 +931,7 @@ export class ThisComputer {
     let expired = false
     const still = () => {
       if (expired) throw new Error('This computer took too long to answer.')
-      const now = refusal(request, this.allowed)
+      const now = refusal(request, this.allowed, this.platform)
       if (now || generation !== this.generations[kind])
         throw new Error(now ?? 'Bots were stopped on this computer.')
       if (id && this.cancelled.has(id)) throw new Error('The request was stopped.')
@@ -803,6 +940,9 @@ export class ThisComputer {
     this.active++
     this.host.acting(true)
     try {
+      if (request.kind === 'mac') {
+        return await this.mac({ action: request.action!, app: request.app!, args: request.args })
+      }
       if (request.kind === 'terminal') {
         const timeout = Math.min(
           Math.max(Math.round(Number(request.timeout) || TERMINAL_DEFAULT), 1),
@@ -874,7 +1014,7 @@ export class ThisComputer {
     }
   }
 
-  get allowedNow(): { desktop: boolean; terminal: boolean } {
+  get allowedNow(): Allowed {
     return this.allowed
   }
 }

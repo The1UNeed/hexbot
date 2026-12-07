@@ -43,6 +43,7 @@ export interface CardTool {
  */
 const CLOSED = {
   hexbot_mail: 'The user closed the draft without sending it.',
+  hexbot_messages: 'The user closed the message without sending it.',
   hexbot_passwords: 'The user closed the sign-in card.',
   hexbot_plugins: 'The user said no.',
   hexbot_vault: 'The user closed the sign-in card.',
@@ -59,6 +60,8 @@ const AGREED = "The user agreed on the card, but it didn't work:"
 const MAIL_NAMES: Record<MailService, string> = {
   google: 'Gmail',
   imap: 'IMAP mail',
+  mac: 'Apple Mail',
+  messages: 'Messages',
   microsoft: 'Outlook'
 }
 
@@ -112,7 +115,7 @@ const closed = (tool: CardTool, name: keyof typeof CLOSED) =>
   tool.status === 'error' && failure(tool.result).startsWith(CLOSED[name])
 
 const service = (value: unknown): MailService | null =>
-  value === 'google' || value === 'microsoft' || value === 'imap' ? value : null
+  value === 'google' || value === 'microsoft' || value === 'imap' || value === 'mac' ? value : null
 
 /** The host of a sign-in page's address, as the daemon names its site. */
 const host = (url: string) => {
@@ -175,6 +178,42 @@ function emailCard(tool: CardTool, args: Fields): SettledCard | null {
       service_name: MAIL_NAMES[mail]
     },
     ...(went && { outcome: { draft, mail_action: result.sent === true ? 'send' : 'save' } })
+  }
+}
+
+/** A Messages card: a message to one conversation, sent or closed. */
+function messageCard(tool: CardTool, args: Fields): SettledCard | null {
+  if (args.action !== 'draft') {
+    return null
+  }
+
+  const result = tool.status === 'ok' ? output(tool.result) : null
+  const went = result?.sent === true
+
+  if (!went && !closed(tool, 'hexbot_messages')) {
+    return null
+  }
+
+  const draft: EmailDraft = {
+    bcc: [],
+    body: went ? text(result.text) : text(args.text),
+    cc: [],
+    reply_to: null,
+    subject: '',
+    to: went && text(result.to) ? [text(result.to)] : []
+  }
+
+  return {
+    decision: went ? 'once' : 'deny',
+    form: {
+      ...draft,
+      chat: text(args.chat),
+      from: '',
+      kind: 'email_draft',
+      service: 'messages',
+      service_name: MAIL_NAMES.messages
+    },
+    ...(went && { outcome: { draft, mail_action: 'send' } })
   }
 }
 
@@ -343,6 +382,9 @@ export function settledCard(tool: CardTool): SettledCard | null {
   switch (tool.name) {
     case 'hexbot_mail':
       return emailCard(tool, args)
+
+    case 'hexbot_messages':
+      return messageCard(tool, args)
 
     case 'hexbot_passwords':
       return signInCard(tool, args)

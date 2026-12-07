@@ -11,7 +11,13 @@ export const unsentDrafts = new Map<string, UnsentDraft>()
 
 /** The icon a draft card shows for the mailbox it goes from. */
 export function draftIcon(service: MailService) {
-  return service === 'google' ? 'gmail' : service === 'microsoft' ? 'microsoftoutlook' : 'glyph:mail'
+  return service === 'google'
+    ? 'gmail'
+    : service === 'microsoft'
+      ? 'microsoftoutlook'
+      : service === 'messages'
+        ? 'glyph:message-circle'
+        : 'glyph:mail'
 }
 
 /** The card settled or expired, here or on another app: its edits go. */
@@ -26,6 +32,10 @@ export function forgetUnsentDraft(requestId: string) {
 export function draftAnswerError(text: string, action: 'deny' | 'save' | 'send', service: string) {
   if (!text.startsWith('request timed out') || action === 'deny') {
     return text || 'Could not send it. Try again.'
+  }
+
+  if (service.startsWith('Messages')) {
+    return `${service} is taking a while. Look in Messages before you send it again.`
   }
 
   return action === 'save'

@@ -13,6 +13,7 @@ import {
 } from './storage'
 import { pair } from './transport'
 import { presentNotice, registerPush } from './push'
+import { answerPhone, loadShares, offerPhone, setShare, type PhoneShares } from './phone'
 import { noticeFor, noticeShown, setOnScreen, settleFrom, settled } from './notices'
 import { parsePairing, normalizeOrigin } from './links'
 import {
@@ -260,6 +261,12 @@ export function useMobile() {
    */
   const shown = useRef(new Map<string, { patch: object; settled?: number; token: object }>())
   const mounted = useRef(true)
+  // What this phone shares with bots (phone.ts): offered on every connection.
+  const [phoneShares, setPhoneShares] = useState<PhoneShares>({ calendar: false, location: false })
+  const phoneSharesRef = useRef(phoneShares)
+  phoneSharesRef.current = phoneShares
+  const phoneLoaded = useRef<Promise<PhoneShares> | null>(null)
+  if (!phoneLoaded.current) phoneLoaded.current = loadShares()
   /**
    * Files uploaded here for a message that was not sent, by session: their
    * ids, or `all` on a daemon from before `attachments.remove`.
@@ -361,6 +368,26 @@ export function useMobile() {
       throw new Error('The selected daemon changed. Retry on this daemon.')
     return value as never
   }, [])
+  // Offers what this phone shares on the connection up now; a daemon from
+  // before phones refuses, and the phone simply shares nothing there.
+  const offerSharesRef = useRef(async () => {})
+  offerSharesRef.current = async () => {
+    const shares = await (phoneLoaded.current ?? loadShares())
+    setPhoneShares(shares)
+    if (!shares.calendar && !shares.location) return
+    await offerPhone(rpc, shares).catch(() => undefined)
+  }
+  const setPhoneShare = useCallback(
+    async (what: keyof PhoneShares, on: boolean) => {
+      const next = await setShare(what, on, phoneSharesRef.current)
+      phoneLoaded.current = Promise.resolve(next)
+      phoneSharesRef.current = next
+      setPhoneShares(next)
+      if (session.current?.client.connectionState === 'open')
+        await offerPhone(rpc, next).catch(() => undefined)
+    },
+    [rpc]
+  )
   // Forgotten when the lists reload or the daemon changes, so new keys and models show.
   const [models] = useState(() => modelLists(provider => providerModels(rpc, provider)))
   // Each clear hands out a new reader, so a model line already on screen loads again.
@@ -1049,6 +1076,11 @@ export function useMobile() {
         threadLookupCapture.current.events.push(event)
       const target = routeRef.current
       const p = (event.payload ?? {}) as Record<string, unknown>
+      // Work for what this phone shares: answered on this connection.
+      if (event.type === 'hexbot.computers.request') {
+        if (p.kind === 'phone') void answerPhone(rpc, p, phoneSharesRef.current).catch(() => undefined)
+        return
+      }
       // A message for a conversation not on screen pops up now, while the app is
       // open; not again when a room that loaded meanwhile replays what it held.
       if (!replayingRoom.current && AppState.currentState === 'active' && settled()) {
@@ -1456,6 +1488,7 @@ export function useMobile() {
               void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)
             }
             void registerPush(rpc, daemon.deviceId).catch(() => undefined)
+            void offerSharesRef.current()
           } catch (error) {
             if (current()) setError(errorText(error))
             throw error
@@ -1468,8 +1501,12 @@ export function useMobile() {
           if (session.current !== next || !mounted.current) return
           linkChanged(link)
           // A new socket: the daemon let go of the old one's media links, so an
-          // open player asks for new ones. Nothing else is read again.
-          if (link === 'up') setConnects(count => count + 1)
+          // open player asks for new ones. Nothing else is read again. What
+          // this phone shares went with the old socket, so it is offered again.
+          if (link === 'up') {
+            setConnects(count => count + 1)
+            void offerSharesRef.current()
+          }
         }
       )
       session.current = next
@@ -2116,6 +2153,9 @@ export function useMobile() {
   }, [rpc, voiceChanges])
 
   return {
+    /** What this phone shares with bots, and turning one on or off. */
+    phoneShares,
+    setPhoneShare,
     saved,
     active,
     connection,

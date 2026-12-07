@@ -180,4 +180,53 @@ describe('email draft card', () => {
       splitAddresses('Lima, Ana <ana@contoso.com>; "Doe, Jo" <jo@example.com>, bo@example.org')
     ).toEqual(['Lima, Ana <ana@contoso.com>', '"Doe, Jo" <jo@example.com>', 'bo@example.org'])
   })
+
+  it('sends a Messages draft to its conversation, with no subject, copies or saving', async () => {
+    const message: EmailDraftForm = {
+      bcc: [],
+      body: 'Running late',
+      cc: [],
+      chat: 'iMessage;-;+6421000000',
+      from: '',
+      kind: 'email_draft',
+      reply_to: null,
+      service: 'messages',
+      service_name: 'Messages on MacBook',
+      subject: '',
+      to: ['Ana']
+    }
+
+    useTranscripts.getState().approvalRequest('s-1', {
+      choices: ['once', 'deny'],
+      command: 'Message to Ana',
+      form: message,
+      request_id: 'ap-2'
+    })
+    const asked = { ...card, command: 'Message to Ana', form: message, requestId: 'ap-2' }
+    const { rerender } = render(<ApprovalCard approval={asked} />)
+    expect(screen.getByRole('group', { name: 'Message draft to Ana' })).toBeVisible()
+    expect(screen.queryByLabelText('To')).toBeNull()
+    expect(screen.queryByLabelText('Subject')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save draft' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cc' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: ' ' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Running 10 minutes late' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(approvalRespond).toHaveBeenCalledWith(
+        's-1',
+        'ap-2',
+        'once',
+        expect.objectContaining({
+          draft: expect.objectContaining({ body: 'Running 10 minutes late' }),
+          mail_action: 'send'
+        })
+      )
+    )
+    const settled = useTranscripts.getState().bySession['s-1']!.approvals.find(a => a.requestId === 'ap-2')!
+    rerender(<ApprovalCard approval={settled} />)
+    expect(screen.getByText('Message to Ana')).toBeVisible()
+    expect(screen.getByText('Sent')).toBeVisible()
+  })
 })

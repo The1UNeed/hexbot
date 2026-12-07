@@ -59,6 +59,10 @@ export interface ComputerShare {
   desktopReady: boolean
   /** Why the desktop can't be shared yet, when it can't. */
   desktopNote?: null | string
+  /** The Mac apps this Mac shares with bots; apps from before leave it out. */
+  macApps?: string[]
+  /** Whether this computer is a Mac and can share Mac apps. */
+  macAppsAvailable?: boolean
   name: string
   os: string
   terminal: boolean
@@ -68,7 +72,7 @@ export interface HexbotBridge {
   /** This computer as one of the user's computers; apps from before computers leave it out. */
   computer?: {
     /** Turn the terminal or desktop on (asks first) or off. */
-    allow(change: { desktop?: boolean; terminal?: boolean }): Promise<ComputerShare>
+    allow(change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }): Promise<ComputerShare>
     onState?(callback: (share: ComputerShare) => void): () => void
     /** The connection ended: stop what bots started here; the switch stays. */
     release?(): Promise<void>

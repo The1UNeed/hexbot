@@ -97,7 +97,8 @@ let creatingWindow: Promise<BrowserWindow> | undefined
 // This computer as one of the user's computers: off until the user allows it
 // here, with a native question this process asks itself (computer.ts).
 const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.json'), {
-  async confirm(what) {
+  async confirm(what, apps = []) {
+    const named = apps.length > 1 ? `${apps.slice(0, -1).join(', ')} and ${apps[apps.length - 1]}` : (apps[0] ?? 'these apps')
     const options = {
       buttons: ['Allow', 'Cancel'],
       cancelId: 1,
@@ -105,8 +106,15 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
       detail:
         what === 'terminal'
           ? 'It becomes an environment you can give bots, and they can run commands here as you, outside any sandbox. In Auto, each command is checked first; in Manual, each one asks; in Bypass, they run without asking. Turn it off here or from the Hexbot icon at any time.'
-          : 'Bots with Computer Use can see this screen, click and type. In Auto and Manual they ask before each app the first time in each conversation (Always allow keeps it); in Bypass they skip that. They never type into terminals, editors or Hexbot. Turn it off here or from the Hexbot icon at any time.',
-      message: what === 'terminal' ? 'Let bots work on this computer?' : "Let Computer Use reach this computer's screen?",
+          : what === 'mac'
+            ? `Bots you give ${named} in Settings, Plugins can use ${apps.length > 1 ? 'them' : 'it'} on this Mac while Hexbot is open. Mail and Messages only read and draft: nothing is sent until you press Send. macOS asks once for each app the first time. Turn it off here at any time.`
+            : 'Bots with Computer Use can see this screen, click and type. In Auto and Manual they ask before each app the first time in each conversation (Always allow keeps it); in Bypass they skip that. They never type into terminals, editors or Hexbot. Turn it off here or from the Hexbot icon at any time.',
+      message:
+        what === 'terminal'
+          ? 'Let bots work on this computer?'
+          : what === 'mac'
+            ? `Share ${named} with bots?`
+            : "Let Computer Use reach this computer's screen?",
       type: 'warning' as const
     }
     const answer = mainWindow && !mainWindow.isDestroyed() ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options)

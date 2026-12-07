@@ -184,9 +184,18 @@ async fn catalog_shapes_and_errors_match_clients() {
             "powerpoint",
             "microsoft_todo",
             "imap",
+            "caldav",
             "notion",
             "github",
-            "x_search"
+            "x_search",
+            "phone_calendar",
+            "location",
+            "apple_calendar",
+            "apple_reminders",
+            "apple_contacts",
+            "apple_notes",
+            "apple_mail",
+            "apple_messages"
         ]
     );
     let web = rows.iter().find(|r| r["id"] == "web_search").unwrap();

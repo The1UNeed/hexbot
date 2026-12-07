@@ -52,7 +52,10 @@ export interface ComputersState {
   /** Refresh only when something already showed the list. */
   refreshLoaded: () => Promise<void>
   removeApp: (computer: string, bot: string, app: string) => Promise<void>
-  set: (computer: 'host' | 'vm', change: { desktop?: boolean; on?: boolean }) => Promise<void>
+  set: (
+    computer: 'host' | 'vm',
+    change: { desktop?: boolean; mac_apps?: string[]; on?: boolean }
+  ) => Promise<void>
 }
 
 export const useComputers = create<ComputersState>((set, get) => {

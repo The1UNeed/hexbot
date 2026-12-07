@@ -49,6 +49,12 @@ export const CONNECTOR_SHELVES: { description?: string; id: string; title: strin
     id: 'computer',
     title: 'Computers'
   },
+  {
+    description:
+      "Your phone and your Macs, while Hexbot is open on them. Each shares only what you turn on there: a phone in Hexbot's settings, a Mac under Mac apps in Settings, Computers.",
+    id: 'devices',
+    title: 'On your devices'
+  },
   { id: 'search', title: 'Search and browsing' },
   { id: 'work', title: 'Notes and work' },
   { id: 'social_home', title: 'Social' }

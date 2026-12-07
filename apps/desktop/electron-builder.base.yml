@@ -38,9 +38,18 @@ mac:
   hardenedRuntime: true
   entitlements: entitlements.mac.plist
   entitlementsInherit: entitlements.mac.plist
-  # What macOS says when Voice first asks for the microphone.
+  # What macOS says when Voice first asks for the microphone, and when a
+  # Mac app shared with bots (computer.ts, apple.rs) first asks for its data.
   extendInfo:
     NSMicrophoneUsageDescription: Hexbot turns what you say into text when you press the microphone button.
+    NSAppleEventsUsageDescription: Hexbot reads and drafts in Notes, Mail and Messages for bots you gave them, only while you share them with bots.
+    NSCalendarsUsageDescription: Hexbot shows and changes your events for bots you gave Apple Calendar, only while you share Calendar with bots.
+    NSCalendarsFullAccessUsageDescription: Hexbot shows and changes your events for bots you gave Apple Calendar, only while you share Calendar with bots.
+    NSRemindersUsageDescription: Hexbot shows and changes your reminders for bots you gave Reminders, only while you share Reminders with bots.
+    NSRemindersFullAccessUsageDescription: Hexbot shows and changes your reminders for bots you gave Reminders, only while you share Reminders with bots.
+    NSContactsUsageDescription: Hexbot looks people up for bots you gave Contacts, only while you share Contacts with bots.
+    NSLocationUsageDescription: Hexbot tells bots you gave Location where this Mac is when they ask, only while you share Location with bots.
+    NSLocationWhenInUseUsageDescription: Hexbot tells bots you gave Location where this Mac is when they ask, only while you share Location with bots.
   sign: ../../scripts/desktop/mac-sign.cjs
   # electron-builder notarizes only when APPLE_API_KEY, APPLE_API_KEY_ID,
   # and APPLE_API_ISSUER are all present in the release environment.

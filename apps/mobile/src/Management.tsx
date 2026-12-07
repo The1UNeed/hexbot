@@ -63,6 +63,7 @@ import {
   withWaiting
 } from '../../web/src/lib/plugin-rows'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
+import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
 import { skillContent } from '../../web/src/lib/skill-file'
 import type {
   DaemonUpdateOutcome,
@@ -555,6 +556,29 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
               value={!!host.desktop.on}
             />
           </Group>
+          {host.mac_apps?.available ? (
+            <Group
+              title={`Mac apps on ${host.name}`}
+              footer="Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time."
+            >
+              {MAC_APPS.map(app => (
+                <SwitchRow
+                  disabled={offline}
+                  key={app.id}
+                  onValueChange={next =>
+                    call('hexbot.computers.set', {
+                      computer: 'host',
+                      mac_apps: withMacApp(host.mac_apps?.on ?? [], app.id, next)
+                    })
+                  }
+                  subtitle={app.description}
+                  testID={`computers-host-mac-${app.id}`}
+                  title={app.name}
+                  value={(host.mac_apps?.on ?? []).includes(app.id)}
+                />
+              ))}
+            </Group>
+          ) : null}
           {bots(host)}
           {apps(host)}
         </>
@@ -568,7 +592,11 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
             <Row
               key={d.id}
               meta={d.online ? 'Online' : 'Offline'}
-              subtitle={d.os || undefined}
+              subtitle={
+                d.mac_apps?.on.length
+                  ? `${d.os ? `${d.os}. ` : ''}Shares ${macAppNames(d.mac_apps.on)} with bots.`
+                  : d.os || undefined
+              }
               testID={`computers-device-${d.id}`}
               title={d.name}
               trailing={

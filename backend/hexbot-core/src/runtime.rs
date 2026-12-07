@@ -33,6 +33,8 @@ mod connector_tool;
 mod delegation;
 #[path = "runtime_identity.rs"]
 mod identity;
+#[path = "runtime_location.rs"]
+mod location_tool;
 #[path = "runtime_mail.rs"]
 mod mail_tool;
 #[path = "runtime_plugins.rs"]
@@ -2165,6 +2167,12 @@ impl Runtime {
             if mail_tool::offered(&self.home, bot)? {
                 tools.push(mail_tool::descriptor());
             }
+            if mail_tool::messages_offered(&self.home, bot)? {
+                tools.push(mail_tool::messages_descriptor());
+            }
+            if location_tool::offered(&self.home, bot)? {
+                tools.push(location_tool::descriptor());
+            }
             tools.extend(workspace_tool::descriptors(&self.home, bot)?);
         }
         if heartbeat_run {
@@ -3322,7 +3330,7 @@ impl Runtime {
             // A draft card going out takes no other answer, Discard included,
             // until the mailbox has answered.
             if mail.is_none()
-                && request["approval_payload"]["form"]["kind"] == "email_draft"
+                && mail_tool::is_draft(&request["approval_payload"]["form"])
                 && mail_tool::is_sending(&s.id, id)
             {
                 return Err(Error::new(4204, "This email is already on its way."));
@@ -3350,8 +3358,7 @@ impl Runtime {
                 // The plugin card: the keys typed go to the waiting tool only.
                 let form = &request["approval_payload"]["form"];
                 json!({"value": plugin_tool::answer(form, p)?.to_string()})
-            } else if request["approval_payload"]["form"]["kind"] == "email_draft"
-                && choice != "deny"
+            } else if mail_tool::is_draft(&request["approval_payload"]["form"]) && choice != "deny"
             {
                 // The draft card, already sent or saved by `mail_deliver`:
                 // every client shows what went out and where.
@@ -6724,6 +6731,8 @@ impl Runtime {
             vault_tool::LEASE => self.vault_lease(s, args).await,
             vault_tool::RELEASE => self.vault_release(s, args),
             mail_tool::NAME => self.mail_tool(s, args).await,
+            mail_tool::MESSAGES => self.messages_tool(s, args).await,
+            location_tool::NAME => self.location_tool(s, args).await,
             name if workspace_tool::tool(name).is_some() => {
                 self.workspace_tool(s, name, args).await
             }
@@ -9111,7 +9120,7 @@ fn tool_context(name: &str, args: &Value) -> String {
         "hexbot_react" => "emoji",
         "hexbot_bots" | "hexbot_rooms" | "hexbot_jobs" | "hexbot_settings" | "hexbot_heartbeat"
         | "hexbot_plugins" | "hexbot_vault" | "hexbot_passwords" | "hexbot_mail"
-        | "computer_use" | "hexbot_discord" => "action",
+        | "computer_use" | "hexbot_discord" | "hexbot_messages" | "hexbot_location" => "action",
         // The action, as the app words the step: "Reading a document".
         name if workspace_tool::tool(name).is_some() => "action",
         "hexbot_notify" => "message",

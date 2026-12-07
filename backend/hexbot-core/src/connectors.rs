@@ -31,6 +31,13 @@ fn spec(id: &str) -> Result<Value> {
         .find(|s| s["id"] == id)
         .ok_or_else(|| Error::new(4213, format!("unknown connector: {id}")))
 }
+/// A catalog connector's name, as Settings, Plugins shows it.
+pub(crate) fn name(id: &str) -> String {
+    spec(id)
+        .ok()
+        .and_then(|s| s["name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| id.to_owned())
+}
 fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
@@ -879,6 +886,13 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
         {
             state_text = crate::mail::bare(&address).to_owned();
         }
+        // A CalDAV calendar shows who it signs in as.
+        if state == "ready"
+            && id == crate::caldav::ID
+            && let Some(user) = value(home, bot, "CALDAV_USERNAME")?
+        {
+            state_text = user.trim().to_owned();
+        }
         if state == "ready"
             && let Some(p) = &provider
         {
@@ -1251,6 +1265,12 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
     }
     if !missing.is_empty() {
         return Ok(json!({"ok":false,"message":format!("Missing {}.",missing.join(", "))}));
+    }
+    // A CalDAV calendar finds the user's calendars (caldav.rs).
+    if id == crate::caldav::ID {
+        let result = crate::caldav::probe(home, bot).await;
+        save_test(home, id, &result, true)?;
+        return Ok(result);
     }
     // IMAP mail signs in to its two servers (imap.rs).
     if id == crate::imap::ID {
