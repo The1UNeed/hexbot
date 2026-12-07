@@ -159,9 +159,9 @@ const NO_COMMENTS: FileComment[] = []
 /** Which status a conversation shows when several bots are busy in it. */
 const URGENCY: Partial<Record<BotStatus, number>> = { needs_you: 3, stopped: 2, working: 1 }
 const PINNED: Record<string, number> = { needs_you: 0, stopped: 1, working: 2 }
+/** Rows Search and Files read at a time from a long chat, the most the daemon sends at once. */
+const WHOLE_ROWS = 2000
 // A face picked in an app is drawn live, with its colour; otherwise the picture.
-/** Rows a search reads at a time from a long chat, the most the daemon sends at once. */
-const SEARCH_ROWS = 2000
 const faceOf = (b: Bot): FaceSource =>
   b.face
     ? { name: b.display_name, face: b.face }
@@ -1803,17 +1803,19 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [],
     [searchOpen, mobile.chat.messages, mobile.bots, mobile.user?.id, route]
   )
-  // A long bot chat holds only its newest messages; a search reads the rest, so it finds them.
-  // One page at a time, the next once it lands, and none after a page fails.
-  const searchReads = searchOpen && route?.kind === 'section' && mobile.hasEarlier
-  const searchFailed = useRef(false)
-  if (!searchOpen) searchFailed.current = false
+  // A long bot chat holds only its newest messages; Search and Files read the
+  // rest, so they find what is older too. One page at a time, the next once it
+  // lands, and none after a page fails.
+  const wholeWanted = searchOpen || filesOpen
+  const wholeReads = wholeWanted && route?.kind === 'section' && mobile.hasEarlier
+  const wholeFailed = useRef(false)
+  if (!wholeWanted) wholeFailed.current = false
   useEffect(() => {
-    if (!searchReads || mobile.loadingEarlier || searchFailed.current) return
-    void mobileRef.current.loadEarlier(SEARCH_ROWS).catch(() => {
-      searchFailed.current = true
+    if (!wholeReads || mobile.loadingEarlier || wholeFailed.current) return
+    void mobileRef.current.loadEarlier(WHOLE_ROWS).catch(() => {
+      wholeFailed.current = true
     })
-  }, [searchReads, mobile.loadingEarlier])
+  }, [wholeReads, mobile.loadingEarlier])
   const recent = useMemo(
     () =>
       filesOpen

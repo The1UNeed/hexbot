@@ -1048,10 +1048,13 @@ export const useRooms = create<RoomsState>((set, get) => ({
         delete turns[event.actor_id]
       }
 
-      // A message newer than any held adds to the daemon's count from the list.
+      // A message past what the daemon's count covers, and newer than any
+      // held, adds to it.
+      const covered = Math.max(room?.unread_seq ?? 0, current.at(-1)?.seq ?? 0)
+
       const unread =
         room?.unread_count !== undefined &&
-        event.seq > (current.at(-1)?.seq ?? 0) &&
+        event.seq > covered &&
         countsAsUnread(room, event, useMe.getState().me?.id)
           ? room.unread_count + 1
           : room?.unread_count
@@ -1064,6 +1067,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
                 ...room,
                 last_activity_at: event.created_at,
                 unread_count: unread,
+                unread_seq: Math.max(covered, event.seq),
                 updated_at: event.created_at
               }
             }

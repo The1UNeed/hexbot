@@ -66,6 +66,15 @@ describe('the unread count of a room', () => {
     const held = useRooms.getState()
     expect(roomUnreadCount(held.byId.r!, held.eventsByRoom.r ?? [], 'me')).toBe(6)
   })
+
+  it('does not add a message the daemon count already covers', () => {
+    const counted = { ...room(1), unread_seq: 9 }
+    useRooms.setState({ byId: { r: counted }, eventsByRoom: {}, liveTurnsByRoom: {}, order: ['r'] })
+    useRooms.getState().handleEvent('r', event(9, 'message.bot'))
+    expect(useRooms.getState().byId.r?.unread_count).toBe(1)
+    useRooms.getState().handleEvent('r', event(10, 'message.bot'))
+    expect(useRooms.getState().byId.r).toMatchObject({ unread_count: 2, unread_seq: 10 })
+  })
 })
 
 describe('removing the last member', () => {

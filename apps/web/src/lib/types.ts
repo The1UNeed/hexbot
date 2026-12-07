@@ -1438,8 +1438,13 @@ export interface Room {
   pinned_at?: null | number
   /** Messages since you last read it, other than yours. Older daemons leave it out. */
   unread_count?: number
+  /** The newest event `unread_count` covers: later messages add to it. */
+  unread_seq?: number
   /** Bots with a turn running now; older daemons leave it out. */
-  turns?: Pick<RoomTurn, 'asks' | 'bot' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'>[]
+  turns?: Pick<
+    RoomTurn,
+    'asks' | 'bot' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'
+  >[]
   updated_at: number
 }
 

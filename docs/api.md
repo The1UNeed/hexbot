@@ -1364,8 +1364,10 @@ for the next dream, and soul writes are refused. See [Dreaming](dreaming.md).
 
 Room shape: `{id, name, owner_id, main_bot, approval_mode, limits,
 created_at, updated_at, last_activity_at, archived_at, pinned_at, members,
-discord, unread_count}`. `unread_count` is how many messages from bots and
+discord, unread_count, unread_seq}`. `unread_count` is how many messages from bots and
 other people came after the caller's last read (`hexbot.rooms.mark_read`).
+`unread_seq` is the newest event that count covers, read with it: an app adds
+only messages with a later `seq`.
 `discord` is null, or for a room that is a Discord channel
 `{guild_id, channel_id, guild_name, channel_name, url}` (see Discord below;
 `modes` and `latest_seq` are there too, for the room engine, not clients). Member rows

@@ -1378,6 +1378,11 @@ mod tests {
             crate::rooms::unread_count(&conn, "alice", "room").unwrap(),
             2
         );
+        // With the newest event the count covers, so an app adds only later ones.
+        assert_eq!(
+            crate::rooms::unread(&conn, "alice", "room").unwrap(),
+            (2, 5)
+        );
         // Threads between bots and archived chats and rooms stay off the icon.
         assert_eq!(unread_total(&conn, "alice").unwrap(), 4);
         // A heartbeat message adds one, as a finished reply does.

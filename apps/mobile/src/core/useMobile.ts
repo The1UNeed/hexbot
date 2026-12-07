@@ -135,6 +135,8 @@ export function useMobile() {
   const [info, setInfo] = useState<DaemonInfo | null>(null)
   const infoRef = useRef<DaemonInfo | null>(null)
   const refreshSequence = useRef(0)
+  /** The read that last asked who the daemon is: a full refresh, or a reset. */
+  const infoRead = useRef(0)
   const [settings, setSettings] = useState<Settings | null>(null)
   /** The bots' shared computer, once something shows it; events keep it current. */
   const [computer, setComputer] = useState<ComputerStatus | null>(null)
@@ -422,6 +424,7 @@ export function useMobile() {
         part === 'info' ? !parts : !parts || parts.has(part)
       if (want('bots') || want('settings')) clearModels()
       const sequence = ++refreshSequence.current
+      if (!parts) infoRead.current = sequence
       const asked = (parts ?? new Set(ALL_LISTS)) as ReadonlySet<ListPart>
       for (const part of asked) listRead.current.set(part, sequence)
       const before = routeRef.current
@@ -1053,7 +1056,7 @@ export function useMobile() {
           void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
         }
       }
-      // A room's count goes up as its messages land, until its list says otherwise.
+      // A room's count goes up as its messages land past what its list counted.
       if (
         !replayingRoom.current &&
         event.type === 'hexbot.rooms.event' &&
@@ -1066,10 +1069,11 @@ export function useMobile() {
         if (landed && counts && p.room_id !== onScreenId())
           setRooms(list =>
             list.map(r =>
-              r.id === p.room_id
+              r.id === p.room_id && landed.seq > (r.unread_seq ?? 0)
                 ? {
                     ...r,
                     unread_count: (r.unread_count ?? 0) + 1,
+                    unread_seq: landed.seq,
                     last_activity_at: Math.max(r.last_activity_at ?? 0, landed.created_at ?? 0)
                   }
                 : r
@@ -1352,7 +1356,7 @@ export function useMobile() {
       setSections([])
       setInfo(null)
       infoRef.current = null
-      refreshSequence.current++
+      infoRead.current = ++refreshSequence.current
       setSettings(null)
       setUser(null)
       setChoosing(null)
@@ -1423,10 +1427,11 @@ export function useMobile() {
           setLoading(true)
           try {
             const refreshing = refreshRef.current(true)
-            const sequence = refreshSequence.current
+            // A narrower read of some lists since leaves this one standing.
+            const sequence = infoRead.current
             const refreshed = await refreshing
             if (!current()) return
-            if (!refreshed || sequence !== refreshSequence.current) {
+            if (!refreshed || sequence !== infoRead.current) {
               setError('Daemon information changed. Retry opening the conversation.')
               return
             }
