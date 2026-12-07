@@ -1173,7 +1173,7 @@ fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
     Ok(if names.is_empty() {
         json!({
             "ok": false,
-            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Computers; a phone shares in Hexbot's own settings there. Each shares only while Hexbot is open on it."
+            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Computers; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
         })
     } else {
         json!({"ok": true, "message": format!("Shared now by {}.", names.join(", "))})
@@ -1765,8 +1765,15 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
                 let selection = strings(&provider["selection"]);
                 write_all(home, &selection[0], &selection[1], json!(selection[2]))?;
             }
-            let result = probe(home, id, bot).await?;
-            if result["ok"] == true {
+            // A device's connector has nothing to save: it goes to the bot,
+            // and its test says which devices share it now.
+            let device = s["group"] == "devices";
+            let result = if device {
+                devices_probe(home, caller, id)?
+            } else {
+                probe(home, id, bot).await?
+            };
+            if device || result["ok"] == true {
                 db::open(home)?.execute("UPDATE bot_incidents SET resolved_at=? WHERE connector=? AND resolved_at IS NULL",rusqlite::params![now(),id])?;
                 if let Some(bot) = bot
                     && p["enable_for_bot"] != false

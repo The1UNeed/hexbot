@@ -1892,4 +1892,14 @@ async fn connectors_on_your_devices_are_ready_to_give_to_a_bot() {
         .find(|r| r["id"] == "phone_calendar")
         .unwrap();
     assert_eq!(row["state"], "ready");
+    // Setting one up for a bot, as older apps do, gives it to the bot even
+    // with no device sharing it yet, and never asks for a provider.
+    let set = rpc(
+        h,
+        "hexbot.connectors.setup",
+        json!({"id": "apple_calendar", "bot": "owl"}),
+    )
+    .await;
+    assert_eq!(set["test"]["ok"], false);
+    assert!(connectors::enabled(h, "owl", "apple_calendar").unwrap());
 }

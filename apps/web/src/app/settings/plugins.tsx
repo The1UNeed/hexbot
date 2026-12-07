@@ -463,6 +463,9 @@ function ConnectorCard({
   const discordSwitch = useDiscordSwitch()
   const [error, setError] = useState<null | string>(null)
   const connected = isConnected(plugin)
+  // Ready but with no bot yet, as a connector on your devices waits: it says
+  // what it does rather than how it is connected.
+  const waiting = onShelf(plugin)
   const account = Boolean(plugin.connector?.account)
 
   const toggle = (bot: string, on: boolean) => {
@@ -516,12 +519,12 @@ function ConnectorCard({
           <p
             className={cn(
               'mt-0.5 text-[length:var(--text-secondary)]',
-              connected ? 'truncate' : 'line-clamp-2',
+              waiting ? 'line-clamp-2' : 'truncate',
               plugin.state === 'error' ? 'text-danger' : 'text-muted'
             )}
-            title={connected ? plugin.state_text : undefined}
+            title={waiting ? undefined : plugin.state_text}
           >
-            {connected
+            {!waiting
               ? focus && isDiscord(plugin)
                 ? discordBotText(plugin, focus.name)
                 : plugin.state_text
@@ -531,7 +534,7 @@ function ConnectorCard({
       </div>
       <div className="mt-auto flex min-h-[30px] items-center justify-between gap-3 text-[length:var(--text-secondary)] text-muted">
         {/* One that needs fixing says so; its bots wait until it works. */}
-        {connected && plugin.state !== 'error' ? (
+        {!waiting && plugin.state !== 'error' ? (
           <BotStack bots={bots} plugin={plugin} />
         ) : (
           <span />

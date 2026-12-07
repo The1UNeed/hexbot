@@ -2878,7 +2878,11 @@ export function Management({
             </Group>
           ) : null}
           <Group>
-            {p.kind === 'connector' && p.connector && !isDiscord(p)
+            {/* A connector on your devices has nothing to set up here. */}
+            {p.kind === 'connector' &&
+            p.connector &&
+            !isDiscord(p) &&
+            (p.connector.account || p.connector.fields.length || p.connector.providers?.length)
               ? row(
                   // A Google or Microsoft connector signs in; others take keys.
                   p.connector.account
