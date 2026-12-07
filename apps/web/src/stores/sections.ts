@@ -10,8 +10,10 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   botsIntroduce,
   daemonInfo,
+  HISTORY_PAGE,
   messagesFromHistory,
   sectionsCreate,
+  sectionsEarlier,
   sectionsHistory,
   sectionsList,
   sectionsMarkRead,
@@ -132,6 +134,13 @@ export interface SectionsState {
   idsByBot: Record<string, string[]>
   /** Each chat's history reads that succeeded in this window; it only grows. */
   historyReads: Record<string, number>
+  /** Chats whose rows held here start after older ones the daemon still has. */
+  earlierById: Record<string, true>
+  /**
+   * The rows before the oldest held, put in front of the chat's transcript.
+   * False when there were none to read, or the chat changed and read again.
+   */
+  loadEarlier: (id: string, limit?: number) => Promise<boolean>
   liveSessionId: Record<string, string>
   loading: boolean
   loaded: boolean
@@ -309,7 +318,13 @@ export function keepHistory(sectionId: string, sessionId: string): void {
             }
 
             // Only the turn's rows come over; memory and disk both keep them.
-            const read = await sessionHistory(sessionId, cached.cursor)
+            const pages = useConnection.getState().daemon?.history_pages === true
+
+            const read = await sessionHistory(
+              sessionId,
+              cached.cursor,
+              pages ? HISTORY_PAGE : undefined
+            )
 
             if (!current()) {
               return
@@ -317,17 +332,27 @@ export function keepHistory(sectionId: string, sessionId: string): void {
 
             const delta = Boolean(cached.cursor && read.history_delta)
             const rows = delta ? [...cached.rows, ...(read.messages ?? [])] : (read.messages ?? [])
-            const complete = delta ? cached.complete !== false : true
+
+            const { before, complete } = delta
+              ? { before: cached.before, complete: cached.complete !== false }
+              : pageOf(read)
+
             const cursor = read.history_cursor
 
             hold(sectionId, {
+              before,
               complete,
               cursor,
               onDisk: true,
               rows,
               touched: memory?.touched ?? Date.now()
             })
-            await rememberHistory(access.scope, sectionId, { complete, cursor, rows }, current)
+            await rememberHistory(
+              access.scope,
+              sectionId,
+              { before, complete, cursor, rows },
+              current
+            )
           })
         )
         .catch(() => undefined)
@@ -361,7 +386,14 @@ const named = new Map<string, string>()
  * keeps it all, the last few opened only, and only that can rebuild its transcript.
  */
 interface HeldHistory {
+  /** `rows` are the whole history. */
   complete: boolean
+  /**
+   * `rows` are its newest part, from the start of an exchange, and this is
+   * the daemon's token for the rows before them. Like a whole history they
+   * take the rows after them; Load earlier messages reads the rest.
+   */
+  before?: string
   cursor?: string
   daemon: string
   /** Written to disk with this cursor by this window, so an unchanged read need not write. */
@@ -386,39 +418,72 @@ function heldHistory(id: string): HeldHistory | undefined {
     : undefined
 }
 
+/** Rows that take the rows after them: a whole history, or its newest exchanges. */
+const based = (history?: { before?: string; complete?: boolean }) =>
+  Boolean(history && (history.complete || history.before))
+
 function hold(
   id: string,
-  history: Pick<HeldHistory, 'complete' | 'cursor' | 'onDisk' | 'rows' | 'touched'>
+  history: Pick<HeldHistory, 'before' | 'complete' | 'cursor' | 'onDisk' | 'rows' | 'touched'>
 ): HeldHistory | undefined {
   const daemon = useConnection.getState().daemon?.install_id
 
   if (!daemon) {
     held.delete(id)
+    publishEarlier()
 
     return undefined
   }
 
   const part = boundedHistory(history.rows)
+  const kept = based(history)
 
   held.set(id, {
     ...history,
+    before: kept ? history.before || undefined : undefined,
     daemon,
     part,
-    rows: history.complete ? history.rows : part,
+    rows: kept ? history.rows : part,
     scope: activeCacheScope()
   })
 
-  // Past the most recent few, a whole history that does not fit keeps only its newest part.
+  // Past the most recent few, a history that does not fit keeps only its newest part.
   const whole = [...held]
-    .filter(([, item]) => item.complete && item.part.length < item.rows.length)
+    .filter(([, item]) => based(item) && item.part.length < item.rows.length)
     .sort(([, a], [, b]) => b.touched - a.touched)
 
   for (const [key, item] of whole.slice(WHOLE_HISTORIES)) {
-    held.set(key, { ...item, complete: false, rows: item.part })
+    held.set(key, { ...item, before: undefined, complete: false, rows: item.part })
   }
+
+  publishEarlier()
 
   return held.get(id)
 }
+
+/** Which chats Load earlier messages can read further back in. */
+function publishEarlier() {
+  const next: Record<string, true> = {}
+
+  for (const [id, item] of held) {
+    if (item.before) {
+      next[id] = true
+    }
+  }
+
+  const shown = useSections.getState().earlierById
+  const keys = Object.keys(next)
+
+  if (keys.length !== Object.keys(shown).length || keys.some(id => !shown[id])) {
+    useSections.setState({ earlierById: next })
+  }
+}
+
+/** What a read with `history_limit` says about the rows it sent. */
+const pageOf = (read: { history_before?: null | string }) => ({
+  before: read.history_before || undefined,
+  complete: !read.history_before
+})
 
 /**
  * The live sessions whose transcript is exactly what a read with this cursor
@@ -548,6 +613,7 @@ export const useSections = create<SectionsState>((set, get) => ({
     )
   },
   choosing: null,
+  earlierById: {},
   error: null,
   historyReads: {},
   idsByBot: {},
@@ -565,6 +631,7 @@ export const useSections = create<SectionsState>((set, get) => ({
     set({
       byId: {},
       cachedMessages: {},
+      earlierById: {},
       idsByBot: {},
       sendingTitles: {},
       loading: false,
@@ -666,6 +733,9 @@ export const useSections = create<SectionsState>((set, get) => ({
       )
     }
 
+    // Only the newest rows of a long chat come over; Load earlier messages reads the rest.
+    const limit = daemon?.history_pages ? HISTORY_PAGE : undefined
+
     const read = async (): ReturnType<SectionsState['open']> => {
       if (!current()) {
         throw new Error('The selected daemon changed. Open this chat again.')
@@ -680,18 +750,23 @@ export const useSections = create<SectionsState>((set, get) => ({
         throw new Error('The selected daemon changed. Open this chat again.')
       }
 
-      // A whole history on disk takes the rows after it, like one held here.
-      if (!memory && disk?.complete && disk.cursor) {
-        memory = hold(id, { ...disk, complete: true, onDisk: true, touched: Date.now() })
+      // A history on disk that takes the rows after it, like one held here.
+      if (!memory && based(disk) && disk?.cursor) {
+        memory = hold(id, {
+          ...disk,
+          complete: disk.complete === true,
+          onDisk: true,
+          touched: Date.now()
+        })
       } else if (!memory && !disk && daemon?.section_history && !get().liveSessionId[id]) {
         // Nothing to show: the stored history comes first, without waiting for
         // the bot to start, and the open after it sends only what is newer.
         try {
-          const first = await sectionsHistory(id)
+          const first = await sectionsHistory(id, undefined, false, limit)
 
           if (current()) {
             memory = hold(id, {
-              complete: true,
+              ...pageOf(first),
               cursor: first.history_cursor,
               rows: first.messages ?? [],
               touched: Date.now()
@@ -727,12 +802,12 @@ export const useSections = create<SectionsState>((set, get) => ({
         }))
       }
 
-      // Only a whole history can take the rows after it and rebuild the transcript.
-      const cursor = memory?.complete ? memory.cursor : undefined
+      // Only rows that start an exchange can take the rows after them and rebuild the transcript.
+      const cursor = based(memory) ? memory!.cursor : undefined
       let result
 
       try {
-        result = await sectionsOpen(id, cursor)
+        result = await sectionsOpen(id, cursor, limit)
       } catch (error) {
         // A report can supersede a failed read as well as a successful snapshot.
         if (current() && (reloads.get(id) ?? 0) !== asked) {
@@ -756,6 +831,7 @@ export const useSections = create<SectionsState>((set, get) => ({
           }
 
           held.delete(id)
+          publishEarlier()
           set(state => ({ cachedMessages: withoutKey(state.cachedMessages, id) }))
           await forgetHistory(scope, id)
         }
@@ -774,6 +850,12 @@ export const useSections = create<SectionsState>((set, get) => ({
       const messages = delta ? [...memory!.rows, ...appended] : appended
       const unchanged = delta && !appended.length
 
+      const page = delta
+        ? { before: memory!.before, complete: memory!.complete }
+        : limit
+          ? pageOf(result)
+          : { before: undefined, complete: true }
+
       const snapshotCurrent = () =>
         current() &&
         (reloads.get(id) ?? 0) === asked &&
@@ -791,7 +873,7 @@ export const useSections = create<SectionsState>((set, get) => ({
         await rememberHistory(
           authorized!.scope,
           id,
-          { complete: true, cursor: result.history_cursor, rows: messages },
+          { ...page, cursor: result.history_cursor, rows: messages },
           snapshotCurrent
         )
       }
@@ -807,7 +889,7 @@ export const useSections = create<SectionsState>((set, get) => ({
       }
 
       hold(id, {
-        complete: true,
+        ...page,
         cursor: result.history_cursor,
         onDisk: write || (unchanged && memory?.onDisk),
         rows: messages,
@@ -956,7 +1038,8 @@ export const useSections = create<SectionsState>((set, get) => ({
         return
       }
 
-      const result = await sectionsHistory(id, known?.cursor, true)
+      const limit = daemon.history_pages ? HISTORY_PAGE : undefined
+      const result = await sectionsHistory(id, known?.cursor, true, limit)
 
       if (!current()) {
         return
@@ -969,7 +1052,11 @@ export const useSections = create<SectionsState>((set, get) => ({
         delta && !appended.length && memory
           ? memory
           : hold(id, {
-              complete: delta ? known!.complete : true,
+              ...(delta
+                ? { before: known!.before, complete: known!.complete }
+                : limit
+                  ? pageOf(result)
+                  : { complete: true }),
               cursor: result.history_cursor,
               onDisk: cacheCurrent(access),
               rows: delta ? [...known!.rows, ...appended] : appended,
@@ -990,6 +1077,94 @@ export const useSections = create<SectionsState>((set, get) => ({
         void rememberHistory(access!.scope, id, entry, current)
       }
     })
+  },
+
+  async loadEarlier(id, limit = HISTORY_PAGE) {
+    if (!heldHistory(id)?.before) {
+      return false
+    }
+
+    const { target, epoch } = useConnection.getState()
+    const activeRead = sectionRead(id)
+    const access = cacheAccess()
+
+    const current = () => {
+      const next = useConnection.getState()
+
+      return activeRead() && next.target === target && next.epoch === epoch
+    }
+
+    // Queued with this chat's reads, so the rows it goes in front of stay put.
+    // The page back is read when its turn comes: one queued before may have moved it.
+    const outcome = await syncHistory(access, id, async () => {
+      const before = heldHistory(id)?.before
+
+      if (!current() || !before) {
+        return 'stale' as const
+      }
+
+      let page
+
+      try {
+        page = await sectionsEarlier(id, before, limit)
+      } catch (error) {
+        const latest = heldHistory(id)
+
+        // The chat changed since these rows were read: they no longer take
+        // the rows after them, and the next open reads its newest again.
+        if ((error as { code?: number } | null)?.code === 4247 && latest?.before === before) {
+          hold(id, { ...latest, before: undefined, complete: false })
+
+          return 'changed' as const
+        }
+
+        throw error
+      }
+
+      const latest = heldHistory(id)
+
+      if (!current() || latest?.before !== before) {
+        return 'stale' as const
+      }
+
+      const older = page.messages ?? []
+
+      const entry = hold(id, {
+        ...pageOf(page),
+        cursor: latest.cursor,
+        // The disk keeps the newest part with its own token.
+        onDisk: latest.onDisk,
+        rows: [...older, ...latest.rows],
+        touched: Date.now()
+      })
+
+      const live = get().liveSessionId[id]
+      const shown = live ? useTranscripts.getState().bySession[live] : undefined
+
+      if (live && shown) {
+        useTranscripts.getState().prepend(live, chatMessages(older))
+        const built = hydrated.get(live)
+        const after = useTranscripts.getState().bySession[live]
+
+        // What a read built is still what shows, older messages and all.
+        if (built?.messages === shown.messages && after) {
+          hydrated.set(live, { cursor: built.cursor, messages: after.messages })
+        }
+      } else if (entry && get().cachedMessages[id]) {
+        // Not live yet, or its open failed: what shows is what this window holds.
+        set(state => ({
+          cachedMessages: { ...state.cachedMessages, [id]: chatMessages(entry.rows) }
+        }))
+      }
+
+      return 'loaded' as const
+    })
+
+    if (outcome === 'changed' && current()) {
+      await get().open(id)
+    }
+
+    return outcome === 'loaded'
   },
 
   async openThread(id, peer) {

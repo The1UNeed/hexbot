@@ -4224,19 +4224,19 @@ impl Runtime {
             } else {
                 (self.open_session(caller, &bot, stored).await?, None)
             };
-            let cursor = if method == "hexbot.sections.open" {
-                p["history_cursor"].as_str()
+            // The kickoff only checks that the section is empty.
+            let read = if method == "hexbot.sections.open" {
+                store::history_page(&self.home, stored, p)?
             } else {
-                None
+                store::history_page(&self.home, stored, &json!({"history_limit":1}))?
             };
-            let (messages, cursor, delta) = store::history_since(&self.home, stored, cursor)?;
             let summary = store::summary(&self.home, stored)?;
             section["live_session_id"] = json!(s.id);
             section["preview"] =
                 crate::catalog::section(&self.home, caller, stored)?["preview"].clone();
             section["message_count"] = summary["message_count"].clone();
             if method == "hexbot.bots.introduce" {
-                if !messages.is_empty() {
+                if read["messages"].as_array().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::new(
                         4243,
                         "The section already has messages; the kickoff is for a new one.",
@@ -4259,7 +4259,8 @@ impl Runtime {
                 .await?;
                 return Ok(json!({"section":section,"submitted":true}));
             }
-            let mut result = json!({"section":section,"messages":messages,"history_cursor":cursor,"history_delta":delta});
+            let mut result = read;
+            result["section"] = section;
             let seq = self.next_usage_seq();
             result["context"] = Self::context_usage(&s, false, seq).await;
             s.usage_sent.fetch_max(seq, Ordering::AcqRel);
@@ -4458,11 +4459,7 @@ impl Runtime {
                 }
                 Ok(result)
             }
-            "session.history" => {
-                let (messages, cursor, delta) =
-                    store::history_since(&self.home, &s.stored, p["history_cursor"].as_str())?;
-                Ok(json!({"messages":messages,"history_cursor":cursor,"history_delta":delta}))
-            }
+            "session.history" => store::history_page(&self.home, &s.stored, p),
             "session.usage" => Ok(json!({"usage":store::usage(&self.home,&s.stored)?})),
             "session.status" => {
                 Ok(json!({"status":if s.state.lock().unwrap().busy{"working"}else{"idle"}}))
@@ -4617,13 +4614,14 @@ impl Runtime {
             _ => Err(Error::new(-32601, "unknown runtime method")),
         }
     }
-    /// A turn in `s` ended at `now`: the chat shows unread until someone sees
-    /// it. Called before the turn's `message.complete`, because an app with the
-    /// chat on screen marks it read at once and a later stamp would undo that.
+    /// A turn in `s` ended at `now`: the chat shows unread, one more message,
+    /// until someone sees it. Called before the turn's `message.complete`,
+    /// because an app with the chat on screen marks it read at once and a
+    /// later stamp would undo that.
     fn mark_done(&self, s: &Live, now: f64) -> Result<()> {
         let conn = db::open(&self.home)?;
         conn.execute(
-            "UPDATE sections SET updated_at=?,done_at=? WHERE id=?",
+            "UPDATE sections SET updated_at=?,done_at=?,unread_count=unread_count+1 WHERE id=?",
             params![now, now, s.stored],
         )?;
         crate::catalog::stamp_chat_activity(&conn, &s.stored, now)?;

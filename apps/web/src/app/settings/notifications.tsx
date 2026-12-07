@@ -126,7 +126,7 @@ function Phones() {
 
   return (
     <Group
-      description="A reply still unread 30 seconds after it finished, or a bot waiting on you, wakes your phones. The push names no bot and holds no message."
+      description="A reply nobody has seen within a few seconds, or a bot waiting on you, wakes your phones. The push names no bot and holds no message; the icon shows how many are unread."
       title="Phones"
     >
       {connect && !connect.registered ? (

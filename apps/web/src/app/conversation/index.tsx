@@ -248,14 +248,23 @@ export function botBubbleStyle(color: null | string): CSSProperties {
 /** The transcript column: centred and capped so lines stay readable on wide windows. */
 export const transcriptClass = 'mx-auto max-w-[52rem] px-5 py-2'
 
-export function LoadEarlierMessages({ onClick }: { onClick: () => void }) {
+export function LoadEarlierMessages({
+  onClick,
+  pending = false
+}: {
+  onClick: () => void
+  /** Older messages are on their way from the daemon. */
+  pending?: boolean
+}) {
   return (
     <button
-      className="hex-focus mx-auto mb-3 block rounded-full px-3 py-1 text-[length:var(--text-secondary)] text-muted transition-colors duration-[var(--hex-motion-fast)] hover:bg-surface-2 hover:text-foreground"
+      aria-busy={pending || undefined}
+      className="hex-focus mx-auto mb-3 block rounded-full px-3 py-1 text-[length:var(--text-secondary)] text-muted transition-colors duration-[var(--hex-motion-fast)] hover:bg-surface-2 hover:text-foreground disabled:hover:bg-transparent"
+      disabled={pending}
       onClick={onClick}
       type="button"
     >
-      Load earlier messages
+      {pending ? 'Loading earlier messages…' : 'Load earlier messages'}
     </button>
   )
 }
@@ -2258,6 +2267,50 @@ function BotConversation() {
     [ready, kept, cached, transcript?.messages]
   )
 
+  // A long chat holds only its newest messages; the daemon has the rest.
+  const earlierOnDaemon = useSections(state =>
+    Boolean(params.section && state.earlierById[params.section])
+  )
+
+  const [fetchingEarlier, setFetchingEarlier] = useState<string | null>(null)
+
+  const fetchedAnchor = useRef<{
+    first?: string
+    height: number
+    section: string
+    top: number
+  } | null>(null)
+
+  const showEarlier = () => {
+    const id = params.section
+
+    if (messages.length > visible || !id) {
+      loadEarlier()
+
+      return
+    }
+
+    // Everything held shows. The window grows now, which changes nothing on
+    // screen, so the older messages come in above in one go, where the reader is kept.
+    const node = viewport.current
+
+    fetchedAnchor.current = node
+      ? { first: messages[0]?.id, height: node.scrollHeight, section: id, top: node.scrollTop }
+      : null
+    setWindow({ section: id, count: Math.max(visible, PAGE) + PAGE })
+    setFetchingEarlier(id)
+    void useSections
+      .getState()
+      .loadEarlier(id)
+      .then(loaded => {
+        if (!loaded && fetchedAnchor.current?.section === id) {
+          fetchedAnchor.current = null
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => setFetchingEarlier(current => (current === id ? null : current)))
+  }
+
   // A search result older than the shown part widens the window to reach it.
   const jump = useSearch(state => state.jump)
   const jumpIndex = jump ? messages.findIndex(message => message.id === jump.id) : -1
@@ -2518,6 +2571,17 @@ function BotConversation() {
       clarifies.filter(card => !card.expired && !Object.keys(card.answers).length).length
   })
   const shown = messages.slice(-visible)
+  const firstShown = shown[0]?.id
+
+  useLayoutEffect(() => {
+    const node = viewport.current
+    const anchor = fetchedAnchor.current
+
+    if (node && anchor && anchor.section === params.section && anchor.first !== firstShown) {
+      node.scrollTop = anchor.top + node.scrollHeight - anchor.height
+      fetchedAnchor.current = null
+    }
+  }, [firstShown, params.section])
 
   // Messages, question cards and approval cards in the order they happened.
   // Restored history (createdAt 0) stays first, each question it asked and
@@ -3281,8 +3345,12 @@ function BotConversation() {
         ) : (
           <div className={transcriptClass} key={params.section}>
             {/* Not while the first page fills in, or it flashes at the top. */}
-            {messages.length > Math.max(visible, PAGE) ? (
-              <LoadEarlierMessages onClick={loadEarlier} />
+            {messages.length > Math.max(visible, PAGE) ||
+            (earlierOnDaemon && visible >= PAGE && messages.length > 0) ? (
+              <LoadEarlierMessages
+                onClick={showEarlier}
+                pending={fetchingEarlier === params.section}
+              />
             ) : null}
             {timeline.map((item, position) => {
               if (item.kind === 'clarify') {

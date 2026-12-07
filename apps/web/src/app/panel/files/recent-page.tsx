@@ -22,6 +22,7 @@ import { useUi } from '../../../stores/ui'
 import { fileTab, useVisuals } from '../../../stores/visuals'
 import { openFile } from '../../conversation/file-tab'
 import { Empty, headingClass, listClass, rowClass, RowIcon, shortTime } from '../rows'
+import { useWholeChat } from '../use-whole-chat'
 
 // Stable empty value: a fresh [] per render would re-run the memo.
 const NO_MESSAGES: Message[] = []
@@ -90,6 +91,7 @@ export function RecentPage() {
   const askable = !useUi(state => state.peerRoute)
   const liveId = useLiveSessionId(section)
   const messages = useTranscript(liveId)?.messages ?? NO_MESSAGES
+  useWholeChat(section, true)
   const opened = useOpenedFiles(section)
   const tabs = useVisuals(state => state.tabs)
   const name = bot?.display_name ?? 'The bot'

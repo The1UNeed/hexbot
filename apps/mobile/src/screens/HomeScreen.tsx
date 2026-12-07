@@ -16,6 +16,7 @@ import {
   BotFace,
   Button,
   ContextMenu,
+  CountBadge,
   EdgeFade,
   EmptyState,
   Field,
@@ -500,17 +501,24 @@ function PinnedFace({
 function PinnedFaceBody({ conversation: c }: { conversation: ConversationSummary }) {
   return (
     <>
-      {c.kind === 'room' ? (
-        <RoomFace
-          discord={c.discord}
-          members={c.members ?? []}
-          name={c.name}
-          size={64}
-          status={c.status}
-        />
-      ) : (
-        <BotFace {...(c.face ?? { name: c.name })} size={64} status={c.status} />
-      )}
+      <View>
+        {c.kind === 'room' ? (
+          <RoomFace
+            discord={c.discord}
+            members={c.members ?? []}
+            name={c.name}
+            size={64}
+            status={c.status}
+          />
+        ) : (
+          <BotFace {...(c.face ?? { name: c.name })} size={64} status={c.status} />
+        )}
+        {c.unreadCount ? (
+          <View style={styles.pinnedCount}>
+            <CountBadge count={c.unreadCount} testID={`unread-${c.id}`} />
+          </View>
+        ) : null}
+      </View>
       <Text numberOfLines={1} style={styles.pinnedName} variant="footnote">
         {c.name}
       </Text>
@@ -848,6 +856,7 @@ function ConversationRow({
       accessibilityLabel={[
         c.name,
         c.pinned ? 'pinned' : null,
+        unreadLabel(c.unreadCount),
         conversationLine(c, theme).text,
         formatListTime(c.updatedAt)
       ]
@@ -910,19 +919,39 @@ function RowBody({
             />
           ) : null}
           {time ? (
-            <Text style={{ color: theme.faint }} variant="footnote">
+            <Text
+              style={{ color: c.unreadCount ? theme.accent : theme.faint }}
+              variant="footnote"
+            >
               {time}
             </Text>
           ) : null}
         </View>
-        {line ? (
-          <Text numberOfLines={1} style={color ? { color } : null} tone="muted" variant="callout">
-            {line}
-          </Text>
+        {line || c.unreadCount ? (
+          <View style={styles.rowFoot}>
+            <Text
+              numberOfLines={1}
+              style={[styles.fill, color ? { color } : null]}
+              tone="muted"
+              variant="callout"
+            >
+              {line ?? ''}
+            </Text>
+            <CountBadge
+              count={c.unreadCount ?? 0}
+              label={unreadLabel(c.unreadCount) ?? undefined}
+              testID={`unread-${c.id}`}
+            />
+          </View>
         ) : null}
       </View>
     </>
   )
+}
+
+/** "3 unread messages", or nothing. */
+function unreadLabel(count = 0) {
+  return count > 0 ? `${count} unread ${count === 1 ? 'message' : 'messages'}` : null
 }
 
 function roomLine(c: ConversationSummary) {
@@ -1090,6 +1119,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8
   },
   pinnedName: { maxWidth: '100%', paddingHorizontal: 6 },
+  pinnedCount: { position: 'absolute', right: -6, top: -4 },
   menuItem: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -1107,6 +1137,7 @@ const styles = StyleSheet.create({
   },
   rowBody: { flex: 1, gap: 3, minWidth: 0 },
   rowHead: { alignItems: 'baseline', flexDirection: 'row', gap: 8 },
+  rowFoot: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   rowName: { flex: 1, fontWeight: '500' },
   search: {
     alignItems: 'center',

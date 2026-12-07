@@ -225,3 +225,148 @@ fn history_reads_leave_out_image_bytes_and_keep_the_words() {
     // The stored rows, which the bot's context is built from, keep the image.
     assert_eq!(history(h, "chat").unwrap()[0]["content"][1], shot);
 }
+
+/// Exchanges of a user row, an assistant row and a tool row, numbered from 1.
+fn exchanges(h: &Path, stored: &str, count: usize) {
+    for n in 1..=count {
+        append(h, stored, json!({"role":"user","text":format!("ask {n}")})).unwrap();
+        append(h, stored, json!({"role":"assistant","text":format!("call {n}"),"tool_calls":[{"id":format!("t{n}")}]})).unwrap();
+        append(
+            h,
+            stored,
+            json!({"role":"tool","tool_call_id":format!("t{n}"),"text":format!("result {n}")}),
+        )
+        .unwrap();
+    }
+}
+
+fn texts(page: &Value) -> Vec<String> {
+    page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn history_limit_sends_the_newest_exchanges_and_pages_back_to_the_start() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    exchanges(h, "chat", 30);
+    // 20 rows reach back into exchange 24; the page starts at its user row.
+    let tail = history_page(h, "chat", &json!({"history_limit":20})).unwrap();
+    assert_eq!(tail["history_delta"], false);
+    let rows = texts(&tail);
+    assert_eq!(rows.len(), 21);
+    assert_eq!(rows[0], "ask 24");
+    assert_eq!(rows.last().unwrap(), "result 30");
+    let mut before = tail["history_before"].as_str().unwrap().to_owned();
+    let mut all = rows;
+    loop {
+        let page = history_page(
+            h,
+            "chat",
+            &json!({"history_before":before,"history_limit":20}),
+        )
+        .unwrap();
+        let older = texts(&page);
+        assert_eq!(older[0].split(' ').next(), Some("ask"));
+        all.splice(0..0, older);
+        match page["history_before"].as_str() {
+            Some(next) => before = next.to_owned(),
+            None => break,
+        }
+    }
+    assert_eq!(all.len(), 90);
+    assert_eq!(all[0], "ask 1");
+    let whole: Vec<_> = history(h, "chat")
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(all, whole);
+    // A short chat is whole: nothing before it.
+    exchanges(h, "short", 2);
+    let page = history_page(h, "short", &json!({"history_limit":20})).unwrap();
+    assert_eq!(texts(&page).len(), 6);
+    assert!(page["history_before"].is_null());
+}
+
+#[test]
+fn a_page_at_the_most_rows_still_reaches_back_to_its_exchange() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    exchanges(h, "chat", 1);
+    append(h, "chat", json!({"role":"user","text":"long ask"})).unwrap();
+    for n in 0..2004 {
+        append(h, "chat", json!({"role":"tool","text":format!("step {n}")})).unwrap();
+    }
+    // 2000 rows end inside the long exchange; the page grows back to its user row.
+    let page = history_page(h, "chat", &json!({"history_limit":2000})).unwrap();
+    let rows = texts(&page);
+    assert_eq!(rows.len(), 2005);
+    assert_eq!(rows[0], "long ask");
+    assert!(page["history_before"].is_string());
+}
+
+#[test]
+fn history_limit_appends_after_a_cursor_unless_too_much_came_since() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    exchanges(h, "chat", 30);
+    let tail = history_page(h, "chat", &json!({"history_limit":20})).unwrap();
+    let cursor = tail["history_cursor"].as_str().unwrap().to_owned();
+    // The same cursor the whole read gives: either kind of read can follow.
+    assert_eq!(cursor, history_since(h, "chat", None).unwrap().1);
+    exchanges(h, "chat", 1);
+    let next = history_page(
+        h,
+        "chat",
+        &json!({"history_limit":20,"history_cursor":cursor}),
+    )
+    .unwrap();
+    assert_eq!(next["history_delta"], true);
+    assert_eq!(texts(&next), ["ask 1", "call 1", "result 1"]);
+    assert!(next.get("history_before").is_none());
+    // More than the limit since: the newest rows again, to replace what is held.
+    exchanges(h, "chat", 10);
+    let late = history_page(
+        h,
+        "chat",
+        &json!({"history_limit":20,"history_cursor":cursor}),
+    )
+    .unwrap();
+    assert_eq!(late["history_delta"], false);
+    assert_eq!(texts(&late).last().unwrap(), "result 10");
+    assert!(late["history_before"].is_string());
+    // Without a limit nothing changes: the whole history, or what came since.
+    let whole = history_page(h, "chat", &json!({})).unwrap();
+    assert_eq!(texts(&whole).len(), 123);
+    assert!(whole.get("history_before").is_none());
+}
+
+#[test]
+fn history_before_refuses_a_chat_that_changed_and_strips_images() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    exchanges(h, "chat", 30);
+    append(h, "chat", json!({"role":"user","text":"look","content":[{"type":"image","data":"AAAA","mimeType":"image/png"}]})).unwrap();
+    let tail = history_page(h, "chat", &json!({"history_limit":20})).unwrap();
+    let last = tail["messages"].as_array().unwrap().last().unwrap().clone();
+    assert!(last["content"][0].get("data").is_none());
+    let before = tail["history_before"].as_str().unwrap().to_owned();
+    open(h)
+        .unwrap()
+        .execute(
+            "DELETE FROM native_messages WHERE session_id='chat' AND seq=2",
+            [],
+        )
+        .unwrap();
+    let error = history_page(h, "chat", &json!({"history_before":before})).unwrap_err();
+    assert_eq!(error.code, 4247);
+    for bad in ["", "b1:other:0:5", "v1:chat:0:5"] {
+        let error = history_page(h, "chat", &json!({"history_before":bad})).unwrap_err();
+        assert_eq!(error.code, 4247, "{bad}");
+    }
+}

@@ -184,9 +184,10 @@ delay, a bandwidth cap, stalls and drops (`docs/testing.md`).
   still queued behind it answers 4002 until its own turn starts. A prompt or
   steer starting `/hexbot-recall` is refused with 4202.
   `hexbot.info.recall: true` advertises the method.
-- History: `session.history {session_id, history_cursor?}` → `{messages,
-  history_cursor: string, history_delta: boolean}`, using the same cursor
-  rules as `hexbot.sections.open`; `session.events.since {session_id,
+- History: `session.history {session_id, history_cursor?, history_limit?}` →
+  `{messages, history_cursor: string, history_delta: boolean,
+  history_before?}`, using the same cursor and page rules as
+  `hexbot.sections.open`; `session.events.since {session_id,
   last_seen, until?}` on reconnect, for clients that do not resume (see
   Connection). A client sends `until` as the new socket's `gateway.ready`
   `seq`: the replay then stops where that socket's live events start, so a
@@ -853,7 +854,13 @@ manual recovery. This does not reconstruct data already purged by an older build
 
 Section shape: `{id, bot, title, title_by: "bot" | null, created_at,
 updated_at, archived_at | null, done_at | null, preview, message_count,
-live_session_id | null, peer_bot | null, purpose | null}`
+live_session_id | null, peer_bot | null, purpose | null, unread_count}`
+
+`unread_count` is how many of the bot's messages you have not seen there:
+each finished reply and each heartbeat message adds one, and
+`hexbot.sections.mark_read` sets it back to 0. Apps show it beside the chat
+in their lists, and the phone's icon badge is the total over chats and rooms.
+Daemons from before it leave it out; apps then count an unread chat as one.
 
 `peer_bot` is set on a thread: the private conversation in which `peer_bot`
 messages `bot` through `message_bot`. `purpose` is set on a section
@@ -900,9 +907,9 @@ returned by `open`.
   another message. Cancelled or obsolete lookups do not save a choice.
 - `hexbot.sections.thread {bot, peer}` → `{section: Section | null}`: the
   caller's thread on `bot` whose sender is `peer`. It never creates one.
-- `hexbot.sections.open {id, history_cursor?}` → `{section: Section,
+- `hexbot.sections.open {id, history_cursor?, history_limit?}` → `{section: Section,
   messages: [Message], history_cursor: string, history_delta: boolean,
-  context: Context, pending_clarify?, busy, pending_requests, asks?}` (resumes the
+  history_before?, context: Context, pending_clarify?, busy, pending_requests, asks?}` (resumes the
   stored session on the bot's profile; idempotent if live). If the bot is waiting on an approval,
   the daemon sends its `approval.request` event again so a reloaded client
   gets the card back; clients dedupe on `request_id`. `busy` says whether a
@@ -927,8 +934,10 @@ returned by `open`.
   them, with a small card under them that offers Retry. Late replies from an
   obsolete route or daemon do not redirect the current view.
 
-- `hexbot.sections.history {id, history_cursor?}` → `{messages: [Message],
-  history_cursor: string, history_delta: boolean}`: the section's stored
+- `hexbot.sections.history {id, history_cursor?, history_limit?}` →
+  `{messages: [Message], history_cursor: string, history_delta: boolean,
+  history_before?}`, or with `history_before` instead of a cursor
+  `{messages, history_before}` (see Pages below): the section's stored
   history, read without starting its bot, so it carries no `busy`, cards or
   live session. Apps read every bot's chat ahead with it and keep it current,
   so switching to a bot shows its chat at once; `hexbot.sections.open` still
@@ -948,6 +957,26 @@ cursors also return full history rather than an error. The cursor format is
 private; clients must not construct or interpret it. After a canonical chat
 replacement, resolve and open the new ID as above; an old conversation's cursor
 cannot make that replacement return a delta, even when message IDs were copied.
+
+Pages. A long chat's full history can be megabytes, most of it tool output
+nobody scrolls back to, so apps ask for its newest rows. With
+`history_limit` (20 to 2000 rows), a read that would return the full history
+returns only the newest rows, at least that many and back to the start of
+an exchange (a user message), so no tool result is parted from the call that
+made it. `history_before` then names the rows before them, or is null when
+they reach the start. A read with a valid cursor still appends, unless more
+than the limit came since; then it replaces the snapshot with the newest
+rows the same way. Rows from the start of an exchange take the rows after
+them like a full history: keep them with their cursor and their
+`history_before`. `hexbot.sections.history {id, history_before,
+history_limit?}` returns `{messages, history_before}`, the rows before that
+point, oldest first, to put in front of the rows held, and the token for the
+rows before those, or null. A chat that changed since the token was given
+(the same changes that invalidate a cursor) returns `4247`; read its newest
+rows again. The token is as private as the cursor. Daemons that page say
+`history_pages: true` in `hexbot.info`; others ignore both fields and return
+the full history. Apps ask for 100 rows and show Load earlier messages for
+the rest.
 Older daemons omit both cursor fields and always return full history.
 A row's `content` keeps its text parts, but its image parts carry no `data`:
 apps show a row's words, and screenshots from the bots' computer alone can
@@ -1033,11 +1062,12 @@ context of its own; the meter belongs to bot sections.
   on `message.complete`. It leaves `done_at` alone: the daemon sets it when the
   turn ends, before `message.complete`, so a touch cannot undo a read made on
   another device.
-- `hexbot.sections.mark_read {id}` → `{section: Section}` clears `done_at`:
-  the user has seen the finished work. Broadcasts `hexbot.sections.changed`,
-  so the green dot clears on every device. Clients call it only while the chat
-  is on screen and the app or tab is in front: a reply in a bot's chat that is still unread 30 seconds after
-  it finished wakes the owner's phones (see `hexbot.devices.set_push`). A
+- `hexbot.sections.mark_read {id}` → `{section: Section}` clears `done_at`
+  and sets `unread_count` to 0: the user has seen the finished work.
+  Broadcasts `hexbot.sections.changed`, so the count clears on every device.
+  Clients call it only while the chat is on screen and the app or tab is in
+  front: a reply in a bot's chat that is still unread 4 seconds after it
+  finished wakes the owner's phones (see `hexbot.devices.set_push`). A
   failed or stopped turn, a thread between bots, an archived chat and a bot
   whose Notify me is off wake nothing.
 
@@ -1334,7 +1364,11 @@ for the next dream, and soul writes are refused. See [Dreaming](dreaming.md).
 
 Room shape: `{id, name, owner_id, main_bot, approval_mode, limits,
 created_at, updated_at, last_activity_at, archived_at, pinned_at, members,
-discord}`. `discord` is null, or for a room that is a Discord channel
+discord, unread_count, unread_seq}`. `unread_count` is how many messages from bots and
+other people came after the caller's last read (`hexbot.rooms.mark_read`).
+`unread_seq` is the newest event that count covers, read with it: an app adds
+only messages with a later `seq`.
+`discord` is null, or for a room that is a Discord channel
 `{guild_id, channel_id, guild_name, channel_name, url}` (see Discord below;
 `modes` and `latest_seq` are there too, for the room engine, not clients). Member rows
 include `display_name` for bots and for the owner, and keep `left_at` after
@@ -2437,9 +2471,11 @@ and [provider setup guide](https://hexbot.app/docs/providers/).
 - `hexbot.devices.revoke {id}` → `{revoked: true}`
 - `hexbot.devices.set_push {token, platform}` → `{ok: true}` stores the
   calling device's Expo push token (`ExponentPushToken[...]`) and platform
-  (`ios` or `android`) for pushes about heartbeat messages, unread replies
-  in a bot's chat, and approval and question cards there still unanswered 30
-  seconds after they appeared; `{token: null}` stops them. Only
+  (`ios` or `android`) for pushes about heartbeat messages, replies in a
+  bot's chat still unread 4 seconds after they finished, and approval and
+  question cards there still unanswered 30 seconds after they appeared;
+  `{token: null}` stops them. Each push sets the app's icon badge to the
+  owner's unread count over chats and rooms. Only
   the calling connection's own paired device changes.
 
 ### Local daemon identity

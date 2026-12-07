@@ -94,14 +94,17 @@ import { USAGE_DOCS_URL } from '@hermes/shared'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
 import { clearTapped, useTappedSection } from './src/core/tapped'
+import { setAppBadge } from './src/core/push'
 import { useNotificationsPrompt } from './src/core/notificationsPrompt'
 import {
   botStatusOf,
   chatPreview,
+  isOpenRoom,
   pulseTarget,
   purposeOf,
   stoppedIn,
-  unreadOf as unreadOfBot
+  unreadOf as unreadOfBot,
+  unreadCountOf
 } from './src/core/routes'
 import { previewLine } from '../web/src/lib/preview'
 import { toMillis } from '../web/src/lib/time'
@@ -156,6 +159,8 @@ const NO_COMMENTS: FileComment[] = []
 /** Which status a conversation shows when several bots are busy in it. */
 const URGENCY: Partial<Record<BotStatus, number>> = { needs_you: 3, stopped: 2, working: 1 }
 const PINNED: Record<string, number> = { needs_you: 0, stopped: 1, working: 2 }
+/** Rows Search and Files read at a time from a long chat, the most the daemon sends at once. */
+const WHOLE_ROWS = 2000
 // A face picked in an app is drawn live, with its colour; otherwise the picture.
 const faceOf = (b: Bot): FaceSource =>
   b.face
@@ -847,6 +852,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
       act(() => mobile.activate(daemon))
       return
     }
+    // A room, from a notice shown while the app was open.
+    const r = tapped.room ? mobile.rooms.find(item => item.id === tapped.room) : undefined
+    if (r) {
+      openedTap.current = tapped.key
+      clearTapped()
+      act(() => mobile.openRoom(r))
+      return
+    }
     const s = mobile.sections.find(item => item.id === tapped.section)
     const b = s && mobile.bots.find(item => item.name === s.bot)
     if (!s || !b) return
@@ -856,10 +869,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
   }, [
     tapped?.key,
     tapped?.section,
+    tapped?.room,
     tapped?.device,
     mobile.saved,
     mobile.active?.id,
     mobile.sections,
+    mobile.rooms,
     mobile.bots
   ])
   const membersOf = (r: Room) =>
@@ -922,7 +937,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
               botByName(b.id)!.pinned_at != null ||
               (botByName(b.id)!.pinned_at === undefined && b.primary),
             pinnedAt: ms(botByName(b.id)!.pinned_at),
-            unread: unreadOf(botByName(b.id)!).length > 0
+            unread: unreadOf(botByName(b.id)!).length > 0,
+            unreadCount: unreadCountOf(botByName(b.id)!, mobile.sections)
           }
         }),
         ...mobile.rooms
@@ -939,7 +955,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
               activity: here.find(b => b.status === 'working')?.status_detail?.text,
               updatedAt: ms(r.last_activity_at),
               pinned: r.pinned_at != null,
-              pinnedAt: ms(r.pinned_at)
+              pinnedAt: ms(r.pinned_at),
+              // The open room is read as its messages land.
+              unreadCount: isOpenRoom(mobile.route, r.id) ? 0 : (r.unread_count ?? 0)
             }
           }),
         ...(primaryBot && checkins
@@ -959,6 +977,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
             ]
           : [])
       ]
+  // The number on the app's icon: every message not seen yet on the daemon in use.
+  const unreadTotal = demo
+    ? 0
+    : conversations.reduce((total, c) => total + (c.unreadCount ?? 0), 0)
+  const listsRead = mobile.connection === 'connected' && mobile.info !== null
+  useEffect(() => {
+    if (demo || listsRead) setAppBadge(unreadTotal)
+  }, [demo, listsRead, unreadTotal])
   // A bot waiting in a conversation with another bot has no row there; the list names it.
   const waitingElsewhere = bots.filter(b => {
     const bot = botByName(b.id)
@@ -1777,6 +1803,19 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [],
     [searchOpen, mobile.chat.messages, mobile.bots, mobile.user?.id, route]
   )
+  // A long bot chat holds only its newest messages; Search and Files read the
+  // rest, so they find what is older too. One page at a time, the next once it
+  // lands, and none after a page fails.
+  const wholeWanted = searchOpen || filesOpen
+  const wholeReads = wholeWanted && route?.kind === 'section' && mobile.hasEarlier
+  const wholeFailed = useRef(false)
+  if (!wholeWanted) wholeFailed.current = false
+  useEffect(() => {
+    if (!wholeReads || mobile.loadingEarlier || wholeFailed.current) return
+    void mobileRef.current.loadEarlier(WHOLE_ROWS).catch(() => {
+      wholeFailed.current = true
+    })
+  }, [wholeReads, mobile.loadingEarlier])
   const recent = useMemo(
     () =>
       filesOpen
@@ -1954,7 +1993,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       if (c.kind !== 'bot' || !b) return
       const unread = new Set(unreadOf(b).map(s => s.id))
       const sections_recent = b.sections_recent.map(s =>
-        unread.has(s.id) ? { ...s, done_at: null } : s
+        unread.has(s.id) ? { ...s, done_at: null, unread_count: 0 } : s
       )
       await mobile.change({ kind: 'bot', name: b.name }, { sections_recent }, () =>
         Promise.all([...unread].map(id => mobile.rpc('hexbot.sections.mark_read', { id })))

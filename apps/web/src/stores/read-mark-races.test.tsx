@@ -287,7 +287,8 @@ it('read acknowledgments only advance existing member positions without becoming
   await useRooms.getState().markRead('x', 10)
   expect(useRooms.getState().byId.x).toEqual({
     ...current,
-    members: [{ ...member, last_read_seq: 10 }]
+    members: [{ ...member, last_read_seq: 10 }],
+    unread_count: 0
   })
   expect(useRooms.getState().answers).toBe(answers)
 })

@@ -478,14 +478,17 @@ async fn a_message_answered_as_its_summary_starts_is_kept_and_its_turn_ends_once
         stop_tests::stop_event(&mut events, |e| e["type"] == "message.start").await;
         let failed = stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
         assert_eq!(failed["payload"]["status"], "error");
-        // Marked unread first, as every other turn's end is.
-        let done: Option<f64> = db::open(home.path())
+        // Marked unread first, as every other turn's end is, and counted.
+        let (done, unread): (Option<f64>, i64) = db::open(home.path())
             .unwrap()
-            .query_row("SELECT done_at FROM sections WHERE id='first'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT done_at,unread_count FROM sections WHERE id='first'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert!(done.is_some(), "{end}, fast: {fast}");
+        assert_eq!(unread, 1, "{end}, fast: {fast}");
         {
             let state = s.state.lock().unwrap();
             assert!(!state.busy);
