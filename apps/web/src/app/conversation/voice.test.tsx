@@ -31,9 +31,17 @@ const READY = {
   local: true,
   max_seconds: 300,
   models: [{ id: 'parakeet', installed: true, label: 'Parakeet v3', size: 1 }],
+  installed: true,
   provider: 'parakeet',
   ready: true,
-  server: { configured: false, fields: [], id: 'server', keys_url: null, label: 'Your server', model: null },
+  server: {
+    configured: false,
+    fields: [],
+    id: 'server',
+    keys_url: null,
+    label: 'Your server',
+    model: null
+  },
   services: [],
   supported: true
 }
@@ -80,6 +88,15 @@ function Chat({ scope = 'chat-a' }: { scope?: string }) {
   )
 }
 
+/** The microphone shows once the daemon says Voice is installed. */
+async function show() {
+  const view = render(<Chat />)
+
+  await screen.findByRole('button', { name: 'Speak your message' })
+
+  return view
+}
+
 const message = () => (screen.getByLabelText('Message') as HTMLTextAreaElement).value
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 
@@ -107,7 +124,7 @@ afterEach(() => {
 })
 
 it('sits just before Send and adds what was said without sending it', async () => {
-  render(<Chat />)
+  await show()
 
   const names = screen.getAllByRole('button').map(node => node.getAttribute('aria-label'))
 
@@ -125,7 +142,7 @@ it('sits just before Send and adds what was said without sending it', async () =
 })
 
 it('turns the microphone off and sends nothing when cancelled', async () => {
-  render(<Chat />)
+  await show()
   await record()
   press('Cancel recording')
 
@@ -137,7 +154,7 @@ it('turns the microphone off and sends nothing when cancelled', async () => {
 })
 
 it('takes over the composer, so nothing can be sent by mistake, and keeps the draft', async () => {
-  render(<Chat />)
+  await show()
   await record()
 
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
@@ -175,7 +192,7 @@ it('says in words whether it hears anything when motion is reduced', async () =>
       resume = async () => {}
     }
   )
-  render(<Chat />)
+  await show()
   await record()
   expect(screen.getByText('Listening')).toBeVisible()
   expect(document.querySelector('canvas')).toBeNull()
@@ -188,7 +205,7 @@ it('stops at the longest recording by its sound, not a timer, and keeps all of i
   const began = 1_000_000
 
   clock.mockReturnValue(began)
-  render(<Chat />)
+  await show()
   await record()
   clock.mockReturnValue(began + 299_000)
   act(() => FakeRecorder.last.ondataavailable!({ data: new Blob(['sound']) }))
@@ -205,7 +222,7 @@ it('stops at the longest recording when its sound comes late, too', async () => 
   const clock = vi.spyOn(Date, 'now')
 
   clock.mockReturnValue(1_000_000)
-  render(<Chat />)
+  await show()
   await record()
   clock.mockReturnValue(1_300_000)
   // No sound arrives: the once-a-second timer ends it.
@@ -219,7 +236,7 @@ it('never puts words in another chat', async () => {
 
   mocks.transcribe.mockReturnValue(new Promise(resolve => (answer = resolve)))
 
-  const view = render(<Chat />)
+  const view = await show()
 
   await record()
   press('Done')
@@ -237,7 +254,7 @@ it('turns the microphone off when leaving while the browser asks', async () => {
 
   getUserMedia.mockReturnValue(new Promise(resolve => (allow = resolve)))
 
-  const view = render(<Chat />)
+  const view = await show()
 
   press('Speak your message')
   await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
@@ -249,7 +266,7 @@ it('turns the microphone off when leaving while the browser asks', async () => {
 
 it('opens the set-up before it asks for the microphone', async () => {
   mocks.status.mockResolvedValue({ ...READY, provider: null, ready: false })
-  render(<Chat />)
+  await show()
   press('Speak your message')
 
   await waitFor(() =>
@@ -262,7 +279,7 @@ it('opens the set-up before it asks for the microphone', async () => {
 })
 
 it('says what went wrong and can be dismissed', async () => {
-  const view = render(<Chat />)
+  const view = await show()
 
   getUserMedia.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'))
   press('Speak your message')

@@ -572,8 +572,15 @@ more freedom and more capability than a hosted product can offer.
   sending. The daemon transcribes it with the one provider the user chose,
   on its own computer, on the user's server or in the cloud, and never falls
   back to another, so choosing this computer keeps audio off the cloud. It
-  is the user's and not a plugin: it is set up in Settings, Voice, and bots
-  never get it. One daemon connection at a time (several in the Connect
+  is the user's and no bot's: it is installed from Settings, Plugins, which
+  brings the microphone and Settings, Voice, and bots never get it. Its
+  engines and models are not in any package; they download when the user
+  chooses a model. A local model runs in the runtime the user picks among
+  those the computer can use (ONNX Runtime, whisper.cpp, the Mac's Neural
+  Engine, MLX, or vLLM on an NVIDIA card), in a child process the daemon
+  stops after each recording, after some minutes unused, or never, as the
+  user chooses; after each recording is the default, since memory matters
+  more than a second of loading. One daemon connection at a time (several in the Connect
   milestone).
 - Bot avatars: uploaded image, generated initials by default.
 - While a bot works, one line at the foot of its turn says what it is doing:

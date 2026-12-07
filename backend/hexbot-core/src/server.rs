@@ -123,6 +123,7 @@ impl App {
         crate::machines::attach_events(&home, events.clone());
         crate::app_updates::attach_events(&home, events.clone());
         crate::providers::attach(&home, events.clone());
+        crate::voice::attach(&home, events.clone());
         let runtime = Runtime::new(home.clone(), events.clone(), pi)?;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let runtime = runtime.clone();

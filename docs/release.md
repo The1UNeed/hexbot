@@ -178,8 +178,11 @@ Developer ID builds use the hardened runtime. Electron and its helpers inherit
 `allow-jit`; only bundled Node receives `allow-unsigned-executable-memory`, through
 `scripts/desktop/mac-sign.cjs` and `apps/desktop/entitlements.node.plist`. Intel
 Node 22 LTS needs that exception: the pinned x64 probe under Rosetta traps in V8's
-`OS::SetPermissions` with `allow-jit` alone. Client-only builds have no Node
-exception. Ad-hoc Dev builds omit the hardened runtime so Electron's
+`OS::SetPermissions` with `allow-jit` alone. Only the daemon, `hexbot-core`,
+receives `disable-library-validation` (`apps/desktop/entitlements.core.plist`):
+its `voice-worker` loads the Voice engines the user downloads, sherpa-onnx and
+whisper.cpp, which another team signed, and the hardened runtime refuses them
+otherwise. Client-only builds have neither exception. Ad-hoc Dev builds omit the hardened runtime so Electron's
 frameworks can load without a Team ID.
 
 Release jobs inspect the signatures and entitlements inside the packaged app,

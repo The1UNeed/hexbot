@@ -12,31 +12,28 @@ import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { Input } from '../../components/ui/input'
 import { SkeletonLines } from '../../components/ui/skeleton'
-import { voiceClear, voiceSetup, voiceTest } from '../../lib/api'
+import { voiceAdd, voiceClear, voiceSetup, voiceTest, voiceUnload } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import {
   VOICE_KINDS,
   voiceAddressNote,
   type VoiceField,
+  voiceInstalled,
   type VoiceKind,
   voiceKind,
   voiceMissing,
   type VoiceProvider,
+  voiceRuntimeShown,
   voiceServiceNote,
   type VoiceStatus,
-  voiceSummary
+  voiceSummary,
+  voiceUnloadText
 } from '../../lib/voice'
 import { useConnection } from '../../stores/connection'
 import { useVoiceSettings } from '../../stores/voice'
-import {
-  cardClass,
-  dividerClass,
-  errorText,
-  fieldLabel,
-  Heading
-} from '../bot-settings/shared'
+import { cardClass, dividerClass, errorText, fieldLabel, Heading } from '../bot-settings/shared'
 
-import { VoiceModels } from './voice-models'
+import { VoiceMemory, VoiceModels, VoiceRuntimes } from './voice-models'
 
 const note = 'text-[length:var(--text-secondary)] text-muted'
 
@@ -54,9 +51,10 @@ function InUse({ status }: { status: VoiceStatus }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<null | { ok: boolean; text: string }>(null)
   const { detail, title } = voiceSummary(status)
+  const loaded = Boolean(status.loaded) && status.loaded === `${status.runtime}/${status.provider}`
 
   // A result is about the provider it tested.
-  useEffect(() => setResult(null), [status.provider, status.ready])
+  useEffect(() => setResult(null), [status.provider, status.ready, status.runtime])
 
   const test = async () => {
     setBusy(true)
@@ -95,6 +93,12 @@ function InUse({ status }: { status: VoiceStatus }) {
         <p aria-live="polite" className={cn(note, 'mt-0.5 text-pretty')}>
           {detail}
         </p>
+        {status.local && status.ready && status.unload ? (
+          <p className={cn(note, 'mt-0.5')}>
+            {loaded ? 'In memory now. ' : ''}
+            {voiceUnloadText(status)}.
+          </p>
+        ) : null}
         {result ? (
           <p
             className={cn(
@@ -112,6 +116,19 @@ function InUse({ status }: { status: VoiceStatus }) {
           {status.ready ? (
             <Button busy={busy} onClick={() => void test()} size="sm">
               Test
+            </Button>
+          ) : null}
+          {loaded ? (
+            <Button
+              onClick={() =>
+                void voiceUnload().then(put, cause =>
+                  setResult({ ok: false, text: errorText(cause) })
+                )
+              }
+              size="sm"
+              variant="ghost"
+            >
+              Free memory
             </Button>
           ) : null}
           <Button onClick={() => void turnOff()} size="sm" variant="ghost">
@@ -342,6 +359,41 @@ function Services({ status }: { status: VoiceStatus }) {
   )
 }
 
+/** Before Voice is installed: what it is, and Install. */
+function NotInstalled() {
+  const put = useVoiceSettings(state => state.put)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<null | string>(null)
+
+  return (
+    <div className={cn(cardClass, 'grid gap-3 px-4 py-3.5')}>
+      <div>
+        <p className="text-[length:var(--text-body)] font-medium">Voice isn't installed</p>
+        <p className={cn(note, 'mt-0.5 text-pretty')}>
+          Install it to get the microphone beside Send. Nothing downloads until you choose a model
+          or a service.
+        </p>
+      </div>
+      <ErrorText>{error}</ErrorText>
+      <Button
+        busy={busy}
+        className="justify-self-start"
+        onClick={() => {
+          setBusy(true)
+          setError(null)
+          void voiceAdd()
+            .then(put)
+            .catch(cause => setError(errorText(cause)))
+            .finally(() => setBusy(false))
+        }}
+        variant="primary"
+      >
+        Install Voice
+      </Button>
+    </div>
+  )
+}
+
 export function VoiceSettings(): React.JSX.Element {
   const status = useVoiceSettings(state => state.status)
   const error = useVoiceSettings(state => state.error)
@@ -349,15 +401,18 @@ export function VoiceSettings(): React.JSX.Element {
   const target = useConnection(state => state.target)
   const connects = useConnection(state => state.connects)
   const [picked, setPicked] = useState<null | VoiceKind>(null)
+  const [runtime, setRuntime] = useState<null | string>(null)
 
   // Another daemon has its own Voice: forget this one's at once.
   useEffect(() => {
     setPicked(null)
+    setRuntime(null)
 
     return open()
   }, [connects, open, target])
 
   const kind = picked ?? (status ? voiceKind(status) : 'local')
+  const shown = runtime ?? (status ? voiceRuntimeShown(status) : 'onnx')
 
   return (
     <>
@@ -374,6 +429,8 @@ export function VoiceSettings(): React.JSX.Element {
         ) : (
           <SkeletonLines label="Loading Voice" />
         )
+      ) : !voiceInstalled(status) ? (
+        <NotInstalled />
       ) : (
         <div className="grid gap-8">
           <InUse status={status} />
@@ -409,11 +466,19 @@ export function VoiceSettings(): React.JSX.Element {
               <p className={cn(note, 'text-pretty')}>
                 {VOICE_KINDS.find(item => item.id === kind)?.about}
               </p>
-              {kind === 'local' ? <VoiceModels status={status} /> : null}
+              {kind === 'local' ? (
+                <>
+                  {status.supported ? (
+                    <VoiceRuntimes onPick={setRuntime} runtime={shown} status={status} />
+                  ) : null}
+                  <VoiceModels runtime={shown} status={status} />
+                </>
+              ) : null}
               {kind === 'server' ? <ServerForm status={status} /> : null}
               {kind === 'cloud' ? <Services status={status} /> : null}
             </div>
           </section>
+          {kind === 'local' && status.supported ? <VoiceMemory status={status} /> : null}
           <ErrorText>{error}</ErrorText>
         </div>
       )}

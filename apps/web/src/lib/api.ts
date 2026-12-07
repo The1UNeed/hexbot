@@ -75,7 +75,7 @@ import type {
   UsageSummary
 } from './types'
 import type { AppsList, DaemonCheck } from './update-everything'
-import { VOICE_TIMEOUT_MS, type VoiceStatus } from './voice'
+import { VOICE_TIMEOUT_MS, type VoiceStatus, type VoiceUnload } from './voice'
 
 /** Raw history row as projected by Hexbot `session.history`. */
 export interface HistoryRow {
@@ -324,11 +324,12 @@ export function voiceTranscribe(audio: string): Promise<{ text: string }> {
  */
 export function voiceSetup(
   provider: string,
-  values: Record<string, string> = {}
+  values: Record<string, string> = {},
+  runtime?: string
 ): Promise<VoiceStatus> {
   return rpcCall<VoiceStatus>(
     'hexbot.voice.setup',
-    { provider, values },
+    runtime ? { provider, runtime, values } : { provider, values },
     0,
     VOICE_TIMEOUT_MS
   )
@@ -341,17 +342,48 @@ export function voiceTest(): Promise<{ ok: true }> {
 
 /** Turns Voice off and removes its keys. Downloaded models stay. */
 export function voiceClear(): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.clear')
+  // Waits for a recording, or a model loading, to finish first.
+  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
-/** Starts downloading a local model, or tries one that failed again. */
-export function voiceInstall(model: string): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.install', { model })
+/** Starts downloading a local model for a runtime, or tries one that failed again. */
+export function voiceInstall(model: string, runtime?: string): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.install', runtime ? { model, runtime } : { model })
 }
 
-/** Deletes a local model, or cancels its download. Waits for a recording in progress. */
-export function voiceRemove(model: string): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.remove', { model }, undefined, VOICE_TIMEOUT_MS)
+/** Deletes a local model from a runtime, or cancels its download. Waits for a recording in progress. */
+export function voiceRemove(model: string, runtime?: string): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>(
+    'hexbot.voice.remove',
+    runtime ? { model, runtime } : { model },
+    undefined,
+    VOICE_TIMEOUT_MS
+  )
+}
+
+/** How long a local model stays in memory after a recording. */
+export function voiceConfigure(unload: VoiceUnload, idleMinutes?: number): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>(
+    'hexbot.voice.configure',
+    idleMinutes ? { idle_minutes: idleMinutes, unload } : { unload },
+    undefined,
+    VOICE_TIMEOUT_MS
+  )
+}
+
+/** Frees the memory the local model holds now. */
+export function voiceUnload(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.unload', {}, undefined, VOICE_TIMEOUT_MS)
+}
+
+/** Installs Voice from Plugins. Nothing downloads until a model is picked. */
+export function voiceAdd(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.add')
+}
+
+/** Uninstalls Voice: its keys, choices, runtimes and models go. */
+export function voiceUninstall(): Promise<VoiceStatus> {
+  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
 // ---------------------------------------------------------------------------

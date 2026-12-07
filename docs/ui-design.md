@@ -448,12 +448,23 @@ notice. Working and idle draw the plain pill.
   "Hearing you" replace the bars. A spinner with a few words shows while the
   words become text, and Cancel stays. They go in at the cursor and are
   never sent by themselves. What went wrong shows above the field until
-  dismissed. With Voice off, the button opens Settings, Voice.
+  dismissed. With Voice off, the button opens Settings, Voice. Until Voice
+  is installed from Settings, Plugins, there is no button.
+- Settings, Plugins shows Voice on its own shelf, For you, above the
+  connectors: one card with Install, or Uninstall and Settings. It has no
+  bots to choose.
 - Settings, Voice starts with one card: what is in use, where recordings go,
-  Test and Turn off. Under it, Local, Your server and Cloud are tabs that
-  only show what there is. A check means in use and nothing else: a cloud
-  service opens to its key without one, and a model that isn't downloaded
-  has no mark. Downloads show a thin bar in their row.
+  whether the model is in memory, Test, Free memory and Turn off. Under it,
+  Local, Your server and Cloud are tabs that only show what there is. Local
+  starts with the runtimes as pills, the suggested one marked, and one line
+  naming those this computer can't run and why; the models below are the
+  ones built for the runtime picked. A check means in use and nothing else:
+  a cloud service opens to its key without one, and a model that isn't
+  downloaded has no mark. Downloads show a thin bar in their row; while a
+  runtime installs its packages or prepares a model, the bar is full and
+  faint. Last, Keep the model in memory: until each recording is done, until
+  it is unused for some minutes, or always. Before Voice is installed, the
+  page is one card with Install Voice.
 - @-mention: typing "@" opens a popover listing the section's bot and, in
   rooms, all members (milestone 3).
 

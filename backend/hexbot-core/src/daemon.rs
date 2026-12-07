@@ -169,6 +169,10 @@ async fn run() -> Result<()> {
         );
         return Ok(());
     }
+    // The daemon's own child, which needs no home.
+    if command == "voice-worker" {
+        return hexbot_core::voice_worker::run(&arguments[1..]);
+    }
     let home = home()?;
 
     if let Some(result) = hexbot_core::cli::dispatch(&home, &arguments).await {

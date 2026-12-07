@@ -27,6 +27,7 @@ import {
   type SettingsTabItem
 } from '../components/ui/settings-shell'
 import { useMe } from '../stores/me'
+import { useVoiceInstalled } from '../stores/voice'
 
 export const Route = createFileRoute('/settings/$tab')({
   // Old links, such as the Users tab, land on the first tab; Passwords is the Vault now.
@@ -75,7 +76,13 @@ function SettingsDialog() {
   const { tab } = Route.useParams()
   const navigate = useNavigate()
   const usageSupported = useMe(state => state.usageSupported)
-  const visible = (item: SettingsTab) => item !== 'usage' || Boolean(usageSupported)
+  // Voice is in the list once it is installed from Plugins.
+  const voiceInstalled = useVoiceInstalled()
+
+  const visible = (item: SettingsTab) =>
+    item === 'usage'
+      ? Boolean(usageSupported)
+      : item !== 'voice' || voiceInstalled || tab === 'voice'
 
   const tabs: SettingsTabGroup<SettingsTab>[] = GROUPS.map(group => ({
     items: group.ids.filter(visible).map(id => ITEMS[id]),

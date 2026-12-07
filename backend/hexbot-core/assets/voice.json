@@ -1,64 +1,810 @@
 {
-  "engine": {
-    "version": "2.0.3",
-    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3",
-    "targets": {
-      "darwin-arm64": {
-        "name": "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts",
-        "library": "libonnxruntime.dylib",
-        "size": 20241643,
-        "sha256": "611aee84500fbc8a1295c05c15afeefa74380602ddc1a212e8a703cfe76981fd"
-      },
-      "darwin-x64": {
-        "name": "sherpa-onnx-v2.0.3-osx-x64-shared-no-tts",
-        "library": "libonnxruntime.dylib",
-        "size": 22792603,
-        "sha256": "d44a9a15dfd318e4db403676056fd89a4984b363dd466a74f130928eb62a325d"
-      },
-      "linux-x64": {
-        "name": "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts",
-        "library": "libonnxruntime.so",
-        "size": 27264882,
-        "sha256": "c16987540bc90cd10bab271023b2dcfb0864892b5af74cb1c9a9c7f1c4efe3af"
-      }
-    }
-  },
-  "models": {
-    "parakeet": {
-      "label": "Parakeet v3",
-      "description": "Fast. Knows 25 European languages, including English.",
-      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8",
-      "args": [
-        ["--model-type", null],
-        ["--tokens", "tokens.txt"],
-        ["--encoder", "encoder.int8.onnx"],
-        ["--decoder", "decoder.int8.onnx"],
-        ["--joiner", "joiner.int8.onnx"]
-      ],
-      "type": "nemo_transducer",
-      "files": [
-        { "name": "encoder.int8.onnx", "size": 652282294, "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479" },
-        { "name": "decoder.int8.onnx", "size": 11845274, "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5" },
-        { "name": "joiner.int8.onnx", "size": 6355277, "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98" },
-        { "name": "tokens.txt", "size": 93939, "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" }
-      ]
+ "engines": {
+  "sherpa": {
+   "version": "2.0.3",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3",
+   "targets": {
+    "darwin-arm64": {
+     "file": "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts.tar.bz2",
+     "folder": "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts/lib",
+     "size": 20241643,
+     "sha256": "611aee84500fbc8a1295c05c15afeefa74380602ddc1a212e8a703cfe76981fd"
     },
-    "whisper": {
-      "label": "Whisper large-v3-turbo",
-      "description": "Slower. Knows about 99 languages.",
-      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff",
-      "args": [
-        ["--model-type", null],
-        ["--tokens", "turbo-tokens.txt"],
-        ["--whisper-encoder", "turbo-encoder.int8.onnx"],
-        ["--whisper-decoder", "turbo-decoder.int8.onnx"]
-      ],
-      "type": "whisper",
-      "files": [
-        { "name": "turbo-encoder.int8.onnx", "size": 674716297, "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b" },
-        { "name": "turbo-decoder.int8.onnx", "size": 361080764, "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547" },
-        { "name": "turbo-tokens.txt", "size": 816730, "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126" }
-      ]
+    "darwin-x64": {
+     "file": "sherpa-onnx-v2.0.3-osx-x64-shared-no-tts.tar.bz2",
+     "folder": "sherpa-onnx-v2.0.3-osx-x64-shared-no-tts/lib",
+     "size": 22792603,
+     "sha256": "d44a9a15dfd318e4db403676056fd89a4984b363dd466a74f130928eb62a325d"
+    },
+    "linux-x64": {
+     "file": "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts.tar.bz2",
+     "folder": "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts/lib",
+     "size": 27264882,
+     "sha256": "c16987540bc90cd10bab271023b2dcfb0864892b5af74cb1c9a9c7f1c4efe3af"
+    },
+    "linux-arm64": {
+     "file": "sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu.tar.bz2",
+     "folder": "sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu/lib",
+     "size": 29516176,
+     "sha256": "c42748225180235bdd4ba10f8c4575b54beb8d5b26a5303bb3051026a0fe4e53"
     }
+   }
+  },
+  "whisper_cpp": {
+   "version": "b5907",
+   "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907",
+   "targets": {
+    "darwin-arm64": {
+     "file": "whisper-b5907-xcframework.zip",
+     "folder": "build-apple/whisper.xcframework/macos-arm64_x86_64/whisper.framework",
+     "size": 67242929,
+     "sha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c"
+    },
+    "darwin-x64": {
+     "file": "whisper-b5907-xcframework.zip",
+     "folder": "build-apple/whisper.xcframework/macos-arm64_x86_64/whisper.framework",
+     "size": 67242929,
+     "sha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c"
+    },
+    "linux-x64": {
+     "file": "whisper-bin-ubuntu-x64.tar.gz",
+     "folder": "whisper-bin-ubuntu-x64",
+     "size": 10413708,
+     "sha256": "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd"
+    },
+    "linux-arm64": {
+     "file": "whisper-bin-ubuntu-arm64.tar.gz",
+     "folder": "whisper-bin-ubuntu-arm64",
+     "size": 4623550,
+     "sha256": "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef"
+    }
+   }
   }
+ },
+ "runtimes": [
+  {
+   "id": "onnx",
+   "label": "ONNX Runtime",
+   "engine": "sherpa",
+   "description": "Runs on the processor. Works on every computer Voice supports, and every model but the NVFP4 Whisper runs in it.",
+   "targets": [
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-x64",
+    "linux-arm64"
+   ]
+  },
+  {
+   "id": "whisper_cpp",
+   "label": "whisper.cpp",
+   "engine": "whisper_cpp",
+   "description": "The engine from llama.cpp's makers. Uses the graphics chip on a Mac, and the processor on Linux.",
+   "targets": [
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-x64",
+    "linux-arm64"
+   ]
+  },
+  {
+   "id": "neural_engine",
+   "label": "Neural Engine",
+   "engine": "whisper_cpp",
+   "description": "The Mac's NPU, through Core ML. Uses the least power. The first run after a download prepares the model for this Mac.",
+   "targets": [
+    "darwin-arm64"
+   ]
+  },
+  {
+   "id": "mlx",
+   "label": "MLX",
+   "python": "voice-mlx.requirements.txt",
+   "description": "Apple's machine learning framework, on the Mac's graphics chip. Installs its own Python packages, about 500 MB.",
+   "targets": [
+    "darwin-arm64"
+   ]
+  },
+  {
+   "id": "vllm",
+   "label": "vLLM",
+   "python": "voice-vllm.requirements.txt",
+   "gpu": "nvidia",
+   "description": "A server for NVIDIA graphics cards. Installs its own Python packages, about 8 GB, and runs NVFP4 models on Blackwell cards.",
+   "targets": [
+    "linux-x64"
+   ]
+  }
+ ],
+ "models": [
+  {
+   "id": "parakeet",
+   "label": "Parakeet v3",
+   "description": "Fast. Knows 25 European languages, including English.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8",
+     "type": "nemo_transducer",
+     "files": [
+      {
+       "name": "encoder.int8.onnx",
+       "size": 652282294,
+       "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+       "role": "encoder"
+      },
+      {
+       "name": "decoder.int8.onnx",
+       "size": 11845274,
+       "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+       "role": "decoder"
+      },
+      {
+       "name": "joiner.int8.onnx",
+       "size": 6355277,
+       "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+       "role": "joiner"
+      },
+      {
+       "name": "tokens.txt",
+       "size": 93939,
+       "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+       "role": "tokens"
+      }
+     ]
+    },
+    "whisper_cpp": {
+     "url": "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079",
+     "type": "parakeet",
+     "files": [
+      {
+       "name": "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+       "size": 668757119,
+       "sha256": "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e",
+       "role": "model"
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
+     "type": "parakeet",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 244093,
+       "sha256": "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"
+      },
+      {
+       "name": "model.safetensors",
+       "size": 2508288736,
+       "sha256": "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "parakeet_v2",
+   "label": "Parakeet v2",
+   "description": "Fast. English only, and the most accurate in English.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114",
+     "type": "nemo_transducer",
+     "files": [
+      {
+       "name": "encoder.int8.onnx",
+       "size": 652282309,
+       "sha256": "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
+       "role": "encoder"
+      },
+      {
+       "name": "decoder.int8.onnx",
+       "size": 7257753,
+       "sha256": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
+       "role": "decoder"
+      },
+      {
+       "name": "joiner.int8.onnx",
+       "size": 1739080,
+       "sha256": "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
+       "role": "joiner"
+      },
+      {
+       "name": "tokens.txt",
+       "size": 9384,
+       "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+       "role": "tokens"
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v2/resolve/8ae155301e23d820d82aa60d24817c900e69e487",
+     "type": "parakeet",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 36176,
+       "sha256": "9bd323e60afe2615c983a5d9fc3a2c0470df2a03edf90c0f861bd59509d07264"
+      },
+      {
+       "name": "model.safetensors",
+       "size": 2471559904,
+       "sha256": "b958c37a6baa6874a279108755c8f2818e27bf647d72d54800a234a421341dfe"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "whisper",
+   "label": "Whisper large-v3-turbo",
+   "description": "Knows about 99 languages.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "turbo-encoder.int8.onnx",
+       "size": 674716297,
+       "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b",
+       "role": "encoder"
+      },
+      {
+       "name": "turbo-decoder.int8.onnx",
+       "size": 361080764,
+       "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547",
+       "role": "decoder"
+      },
+      {
+       "name": "turbo-tokens.txt",
+       "size": 816730,
+       "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+       "role": "tokens"
+      }
+     ]
+    },
+    "whisper_cpp": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-large-v3-turbo-q8_0.bin",
+       "size": 874188075,
+       "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+       "role": "model"
+      }
+     ]
+    },
+    "neural_engine": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-large-v3-turbo-q8_0.bin",
+       "size": 874188075,
+       "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+       "role": "model"
+      },
+      {
+       "name": "ggml-large-v3-turbo-encoder.mlmodelc.zip",
+       "size": 1173393014,
+       "sha256": "84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a",
+       "unzip": true
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-turbo/resolve/a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 268,
+       "sha256": "b34fc29e4e11e0a25e812775dd67f4dd16fc2c8eb43d28ae25ff7d660ecb6379"
+      },
+      {
+       "name": "weights.safetensors",
+       "size": 1613977612,
+       "sha256": "951ed3fc1203e6a62467abb2144a96ce7eafca8fa77e3704fdb8635ff3e7f8a6"
+      }
+     ]
+    },
+    "vllm": {
+     "url": "https://huggingface.co/openai/whisper-large-v3-turbo/resolve/41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "added_tokens.json",
+       "size": 34648,
+       "sha256": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0"
+      },
+      {
+       "name": "config.json",
+       "size": 1256,
+       "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a"
+      },
+      {
+       "name": "generation_config.json",
+       "size": 3772,
+       "sha256": "cce11bfe3aaa6ae9e072ea2637caaec8795e68d9b67e655a5af16ee509681a4c"
+      },
+      {
+       "name": "merges.txt",
+       "size": 493869,
+       "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6"
+      },
+      {
+       "name": "normalizer.json",
+       "size": 52666,
+       "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd"
+      },
+      {
+       "name": "preprocessor_config.json",
+       "size": 340,
+       "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+      },
+      {
+       "name": "special_tokens_map.json",
+       "size": 2186,
+       "sha256": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74"
+      },
+      {
+       "name": "tokenizer.json",
+       "size": 2710337,
+       "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"
+      },
+      {
+       "name": "tokenizer_config.json",
+       "size": 282843,
+       "sha256": "844b642c73a91359722f47b35705f7174686df33d252695d8572cf9ac03a6389"
+      },
+      {
+       "name": "vocab.json",
+       "size": 1036558,
+       "sha256": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387"
+      },
+      {
+       "name": "model.safetensors",
+       "size": 1617824864,
+       "sha256": "542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "whisper_large",
+   "label": "Whisper large-v3",
+   "description": "The most accurate Whisper. Slow, and needs the most memory.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-large-v3/resolve/2a6507094dd6020d939d78e3f1834a1d06267fca",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "large-v3-encoder.int8.onnx",
+       "size": 766671985,
+       "sha256": "d531cf17248acc43e8c09b472a0877055e770877857a5332fc1304b36534ec85",
+       "role": "encoder"
+      },
+      {
+       "name": "large-v3-decoder.int8.onnx",
+       "size": 1008265203,
+       "sha256": "ebc6bfd88e162a46cb3edee8a7e727e1dcbc65cabecb19e2573695e4d495e1af",
+       "role": "decoder"
+      },
+      {
+       "name": "large-v3-tokens.txt",
+       "size": 816730,
+       "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+       "role": "tokens"
+      }
+     ]
+    },
+    "whisper_cpp": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-large-v3-q5_0.bin",
+       "size": 1081140203,
+       "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+       "role": "model"
+      }
+     ]
+    },
+    "neural_engine": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-large-v3-q5_0.bin",
+       "size": 1081140203,
+       "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+       "role": "model"
+      },
+      {
+       "name": "ggml-large-v3-encoder.mlmodelc.zip",
+       "size": 1175711232,
+       "sha256": "47837be7594a29429ec08620043390c4d6d467f8bd362df09e9390ace76a55a4",
+       "unzip": true
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-mlx/resolve/49e6aa286ad60c14352c404340ded53710378a11",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 269,
+       "sha256": "34982ce6ae286095000f82ae9583b3431639e8b092bf60c961f203745e6500e3"
+      },
+      {
+       "name": "weights.npz",
+       "size": 3083520416,
+       "sha256": "05ff791ce3630fae47e7c51004e9666204d786246ec07cac6110af768099b40d"
+      }
+     ]
+    },
+    "vllm": {
+     "url": "https://huggingface.co/openai/whisper-large-v3/resolve/06f233fe06e710322aca913c1bc4249a0d71fce1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "added_tokens.json",
+       "size": 34648,
+       "sha256": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0"
+      },
+      {
+       "name": "config.json",
+       "size": 1272,
+       "sha256": "ad0e8d1e46f4d01f7861a21509e5d0f977d6cc1f367a370603c92541d819807b"
+      },
+      {
+       "name": "generation_config.json",
+       "size": 3903,
+       "sha256": "fbdfa70135de9b1d31553393f14e80aaeb1936ea36576b2ba864055943c09d23"
+      },
+      {
+       "name": "merges.txt",
+       "size": 493869,
+       "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6"
+      },
+      {
+       "name": "normalizer.json",
+       "size": 52666,
+       "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd"
+      },
+      {
+       "name": "preprocessor_config.json",
+       "size": 340,
+       "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+      },
+      {
+       "name": "special_tokens_map.json",
+       "size": 2072,
+       "sha256": "1c70773c078cb2ca96e0fcff113102f1d3e2b1504272c3bb63b035d4a6700d87"
+      },
+      {
+       "name": "tokenizer.json",
+       "size": 2480617,
+       "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca"
+      },
+      {
+       "name": "tokenizer_config.json",
+       "size": 282843,
+       "sha256": "844b642c73a91359722f47b35705f7174686df33d252695d8572cf9ac03a6389"
+      },
+      {
+       "name": "vocab.json",
+       "size": 1036558,
+       "sha256": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387"
+      },
+      {
+       "name": "model.safetensors",
+       "size": 3087130976,
+       "sha256": "a8e94b85976e5864ba3e9525c7e6c83b2a1eca42d4b797a0c7c24d778e40fd95"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "whisper_small",
+   "label": "Whisper small",
+   "description": "Small and quick. Knows about 99 languages, less accurately.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "small-encoder.int8.onnx",
+       "size": 112442483,
+       "sha256": "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+       "role": "encoder"
+      },
+      {
+       "name": "small-decoder.int8.onnx",
+       "size": 262226114,
+       "sha256": "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+       "role": "decoder"
+      },
+      {
+       "name": "small-tokens.txt",
+       "size": 816730,
+       "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+       "role": "tokens"
+      }
+     ]
+    },
+    "whisper_cpp": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-small-q8_0.bin",
+       "size": 264464607,
+       "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+       "role": "model"
+      }
+     ]
+    },
+    "neural_engine": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-small-q8_0.bin",
+       "size": 264464607,
+       "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+       "role": "model"
+      },
+      {
+       "name": "ggml-small-encoder.mlmodelc.zip",
+       "size": 163083239,
+       "sha256": "de43fb9fed471e95c19e60ae67575c2bf09e8fb607016da171b06ddad313988b",
+       "unzip": true
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/whisper-small-mlx/resolve/45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 266,
+       "sha256": "e8f58e638208af66d5d5d67801259dc7a12d199e971967a9f9d33a8e3635668e"
+      },
+      {
+       "name": "weights.npz",
+       "size": 481307592,
+       "sha256": "55b6674c9b339702d486e2b1573839a66f8ec8f821ed2886993ef717a86b09f5"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "whisper_base",
+   "label": "Whisper base",
+   "description": "The smallest Whisper, for older computers. Makes more mistakes.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/bb53ee204431c90d314c1cc08d28d23e5b7927cc",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "base-encoder.int8.onnx",
+       "size": 29120534,
+       "sha256": "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
+       "role": "encoder"
+      },
+      {
+       "name": "base-decoder.int8.onnx",
+       "size": 130672026,
+       "sha256": "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
+       "role": "decoder"
+      },
+      {
+       "name": "base-tokens.txt",
+       "size": 816730,
+       "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+       "role": "tokens"
+      }
+     ]
+    },
+    "whisper_cpp": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-base-q8_0.bin",
+       "size": 81768585,
+       "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
+       "role": "model"
+      }
+     ]
+    },
+    "neural_engine": {
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "ggml-base-q8_0.bin",
+       "size": 81768585,
+       "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
+       "role": "model"
+      },
+      {
+       "name": "ggml-base-encoder.mlmodelc.zip",
+       "size": 37922638,
+       "sha256": "7e6ab77041942572f239b5b602f8aaa1c3ed29d73e3d8f20abea03a773541089",
+       "unzip": true
+      }
+     ]
+    },
+    "mlx": {
+     "url": "https://huggingface.co/mlx-community/whisper-base-mlx/resolve/1e3e249fb8d01c655324bd6841b1deadffd6d04c",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "config.json",
+       "size": 262,
+       "sha256": "737220a6d958b3ad48e78f840fa991556266983c84ea2ca40e413389c62e4c2f"
+      },
+      {
+       "name": "weights.npz",
+       "size": 143724204,
+       "sha256": "2f57d5f3ef473054c638961f90716f4ee415e8108de81313eccb2c5fd62eff0b"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "moonshine",
+   "label": "Moonshine base",
+   "description": "Tiny and fast. English only.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5",
+     "type": "moonshine",
+     "files": [
+      {
+       "name": "preprocess.onnx",
+       "size": 14077290,
+       "sha256": "ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2",
+       "role": "preprocessor"
+      },
+      {
+       "name": "encode.int8.onnx",
+       "size": 50311494,
+       "sha256": "7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2",
+       "role": "encoder"
+      },
+      {
+       "name": "uncached_decode.int8.onnx",
+       "size": 122120451,
+       "sha256": "c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987",
+       "role": "uncached_decoder"
+      },
+      {
+       "name": "cached_decode.int8.onnx",
+       "size": 99983837,
+       "sha256": "2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03",
+       "role": "cached_decoder"
+      },
+      {
+       "name": "tokens.txt",
+       "size": 436688,
+       "sha256": "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea",
+       "role": "tokens"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "sense_voice",
+   "label": "SenseVoice Small",
+   "description": "Very fast. Chinese, Cantonese, Japanese, Korean and English.",
+   "builds": {
+    "onnx": {
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/355f4d4884d8afd08aef04b9007a8556d7b463b2",
+     "type": "sense_voice",
+     "files": [
+      {
+       "name": "model.int8.onnx",
+       "size": 237115547,
+       "sha256": "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d",
+       "role": "model"
+      },
+      {
+       "name": "tokens.txt",
+       "size": 315894,
+       "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+       "role": "tokens"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "whisper_nvfp4",
+   "label": "Whisper large-v3-turbo NVFP4",
+   "description": "Whisper large-v3-turbo in 4 bits, for NVIDIA Blackwell cards. A community conversion.",
+   "nvfp4": true,
+   "builds": {
+    "vllm": {
+     "url": "https://huggingface.co/Reza2kn/openai_whisper-large-v3-turbo-NVFP4/resolve/b1287e39258e0409ad2d381247ed75ae4fcfb05c",
+     "type": "whisper",
+     "files": [
+      {
+       "name": "added_tokens.json",
+       "size": 34648,
+       "sha256": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0"
+      },
+      {
+       "name": "config.json",
+       "size": 2174,
+       "sha256": "9c89834e8fd6a297a209de120557c757e111d5583ce39a7d874a40581af0e524"
+      },
+      {
+       "name": "generation_config.json",
+       "size": 3767,
+       "sha256": "4617fcca458af3b91a103143aaac919c1ab6680b552d7abd10811b7248bd77b4"
+      },
+      {
+       "name": "merges.txt",
+       "size": 493869,
+       "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6"
+      },
+      {
+       "name": "normalizer.json",
+       "size": 52666,
+       "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd"
+      },
+      {
+       "name": "preprocessor_config.json",
+       "size": 357,
+       "sha256": "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499"
+      },
+      {
+       "name": "special_tokens_map.json",
+       "size": 2186,
+       "sha256": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74"
+      },
+      {
+       "name": "tokenizer.json",
+       "size": 3931381,
+       "sha256": "826d9a9e02130598d138f73598bc96821d9e05b0ef7e99f03fe9a4bcedaf6c77"
+      },
+      {
+       "name": "tokenizer_config.json",
+       "size": 282873,
+       "sha256": "3c75940dfce3a294fca7041a5faff011677f1b68fa85e47511bb8cf6dccaded6"
+      },
+      {
+       "name": "vocab.json",
+       "size": 835528,
+       "sha256": "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971"
+      },
+      {
+       "name": "recipe.yaml",
+       "size": 174,
+       "sha256": "ad3eb00e1f2ecd28ac8915b06331519c837631ab9b20d2687d768593a2ba523d"
+      },
+      {
+       "name": "model.safetensors",
+       "size": 712504976,
+       "sha256": "e13e1da1445ed48ffa4bf046a1b93d1282e2b2ef7215b738ea182d84924d3b03"
+      }
+     ]
+    }
+   }
+  }
+ ]
 }

@@ -501,10 +501,10 @@ Voice sends what the user records to the one provider they chose. A saved
 key never chooses a provider, and a failure never falls back to another.
 With a local model, audio goes from the app to the daemon and no further; on
 a phone or another computer that is over the LAN, Tailscale or the Hex
-Connect tunnel, like the rest of the chat. The daemon writes it to an
-owner-only folder in `~/.hexbot/voice/audio` while it is transcribed and
-deletes it when that ends, or, if the daemon is killed first, before the
-next local transcription. The engine's log, which repeats what was said, is
+Connect tunnel, like the rest of the chat. The daemon hands it to the local
+engine over a pipe, never a file, and keeps it only in memory while it is
+transcribed; vLLM receives it on 127.0.0.1 with a key made for that run,
+never through a proxy. The engine's log, which repeats what was said, is
 discarded. Recordings and their text are not logged. A cloud service or the
 user's own server receives the audio and handles it under its own terms. The
 daemon follows no redirect with it, and never repeats a service's error
@@ -518,11 +518,18 @@ one never replaces one that works. A key saved for one server is never sent
 to an address with another scheme, host or port: changing the address drops
 the key unless a new one is given.
 
-The engine (sherpa-onnx) and models are third-party files. Each is pinned by
-version or revision, downloads over HTTPS only from GitHub or Hugging Face,
-and must match its SHA-256 before it is used. Only the engine's transcriber
-and ONNX Runtime are unpacked. The engine runs as the daemon's user without
-a sandbox and without the daemon's environment, and opens no port.
+The engines (sherpa-onnx, whisper.cpp) and models are third-party files.
+Each is pinned by version or revision, downloads over HTTPS only from GitHub
+or Hugging Face, and must match its SHA-256 before it is used; only the
+engines' libraries are unpacked. MLX and vLLM install from PyPI into an
+environment of their own, every package pinned by hash, with no
+dependencies resolved and nothing built. An engine runs in `hexbot
+voice-worker`, as the daemon's user without a sandbox and without the
+daemon's environment, and opens no port; on a Mac the signed daemon may load
+these libraries, which another team signed. MLX runs the same way in its own
+Python. vLLM runs as the daemon's user with the daemon's environment and
+listens on 127.0.0.1 with a key made for each run, so another program on the
+same computer could reach that port.
 
 Apps use the microphone only after the user presses the button, and turn it
 off when recording stops, is cancelled, or the user leaves the chat; the

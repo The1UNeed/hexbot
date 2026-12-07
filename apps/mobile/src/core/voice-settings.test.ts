@@ -30,7 +30,12 @@ vi.mock('../ui', async () => {
   return {
     Button: (p: P) => press(p, {}, p.label as string),
     ChoiceRow: (p: P) =>
-      press(p, { 'aria-checked': p.selected, role: 'radio' }, p.title as string, p.subtitle as string),
+      press(
+        p,
+        { 'aria-checked': p.selected, role: 'radio' },
+        p.title as string,
+        p.subtitle as string
+      ),
     Field: (p: P) =>
       createElement(
         'label',
@@ -146,7 +151,9 @@ it('uses the first model it downloads, and only downloads one while another work
   expect(text('voice-in-use')).toContain('Voice is off')
   expect(screen.queryByTestId('voice-turn-off')).toBeNull()
   fireEvent.click(screen.getByTestId('voice-model-action-parakeet'))
-  await waitFor(() => expect(text('voice-in-use')).toContain("the daemon's computer and no further"))
+  await waitFor(() =>
+    expect(text('voice-in-use')).toContain("the daemon's computer and no further")
+  )
   fireEvent.click(screen.getByTestId('voice-model-action-whisper'))
   await waitFor(() => expect(changesMade()).toHaveLength(2))
   expect(changesMade().map(([method, params]) => [method, params])).toEqual([
@@ -176,7 +183,9 @@ it('changes nothing by looking, and keeps what works and what was typed when a k
   // Its key opens right under it, and the others stay closed.
   const row = screen.getByTestId('voice-service-openai')
   expect(row.getAttribute('aria-expanded')).toBe('true')
-  expect(row.parentElement!.querySelector('input')).toBe(screen.getByTestId('voice-field-openai_key'))
+  expect(row.parentElement!.querySelector('input')).toBe(
+    screen.getByTestId('voice-field-openai_key')
+  )
   expect(screen.getByTestId('voice-service-groq').getAttribute('aria-expanded')).toBe('false')
   expect(screen.getByText(/ChatGPT plan doesn't cover Voice/)).toBeTruthy()
 
@@ -202,4 +211,96 @@ it('shows changes made on another device', async () => {
   status = LOCAL
   view.rerender(ui(1))
   await waitFor(() => expect(text('voice-in-use')).toContain('Parakeet v3'))
+})
+
+const runtime = (id: string, label: string, reason: string | null = null) => ({
+  available: !reason,
+  description: `${label} runs it.`,
+  id,
+  installed: id === 'onnx',
+  label,
+  reason
+})
+const build = (id: string, installed = false) => ({
+  download: installed ? 0 : 500e6,
+  installed,
+  reason: null,
+  runtime: id,
+  size: 500e6
+})
+const RUNTIMES: VoiceStatus = {
+  ...LOCAL,
+  idle_choices: [5, 15, 30, 60],
+  idle_minutes: 30,
+  installed: true,
+  loaded: null,
+  models: [
+    { ...LOCAL.models[0]!, builds: [build('onnx', true), build('mlx')] },
+    { ...LOCAL.models[1]!, builds: [build('onnx'), build('neural_engine')] }
+  ],
+  recommended: 'neural_engine',
+  runtime: 'onnx',
+  runtimes: [
+    runtime('onnx', 'ONNX Runtime'),
+    runtime('neural_engine', 'Neural Engine'),
+    runtime('mlx', 'MLX'),
+    runtime('vllm', 'vLLM', 'Needs an NVIDIA graphics card.')
+  ],
+  unload: 'after_use'
+}
+
+it('offers the runtimes this computer has, and each shows only the models built for it', async () => {
+  await open(RUNTIMES)
+  expect(screen.getByTestId('voice-runtime-onnx').getAttribute('aria-checked')).toBe('true')
+  expect(text('voice-runtime-neural_engine')).toContain('Neural Engine (suggested)')
+  expect(screen.queryByTestId('voice-runtime-vllm')).toBeNull()
+  expect(screen.getByText('vLLM: Needs an NVIDIA graphics card.')).toBeTruthy()
+  expect(screen.getByTestId('voice-model-parakeet')).toBeTruthy()
+
+  fireEvent.click(screen.getByTestId('voice-runtime-neural_engine'))
+  expect(screen.queryByTestId('voice-model-parakeet')).toBeNull()
+  answer = async () => RUNTIMES
+  fireEvent.click(screen.getByTestId('voice-model-action-whisper'))
+  await waitFor(() => expect(changesMade()).toHaveLength(1))
+  expect(changesMade()[0]!.slice(0, 2)).toEqual([
+    'hexbot.voice.install',
+    { model: 'whisper', runtime: 'neural_engine' }
+  ])
+})
+
+it('keeps the model in memory as long as the user chooses, and frees it', async () => {
+  await open(RUNTIMES)
+  expect(text('voice-in-use')).toContain('Leaves memory after each recording.')
+  expect(screen.getByTestId('voice-unload-after_use').getAttribute('aria-checked')).toBe('true')
+
+  answer = async () => ({ ...RUNTIMES, unload: 'idle' })
+  fireEvent.click(screen.getByTestId('voice-unload-idle'))
+  fireEvent.click(await screen.findByTestId('voice-idle-minutes-5'))
+  answer = async () => ({ ...RUNTIMES, loaded: 'onnx/parakeet', unload: 'never' })
+  await waitFor(() => expect(changesMade()).toHaveLength(2))
+  fireEvent.click(screen.getByTestId('voice-unload-never'))
+  await waitFor(() => expect(text('voice-in-use')).toContain('In memory now. Always in memory.'))
+
+  answer = async () => ({ ...RUNTIMES, unload: 'never' })
+  fireEvent.click(screen.getByTestId('voice-free-memory'))
+  await waitFor(() => expect(screen.queryByTestId('voice-free-memory')).toBeNull())
+  expect(changesMade().map(([method, params]) => [method, params])).toEqual([
+    ['hexbot.voice.configure', { idle_minutes: 30, unload: 'idle' }],
+    ['hexbot.voice.configure', { idle_minutes: 5, unload: 'idle' }],
+    ['hexbot.voice.configure', { unload: 'never' }],
+    ['hexbot.voice.unload', {}]
+  ])
+})
+
+it('offers to install Voice when it is not installed, and tells the app it is', async () => {
+  status = { ...OFF, installed: false }
+  const shown = vi.fn()
+  render(
+    createElement(VoiceSettings, { changes: 0, connected: true, onShown: shown, rpc: rpc as never })
+  )
+  answer = async () => ({ ...OFF, installed: true })
+  fireEvent.click(await screen.findByTestId('voice-install'))
+  await screen.findByTestId('voice-in-use')
+  expect(changesMade()[0]![0]).toBe('hexbot.voice.add')
+  expect(shown).toHaveBeenCalledWith(expect.objectContaining({ installed: true }))
 })
