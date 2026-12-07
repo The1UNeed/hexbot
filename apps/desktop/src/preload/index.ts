@@ -43,7 +43,7 @@ const hexbot = Object.freeze({
   // This computer as one of the user's computers (src/main/computer.ts).
   computer: Object.freeze({
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
-    allow: (change: { desktop?: boolean; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
+    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
     setupDesktop: () => ipcRenderer.invoke('hexbot:computer:setup-desktop'),
     run: (request: unknown) => ipcRenderer.invoke('hexbot:computer:run', request),
     release: () => ipcRenderer.invoke('hexbot:computer:release'),

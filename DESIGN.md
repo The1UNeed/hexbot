@@ -220,7 +220,19 @@ more freedom and more capability than a hosted product can offer.
   named beside them. The daemon has no time zone database and never
   converts one: Google and Outlook resolve a local time in the zone they
   are given, and a day asked for in local time is fetched as every instant
-  it could be and cut to the day here (`calendar.rs`).
+  it could be and cut to the day here (`calendar.rs`). A CalDAV calendar
+  carries its own zones as VTIMEZONE rules; the daemon reads them, yearly
+  rules included, and takes the earlier instant when a local time repeats
+  (`caldav.rs`). A phone's calendar is read in the phone's zone by the
+  phone itself.
+- A Mac's apps and a phone's calendar and position are reached through the
+  device that has them, never copied to the daemon. The daemon sends one
+  request (`hexbot.computers.request`, kind `mac` or `phone`) on that
+  device's connection, or runs the same script itself on its own Mac, and
+  each device checks again that its user shares that app. What a device
+  shares can change at any time without changing a bot's tools, so the
+  prompt and its cache survive; a call to a device that no longer shares
+  says so instead.
 - A bot's `hexbot_mail` searches and reads Gmail, Outlook and IMAP mail,
   as plain text, and drafts. IMAP mail is any other mailbox, set up with an
   address and an app password as connector fields, so the daemon, not a

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, TextInput, View } from 'react-native'
 
 import { splitAddresses } from '../../../web/src/lib/addresses'
-import { draftIcon, forgetUnsentDraft, unsentDrafts as unsent } from '../../../web/src/lib/draft-card'
+import { draftIcon, forgetUnsentDraft, messageTitle, unsentDrafts as unsent } from '../../../web/src/lib/draft-card'
 import type { EmailDraft, EmailDraftForm } from '../../../web/src/lib/types'
 import { Button, radius, Text, useTheme } from '../ui'
 import { PluginIcon } from '../ui/PluginIcon'
@@ -55,9 +55,15 @@ export function EmailDraftCard({
     cc: splitAddresses(cc),
     reply_to: form.reply_to ?? null,
     subject: subject.trim(),
-    to: splitAddresses(to)
+    // A message goes to the conversation on its card, sent back as it came.
+    to: form.service === 'messages' ? form.to : splitAddresses(to)
   }
-  const nobody = draft.to.length + draft.cc.length + draft.bcc.length === 0
+  // Messages on a Mac: one conversation the card can't change, no subject,
+  // copies or saving.
+  const message = form.service === 'messages'
+  const nobody = message
+    ? !body.trim()
+    : draft.to.length + draft.cc.length + draft.bcc.length === 0
   const decided =
     sent ??
     (request.decision === 'deny'
@@ -101,9 +107,13 @@ export function EmailDraftCard({
             }
           />
         }
-        subtitle={went.to.length ? `To ${went.to.join(', ')}` : undefined}
+        subtitle={went.to.length && !message ? `To ${went.to.join(', ')}` : undefined}
         testID={`email-draft-${id}`}
-        title={went.subject || 'No subject'}
+        title={
+          message
+            ? messageTitle(went.to.length ? went.to : form.to)
+            : went.subject || 'No subject'
+        }
       />
     )
   }
@@ -114,7 +124,7 @@ export function EmailDraftCard({
   const input = [styles.input, { color: theme.text }]
   return (
     <View
-      accessibilityLabel={`Email draft to ${form.to.join(', ') || 'nobody yet'}`}
+      accessibilityLabel={`${message ? 'Message draft' : 'Email draft'} to ${form.to.join(', ') || 'nobody yet'}`}
       style={[
         styles.card,
         joined && styles.joined,
@@ -122,6 +132,16 @@ export function EmailDraftCard({
       ]}
       testID={`email-draft-${id}`}
     >
+      {message ? (
+        <View style={[styles.row, line]}>
+          <Text style={styles.label} tone="muted" variant="footnote">
+            To
+          </Text>
+          <Text numberOfLines={1} style={styles.lineInput} testID={`email-draft-${id}-chat`}>
+            {form.to.join(', ')}
+          </Text>
+        </View>
+      ) : (
       <View style={[styles.row, line]}>
         <Text style={styles.label} tone="muted" variant="footnote">
           To
@@ -150,7 +170,8 @@ export function EmailDraftCard({
           </Pressable>
         )}
       </View>
-      {copies
+      )}
+      {copies && !message
         ? (
             [
               ['Cc', cc, keep('cc', setCc)],
@@ -174,15 +195,17 @@ export function EmailDraftCard({
             </View>
           ))
         : null}
-      <TextInput
-        accessibilityLabel="Subject"
-        onChangeText={keep('subject', setSubject)}
-        placeholder="Subject"
-        placeholderTextColor={theme.faint}
-        style={[input, styles.subject, line]}
-        testID={`email-draft-${id}-subject`}
-        value={subject}
-      />
+      {message ? null : (
+        <TextInput
+          accessibilityLabel="Subject"
+          onChangeText={keep('subject', setSubject)}
+          placeholder="Subject"
+          placeholderTextColor={theme.faint}
+          style={[input, styles.subject, line]}
+          testID={`email-draft-${id}-subject`}
+          value={subject}
+        />
+      )}
       <TextInput
         accessibilityLabel="Message"
         multiline
@@ -208,15 +231,17 @@ export function EmailDraftCard({
           testID={`email-draft-${id}-discard`}
           variant="plain"
         />
-        <Button
-          busy={busy === 'save'}
-          disabled={busy !== null}
-          label="Save draft"
-          onPress={() => void answer('save')}
-          size="small"
-          testID={`email-draft-${id}-save`}
-          variant="plain"
-        />
+        {message ? null : (
+          <Button
+            busy={busy === 'save'}
+            disabled={busy !== null}
+            label="Save draft"
+            onPress={() => void answer('save')}
+            size="small"
+            testID={`email-draft-${id}-save`}
+            variant="plain"
+          />
+        )}
         <Button
           busy={busy === 'send'}
           disabled={nobody || busy !== null}

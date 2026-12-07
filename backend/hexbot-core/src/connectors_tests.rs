@@ -184,9 +184,18 @@ async fn catalog_shapes_and_errors_match_clients() {
             "powerpoint",
             "microsoft_todo",
             "imap",
+            "caldav",
             "notion",
             "github",
-            "x_search"
+            "x_search",
+            "phone_calendar",
+            "location",
+            "apple_calendar",
+            "apple_reminders",
+            "apple_contacts",
+            "apple_notes",
+            "apple_mail",
+            "apple_messages"
         ]
     );
     let web = rows.iter().find(|r| r["id"] == "web_search").unwrap();
@@ -243,6 +252,9 @@ async fn catalog_shapes_and_errors_match_clients() {
             // Needs no key: it reaches the screens of the bot's computers.
             assert_eq!(row["state"], "ready");
             assert_eq!(row["group"], "computer");
+        } else if row["group"] == "devices" {
+            // Neither do a Mac's apps or a phone's: each device shares them.
+            assert_eq!(row["state"], "ready", "{}", row["id"]);
         } else {
             assert_eq!(row["state"], "not_set_up");
         }
@@ -1830,4 +1842,64 @@ fn disconnecting_copilot_keeps_the_github_connectors_token() {
         "{env}"
     );
     assert!(!env.contains("GITHUB_TOKEN=gho_copilot"), "{env}");
+}
+
+/// A Mac app's or a phone's connector needs no key: it is ready, and goes to
+/// a bot like any other. Each device decides for itself what it shares.
+#[tokio::test]
+async fn connectors_on_your_devices_are_ready_to_give_to_a_bot() {
+    let home = setup();
+    let h = home.path();
+    for id in [
+        "phone_calendar",
+        "location",
+        "apple_calendar",
+        "apple_reminders",
+        "apple_contacts",
+        "apple_notes",
+        "apple_mail",
+        "apple_messages",
+    ] {
+        assert!(connectors::set_up(h, Some("owl"), id).unwrap(), "{id}");
+        connectors::set_enabled(h, "owl", id, true).unwrap();
+        assert!(connectors::enabled(h, "owl", id).unwrap(), "{id}");
+    }
+    let list = rpc(h, "hexbot.connectors.list", json!({})).await;
+    let row = list["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "apple_calendar")
+        .unwrap();
+    assert_eq!(row["state"], "ready");
+    assert_eq!(row["enabled_bots"], json!(["owl"]));
+    connectors::set_enabled(h, "owl", "apple_calendar", false).unwrap();
+    assert!(!connectors::enabled(h, "owl", "apple_calendar").unwrap());
+    // Testing one says which devices share it, and never marks it broken.
+    let test = rpc(h, "hexbot.connectors.test", json!({"id": "phone_calendar"})).await;
+    assert_eq!(test["ok"], false);
+    assert!(
+        test["message"]
+            .as_str()
+            .unwrap()
+            .contains("No device shares it now")
+    );
+    let list = rpc(h, "hexbot.connectors.list", json!({})).await;
+    let row = list["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "phone_calendar")
+        .unwrap();
+    assert_eq!(row["state"], "ready");
+    // Setting one up for a bot, as older apps do, gives it to the bot even
+    // with no device sharing it yet, and never asks for a provider.
+    let set = rpc(
+        h,
+        "hexbot.connectors.setup",
+        json!({"id": "apple_calendar", "bot": "owl"}),
+    )
+    .await;
+    assert_eq!(set["test"]["ok"], false);
+    assert!(connectors::enabled(h, "owl", "apple_calendar").unwrap());
 }

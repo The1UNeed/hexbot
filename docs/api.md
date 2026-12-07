@@ -1270,7 +1270,10 @@ comes with the Computer Use connector where it is shared.
   refused: a desktop comes with the Computer Use connector. A user's
   computer must be one of the owner's paired devices.
 - `hexbot.computers.set {computer: "vm", on}` uses the bots' computer or
-  stops using it (turning it off stops it). `{computer: "host", desktop}`
+  stops using it (turning it off stops it). `{computer: "host", mac_apps}`
+  sets the Mac apps the daemon's own Mac shares with bots (`calendar`,
+  `reminders`, `contacts`, `notes`, `mail`, `messages`, `location`); off a
+  Mac it is refused with `4302`. `{computer: "host", desktop}`
   shares this computer's desktop, setting Cua up first (`cua host setup
   --direct 127.0.0.1:3211 --no-provide-spaces`), or stops sharing it; enabling
   it on a Windows daemon is refused with `4302`. Returns the list.
@@ -1296,10 +1299,17 @@ comes with the Computer Use connector where it is shared.
 A desktop app connected to a daemon on another computer offers its own
 computer on its own connection:
 
-- `hexbot.computers.attach {terminal, desktop, name, os}` says what the user
-  allowed in that app. Neither withdraws the offer; closing the connection
-  takes the computer offline. The daemon's own app (the local device) is
-  refused: its computer is `host`.
+- `hexbot.computers.attach {terminal, desktop, name, os, mac_apps?}` says
+  what the user allowed in that app. Neither withdraws the offer; closing
+  the connection takes the computer offline. The daemon's own app (the local
+  device) is refused: its computer is `host`. `mac_apps` lists the Mac apps
+  a Mac shares; they count only with `terminal` and an `os` that is macOS.
+- The mobile app offers what a phone shares the same way:
+  `{phone_calendar, phone_location, os}`. A phone is never listed as a
+  computer and no bot works on it.
+- `hexbot.computers.list` gives each Mac `mac_apps: {available, here, on}`
+  (`null` elsewhere): `here` is true for the daemon's own Mac, set with
+  `hexbot.computers.set`; a user's Mac sets its own.
 - The daemon then sends `hexbot.computers.request {request_id, kind:
   "terminal", command, timeout}` or `{request_id, kind: "desktop", tool,
   args, final}` as an event on that connection only. `tool` is one of Cua's
@@ -1309,6 +1319,13 @@ computer on its own connection:
   checked: a bot launches the app and uses it instead. `final: true` marks
   the action itself, after the daemon's last check: run it only on the Cua
   session already up, never starting one, and fail otherwise.
+- `{request_id, kind: "mac", app, action, args}` runs one action of a Mac
+  app the Mac shares, with the daemon's own script
+  (`backend/hexbot-core/assets/mac.js`) under `osascript`, the request on
+  stdin; the result is what the script returned. `{request_id, kind:
+  "phone", app: "calendar" | "location", action, args}` is the same for a
+  phone. Each app checks again that it shares the app before it runs
+  anything.
 - `{request_id, kind: "cancel", cancels}` stops request `cancels`: refuse it
   if it hasn't started, end it (and Cua, for a desktop action) if it has,
   and answer `cancels` with an error once it can no longer act. A cancel

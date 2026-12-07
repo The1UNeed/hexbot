@@ -499,6 +499,17 @@ describe('connectors page', () => {
     expect(screen.getByTestId('connector-linear')).toHaveTextContent('Token expired')
   })
 
+  it('shows the connectors on your devices', async () => {
+    fakeRpc({
+      'hexbot.connectors.list': () => ({
+        connectors: [connector({ group: 'devices', id: 'apple_calendar', name: 'Apple Calendar', state: 'ready' })]
+      })
+    })
+    render(<ConnectorsTab bot={bot} />)
+    expect(await screen.findByLabelText('Apple Calendar for Scout')).toBeInTheDocument()
+    expect(screen.getByText('On your devices')).toBeInTheDocument()
+  })
+
   it('flips the per-bot switch through the daemon', async () => {
     const call = fakeRpc({
       'hexbot.connectors.list': () => ({

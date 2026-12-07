@@ -48,6 +48,29 @@ const config: ExpoConfig = {
     ],
     // Voice: the microphone button beside Send. Adds Android's RECORD_AUDIO.
     ['expo-audio', { microphonePermission: MICROPHONE }],
+    // This phone's calendar and where it is, each off until the user shares
+    // it with bots in Settings, This phone (src/core/phone.ts). Never in
+    // the background, and reminders are never read.
+    [
+      'expo-calendar',
+      {
+        calendarPermission:
+          'Hexbot shows and changes your events for bots you gave Phone calendar, only while you share it with bots.',
+        remindersPermission: false
+      }
+    ],
+    [
+      'expo-location',
+      {
+        locationWhenInUsePermission:
+          'Hexbot tells bots you gave Location where your phone is when they ask, only while you share it with bots.',
+        locationAlwaysAndWhenInUsePermission: false,
+        locationAlwaysPermission: false,
+        isIosBackgroundLocationEnabled: false,
+        isAndroidBackgroundLocationEnabled: false,
+        isAndroidForegroundServiceEnabled: false
+      }
+    ],
     ['./plugins/local-network.cjs']
   ],
   web: { bundler: 'metro' }

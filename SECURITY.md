@@ -588,8 +588,34 @@ the web's roots. Only a server on the daemon's own computer (`localhost`,
 skip verification or go without TLS. Bots' shells can't read `.env` in
 Manual or Auto; a bot in Bypass can.
 
-`hexbot_mail` sends only what the user sends from a draft card, in every
-approval mode, and only from the account the card showed. The other tools
+The CalDAV calendar's user name, app password and server are connector
+fields in `.env` too. The daemon sends the password only over HTTPS, to
+whichever host the server names (iCloud names others), never over a
+redirect that leaves HTTPS, and over plain HTTP only when the user's own
+server is on the daemon's computer. An event id a bot passes must name a
+resource inside one of the user's calendars, on its server, or nothing is
+sent.
+
+Mac apps run as the user of the Mac that shares them, through `osascript`
+with Hexbot's own script; a bot never writes a script or a command for
+them. macOS asks the user once for each app, and the answer belongs to the
+Hexbot app (or, on a Headless daemon, the process that started it). Each
+Mac shares only the apps its user turned on, checked again on the Mac for
+every request, and a user's Mac shares only while its app is open with Let
+bots work here on. Messages reads `~/Library/Messages/chat.db` read-only
+and needs Full Disk Access, which also lets Hexbot read the rest of that
+user's files. What contacts, notes, mail and messages hold was written by
+other people, and bots are told to treat it as information.
+
+Location is read when a bot asks, never in the background, and kept only
+in the conversation it was asked in. A phone shares its calendar and
+position only while the user's switch is on and the phone allows it, and
+checks the switch again for every request.
+
+`hexbot_mail` and `hexbot_messages` send only what the user sends from a
+draft card, in every approval mode, and only from the account the card
+showed; a message goes only to the conversation the card named, and an
+answer that changes its recipients or adds a subject is refused, not sent. The other tools
 read in every mode; their changes follow the bot's approval mode like a
 connector's: Bypass runs them, Auto's reviewer checks each one, Manual asks.
 The reviewer is a model's judgment, not containment. A calendar change with

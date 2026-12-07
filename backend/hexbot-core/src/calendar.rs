@@ -69,23 +69,23 @@ pub(crate) fn when(text: &str, field: &str) -> Result<When> {
     ))
 }
 
-fn local_text(time: NaiveDateTime) -> String {
+pub(crate) fn local_text(time: NaiveDateTime) -> String {
     time.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
-fn instant_text(time: DateTime<Utc>) -> String {
+pub(crate) fn instant_text(time: DateTime<Utc>) -> String {
     time.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// The span a list covers. A local bound has no instant here, so the
 /// request asks for every instant it could be (UTC-12 to UTC+14) and
 /// `Span::holds` keeps the events inside the local bounds.
-struct Span {
+pub(crate) struct Span {
     from: When,
     to: When,
 }
 
 impl Span {
-    fn new(from: Option<&str>, to: Option<&str>) -> Result<Self> {
+    pub(crate) fn new(from: Option<&str>, to: Option<&str>) -> Result<Self> {
         let from = match from.filter(|v| !v.trim().is_empty()) {
             Some(text) => when(text, "from")?,
             None => When::Instant(Utc::now()),
@@ -125,13 +125,13 @@ impl Span {
         }
     }
     /// The first instant the span could start at, anywhere on Earth.
-    fn earliest(&self) -> DateTime<Utc> {
+    pub(crate) fn earliest(&self) -> DateTime<Utc> {
         match self.from {
             When::Instant(at) => at,
             other => Self::local(other).unwrap().and_utc() - Duration::hours(14),
         }
     }
-    fn latest(&self) -> DateTime<Utc> {
+    pub(crate) fn latest(&self) -> DateTime<Utc> {
         match self.to {
             When::Instant(at) => at,
             other => Self::local(other).unwrap().and_utc() + Duration::hours(12),
@@ -139,7 +139,7 @@ impl Span {
     }
     /// Whether an event with these local times, as the service gave them
     /// in the calendar's zone, lies inside the span's local bounds.
-    fn holds(&self, start: &str, end: &str) -> bool {
+    pub(crate) fn holds(&self, start: &str, end: &str) -> bool {
         let parse = |text: &str| {
             NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S")
                 .ok()
@@ -169,7 +169,7 @@ fn without_offset(text: &str) -> String {
     }
 }
 
-fn capped(text: &str) -> String {
+pub(crate) fn capped(text: &str) -> String {
     let text = text.trim();
     if text.chars().count() <= NOTE_CAP {
         return text.to_owned();
@@ -360,7 +360,7 @@ fn graph_event(e: &Value, calendar: &Value) -> Value {
 const GRAPH_FIELDS: &str = "$select=id,subject,bodyPreview,location,start,end,isAllDay,attendees,organizer,webLink,onlineMeeting,seriesMasterId,isCancelled";
 
 /// Whether `event` mentions `query`, in its title, place, notes or guests.
-fn mentions(event: &Value, query: &str) -> bool {
+pub(crate) fn mentions(event: &Value, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     query.is_empty()
         || ["title", "location", "description", "organizer"]
@@ -594,7 +594,7 @@ impl Change {
     /// Start and end as a pair that makes sense together: both days or
     /// both times, the end after the start. An event with a start and no
     /// end lasts an hour, or its one day.
-    fn times(&self) -> Result<Option<(When, When)>> {
+    pub(crate) fn times(&self) -> Result<Option<(When, When)>> {
         let Some(start) = self.start else {
             return if self.end.is_some() {
                 Err(Error::new(4202, "Pass start with end."))
@@ -718,7 +718,7 @@ impl Change {
 /// The end that keeps `event` as long as it was once it starts at `start`.
 /// None when it turns from a whole day into a time or back: then it lasts
 /// the usual hour, or the one day.
-fn kept_end(start: When, event: &Value) -> Option<When> {
+pub(crate) fn kept_end(start: When, event: &Value) -> Option<When> {
     let at = |key: &str| event[key].as_str().and_then(|text| when(text, key).ok());
     match (start, at("start")?, at("end")?) {
         (When::Day(to), When::Day(a), When::Day(b)) if b >= a => Some(When::Day(to + (b - a))),

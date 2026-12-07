@@ -84,6 +84,8 @@ export interface EmailDraftForm {
   bcc: string[]
   body: string
   cc: string[]
+  /** With Messages: the conversation it goes to, which the card can't change. */
+  chat?: string
   /** The signed-in address it goes out from. */
   from: string
   kind: 'email_draft'
@@ -119,7 +121,8 @@ export type AccountProvider = 'google' | 'microsoft'
  * The account a draft goes out from; the draft card names its mail by it.
  * `imap` is IMAP mail: any other mailbox, set up with an app password.
  */
-export type MailService = 'imap' | AccountProvider
+/** `mac`: Mail on a Mac; `messages`: Messages on a Mac, a message rather than an email. */
+export type MailService = 'imap' | 'mac' | 'messages' | AccountProvider
 
 /** A sign-in to Google or Microsoft from Settings, Plugins. */
 export interface AccountSignIn {
@@ -484,15 +487,27 @@ export interface Computer {
   online: boolean
   os: string
   terminal: ComputerCapability
+  /** The Mac apps a Mac shares with bots; null on any other computer.
+   * `here`: set from any app (this computer); otherwise only on that Mac. */
+  mac_apps?: MacApps | null
+}
+
+export interface MacApps {
+  available: boolean
+  here: boolean
+  on: string[]
 }
 
 /** Work the daemon sends this app's own computer (`hexbot.computers.request`). */
 export interface ComputerRequest {
+  /** With kind `mac`: the Mac app and its action. */
+  action?: string
+  app?: string
   args?: Record<string, unknown>
   command?: string
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
-  kind: 'desktop' | 'terminal'
+  kind: 'desktop' | 'mac' | 'terminal'
   request_id: string
   timeout?: number
   tool?: string
@@ -560,7 +575,7 @@ export type BotUpdatePatch = Partial<Omit<BotCreateInput, 'avatar' | 'name'>> & 
   memory_char_limit?: null | number
 }
 
-export type ConnectorGroup = 'computer' | 'mcp' | 'search' | 'social_home' | 'work'
+export type ConnectorGroup = 'computer' | 'devices' | 'mcp' | 'search' | 'social_home' | 'work'
 
 export type ConnectorState = 'error' | 'not_set_up' | 'ready'
 

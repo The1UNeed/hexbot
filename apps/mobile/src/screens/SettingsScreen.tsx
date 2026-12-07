@@ -67,6 +67,12 @@ export interface SettingsScreenProps {
   onRefresh?: () => void
   /** Anonymous usage data from this phone; leave out where it cannot be sent. */
   usageData?: { on: boolean; onChange: (on: boolean) => void; onOpenDocs: () => void }
+  /** What this phone shares with bots; leave out where it can't share (the browser preview, the demo). */
+  phone?: {
+    calendar: boolean
+    location: boolean
+    onChange: (what: 'calendar' | 'location', on: boolean) => void
+  }
 }
 
 const STATE: Record<ConnectionState, string> = {
@@ -93,7 +99,8 @@ export function SettingsScreen({
   onSwitchDaemon,
   refreshing,
   usageData,
-  user
+  user,
+  phone
 }: SettingsScreenProps) {
   const theme = useTheme()
   const via =
@@ -258,6 +265,26 @@ export function SettingsScreen({
               ))}
             </Group>
           ))}
+
+          {phone ? (
+            <Group
+              footer="Bots you give Phone calendar or Location in Settings, Plugins reach them while Hexbot is open here. Where the phone is is read only when a bot asks, and never kept."
+              title="This phone"
+            >
+              <SwitchRow
+                onValueChange={on => phone.onChange('calendar', on)}
+                testID="settings-phone-calendar"
+                title="Share its calendar with bots"
+                value={phone.calendar}
+              />
+              <SwitchRow
+                onValueChange={on => phone.onChange('location', on)}
+                testID="settings-phone-location"
+                title="Share where it is with bots"
+                value={phone.location}
+              />
+            </Group>
+          ) : null}
 
           {usageData ? (
             <Group

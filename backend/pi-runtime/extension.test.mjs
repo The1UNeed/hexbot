@@ -76,7 +76,7 @@ test('a native tool names its Pi call, so a card it shows names the call too', a
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
-  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
+  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
     const denial = await nested(tool, input);
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
@@ -905,7 +905,7 @@ test('a change card names the tool and what it was given, cut short', async () =
   assert.equal(accountChange('hexbot_spreadsheets', {action:'append', id:'s1', rows:Array.from({length:9}, (_, i) => [i])}),
     'Spreadsheets: append · id: s1, rows: [[0],[1],[2],[3],[4],[5],"… 3 more"]');
   assert.ok(accountChange('hexbot_presentations', {action:'add', slides:Array.from({length:6}, () => ({title:'t'.repeat(200), body:'b'.repeat(200)}))}).length <= 601);
-  assert.deepEqual(Object.keys(ACCOUNT_READS).sort(), ['hexbot_calendar', 'hexbot_documents', 'hexbot_drive', 'hexbot_presentations', 'hexbot_spreadsheets', 'hexbot_tasks']);
+  assert.deepEqual(Object.keys(ACCOUNT_READS).sort(), ['hexbot_apple_notes', 'hexbot_calendar', 'hexbot_contacts', 'hexbot_documents', 'hexbot_drive', 'hexbot_presentations', 'hexbot_spreadsheets', 'hexbot_tasks']);
 });
 
 test('Auto reviews every step outside the sandbox, whatever was allowed before', async t => {

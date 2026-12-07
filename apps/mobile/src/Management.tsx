@@ -55,14 +55,15 @@ import {
   canGive,
   CONNECTOR_SHELVES,
   discordBotText,
-  isConnected,
   isDiscord,
+  onShelf,
   pluginRows,
   shelfOf,
   shownBots,
   withWaiting
 } from '../../web/src/lib/plugin-rows'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
+import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
 import { skillContent } from '../../web/src/lib/skill-file'
 import type {
   DaemonUpdateOutcome,
@@ -555,6 +556,29 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
               value={!!host.desktop.on}
             />
           </Group>
+          {host.mac_apps?.available ? (
+            <Group
+              title={`Mac apps on ${host.name}`}
+              footer="Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time."
+            >
+              {MAC_APPS.map(app => (
+                <SwitchRow
+                  disabled={offline}
+                  key={app.id}
+                  onValueChange={next =>
+                    call('hexbot.computers.set', {
+                      computer: 'host',
+                      mac_apps: withMacApp(host.mac_apps?.on ?? [], app.id, next)
+                    })
+                  }
+                  subtitle={app.description}
+                  testID={`computers-host-mac-${app.id}`}
+                  title={app.name}
+                  value={(host.mac_apps?.on ?? []).includes(app.id)}
+                />
+              ))}
+            </Group>
+          ) : null}
           {bots(host)}
           {apps(host)}
         </>
@@ -568,7 +592,11 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
             <Row
               key={d.id}
               meta={d.online ? 'Online' : 'Offline'}
-              subtitle={d.os || undefined}
+              subtitle={
+                d.mac_apps?.on.length
+                  ? `${d.os ? `${d.os}. ` : ''}Shares ${macAppNames(d.mac_apps.on)} with bots.`
+                  : d.os || undefined
+              }
               testID={`computers-device-${d.id}`}
               title={d.name}
               trailing={
@@ -2526,7 +2554,7 @@ export function Management({
       // Connectors as on the web: what is connected first, then what each
       // account, and each kind of service, still offers.
       const connectors = plugins.filter(p => p.kind === 'connector' && p.category !== 'mcp')
-      const connected = connectors.filter(isConnected)
+      const connected = connectors.filter(p => !onShelf(p))
       const offer = (p: Plugin) => (
         <Row
           key={keyOf(p)}
@@ -2559,7 +2587,7 @@ export function Management({
             </Group>
           ) : null}
           {CONNECTOR_SHELVES.map(shelf => {
-            const waiting = connectors.filter(p => !isConnected(p) && shelfOf(p) === shelf.id)
+            const waiting = connectors.filter(p => onShelf(p) && shelfOf(p) === shelf.id)
             return waiting.length ? (
               <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
                 {waiting.map(offer)}
@@ -2850,7 +2878,11 @@ export function Management({
             </Group>
           ) : null}
           <Group>
-            {p.kind === 'connector' && p.connector && !isDiscord(p)
+            {/* A connector on your devices has nothing to set up here. */}
+            {p.kind === 'connector' &&
+            p.connector &&
+            !isDiscord(p) &&
+            (p.connector.account || p.connector.fields.length || p.connector.providers?.length)
               ? row(
                   // A Google or Microsoft connector signs in; others take keys.
                   p.connector.account

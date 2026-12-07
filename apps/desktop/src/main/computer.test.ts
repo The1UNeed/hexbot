@@ -13,9 +13,12 @@ import {
   Groups,
   localTarget,
   osName,
+  MAC_APPS,
+  macAppsOf,
   readAllowed,
   refusal,
   runCommand,
+  runMacScript,
   shellCommand,
   ThisComputer,
   type ComputerShare
@@ -56,20 +59,148 @@ const stubbornCua = () => {
   return cua
 }
 
+describe('Mac apps', () => {
+  it('loads only known Mac apps, only on a Mac, and only with Let bots work here', () => {
+    const dir = temp()
+    const file = join(dir, 'c.json')
+    writeFileSync(file, JSON.stringify({ mac_apps: ['mail', 'safari', 'calendar', 'mail'], terminal: true }))
+    expect(readAllowed(file, 'darwin').macApps).toEqual(['calendar', 'mail'])
+    expect(readAllowed(file, 'linux').macApps).toEqual([])
+    writeFileSync(file, JSON.stringify({ mac_apps: ['mail'], terminal: false }))
+    expect(readAllowed(file, 'darwin').macApps).toEqual([])
+    expect(macAppsOf('mail')).toEqual([])
+    expect(Object.keys(MAC_APPS)).toEqual([
+      'calendar',
+      'reminders',
+      'contacts',
+      'notes',
+      'mail',
+      'messages',
+      'location'
+    ])
+  })
+
+  it('refuses a Mac app this Mac does not share', () => {
+    const on = { desktop: false, macApps: ['mail'], terminal: true }
+    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, on, 'darwin')).toBeNull()
+    expect(refusal({ action: 'chats', app: 'messages', kind: 'mac' }, on, 'darwin')).toMatch(
+      /does not share Messages/
+    )
+    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, on, 'win32')).toMatch(/only on a Mac/)
+    expect(refusal({ action: 'list', app: 'toString', kind: 'mac' }, on, 'darwin')).toMatch(/not one Hexbot knows/)
+    expect(refusal({ action: '../x', app: 'mail', kind: 'mac' }, on, 'darwin')).toMatch(/not allowed/)
+    const off = { ...on, terminal: false }
+    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, off, 'darwin')).toMatch(/does not share Mail/)
+  })
+
+  it('asks before sharing a Mac app, never before taking one away, and runs it with the script', async () => {
+    const file = join(temp(), 'c.json')
+    const asked: [string, string[] | undefined][] = []
+    const ran: unknown[] = []
+    let answer = true
+    const computer = new ThisComputer(
+      file,
+      {
+        acting: () => {},
+        changed: () => {},
+        confirm: async (what, apps) => {
+          asked.push([what, apps])
+          return answer
+        }
+      },
+      undefined,
+      'darwin',
+      async request => {
+        ran.push(request)
+        return { messages: [] }
+      }
+    )
+    // Not a computer bots work on: nothing to ask, nothing shared.
+    await computer.allow({ mac_apps: ['mail'] })
+    expect(asked).toEqual([])
+    expect(computer.allowedNow.macApps).toEqual([])
+    await computer.allow({ terminal: true })
+    asked.length = 0
+    const share = await computer.allow({ mac_apps: ['mail', 'notes'] })
+    expect(asked).toEqual([['mac', ['Notes', 'Mail']]])
+    expect(share.macApps).toEqual(['notes', 'mail'])
+    expect(share.macAppsAvailable).toBe(true)
+    expect(JSON.parse(readFileSync(file, 'utf8')).mac_apps).toEqual(['notes', 'mail'])
+    expect(
+      await computer.run({ action: 'search', app: 'mail', args: { query: 'from:ana' }, kind: 'mac' })
+    ).toEqual({ messages: [] })
+    expect(ran).toEqual([{ action: 'search', app: 'mail', args: { query: 'from:ana' } }])
+    // A No adds nothing, and keeps what was shared.
+    answer = false
+    asked.length = 0
+    await computer.allow({ mac_apps: ['mail', 'notes', 'messages'] })
+    expect(computer.allowedNow.macApps).toEqual(['notes', 'mail'])
+    // Taking one away never asks.
+    asked.length = 0
+    await computer.allow({ mac_apps: ['mail'] })
+    expect(asked).toEqual([])
+    expect(computer.allowedNow.macApps).toEqual(['mail'])
+    await expect(computer.run({ action: 'search', app: 'notes', kind: 'mac' })).rejects.toThrow(
+      /does not share Notes/
+    )
+    // Taking the computer away, or Stop, takes the Mac apps too.
+    await computer.allow({ terminal: false })
+    expect(computer.allowedNow.macApps).toEqual([])
+    answer = true
+    await computer.allow({ mac_apps: ['mail'], terminal: true })
+    await computer.stop()
+    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
+  })
+
+  it('offers no Mac apps off a Mac', async () => {
+    const computer = new ThisComputer(
+      join(temp(), 'c.json'),
+      { acting: () => {}, changed: () => {}, confirm: async () => true },
+      undefined,
+      'linux'
+    )
+    await computer.allow({ terminal: true })
+    const share = await computer.allow({ mac_apps: ['mail'] })
+    expect(share.macApps).toEqual([])
+    expect(share.macAppsAvailable).toBe(false)
+  })
+
+  it.runIf(process.platform === 'darwin')(
+    'runs the daemon script under osascript and refuses what it does not know',
+    async () => {
+      await expect(runMacScript({ action: 'list', app: 'safari' })).rejects.toThrow(
+        'Unknown Mac app or action.'
+      )
+      // A script that prints nothing says it could not run.
+      await expect(runMacScript({ action: 'x', app: 'mail' }, 10_000, 'function run() {}')).rejects.toThrow(
+        /Mail could not run here/
+      )
+      // A large request to a script that never reads it can't crash the app.
+      await expect(
+        runMacScript(
+          { action: 'write', app: 'notes', args: { body: 'x'.repeat(2_000_000) } },
+          10_000,
+          'function run() { return JSON.stringify({ ok: true, result: 1 }) }'
+        )
+      ).resolves.toBe(1)
+    }
+  )
+})
+
 describe('this computer', () => {
   it('starts off, and anything unreadable is off', () => {
     const dir = temp()
-    expect(readAllowed(join(dir, 'missing.json'))).toEqual({ desktop: false, terminal: false })
+    expect(readAllowed(join(dir, 'missing.json'))).toEqual({ desktop: false, macApps: [], terminal: false })
     writeFileSync(join(dir, 'bad.json'), '{not json')
-    expect(readAllowed(join(dir, 'bad.json'))).toEqual({ desktop: false, terminal: false })
+    expect(readAllowed(join(dir, 'bad.json'))).toEqual({ desktop: false, macApps: [], terminal: false })
     writeFileSync(join(dir, 'odd.json'), JSON.stringify({ desktop: 'yes', terminal: 1 }))
-    expect(readAllowed(join(dir, 'odd.json'))).toEqual({ desktop: false, terminal: false })
+    expect(readAllowed(join(dir, 'odd.json'))).toEqual({ desktop: false, macApps: [], terminal: false })
     // Saved by an earlier build with only the screen on: Computer Use here
     // sits on Let bots work here, so neither is on.
     writeFileSync(join(dir, 'screen.json'), JSON.stringify({ desktop: true, terminal: false }))
-    expect(readAllowed(join(dir, 'screen.json'))).toEqual({ desktop: false, terminal: false })
+    expect(readAllowed(join(dir, 'screen.json'))).toEqual({ desktop: false, macApps: [], terminal: false })
     writeFileSync(join(dir, 'both.json'), JSON.stringify({ desktop: true, terminal: true }))
-    expect(readAllowed(join(dir, 'both.json'))).toEqual({ desktop: true, terminal: true })
+    expect(readAllowed(join(dir, 'both.json'))).toEqual({ desktop: true, macApps: [], terminal: true })
   })
 
   it('ends a command waiting for input at once instead of at its timeout', async () => {
@@ -136,8 +267,8 @@ describe('this computer', () => {
   })
 
   it('refuses whatever the user has not allowed here', () => {
-    const off = { desktop: false, terminal: false }
-    const on = { desktop: true, terminal: true }
+    const off = { desktop: false, macApps: [], terminal: false }
+    const on = { desktop: true, macApps: [], terminal: true }
     expect(refusal({ command: 'ls', kind: 'terminal' }, off)).toMatch(
       /does not let bots work on it/
     )
@@ -204,7 +335,11 @@ describe('this computer', () => {
     answer = true
     const share = await computer.allow({ terminal: true })
     expect(share.terminal).toBe(true)
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ desktop: false, terminal: true })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      desktop: false,
+      mac_apps: [],
+      terminal: true
+    })
     await expect(computer.run({ kind: 'desktop', tool: 'computer_click' })).rejects.toThrow(
       /Computer Use/
     )
@@ -223,7 +358,7 @@ describe('this computer', () => {
     expect(asked).toEqual([])
     await computer.allow({ terminal: true })
     await computer.stop()
-    expect(computer.allowedNow).toEqual({ desktop: false, terminal: false })
+    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
     await expect(computer.run({ command: 'echo hi', kind: 'terminal' })).rejects.toThrow(
       /work on it/
     )
@@ -243,14 +378,14 @@ describe('this computer', () => {
     // Not a computer bots work on: nothing to ask, nothing turned on.
     await computer.allow({ desktop: true })
     expect(asked).toEqual([])
-    expect(computer.allowedNow).toEqual({ desktop: false, terminal: false })
+    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
     // Both in one go: bots may work here, then its screen.
     await computer.allow({ desktop: true, terminal: true })
     expect(asked).toEqual(['terminal', 'desktop'])
-    expect(computer.allowedNow).toEqual({ desktop: true, terminal: true })
+    expect(computer.allowedNow).toEqual({ desktop: true, macApps: [], terminal: true })
     // Taking the computer away takes its screen too.
     await computer.allow({ terminal: false })
-    expect(computer.allowedNow).toEqual({ desktop: false, terminal: false })
+    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
   })
 
   it('ends running commands, and what they started, when the user stops bots here', async () => {
@@ -342,7 +477,7 @@ describe('this computer', () => {
     const stopping = computer.stop()
     release()
     await Promise.all([enabling, stopping])
-    expect(readAllowed(file)).toEqual({ desktop: false, terminal: false })
+    expect(readAllowed(file)).toEqual({ desktop: false, macApps: [], terminal: false })
   })
 
   it('drops an Allow that comes after Stop', async () => {
@@ -422,10 +557,10 @@ describe('this computer', () => {
       confirm: async () => true
     })
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       desktopTarget: () => Promise<{ note: null; target: string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     inner.desktopTarget = () => new Promise(resolve => (found = resolve))
     const waiting = computer.run({
       args: { text: 'x' },
@@ -450,13 +585,13 @@ describe('this computer', () => {
         confirm: async () => true
       })
       const inner = computer as unknown as {
-        allowed: { desktop: boolean; terminal: boolean }
+        allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
         desktopTarget: () => Promise<{ note: null; target: string }>
-        on: { desktop: boolean; terminal: boolean }
+        on: { desktop: boolean; macApps: string[]; terminal: boolean }
         client: { call: () => Promise<never>; close: () => Promise<void> } | null
       }
-      inner.allowed = { desktop: true, terminal: false }
-      inner.on = { desktop: true, terminal: false }
+      inner.allowed = { desktop: true, macApps: [], terminal: false }
+      inner.on = { desktop: true, macApps: [], terminal: false }
       // Past the switch check a request reaches Cua: a fake one, so no Cua runs here.
       inner.client = {
         call: async () => {
@@ -490,10 +625,12 @@ describe('this computer', () => {
       const terminalOff = make()
       ;(terminalOff.computer as unknown as { allowed: object; on: object }).allowed = {
         desktop: true,
+        macApps: [],
         terminal: true
       }
       ;(terminalOff.computer as unknown as { allowed: object; on: object }).on = {
         desktop: true,
+        macApps: [],
         terminal: true
       }
       const stillWaiting = terminalOff.computer
@@ -503,7 +640,7 @@ describe('this computer', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       terminalOff.found()
       await turnedTerminalOff
-      expect(terminalOff.computer.allowedNow).toEqual({ desktop: false, terminal: false })
+      expect(terminalOff.computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
       expect(String(await stillWaiting)).toMatch(
         /stopped|does not let Computer Use reach its screen/
       )
@@ -573,10 +710,10 @@ describe('this computer', () => {
       confirm: async () => true
     })
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       desktopTarget: () => Promise<{ note: null; target: string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     inner.desktopTarget = async () => ({ note: null, target: 'direct:127.0.0.1:3211' })
     const previous = process.env.PATH
     process.env.PATH = join(temp(), 'nowhere')
@@ -602,11 +739,11 @@ describe('this computer', () => {
     let closed = false
     let finish: (value: unknown) => void = () => {}
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       client: unknown
       desktopTarget: () => Promise<{ note: null; target: string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     inner.desktopTarget = async () => ({ note: null, target: 'direct:127.0.0.1:3211' })
     inner.client = {
       call: () => new Promise((_, reject) => (finish = reject)),
@@ -769,11 +906,11 @@ describe('this computer', () => {
       const fake = { call: async (...args: unknown[]) => calls.push(args), close: async () => {} }
       let lookedUp: (value: { note: null; target: string }) => void = () => {}
       const inner = computer as unknown as {
-        allowed: { desktop: boolean; terminal: boolean }
+        allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
         client: unknown
         desktopTarget: () => Promise<{ note: null; target: string }>
       }
-      inner.allowed = { desktop: true, terminal: false }
+      inner.allowed = { desktop: true, macApps: [], terminal: false }
       inner.desktopTarget = () => new Promise(resolve => (lookedUp = resolve))
       const running = computer.run({
         args: {},
@@ -801,10 +938,10 @@ describe('this computer', () => {
       confirm: async () => true
     })
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       desktopTarget: () => Promise<{ note: null | string; target: null | string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     inner.desktopTarget = async () => ({
       note: 'Cua is installed; Set up shares this desktop with it.',
       target: null
@@ -823,11 +960,11 @@ describe('this computer', () => {
     let lookups = 0
     const calls: unknown[] = []
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       client: unknown
       desktopTarget: () => Promise<{ note: null; target: string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     inner.desktopTarget = async () => {
       lookups++
       return { note: null, target: 'direct:127.0.0.1:3211' }
@@ -864,10 +1001,10 @@ describe('this computer', () => {
     // Desktop allowed, and finding Cua's target is the wait the user stops in.
     let found: (value: { note: null; target: string }) => void = () => {}
     const inner = computer as unknown as {
-      allowed: { desktop: boolean; terminal: boolean }
+      allowed: { desktop: boolean; macApps: string[]; terminal: boolean }
       desktopTarget: () => Promise<{ note: null; target: string }>
     }
-    inner.allowed = { desktop: true, terminal: false }
+    inner.allowed = { desktop: true, macApps: [], terminal: false }
     let calls = 0
     inner.desktopTarget = () =>
       calls++ === 0

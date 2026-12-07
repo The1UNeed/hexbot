@@ -108,7 +108,7 @@ function fileOperations(ctx: any, callId: string, tool: string, target: string, 
 function showsCard(tool: string, input: any): boolean {
   const action = input?.action;
   return tool === 'clarify'
-    || (tool === 'hexbot_mail' && action === 'draft')
+    || ((tool === 'hexbot_mail' || tool === 'hexbot_messages') && action === 'draft')
     || ((tool === 'hexbot_vault' || tool === 'hexbot_passwords') && action === 'ask')
     || (tool === 'hexbot_plugins' && ['install', 'enable', 'setup'].includes(action));
 }
@@ -1016,7 +1016,7 @@ export function mcpReadOnly(toolName: string, tool?: any): boolean {
   return !MCP_WRITE_TOKEN.test(normalized);
 }
 
-// The actions of each Google and Microsoft tool that only read; the gate
+// The actions of each Google, Microsoft and Mac app tool that only read; the gate
 // treats every other action as a change. Kept in step with `TOOLS` in
 // runtime_workspace.rs, where a test holds the two together.
 export const ACCOUNT_READS: Record<string, string[]> = {
@@ -1026,10 +1026,13 @@ export const ACCOUNT_READS: Record<string, string[]> = {
   hexbot_documents: ['search', 'read'],
   hexbot_spreadsheets: ['search', 'read'],
   hexbot_presentations: ['search', 'read'],
+  hexbot_contacts: ['search', 'read'],
+  hexbot_apple_notes: ['search', 'read'],
 };
 const ACCOUNT_NAMES: Record<string, string> = {
   hexbot_calendar: 'Calendar', hexbot_tasks: 'Tasks', hexbot_drive: 'Files',
   hexbot_documents: 'Documents', hexbot_spreadsheets: 'Spreadsheets', hexbot_presentations: 'Presentations',
+  hexbot_contacts: 'Contacts', hexbot_apple_notes: 'Notes',
 };
 // What a change does, as its approval card words it: the tool, the action,
 // then what it was given, with long text cut short.

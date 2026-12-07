@@ -715,6 +715,10 @@ fn the_apps_know_the_words_a_closed_or_failed_card_returns() {
             "The user closed the draft without sending it.",
         ),
         (
+            include_str!("runtime_mail.rs"),
+            "The user closed the message without sending it.",
+        ),
+        (
             include_str!("runtime_vault.rs"),
             "The user closed the sign-in card.",
         ),
@@ -748,5 +752,271 @@ fn the_apps_know_the_words_a_closed_or_failed_card_returns() {
             .matches("\"The user said no. ")
             .count(),
         2
+    );
+}
+
+/// A paired Mac that shares Mail and Messages, and a phone that shares
+/// where it is, each answering as its app would; every request is kept.
+fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
+    db::open(h)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
+               ('mac','MacBook','desktop','h1','alice',0),
+               ('phone','Pixel','mobile','h2','alice',1);",
+        )
+        .unwrap();
+    let asked = Arc::new(Mutex::new(vec![]));
+    for (device, offer) in [
+        (
+            "mac",
+            json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","messages"]}),
+        ),
+        (
+            "phone",
+            json!({"phone_location":true,"os":"Android","name":"Pixel"}),
+        ),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        crate::machines::attach(
+            h,
+            "alice",
+            device,
+            crate::machines::connection_id(),
+            tx,
+            &offer,
+        )
+        .unwrap();
+        let (home, asked) = (h.to_owned(), asked.clone());
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if frame["params"]["type"] != "hexbot.computers.request" {
+                    continue;
+                }
+                let p = frame["params"]["payload"].clone();
+                asked.lock().unwrap().push(p.clone());
+                let result = match (p["app"].as_str(), p["action"].as_str()) {
+                    (Some("messages"), Some("recipient"))
+                        if p["args"]["chat"] == "iMessage;-;+6421000000" =>
+                    {
+                        json!({"chat": p["args"]["chat"], "name": "Ana", "people": ["+6421000000"]})
+                    }
+                    (Some("messages"), Some("recipient")) => {
+                        let _ = crate::machines::reply(
+                            &home,
+                            device,
+                            &json!({"request_id": p["request_id"], "error": "Messages has no such conversation."}),
+                        );
+                        continue;
+                    }
+                    (Some("messages"), Some("chats")) => {
+                        json!({"chats": [{"id": "iMessage;-;+6421000000", "name": "Ana"}]})
+                    }
+                    (Some("messages"), Some("deliver")) => json!({"sent": true}),
+                    (Some("mail"), Some("search")) => {
+                        json!({"messages": [{"id": "42", "subject": "Lunch", "from": "Ana <ana@example.com>"}]})
+                    }
+                    (Some("mail"), Some("deliver")) => json!({"sent": p["args"]["send"], "id": ""}),
+                    (Some("location"), Some("where")) => {
+                        json!({"latitude": -36.85, "longitude": 174.76, "accuracy_m": 12, "place": {"city": "Auckland"}})
+                    }
+                    _ => json!(null),
+                };
+                crate::machines::reply(
+                    &home,
+                    device,
+                    &json!({"request_id": p["request_id"], "result": result}),
+                )
+                .unwrap();
+            }
+        });
+    }
+    asked
+}
+
+fn approval_card(hub: &EventHub) -> impl std::future::Future<Output = Value> + use<> {
+    let mut events = hub.subscribe();
+    async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.frame["params"]["type"] == "approval.request" {
+                    break event.frame["params"]["payload"].clone();
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+
+/// Messages on a Mac: the bot reads conversations and drafts on a card; only
+/// the user's Send sends, to the conversation the card named, with the text
+/// the user left. Mail on the Mac drafts the same way, and Location finds
+/// the phone.
+#[tokio::test]
+async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the_phone() {
+    let (home, runtime, hub) = setup();
+    let h = home.path();
+    fs::write(
+        h.join("profiles/owl/config.yaml"),
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [apple_messages, apple_mail, location, apple_calendar, apple_reminders, apple_contacts, apple_notes]\n",
+    )
+    .unwrap();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE bots SET approval_mode='off' WHERE name='owl'", [])
+        .unwrap();
+    let asked = paired_devices(h);
+    let id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    // Each Mac app's connector alone brings its tool: none needs setting up.
+    for tool in [
+        "hexbot_messages",
+        "hexbot_mail",
+        "hexbot_location",
+        "hexbot_calendar",
+        "hexbot_tasks",
+        "hexbot_contacts",
+        "hexbot_apple_notes",
+    ] {
+        assert!(s.tools.iter().any(|t| t["name"] == tool), "{tool}");
+    }
+
+    let chats = runtime
+        .tool(&s, "hexbot_messages", &json!({"action":"chats"}))
+        .await
+        .unwrap();
+    assert_eq!(chats["chats"][0]["name"], "Ana");
+    assert_eq!(chats["device"], "device:mac");
+    assert_eq!(chats["device_name"], "MacBook");
+
+    // A conversation the Mac doesn't have shows no card.
+    let unknown = runtime
+        .tool(
+            &s,
+            "hexbot_messages",
+            &json!({"action":"draft","chat":"nobody","text":"Hi"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        unknown.message.contains("no such conversation"),
+        "{}",
+        unknown.message
+    );
+
+    let waiting = approval_card(&hub);
+    let drafting = tokio::spawn({
+        let (runtime, s) = (runtime.clone(), s.clone());
+        async move {
+            runtime
+                .tool(&s, "hexbot_messages", &json!({"action":"draft","chat":"iMessage;-;+6421000000","text":"Running late"}))
+                .await
+        }
+    });
+    let shown = waiting.await;
+    assert_eq!(shown["form"]["kind"], "email_draft");
+    assert_eq!(shown["form"]["service"], "messages");
+    assert_eq!(shown["form"]["service_name"], "Messages on MacBook");
+    assert_eq!(shown["form"]["to"], json!(["Ana"]));
+    assert_eq!(shown["form"]["body"], "Running late");
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p["action"] == "deliver"),
+        "a card sends nothing yet"
+    );
+    let respond = |p: Value| {
+        let runtime = runtime.clone();
+        async move { runtime.call("alice", "approval.respond", &p).await.unwrap() }
+    };
+    // Saving isn't a thing for a message, and an empty one can't go.
+    let save = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"save","draft":{"body":"x"}});
+    assert!(respond(save).await.is_err());
+    let empty = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"body":"  "}});
+    assert!(respond(empty).await.is_err());
+    // An older app that let the user change To or Cc is refused, never sent
+    // somewhere else; who it goes to is the card's.
+    let moved = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["+15550000000"],"body":"Running 10 minutes late"}});
+    assert!(respond(moved).await.is_err());
+    let copied = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["Ana"],"cc":["dad@example.com"],"body":"Running 10 minutes late"}});
+    assert!(respond(copied).await.is_err());
+    let send = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["Ana"],"cc":[],"subject":"","body":"Running 10 minutes late"}});
+    respond(send).await.unwrap();
+    let result = drafting.await.unwrap().unwrap();
+    assert_eq!(result["sent"], true);
+    assert_eq!(result["text"], "Running 10 minutes late");
+    {
+        let asked = asked.lock().unwrap();
+        let delivered: Vec<_> = asked.iter().filter(|p| p["action"] == "deliver").collect();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0]["app"], "messages");
+        assert_eq!(
+            delivered[0]["args"],
+            json!({"chat":"iMessage;-;+6421000000","text":"Running 10 minutes late"})
+        );
+    }
+
+    // Mail on the Mac: found, then drafted on a card the user saves.
+    let found = runtime
+        .tool(
+            &s,
+            "hexbot_mail",
+            &json!({"action":"search","account":"mac","query":"from:ana"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["account"], "mac");
+    assert_eq!(found["messages"][0]["subject"], "Lunch");
+    let waiting = approval_card(&hub);
+    let drafting = tokio::spawn({
+        let (runtime, s) = (runtime.clone(), s.clone());
+        async move {
+            runtime
+                .tool(&s, "hexbot_mail", &json!({"action":"draft","account":"mac","to":["ana@example.com"],"subject":"Lunch","body":"Friday?"}))
+                .await
+        }
+    });
+    let shown = waiting.await;
+    assert_eq!(shown["form"]["service"], "mac");
+    assert_eq!(shown["form"]["service_name"], "Mail on MacBook");
+    let save = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"save","draft":{"to":["ana@example.com"],"subject":"Lunch","body":"Friday at noon?"}});
+    respond(save).await.unwrap();
+    drafting.await.unwrap().unwrap();
+    {
+        let asked = asked.lock().unwrap();
+        let mail = asked
+            .iter()
+            .rfind(|p| p["app"] == "mail" && p["action"] == "deliver")
+            .unwrap();
+        assert_eq!(mail["args"]["send"], false);
+        assert_eq!(mail["args"]["draft"]["body"], "Friday at noon?");
+    }
+
+    // Location reads the phone first, and names it.
+    let here = runtime
+        .tool(&s, "hexbot_location", &json!({"action":"where"}))
+        .await
+        .unwrap();
+    assert_eq!(here["account"], "phone");
+    assert_eq!(here["device"], "device:phone");
+    assert_eq!(here["place"]["city"], "Auckland");
+    // The Mac doesn't share its place, so asking it says so.
+    let mac = runtime
+        .tool(
+            &s,
+            "hexbot_location",
+            &json!({"action":"where","account":"mac"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mac.code, 4210);
+    assert!(
+        mac.message.contains("No Mac shares Location"),
+        "{}",
+        mac.message
     );
 }

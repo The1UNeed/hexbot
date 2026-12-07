@@ -19,6 +19,7 @@ export const docGroups = [
       { title: 'Vault', summary: 'Save logins, API keys, SSH keys and identities your bots use without seeing them.', href: '/docs/vault/' },
       { title: 'Google and Microsoft', summary: 'Connect Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks, or Outlook, OneDrive, Word, Excel, PowerPoint and To Do.', href: '/docs/google-and-microsoft/' },
       { title: 'Email', summary: 'Let bots read Gmail, Outlook or any other mailbox and draft email you edit and send.', href: '/docs/email/' },
+      { title: 'Calendars, your Mac and your phone', summary: "Connect any CalDAV calendar, share your Mac's apps, and share your phone's calendar and location.", href: '/docs/devices/' },
       { title: 'Memory', summary: "Edit a bot's soul and memory, and your About you text.", href: '/docs/memory/' },
       { title: 'Rooms', summary: 'Work with several bots and people, and see how bots ask each other for context.', href: '/docs/rooms/' },
       { title: 'Discord', summary: 'Add a bot to a Discord server, choose when it answers and what it reads, and watch the conversation in Hexbot.', href: '/docs/discord/' },
