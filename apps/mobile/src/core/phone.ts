@@ -15,7 +15,8 @@ import {
   MAX_EVENTS,
   mentions,
   spanOf,
-  timesOf
+  timesOf,
+  utcDays
 } from './phone-calendar'
 
 export interface PhoneShares {
@@ -101,6 +102,17 @@ async function eventCalendars(Calendar: Awaited<ReturnType<typeof nativeCalendar
   return all.filter(c => c.isVisible !== false)
 }
 
+/** The start, end and zone the phone stores an event's times in. */
+function written(times: { allDay: boolean; end: Date; start: Date }) {
+  if (times.allDay && Platform.OS === 'android') {
+    const days = utcDays(times)
+
+    return { endDate: days.end, startDate: days.start, timeZone: 'UTC' }
+  }
+
+  return { endDate: times.end, startDate: times.start, timeZone: zone() }
+}
+
 async function calendarAction(action: string, args: Record<string, unknown>): Promise<unknown> {
   const Calendar = await nativeCalendar()
   const calendars = await eventCalendars(Calendar)
@@ -158,12 +170,10 @@ async function calendarAction(action: string, args: Record<string, unknown>): Pr
       if (!times) throw new CalendarError('An event needs a start.')
       const id = await Calendar.createEventAsync(target.id, {
         allDay: times.allDay,
-        endDate: times.end,
         location: typeof args.location === 'string' ? args.location : undefined,
         notes: typeof args.description === 'string' ? args.description : undefined,
-        startDate: times.start,
-        timeZone: zone(),
-        title: args.title
+        title: args.title,
+        ...written(times)
       })
 
       return { calendar: target.id, id, link: '' }
@@ -174,6 +184,11 @@ async function calendarAction(action: string, args: Record<string, unknown>): Pr
       const was = await Calendar.getEventAsync(String(args.id)).catch(() => null)
 
       if (!was) throw new CalendarError('The phone has no event with that id. list shows them.')
+      // The id is the series: a new time would move every date of it.
+      if ((args.start || args.end) && was.recurrenceRule)
+        throw new CalendarError(
+          "That event repeats, and a new time would move every date of it. Change a repeating event's time in the phone's calendar app; its title, place and notes can change here."
+        )
       const times = timesOf(args, zone(), {
         allDay: Boolean(was.allDay),
         end: new Date(was.endDate),
@@ -184,7 +199,7 @@ async function calendarAction(action: string, args: Record<string, unknown>): Pr
       if (typeof args.title === 'string') change.title = args.title
       if (typeof args.location === 'string') change.location = args.location
       if (typeof args.description === 'string') change.notes = args.description
-      if (times) Object.assign(change, { allDay: times.allDay, endDate: times.end, startDate: times.start })
+      if (times) Object.assign(change, { allDay: times.allDay, ...written(times) })
       if (!Object.keys(change).length) throw new CalendarError('Name what to change.')
       // A repeating event changes in every occurrence.
       await Calendar.updateEventAsync(was.id, change, { futureEvents: true })

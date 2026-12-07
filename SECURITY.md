@@ -552,7 +552,9 @@ The CalDAV calendar's user name, app password and server are connector
 fields in `.env` too. The daemon sends the password only over HTTPS, to
 whichever host the server names (iCloud names others), never over a
 redirect that leaves HTTPS, and over plain HTTP only when the user's own
-server is on the daemon's computer.
+server is on the daemon's computer. An event id a bot passes must name a
+resource inside one of the user's calendars, on its server, or nothing is
+sent.
 
 Mac apps run as the user of the Mac that shares them, through `osascript`
 with Hexbot's own script; a bot never writes a script or a command for
@@ -572,8 +574,8 @@ checks the switch again for every request.
 
 `hexbot_mail` and `hexbot_messages` send only what the user sends from a
 draft card, in every approval mode, and only from the account the card
-showed; a message goes only to the conversation the card named, whatever
-else the answer says. The other tools
+showed; a message goes only to the conversation the card named, and an
+answer that changes its recipients or adds a subject is refused, not sent. The other tools
 read in every mode; their changes follow the bot's approval mode like a
 connector's: Bypass runs them, Auto's reviewer checks each one, Manual asks.
 The reviewer is a model's judgment, not containment. A calendar change with

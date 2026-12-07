@@ -2,7 +2,7 @@
 //! `hexbot_calendar`, and where it is, for `hexbot_location`. The mobile app
 //! shares each once the user turns it on in its own settings and the phone
 //! allows it, and offers them on its connection to the daemon
-//! (`hexbot.phone.attach`); the daemon sends it each request there
+//! (`hexbot.computers.attach`); the daemon sends it each request there
 //! (`machines.rs`, kind `phone`), as it does a user's computer. A phone is
 //! online only while Hexbot is open on it, so a call says when no phone
 //! shares it now. The calendar is the system's own, with every calendar the

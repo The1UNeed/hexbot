@@ -175,6 +175,14 @@ describe('Mac apps', () => {
       await expect(runMacScript({ action: 'x', app: 'mail' }, 10_000, 'function run() {}')).rejects.toThrow(
         /Mail could not run here/
       )
+      // A large request to a script that never reads it can't crash the app.
+      await expect(
+        runMacScript(
+          { action: 'write', app: 'notes', args: { body: 'x'.repeat(2_000_000) } },
+          10_000,
+          'function run() { return JSON.stringify({ ok: true, result: 1 }) }'
+        )
+      ).resolves.toBe(1)
     }
   )
 })

@@ -485,7 +485,7 @@ fn escape_text(value: &str) -> String {
         .replace(';', "\\;")
         .replace(',', "\\,")
         .replace("\r\n", "\\n")
-        .replace('\n', "\\n")
+        .replace(['\r', '\n'], "\\n")
 }
 
 /// Folds a content line at 75 octets, as iCalendar asks.
@@ -549,7 +549,7 @@ struct Onset {
     to: i32,
     /// The yearly rule, when it repeats: month, and the nth weekday (n < 0
     /// counts from the end), or the first weekday on or after a day.
-    rule: Option<(u32, i32, Weekday)>,
+    rule: Option<(u32, Day, Weekday)>,
     until: Option<DateTime<Utc>>,
 }
 
@@ -588,9 +588,18 @@ fn weekday(code: &str) -> Option<Weekday> {
     })
 }
 
-/// A yearly rule as month and nth weekday. `BYMONTHDAY=8,9,...,14` with a
-/// weekday is the second such weekday, as older zones write it.
-fn yearly(rule: &str) -> Option<(u32, i32, Weekday)> {
+/// Which weekday of the month a yearly rule names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Day {
+    /// The nth (n < 0 counts from the month's end).
+    Nth(i32),
+    /// The first on or after this day of the month.
+    From(u32),
+}
+
+/// A yearly rule as month and weekday. `BYMONTHDAY=25,...,31` with a weekday
+/// is the first such weekday on or after the 25th, as older zones write it.
+fn yearly(rule: &str) -> Option<(u32, Day, Weekday)> {
     let mut month = None;
     let mut day = None;
     let mut from_day = None;
@@ -614,11 +623,26 @@ fn yearly(rule: &str) -> Option<(u32, i32, Weekday)> {
         }
     }
     let (n, wd) = day?;
-    let n = match from_day {
-        Some(first) if first > 0 => (first - 1) / 7 + 1,
-        _ => n,
+    let day = match from_day {
+        Some(first) if (1..=31).contains(&first) => Day::From(first as u32),
+        _ => Day::Nth(n),
     };
-    Some((month?, n, wd))
+    Some((month?, day, wd))
+}
+
+/// The date a yearly rule falls on in `year`.
+fn rule_day(year: i32, month: u32, day: Day, wd: Weekday) -> Option<NaiveDate> {
+    match day {
+        Day::Nth(n) => nth_weekday(year, month, n, wd),
+        Day::From(first) => {
+            let from = NaiveDate::from_ymd_opt(year, month, first)?;
+            let shift = (7 + wd.num_days_from_monday() as i64
+                - from.weekday().num_days_from_monday() as i64)
+                % 7;
+            let day = from + Duration::days(shift);
+            (day.month() == month).then_some(day)
+        }
+    }
 }
 
 fn until(rule: &str) -> Option<DateTime<Utc>> {
@@ -688,15 +712,16 @@ impl Zone {
         if first > at {
             return None;
         }
-        let Some((month, n, wd)) = onset.rule else {
+        let Some((month, day, wd)) = onset.rule else {
             return Some((first, onset.to));
         };
-        let year = at.year();
+        // A rule that ended years ago last began in the year it ended.
+        let year = onset.until.map_or(at, |u| u.min(at)).year();
         for y in [year + 1, year, year - 1] {
             if y < onset.start.year() {
                 continue;
             }
-            let Some(day) = nth_weekday(y, month, n, wd) else {
+            let Some(day) = rule_day(y, month, day, wd) else {
                 continue;
             };
             let begins =
@@ -915,6 +940,17 @@ const PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:pro
 const PROPFIND_HOME: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/></d:prop></d:propfind>"#;
 const PROPFIND_CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/><c:calendar-timezone/></d:prop></d:propfind>"#;
 
+/// A calendar's address as a collection, ending in "/", so an event's name
+/// joins below it.
+fn collection(url: &url::Url) -> url::Url {
+    let mut url = url.clone();
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    url
+}
+
 fn joined(base: &url::Url, href: &str) -> Result<url::Url> {
     base.join(href.trim()).map_err(|_| {
         Error::new(
@@ -1066,7 +1102,7 @@ pub(crate) fn calendars_from(home: &url::Url, xml: &Node) -> Result<Vec<Calendar
                     .to_owned()
             });
         out.push(Calendar {
-            url: joined(home, &href)?,
+            url: collection(&joined(home, &href)?),
             href,
             name,
             can_edit,
@@ -1492,15 +1528,31 @@ fn apply(
 }
 
 /// The zone a change writes local times in, and its VTIMEZONE when Hexbot
-/// has one: the zone named, or the calendar's own.
-fn write_zone(change: &Change, calendar: &Calendar) -> (String, bool, Option<Component>) {
-    match &change.time_zone {
-        Some(zone) if *zone != calendar.zone.name => (zone.clone(), true, None),
-        _ => match &calendar.zone_text {
-            Some(text) => (calendar.zone.name.clone(), true, Some(text.clone())),
-            None => (String::new(), false, None),
-        },
+/// has one: always the calendar's own. Another zone is refused, since
+/// iCalendar needs a VTIMEZONE for it and Hexbot has no zone database; a time
+/// with an offset is written as UTC instead.
+fn write_zone(
+    cfg: &Config,
+    change: &Change,
+    calendar: &Calendar,
+) -> Result<(String, bool, Option<Component>)> {
+    if change
+        .time_zone
+        .as_deref()
+        .is_some_and(|zone| zone.trim() != calendar.zone.name)
+    {
+        return Err(Error::new(
+            4202,
+            format!(
+                "{} writes times in each calendar's own zone, here {}. Give the time in that zone, or with an offset such as +13:00.",
+                cfg.name, calendar.zone.name
+            ),
+        ));
     }
+    Ok(match &calendar.zone_text {
+        Some(text) => (calendar.zone.name.clone(), true, Some(text.clone())),
+        None => (String::new(), false, None),
+    })
 }
 
 fn with_zone(ics: &mut Component, tz: Option<Component>) {
@@ -1544,7 +1596,7 @@ pub(crate) async fn create(cfg: &Config, change: &Change, calendar: Option<&str>
         }],
         children: vec![],
     };
-    let (zone, has_zone, tz) = write_zone(change, target);
+    let (zone, has_zone, tz) = write_zone(cfg, change, target)?;
     apply(&mut event, change, Some(times), &zone, has_zone);
     if change.attendees.as_ref().is_some_and(|a| !a.is_empty()) && cfg.username.contains('@') {
         event.props.push(Prop {
@@ -1606,6 +1658,23 @@ async fn fetch(
             )
         })?;
     let url = joined(&calendar.url, id)?;
+    // An id from a bot stays inside its calendar: same server, below its
+    // collection, no query, and no way out with "..".
+    let prefix = collection(&calendar.url);
+    if url.origin() != calendar.url.origin()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.path().starts_with(prefix.path())
+        || url.path() == prefix.path()
+        || id
+            .split('/')
+            .any(|part| part == ".." || part == "." || part.eq_ignore_ascii_case("%2e%2e"))
+    {
+        return Err(Error::new(
+            4215,
+            format!("{} has no event with that id. list shows them.", cfg.name),
+        ));
+    }
     let answer = send(cfg, "GET", &url, None, None, &[]).await?;
     if !answer.status.is_success() {
         return Err(failed(cfg, &answer, "event"));
@@ -1613,6 +1682,9 @@ async fn fetch(
     let etag = answer.etag.clone().unwrap_or_default();
     Ok((url, parse_ics(&answer.body)?, etag, calendar.clone()))
 }
+
+/// Why a repeating event's time doesn't change here.
+const REPEATS: &str = "That event repeats, and a new time would move every date of it. Change a repeating event's time in the calendar app; its title, place and notes can change here.";
 
 /// The event a change goes to: the series, not one occurrence.
 fn master(ics: &mut Component) -> Result<&mut Component> {
@@ -1626,6 +1698,13 @@ fn master(ics: &mut Component) -> Result<&mut Component> {
 pub(crate) async fn update(cfg: &Config, id: &str, change: &Change) -> Result<Value> {
     let all = calendars(cfg).await?;
     let (url, mut ics, etag, calendar) = fetch(cfg, &all, id).await?;
+    // A change goes to the whole series, so a new time would move every date
+    // and drop the earlier ones: only its words change here.
+    if (change.start.is_some() || change.end.is_some())
+        && master(&mut ics)?.value("RRULE").is_some()
+    {
+        return Err(Error::new(4202, REPEATS));
+    }
     let own: Vec<Zone> = ics
         .all("VTIMEZONE")
         .filter_map(Zone::from_component)
@@ -1653,7 +1732,7 @@ pub(crate) async fn update(cfg: &Config, id: &str, change: &Change) -> Result<Va
     {
         return Err(Error::new(4202, "Name what to change."));
     }
-    let (zone, has_zone, tz) = write_zone(change, &calendar);
+    let (zone, has_zone, tz) = write_zone(cfg, change, &calendar)?;
     let event = master(&mut ics)?;
     let sequence = event
         .value("SEQUENCE")

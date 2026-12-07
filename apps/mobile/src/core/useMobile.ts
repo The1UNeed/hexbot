@@ -267,6 +267,13 @@ export function useMobile() {
   phoneSharesRef.current = phoneShares
   const phoneLoaded = useRef<Promise<PhoneShares> | null>(null)
   if (!phoneLoaded.current) phoneLoaded.current = loadShares()
+  // Settings shows what was saved before any daemon answers, offline too.
+  useEffect(() => {
+    const loading = phoneLoaded.current
+    void loading?.then(shares => {
+      if (phoneLoaded.current === loading) setPhoneShares(shares)
+    })
+  }, [])
   /**
    * Files uploaded here for a message that was not sent, by session: their
    * ids, or `all` on a daemon from before `attachments.remove`.
@@ -379,7 +386,8 @@ export function useMobile() {
   }
   const setPhoneShare = useCallback(
     async (what: keyof PhoneShares, on: boolean) => {
-      const next = await setShare(what, on, phoneSharesRef.current)
+      // From what was saved, even before it reached the screen.
+      const next = await setShare(what, on, await (phoneLoaded.current ?? loadShares()))
       phoneLoaded.current = Promise.resolve(next)
       phoneSharesRef.current = next
       setPhoneShares(next)
@@ -1078,7 +1086,14 @@ export function useMobile() {
       const p = (event.payload ?? {}) as Record<string, unknown>
       // Work for what this phone shares: answered on this connection.
       if (event.type === 'hexbot.computers.request') {
-        if (p.kind === 'phone') void answerPhone(rpc, p, phoneSharesRef.current).catch(() => undefined)
+        // The answer goes only to the daemon that asked: never to one chosen
+        // while the phone was finding its place.
+        const asked = session.current
+        const reply: typeof rpc = (method, params, timeoutMs, options) =>
+          session.current === asked
+            ? rpc(method, params, timeoutMs, options)
+            : Promise.reject(new Error('The selected daemon changed.'))
+        if (p.kind === 'phone') void answerPhone(reply, p, phoneSharesRef.current).catch(() => undefined)
         return
       }
       // A message for a conversation not on screen pops up now, while the app is

@@ -349,6 +349,10 @@ const calendarApp = {
     }
     const store = eventStore(EVENT)
     const e = findEvent(store, args.id)
+    // The id is the series: a new time would move every date of it.
+    if ((args.start || args.end) && e.hasRecurrenceRules) {
+      fail("That event repeats, and a new time would move every date of it. Change a repeating event's time in Calendar; its title, place and notes can change here.")
+    }
     apply(e, args, e)
     const error = $()
     // A repeating event changes in every occurrence.
@@ -403,7 +407,8 @@ function apply(e, args, was) {
     if (days < 0) fail('end must be after start')
     e.allDay = true
     e.startDate = nsDate(instantOf(start, tz))
-    e.endDate = nsDate(new Date(instantOf({ day: addDays(start.day, days) }, tz).getTime() + 86399000))
+    // The last second of the last day, whatever length a clock change gives it.
+    e.endDate = nsDate(new Date(instantOf({ day: addDays(start.day, days + 1) }, tz).getTime() - 1000))
   } else {
     const from = instantOf(start, tz)
     let to
@@ -1122,8 +1127,17 @@ const messagesApp = {
     if (!body.trim()) fail('The message is empty.')
     return scripted('Messages', Messages => {
       const found = Messages.chats.whose({ id: chat })
-      if (!found.length) fail('Messages has no such chat on this Mac any more.')
-      Messages.send(body, { to: found[0] })
+      let target = found.length ? found[0] : null
+      if (!target) {
+        // Newer macOS names a chat "any;-;+1555..." where chat.db says
+        // "iMessage;-;+1555...": the same chat after the service.
+        const tail = chat.slice(chat.indexOf(';') + 1)
+        const ids = Messages.chats.id()
+        const at = ids.findIndex(id => String(id).slice(String(id).indexOf(';') + 1) === tail)
+        if (at >= 0) target = Messages.chats[at]
+      }
+      if (!target) fail('Messages has no such chat on this Mac any more.')
+      Messages.send(body, { to: target })
       return { sent: true }
     })
   }

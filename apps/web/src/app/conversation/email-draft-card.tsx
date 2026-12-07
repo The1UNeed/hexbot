@@ -9,6 +9,7 @@ import {
   draftAnswerError,
   draftIcon,
   forgetUnsentDraft,
+  messageTitle,
   unsentDrafts as unsent
 } from '../../lib/draft-card'
 import type { ApprovalRequest, EmailDraft, EmailDraftForm } from '../../lib/types'
@@ -123,7 +124,7 @@ export function EmailDraftCard({
         <div className="flex items-center gap-2">
           {icon}
           <span className="min-w-0 flex-1 truncate font-medium">
-            {message ? `Message to ${went.to.join(', ') || form.to.join(', ')}` : went.subject || 'No subject'}
+            {message ? messageTitle(went.to.length ? went.to : form.to) : went.subject || 'No subject'}
           </span>
           <CardStatus done={decided !== 'deny'}>
             {decided === 'deny'

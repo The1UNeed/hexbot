@@ -1528,10 +1528,11 @@ where
         }
         let label = match device_row(home, owner, device)? {
             Some(label) => label,
-            None if kind == TERMINAL || kind == DESKTOP => {
+            None if matches!(kind, TERMINAL | DESKTOP | MAC | PHONE) => {
                 // Require an active, non-revoked device row before enqueuing
-                // terminal or desktop work even if grant cleanup failed or the
-                // WebSocket endpoint has not rechecked its token yet.
+                // any work, a Mac app's or a phone's included, even if grant
+                // cleanup failed or the WebSocket endpoint has not rechecked
+                // its token yet.
                 detach_device(home, device);
                 return Err(Error::new(
                     4302,

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, TextInput, View } from 'react-native'
 
 import { splitAddresses } from '../../../web/src/lib/addresses'
-import { draftIcon, forgetUnsentDraft, unsentDrafts as unsent } from '../../../web/src/lib/draft-card'
+import { draftIcon, forgetUnsentDraft, messageTitle, unsentDrafts as unsent } from '../../../web/src/lib/draft-card'
 import type { EmailDraft, EmailDraftForm } from '../../../web/src/lib/types'
 import { Button, radius, Text, useTheme } from '../ui'
 import { PluginIcon } from '../ui/PluginIcon'
@@ -110,7 +110,7 @@ export function EmailDraftCard({
         testID={`email-draft-${id}`}
         title={
           message
-            ? `Message to ${went.to.join(', ') || form.to.join(', ')}`
+            ? messageTitle(went.to.length ? went.to : form.to)
             : went.subject || 'No subject'
         }
       />

@@ -4437,6 +4437,29 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
         "{}",
         refused.message
     );
+    // A revoked phone is never asked, even on the connection it still holds.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=1 WHERE id='phone'", [])
+        .unwrap();
+    let revoked = share_call(
+        h,
+        "alice",
+        "owl",
+        "phone",
+        PHONE,
+        json!({"app":"location","action":"where","args":{}}),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(revoked.code, 4302, "{}", revoked.message);
+    while let Ok(frame) = rx.try_recv() {
+        assert_ne!(
+            frame["params"]["type"], "hexbot.computers.request",
+            "a revoked phone got work"
+        );
+    }
     // Taking Let bots work here away takes its Mac apps with it.
     attach(
         h,

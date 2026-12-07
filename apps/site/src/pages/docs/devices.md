@@ -17,7 +17,7 @@ These plugins work in a bot's own chat and its scheduled jobs, never in rooms or
 
 Hexbot knows the servers of iCloud, Fastmail and Yahoo. For any other, open **Show advanced** and enter the **CalDAV server (optional)**, such as `https://cloud.example.com/remote.php/dav`. Every request uses HTTPS, except to a server on the daemon's own computer.
 
-A bot sees what's on every calendar, and adds, changes and deletes events, as your approval mode allows. Times are each calendar's own local time. A change to a repeating event changes every occurrence.
+A bot sees what's on every calendar, and adds, changes and deletes events, as your approval mode allows. Times are each calendar's own local time. A new title, place or notes on a repeating event changes every occurrence, and its time changes only in your calendar app, so moving one date never moves the rest.
 
 ## Mac apps
 
@@ -46,7 +46,7 @@ macOS asks once for each app the first time a bot uses it. Messages needs **Full
 
 The mobile app can share your phone's calendar and where it is. Open **Settings** in the app, then under **This phone** turn on **Share its calendar with bots** or **Share where it is with bots**. The phone asks first. Then turn on **Phone calendar** or **Location** for a bot in **Settings**, **Plugins**.
 
-- **Phone calendar** reaches every calendar the phone syncs, such as iCloud, Google or Exchange, in the phone's own time zone.
+- **Phone calendar** reaches every calendar the phone syncs, such as iCloud, Google or Exchange, in the phone's own time zone. As with CalDAV, a repeating event's time changes only in the phone's calendar app.
 - **Location** gives the phone's position and the place around it, read when a bot asks and never kept. Hexbot never tracks your phone in the background.
 
 A phone is reachable only while Hexbot is open on it. When it isn't, a bot says so.

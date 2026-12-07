@@ -10,6 +10,13 @@ export type UnsentDraft = Partial<Record<'bcc' | 'body' | 'cc' | 'subject' | 'to
 export const unsentDrafts = new Map<string, UnsentDraft>()
 
 /** The icon a draft card shows for the mailbox it goes from. */
+/** A message card's title: who it goes to, when that is known. */
+export function messageTitle(to: string[]): string {
+  const names = to.join(', ')
+
+  return names ? `Message to ${names}` : 'Message'
+}
+
 export function draftIcon(service: MailService) {
   return service === 'google'
     ? 'gmail'

@@ -144,12 +144,24 @@ fn durations_read_as_icalendar_writes_them() {
 fn yearly_rules_find_their_day() {
     assert_eq!(
         yearly("FREQ=YEARLY;BYMONTH=9;BYDAY=-1SU"),
-        Some((9, -1, Weekday::Sun))
+        Some((9, Day::Nth(-1), Weekday::Sun))
     );
-    // Older zones write the second Sunday as days 8 to 14.
+    // Older zones write the second Sunday as days 8 to 14, and the last as
+    // the first on or after the 25th.
     assert_eq!(
         yearly("FREQ=YEARLY;BYMONTH=3;BYDAY=SU;BYMONTHDAY=8,9,10,11,12,13,14"),
-        Some((3, 2, Weekday::Sun))
+        Some((3, Day::From(8), Weekday::Sun))
+    );
+    let last = yearly("FREQ=YEARLY;BYMONTH=3;BYDAY=SU;BYMONTHDAY=25,26,27,28,29,30,31").unwrap();
+    assert_eq!(last, (3, Day::From(25), Weekday::Sun));
+    // March 2026 has five Sundays: the 29th, not the fourth (22nd).
+    assert_eq!(
+        rule_day(2026, 3, Day::From(25), Weekday::Sun),
+        NaiveDate::from_ymd_opt(2026, 3, 29)
+    );
+    assert_eq!(
+        rule_day(2026, 3, Day::From(8), Weekday::Sun),
+        NaiveDate::from_ymd_opt(2026, 3, 8)
     );
     assert_eq!(yearly("FREQ=MONTHLY;BYDAY=1SU"), None);
     assert_eq!(
@@ -513,4 +525,77 @@ fn the_password_leaves_https_only_for_a_server_on_this_computer() {
     let local = cfg("http://localhost:5232", "pw");
     assert!(carries_password(&local, &url("http://127.0.0.1:5232/a/")));
     assert!(!carries_password(&local, &url("http://cloud.example.com/")));
+}
+
+#[test]
+fn a_rule_that_ended_years_ago_still_decides_the_offset() {
+    // São Paulo kept summer time until 2019; in 2026 it is standard time.
+    let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:America/Sao_Paulo\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:-0200\r\nTZOFFSETTO:-0300\r\nDTSTART:20080217T000000\r\nRRULE:FREQ=YEARLY;BYMONTH=2;BYDAY=3SU;UNTIL=20190217T020000Z\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0300\r\nTZOFFSETTO:-0200\r\nDTSTART:20081019T000000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=3SU;UNTIL=20181104T030000Z\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+    let cal = parse_ics(ics).unwrap();
+    let zone = Zone::from_component(cal.all("VTIMEZONE").next().unwrap()).unwrap();
+    assert_eq!(zone.offset_at(utc("2026-12-07T12:00:00Z")), -3 * 3600);
+    assert_eq!(zone.offset_at(utc("2026-07-07T12:00:00Z")), -3 * 3600);
+    assert_eq!(zone.offset_at(utc("2017-12-07T12:00:00Z")), -2 * 3600);
+}
+
+#[tokio::test]
+async fn a_change_stays_in_its_calendar_zone_and_series() {
+    let (origin, state) = dav().await;
+    let cfg = cfg(&origin, "app-password");
+    // Another zone has no VTIMEZONE Hexbot could write: refused, offsets work.
+    let other = create(
+        &cfg,
+        &change(
+            json!({"title": "Call", "start": "2026-12-08T09:00", "time_zone": "America/New_York"}),
+        ),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        other.message.contains("Pacific/Auckland"),
+        "{}",
+        other.message
+    );
+    let made = create(
+        &cfg,
+        &change(json!({"title": "Standup", "start": "2026-12-08T09:00:00-05:00"})),
+        None,
+    )
+    .await
+    .unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    // An id from a bot never leaves its calendar.
+    for wrong in [
+        "/cal/work/../../secret.ics",
+        "/cal/work/%2e%2e/%2e%2e/secret.ics",
+        "/cal/work/x.ics?y=1",
+        "//evil.example/cal/work/x.ics",
+        "/cal/work/",
+    ] {
+        let refused = update(&cfg, wrong, &change(json!({"title": "x"})))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, 4215, "{wrong}: {}", refused.message);
+    }
+    // A repeating event keeps its time: a new one would move every date.
+    {
+        let mut dav = state.lock().unwrap();
+        let event = dav.events.get_mut(&id).unwrap();
+        event.1 = event
+            .1
+            .replace("BEGIN:VEVENT\r\n", "BEGIN:VEVENT\r\nRRULE:FREQ=WEEKLY\r\n");
+    }
+    let moved = update(&cfg, &id, &change(json!({"start": "2026-12-15T10:00"})))
+        .await
+        .unwrap_err();
+    assert!(moved.message.contains("repeats"), "{}", moved.message);
+    update(&cfg, &id, &change(json!({"title": "Team standup"})))
+        .await
+        .unwrap();
+    assert!(
+        state.lock().unwrap().events[&id]
+            .1
+            .contains("SUMMARY:Team standup")
+    );
 }

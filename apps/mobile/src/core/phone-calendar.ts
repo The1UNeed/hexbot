@@ -71,8 +71,8 @@ export function spanOf(args: { from?: unknown; to?: unknown }, now = new Date())
   if (args.to) {
     const to = parseWhen(args.to, 'to')
 
-    // A day as the end includes all of it.
-    end = 'day' in to ? new Date(instantOf(to).getTime() + 86_400_000) : instantOf(to)
+    // A day as the end includes all of it, however long a clock change makes it.
+    end = 'day' in to ? new Date(to.day[0], to.day[1] - 1, to.day[2] + 1) : instantOf(to)
   } else end = new Date(start.getTime() + 7 * 86_400_000)
 
   if (end <= start) fail('to must be after from')
@@ -96,6 +96,9 @@ export interface PhoneEvent {
 
 const asDate = (value: Date | string) => (value instanceof Date ? value : new Date(value))
 
+const utcDayText = (date: Date) =>
+  `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`
+
 /** One event as the tool shows events. */
 export function eventJson(event: PhoneEvent, calendarName: string) {
   const start = asDate(event.startDate)
@@ -103,6 +106,9 @@ export function eventJson(event: PhoneEvent, calendarName: string) {
   const allDay = Boolean(event.allDay)
   // A whole day ends at its last day, which the tool includes.
   const last = allDay ? new Date(Math.max(start.getTime(), end.getTime() - 1)) : end
+  // Android keeps whole days at UTC midnight; iOS at the phone's own midnight.
+  const utc = allDay && start.getUTCHours() === 0 && start.getUTCMinutes() === 0 && start.getUTCSeconds() === 0
+  const day = utc ? utcDayText : dayText
   const description = (event.notes ?? '').trim()
 
   return {
@@ -111,14 +117,14 @@ export function eventJson(event: PhoneEvent, calendarName: string) {
     calendar: event.calendarId,
     calendar_name: calendarName,
     description: description.length > 4000 ? `${description.slice(0, 4000)}…` : description,
-    end: allDay ? dayText(last) : localText(end),
+    end: allDay ? day(last) : localText(end),
     id: event.id,
     link: event.url ?? '',
     location: event.location ?? '',
     meeting_link: '',
     organizer: '',
     repeats: Boolean(event.recurrenceRule),
-    start: allDay ? dayText(start) : localText(start),
+    start: allDay ? day(start) : localText(start),
     title: (event.title ?? '').trim() || '(No title)'
   }
 }
@@ -181,4 +187,15 @@ export function timesOf(
   if (to <= from) fail('end must be after start')
 
   return { allDay: false, end: to, start: from }
+}
+
+/**
+ * Whole days as Android writes them: UTC midnights, the end the midnight after
+ * the last day. iOS keeps the phone's own midnights.
+ */
+export function utcDays(times: { end: Date; start: Date }): { end: Date; start: Date } {
+  return {
+    end: new Date(Date.UTC(times.end.getFullYear(), times.end.getMonth(), times.end.getDate() + 1)),
+    start: new Date(Date.UTC(times.start.getFullYear(), times.start.getMonth(), times.start.getDate()))
+  }
 }

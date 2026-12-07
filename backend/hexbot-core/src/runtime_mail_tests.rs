@@ -929,8 +929,13 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
     assert!(respond(save).await.is_err());
     let empty = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"body":"  "}});
     assert!(respond(empty).await.is_err());
-    // Who it goes to is the card's, whatever the answer says.
-    let send = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["+15550000000"],"body":"Running 10 minutes late"}});
+    // An older app that let the user change To or Cc is refused, never sent
+    // somewhere else; who it goes to is the card's.
+    let moved = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["+15550000000"],"body":"Running 10 minutes late"}});
+    assert!(respond(moved).await.is_err());
+    let copied = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["Ana"],"cc":["dad@example.com"],"body":"Running 10 minutes late"}});
+    assert!(respond(copied).await.is_err());
+    let send = json!({"session_id":id,"request_id":shown["request_id"],"choice":"once","mail_action":"send","draft":{"to":["Ana"],"cc":[],"subject":"","body":"Running 10 minutes late"}});
     respond(send).await.unwrap();
     let result = drafting.await.unwrap().unwrap();
     assert_eq!(result["sent"], true);

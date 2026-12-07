@@ -3,6 +3,7 @@ import { beforeEach, vi } from 'vitest'
 
 import { splitAddresses } from '../../lib/addresses'
 import { approvalRespond } from '../../lib/api'
+import { messageTitle } from '../../lib/draft-card'
 import type { ApprovalRequest, EmailDraftForm } from '../../lib/types'
 import { useTranscripts } from '../../stores/transcripts'
 
@@ -35,6 +36,11 @@ const card: ApprovalRequest = {
   requestId: 'ap-1',
   sessionId: 's-1'
 }
+
+it('names who a message goes to, or nobody when that is lost', () => {
+  expect(messageTitle(['Ana'])).toBe('Message to Ana')
+  expect(messageTitle([])).toBe('Message')
+})
 
 describe('email draft card', () => {
   beforeEach(() => {

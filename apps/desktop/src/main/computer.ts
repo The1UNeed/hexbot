@@ -670,6 +670,8 @@ export function runMacScript(
       if (answer.ok === true) resolve(answer.result ?? null)
       else reject(new Error(typeof answer.error === 'string' && answer.error.trim() ? answer.error.slice(0, 2000) : 'The Mac app gave no answer.'))
     })
+    // A script that already exited closes stdin: its close answers instead.
+    child.stdin.on('error', () => undefined)
     child.stdin.end(JSON.stringify({ action: request.action, app: request.app, args: request.args ?? {} }))
   })
 }

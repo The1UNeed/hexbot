@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { eventJson, instantOf, localText, mentions, parseWhen, spanOf, timesOf } from './phone-calendar'
+import { eventJson, instantOf, localText, mentions, parseWhen, spanOf, timesOf, utcDays } from './phone-calendar'
 
 const native = vi.hoisted(() => ({
   calendars: [] as Record<string, unknown>[],
@@ -81,6 +81,23 @@ describe('the phone calendar', () => {
     expect(mentions(timed, 'piano')).toBe(false)
   })
 
+  it('reads and writes whole days as Android keeps them, at UTC midnight', () => {
+    const android = eventJson(
+      {
+        allDay: true,
+        calendarId: 'c',
+        endDate: new Date(Date.UTC(2026, 11, 26)),
+        id: 'a',
+        startDate: new Date(Date.UTC(2026, 11, 25)),
+        title: 'Holiday'
+      },
+      'Home'
+    )
+    expect(android).toMatchObject({ end: '2026-12-25', start: '2026-12-25' })
+    const days = utcDays({ end: new Date(2026, 11, 26, 23, 59, 59), start: new Date(2026, 11, 25) })
+    expect(days).toEqual({ end: new Date(Date.UTC(2026, 11, 27)), start: new Date(Date.UTC(2026, 11, 25)) })
+  })
+
   it('keeps an event as long when only its start moves, and refuses another zone', () => {
     const was = { allDay: false, end: new Date(2026, 11, 8, 10, 30), start: new Date(2026, 11, 8, 9) }
     const moved = timesOf({ start: '2026-12-09T14:00' }, 'Pacific/Auckland', was)!
@@ -156,6 +173,13 @@ describe('what this phone shares', () => {
     expect((await ask('calendar', 'delete', { id: 'e1', title: 'Piano' })).error).toMatch(/"Dentist", not "Piano"/)
     expect((await ask('calendar', 'delete', { id: 'e1', title: 'dentist' })).result).toEqual({ deleted: true, title: 'Dentist' })
     expect((await ask('calendar', 'delete', { id: 'nope', title: 'x' })).error).toMatch(/no event with that id/)
+    // A repeating event keeps its time: a new one would move every date.
+    native.events.push({ calendarId: 'home', endDate: new Date(2026, 11, 9, 10).toISOString(), id: 'r1', recurrenceRule: { frequency: 'weekly' }, startDate: new Date(2026, 11, 9, 9).toISOString(), title: 'Standup' })
+    native.updated.length = 0
+    expect((await ask('calendar', 'update', { id: 'r1', start: '2026-12-16T10:00' })).error).toMatch(/repeats/)
+    expect(native.updated).toHaveLength(0)
+    expect((await ask('calendar', 'update', { id: 'r1', title: 'Team standup' })).result).toMatchObject({ id: 'r1' })
+    expect(native.updated[0]).toMatchObject(['r1', { title: 'Team standup' }, { futureEvents: true }])
   })
 
   it('reads where the phone is, rounded, with its place', async () => {
