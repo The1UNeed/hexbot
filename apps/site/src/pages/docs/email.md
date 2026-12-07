@@ -23,6 +23,10 @@ Every connection uses TLS with a valid certificate. A bridge on the daemon's own
 
 To give one bot a different mailbox, set up IMAP mail from that bot's settings and choose **Use a different value for this bot only**.
 
+### Mail on your Mac
+
+**Apple Mail** reads the inbox of Mail on a Mac that shares it, and drafts email Mail sends from its own account when you choose **Send**. A reply goes out as a new email with the original's subject, outside its thread. [Calendars, your Mac and your phone](/docs/devices/) explains sharing a Mac's apps.
+
 ## What a bot can do
 
 - **Search** your mail with the service's own search words, such as `from:ana is:unread` in Gmail, and **read** a message as plain text. Reading needs no approval and never marks a message read. IMAP mail takes `from:`, `to:`, `cc:`, `subject:`, `is:unread`, `is:read`, `is:starred`, `after:` and `before:` with a date such as `2026-03-01`, `in:` with a folder such as `sent`, `drafts` or `archive`, and plain words. A `-` in front leaves out what it matches.

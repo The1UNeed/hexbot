@@ -73,6 +73,11 @@ mod slides;
 mod tasks;
 mod word;
 mod zip;
+// Calendars and apps beyond those accounts: CalDAV, a Mac's own apps, and
+// the calendar of the user's phone.
+mod apple;
+mod caldav;
+mod phone;
 
 pub fn version() -> String {
     serde_json::from_str::<serde_json::Value>(include_str!("../../../apps/desktop/package.json"))

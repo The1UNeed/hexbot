@@ -12,6 +12,7 @@ import {
 } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   BackHandler,
   Linking,
@@ -90,6 +91,7 @@ import { askItemId, mergeTurnTools, parseArgs, sharedFiles, turnAskGroups } from
 import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
+import { canShare as canSharePhone } from './src/core/phone'
 import { USAGE_DOCS_URL } from '@hermes/shared'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
@@ -2193,6 +2195,17 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }}
       refreshing={refreshing}
       onRefresh={demo ? undefined : refresh}
+      phone={
+        canSharePhone() && !demo
+          ? {
+              ...mobile.phoneShares,
+              onChange: (what, on) =>
+                void mobile
+                  .setPhoneShare(what, on)
+                  .catch(error => Alert.alert('Not turned on', error instanceof Error ? error.message : String(error)))
+            }
+          : undefined
+      }
       usageData={
         usage.available
           ? {

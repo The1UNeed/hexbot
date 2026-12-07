@@ -21,6 +21,7 @@ import { botFace } from '../../lib/avatar-builder'
 import { type ComputerShare, getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { canOfferComputer } from '../../lib/computer-endpoint'
+import { MAC_APPS, macAppNames, withMacApp } from '../../lib/mac-apps'
 import type { ComputerSize, ComputerState } from '../../lib/types'
 import type { Computer } from '../../lib/types'
 import { useBots } from '../../stores/bots'
@@ -295,6 +296,64 @@ function AllowedApps({ computer }: { computer: Computer }) {
   )
 }
 
+/** One switch for each Mac app a Mac shares with bots. */
+function MacAppSwitches({
+  disabled,
+  macName,
+  on,
+  onChange
+}: {
+  disabled: boolean
+  macName: string
+  on: string[]
+  onChange: (next: string[]) => void
+}) {
+  return (
+    <>
+      {MAC_APPS.map(app => (
+        <Row
+          control={
+            <Switch
+              aria-label={`Share ${app.name} on ${macName} with bots`}
+              checked={on.includes(app.id)}
+              // Kept while on, so it can always be turned off.
+              disabled={disabled && !on.includes(app.id)}
+              onCheckedChange={next => onChange(withMacApp(on, app.id, next))}
+            />
+          }
+          description={app.description}
+          key={app.id}
+          title={app.name}
+        />
+      ))}
+    </>
+  )
+}
+
+const MAC_APPS_HELP =
+  'Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time.'
+
+/** The Mac apps the daemon's own Mac shares, set from any app. */
+function HostMacApps({ computer }: { computer: Computer }) {
+  const set = useComputers(state => state.set)
+  const [busy, setBusy] = useState(false)
+  const on = computer.mac_apps?.on ?? []
+
+  return (
+    <Group description={MAC_APPS_HELP} title={`Mac apps on ${computer.name}`}>
+      <MacAppSwitches
+        disabled={busy}
+        macName={computer.name}
+        on={on}
+        onChange={next => {
+          setBusy(true)
+          void set('host', { mac_apps: next }).finally(() => setBusy(false))
+        }}
+      />
+    </Group>
+  )
+}
+
 /** This app's own computer, when it runs on another computer than the daemon. */
 function ThisComputerShare() {
   const computer = getBridge()?.computer
@@ -329,7 +388,7 @@ function ThisComputerShare() {
     }
   }
 
-  return (
+  const local = (
     <Group
       description="Only you can turn this on, here. Auto checks each command first; Manual asks before each one; Bypass runs them without asking. Bots ask before each app the first time in each conversation (Always allow keeps it), except in Bypass."
       footer={error ? <span className="text-danger">{error}</span> : undefined}
@@ -382,6 +441,27 @@ function ThisComputerShare() {
         title="Computer Use here"
       />
     </Group>
+  )
+
+  if (!share.macAppsAvailable) {
+    return local
+  }
+
+  return (
+    <>
+      {local}
+      <Group
+        description={share.terminal ? MAC_APPS_HELP : 'Turn on Let bots work here first.'}
+        title={`Mac apps on ${share.name}`}
+      >
+        <MacAppSwitches
+          disabled={busy || !share.terminal}
+          macName={share.name}
+          on={share.macApps ?? []}
+          onChange={next => void change(() => computer.allow({ mac_apps: next }))}
+        />
+      </Group>
+    </>
   )
 }
 
@@ -535,6 +615,7 @@ export function ComputerSettings(): React.JSX.Element {
                 <Row title={<ComputerTitle computer={host} />} />
                 <HostDesktop computer={host} />
               </Group>
+              {host.mac_apps?.available ? <HostMacApps computer={host} /> : null}
               <BotGrid computer={host} />
               <AllowedApps computer={host} />
             </section>
@@ -565,6 +646,11 @@ export function ComputerSettings(): React.JSX.Element {
                       >
                         Forget…
                       </Button>
+                    }
+                    description={
+                      device.mac_apps?.on.length
+                        ? `Shares ${macAppNames(device.mac_apps.on)} with bots. Change it in Hexbot on that Mac.`
+                        : undefined
                     }
                     key={device.id}
                     title={<ComputerTitle computer={device} />}

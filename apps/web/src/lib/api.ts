@@ -794,7 +794,7 @@ export const computersGrant = (
 /** The bots' computer in use or not; this computer's desktop shared (set up first) or not. */
 export const computersSet = (
   computer: 'host' | 'vm',
-  change: { desktop?: boolean; on?: boolean }
+  change: { desktop?: boolean; mac_apps?: string[]; on?: boolean }
 ) => rpcCall<{ computers: Computer[] }>('hexbot.computers.set', { computer, ...change })
 /** Setup's choice for every bot made from now on: this computer's terminal and desktop. */
 export const computersDefaults = (defaults: { computer_use?: boolean; host_terminal?: boolean }) =>
@@ -808,6 +808,8 @@ export const computersForget = (computer: string) =>
 /** This app offers its own computer, or withdraws it with neither. */
 export const computersAttach = (offer: {
   desktop: boolean
+  /** The Mac apps a Mac shares with bots, on Let bots work here. */
+  mac_apps?: string[]
   name: string
   os: string
   terminal: boolean

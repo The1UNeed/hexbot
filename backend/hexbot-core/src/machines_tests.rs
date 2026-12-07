@@ -4309,3 +4309,166 @@ fn windows_host_prompt_states_computer_use_and_vault_fills_are_unavailable() {
         "Windows host prompt must not claim host desktop apps are available: {block}"
     );
 }
+
+/// A Mac shares the Mac apps its user turned on, only while Let bots work
+/// here is on; a phone shares its calendar and place without being a
+/// computer. Work for either goes to its app and comes back.
+#[tokio::test]
+async fn macs_and_phones_share_only_what_their_user_turned_on() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    db::open(h)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
+               ('pc','Desk PC','desktop','h3','alice',1),
+               ('phone','Pixel','mobile','h4','alice',2);",
+        )
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // Mac apps without Let bots work here are not offered.
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx.clone(),
+        &json!({"desktop":true,"os":"macOS","mac_apps":["mail"]}),
+    )
+    .unwrap();
+    assert!(sharing(h, "alice", "mail").unwrap().is_empty());
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx.clone(),
+        &json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","notes","safari","mail"]}),
+    )
+    .unwrap();
+    assert_eq!(shared(h, "mac"), ["mail", "notes"]);
+    assert_eq!(
+        sharing(h, "alice", "mail").unwrap(),
+        [("mac".to_owned(), "MacBook".to_owned())]
+    );
+    // Only a Mac offers them.
+    attach(
+        h,
+        "alice",
+        "pc",
+        connection_id(),
+        tx.clone(),
+        &json!({"terminal":true,"os":"Windows","mac_apps":["mail"]}),
+    )
+    .unwrap();
+    assert!(shared(h, "pc").is_empty());
+    // A phone offers its calendar and place, and no terminal or screen.
+    attach(
+        h,
+        "alice",
+        "phone",
+        connection_id(),
+        tx.clone(),
+        &json!({"phone_calendar":true,"phone_location":true,"mac_apps":["mail"],"os":"iOS"}),
+    )
+    .unwrap();
+    assert_eq!(shared(h, "phone"), [PHONE_CALENDAR, PHONE_LOCATION]);
+    assert_eq!(sharing(h, "alice", PHONE_LOCATION).unwrap()[0].0, "phone");
+    let listed = list(h, "alice").await.unwrap();
+    assert!(
+        !listed["computers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "device:phone"),
+        "a phone is no computer"
+    );
+    let mac = listed["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "device:mac")
+        .unwrap()
+        .clone();
+    assert_eq!(mac["mac_apps"]["on"], json!(["mail", "notes"]));
+
+    // A Mac app's work goes to the Mac and its answer comes back.
+    let home2 = h.to_owned();
+    let run = tokio::spawn(async move {
+        share_call(
+            &home2,
+            "alice",
+            "owl",
+            "mac",
+            MAC,
+            json!({"app":"mail","action":"search","args":{"query":"from:ana"}}),
+            Duration::from_secs(5),
+        )
+        .await
+    });
+    let frame = loop {
+        let frame = rx.recv().await.unwrap();
+        if frame["params"]["type"] == "hexbot.computers.request" {
+            break frame;
+        }
+    };
+    let payload = &frame["params"]["payload"];
+    assert_eq!(payload["kind"], MAC);
+    assert_eq!(payload["app"], "mail");
+    assert_eq!(payload["args"]["query"], "from:ana");
+    let id = payload["request_id"].as_str().unwrap().to_owned();
+    reply(h, "mac", &json!({"request_id":id,"result":{"messages":[]}})).unwrap();
+    assert_eq!(run.await.unwrap().unwrap(), json!({"messages":[]}));
+    // What the Mac doesn't share is refused before it is sent.
+    let refused = share_call(
+        h,
+        "alice",
+        "owl",
+        "mac",
+        MAC,
+        json!({"app":"messages","action":"chats","args":{}}),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message.contains("Messages") || refused.message.contains("share"),
+        "{}",
+        refused.message
+    );
+    // A revoked phone is never asked, even on the connection it still holds.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET revoked_at=1 WHERE id='phone'", [])
+        .unwrap();
+    let revoked = share_call(
+        h,
+        "alice",
+        "owl",
+        "phone",
+        PHONE,
+        json!({"app":"location","action":"where","args":{}}),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(revoked.code, 4302, "{}", revoked.message);
+    while let Ok(frame) = rx.try_recv() {
+        assert_ne!(
+            frame["params"]["type"], "hexbot.computers.request",
+            "a revoked phone got work"
+        );
+    }
+    // Taking Let bots work here away takes its Mac apps with it.
+    attach(
+        h,
+        "alice",
+        "mac",
+        connection_id(),
+        tx,
+        &json!({"desktop":true,"os":"macOS","mac_apps":["mail"]}),
+    )
+    .unwrap();
+    assert!(sharing(h, "alice", "mail").unwrap().is_empty());
+}
