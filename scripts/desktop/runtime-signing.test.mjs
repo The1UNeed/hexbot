@@ -30,7 +30,7 @@ test('bundled Node and daemon run under the macOS hardened runtime', {
     for (const name of ['node', 'hexbot-core']) {
       const binary = join(root, name)
       await cp(join(bundle, name), binary)
-      await run('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--entitlements', resolve(`apps/desktop/entitlements.${name === 'node' ? 'node' : 'mac'}.plist`), binary])
+      await run('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--entitlements', resolve(`apps/desktop/entitlements.${name === 'node' ? 'node' : 'core'}.plist`), binary])
       await run('codesign', ['--verify', '--strict', binary])
     }
     const env = { ...process.env, HEXBOT_HOME: root }
@@ -70,7 +70,8 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
       const details = await run('codesign', ['-dv', app])
       const developerId = !details.stderr.includes('Signature=adhoc')
       if (process.env.CSC_LINK || process.env.CSC_NAME) assert.ok(developerId, 'Developer ID signature missing')
-      const inspect = async (file, unsignedMemory = false) => {
+      // Only the daemon may load libraries another team signed: Voice's engines.
+      const inspect = async (file, unsignedMemory = false, anyLibrary = false) => {
         await run('codesign', ['--verify', '--strict', file])
         const signature = await run('codesign', ['-dv', file])
         if (developerId) {
@@ -78,6 +79,7 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
           assert.match(signature.stderr, /TeamIdentifier=(?!not set)\S+/)
           const entitlements = await run('codesign', ['-d', '--entitlements', ':-', file])
           assert.equal(/<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\s*\/>/.test(entitlements.stdout), unsignedMemory, file)
+          assert.equal(/<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\s*\/>/.test(entitlements.stdout), anyLibrary, file)
         }
       }
       await inspect(app)
@@ -94,7 +96,7 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
       await verifyMinimumMacOS(bundle, join(app, 'Contents/Info.plist'))
       for (const tool of ['rg', 'fd']) await inspect(join(bundle, 'bin', tool))
       await inspect(join(bundle, 'node'), true)
-      await inspect(join(bundle, 'hexbot-core'))
+      await inspect(join(bundle, 'hexbot-core'), false, true)
       const node = await run(join(bundle, 'node'), ['-e', 'let n=0; for(let i=0;i<1e6;i++) n+=i; console.log(n)'], { env })
       assert.equal(node.stdout.trim(), '499999500000')
       const manifest = JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8'))
@@ -107,7 +109,7 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
       await run('tar', ['-xzf', join(update.directory, update.filename), '-C', extracted])
       for (const file of ['node', 'hexbot-core']) {
         assert.deepEqual(await readFile(join(extracted, file)), await readFile(join(bundle, file)))
-        await inspect(join(extracted, file), file === 'node')
+        await inspect(join(extracted, file), file === 'node', file === 'hexbot-core')
       }
     }
   } finally { await rm(home, { recursive: true, force: true }) }

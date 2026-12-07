@@ -1727,44 +1727,103 @@ copy per path in its cache.
 ### Voice
 
 Voice turns what the user says into text. It is the user's and no bot's, so
-it is not a connector. Its provider is only the one chosen
-(`voice_input.provider`), never one a saved key implies: `parakeet` or
-`whisper` on the daemon's computer, `server`, `openai`, `groq`,
-`elevenlabs` or `mistral`. Every change emits `hexbot.voice.changed`, but a
-download that moves on or ends does not: read `status` each second while
-one runs.
+no bot can hold it, but it is installed from Settings, Plugins: until
+`add`, `installed` is false, the apps show no microphone and no Settings,
+Voice, and `transcribe` and `setup` answer 4209. Nothing downloads when it
+is installed; a model's runtime and files download when it is chosen. A
+daemon that had Voice set up before this counts as installed and keeps its
+models.
 
-- `hexbot.voice.status` → `{provider, ready, local, supported, max_seconds,
-  models: [{id, label, description, size, installed}], download: {model,
-  percent, error} | null, server: Provider, services: [Provider]}`.
-  `Provider` is `{id, label, model, keys_url, configured, fields: [{key,
-  label, secret, optional, set, hint, value}]}`; a secret has no `value`,
-  only its last four characters in `hint`. `supported` says the daemon's
-  computer can run the local models (Apple silicon or Intel Mac, or Linux
-  x64).
-- `hexbot.voice.setup {provider, values?: {KEY: value}}` → as `status`. Puts
-  a provider in use. A server or service first transcribes one second of
+Its provider is only the one chosen (`voice_input.provider`), never one a
+saved key implies: a local model on the daemon's computer (`parakeet`,
+`parakeet_v2`, `whisper`, `whisper_large`, `whisper_small`, `whisper_base`,
+`moonshine`, `sense_voice`, `whisper_nvfp4`) in its runtime
+(`voice_input.runtime`), or `server`, `openai`, `groq`, `elevenlabs` or
+`mistral`. Every change emits `hexbot.voice.changed`, as does a download
+that ends or a model that comes into memory or leaves it, but a download
+that moves on does not: read `status` each second while one runs.
+
+A local model runs in one of these runtimes, each only where it can:
+
+| Runtime | Where | What runs it |
+| --- | --- | --- |
+| `onnx` | Mac, Linux x64 and arm64 | sherpa-onnx, on the processor. Every model but the NVFP4 Whisper has a build. |
+| `whisper_cpp` | Mac, Linux x64 and arm64 | whisper.cpp; the Mac's graphics chip through Metal |
+| `neural_engine` | Apple silicon | whisper.cpp with its Core ML encoder on the Neural Engine. The first run prepares the model. |
+| `mlx` | Apple silicon | MLX in a Python 3.11 environment of its own (about 500 MB) |
+| `vllm` | Linux x64 with an NVIDIA card | vLLM in a Python environment of its own (about 8 GB), on 127.0.0.1 with a key of its own. NVFP4 builds need a Blackwell card. |
+
+Engines and models are pinned in `assets/voice.json` by size and SHA-256,
+from GitHub and Hugging Face only; Python packages install with
+`--require-hashes --no-deps --no-build --no-cache` from the pinned
+requirements beside it. A file another runtime already has is reused only
+with the pinned SHA-256. A local model runs in a child process
+(`hexbot voice-worker`, or the runtime's Python), which the daemon starts
+when it is needed and stops as `unload` says; vLLM runs in a process group
+of its own, which goes with it, and the daemon reaches it without a proxy.
+On a Mac the signed daemon may load libraries another team signed, for
+the engines it downloads.
+
+- `hexbot.voice.status` → `{installed, provider, runtime, ready, local,
+  supported, recommended, max_seconds, unload, idle_minutes, idle_choices,
+  loaded, runtimes: [{id, label, description, available, reason,
+  installed}], models: [{id, label, description, size, installed, builds:
+  [{runtime, size, download, installed, reason}]}], download: {model,
+  runtime, stage, percent, error} | null, server: Provider, services:
+  [Provider]}`. `Provider` is `{id, label, model, keys_url, configured,
+  fields: [{key, label, secret, optional, set, hint, value}]}`; a secret has
+  no `value`, only its last four characters in `hint`. `supported` says the
+  daemon's computer can run local models. A runtime that can't run there has
+  `available: false` and a `reason`; `recommended` is the one to offer
+  first. A model's `size` and `installed` are its `onnx` build's, as older
+  apps read them; `builds` lists one for each runtime, with `download`, the
+  bytes still to fetch, the runtime's engine included but not its Python
+  packages.
+  `download.stage` is `download`, `packages` (a Python runtime installing)
+  or `preparing` (a first run, such as Core ML compiling for this Mac);
+  only `download` has a meaningful `percent`. `loaded` is the
+  `runtime/model` in memory now, or null.
+- `hexbot.voice.add` → as `status`. Installs Voice. Downloads nothing.
+- `hexbot.voice.uninstall` → as `status`. Stops any model in memory and
+  removes Voice's keys, choices, runtimes and models, leaving
+  `installed: false`.
+- `hexbot.voice.setup {provider, values?: {KEY: value}, runtime?}` → as
+  `status`. Puts a provider in use; `runtime` is where a local model runs,
+  `onnx` when left out. A server or service first transcribes one second of
   sound with these values and the saved ones; if that fails nothing is saved
   (5244, or 4202 or 4209 for values that are wrong or missing). Empty values
   keep what is saved, except that a server address with another origin
   drops the saved key. A missing model starts downloading and is chosen,
   unless another provider works: then 4209, and it is downloaded with
-  `install` first.
+  `install` first. 4202 for a runtime with no build of that model; 4209 for
+  one that can't run there, or when Voice is not installed.
+- `hexbot.voice.configure {unload, idle_minutes?}` → as `status`. How long
+  a local model stays in memory: `after_use` (the default) stops it after
+  each recording, `idle` after `idle_minutes` (5, 15, 30 or 60) without a
+  recording, and `never` keeps it loaded while the daemon runs, loading it
+  as soon as it is chosen and when the daemon starts.
+- `hexbot.voice.unload` → as `status`. Frees the model in memory now; the
+  next recording loads it again.
 - `hexbot.voice.test` → `{ok: true}`, or the error. Transcribes one second of
   sound with the provider in use, so a local model really runs.
 - `hexbot.voice.clear` → as `status`. Removes Voice's keys, server and
-  choice, and keeps downloaded models.
+  choice, and keeps downloaded models and the install, also one counted
+  from a provider set up before Voice was a plugin.
 - `hexbot.voice.transcribe {audio}` → `{text}`. `audio` is a base64 WAV, 16
   kHz, mono, 16-bit, up to `max_seconds`. 4202 for another format, a longer
-  one, or no sound, which reaches no provider; 4209 when Voice is not ready;
-  5244 when the provider fails. Local audio is cut at pauses into pieces of
-  up to 28 seconds and runs two pieces at a time, one recording after
+  one, or no sound, which reaches no provider; 4209 when Voice is not
+  installed or not ready; 5244 when the provider fails. Local audio is cut
+  at pauses into pieces of up to 28 seconds and sent to the model one after
   another, so give the call minutes, not the usual timeout.
-- `hexbot.voice.install {model}` and `hexbot.voice.remove {model}` → as
-  `status`. Install starts a download without choosing the model, or tries a
-  failed one again; 4209 while another model downloads. Remove cancels a
-  download or deletes a model, after any recording it is transcribing; the
-  engine goes with the last one.
+- `hexbot.voice.install {model, runtime?}` and `hexbot.voice.remove {model,
+  runtime?}` → as `status`, with `runtime` `onnx` when left out. Install
+  starts a download without choosing the model, or tries a failed one
+  again; 4209 while another model downloads or when Voice is not installed.
+  A model that MLX or the Neural Engine can't prepare is not installed.
+  Remove cancels a download or deletes a model's build, after any recording
+  it is transcribing; a runtime's engine or Python environment goes with
+  its last model. Files that two runtimes share, such as whisper.cpp's and
+  the Neural Engine's weights, are kept once.
 
 ### Connectors and skills
 

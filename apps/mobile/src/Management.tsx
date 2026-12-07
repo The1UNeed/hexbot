@@ -81,6 +81,7 @@ import {
 import { BrandSignInButton } from './ui/BrandSignInButton'
 import { PluginIcon } from './ui/PluginIcon'
 import { PluginAccess } from './screens/PluginAccess'
+import { VoicePlugin } from './screens/VoicePlugin'
 import { VoiceSettings } from './screens/VoiceSettings'
 import { loadPluginsTable, savePluginsTable } from './core/storage'
 import { botStatusOf, isOpenRoom } from './core/routes'
@@ -2537,8 +2538,18 @@ export function Management({
           onPress={() => navigate('plugin', p as unknown as RowData)}
         />
       )
+      const voice = (
+        <VoicePlugin
+          changes={mobile.voiceChanges}
+          connected={mobile.connection === 'connected'}
+          onOpen={() => navigate('voice')}
+          onShown={mobile.voiceShown}
+          rpc={rpc}
+        />
+      )
       const list = (
         <>
+          {voice}
           {connected.length ? (
             <Group
               title="Connected"
@@ -2568,22 +2579,26 @@ export function Management({
           </Group>
         </>
       )
+      // Voice is the user's and no bot's, so it is no column in the table.
       content = pluginsTable ? (
-        <PluginAccess
-          bots={mobile.bots}
-          daemon={mobile.active?.id ?? ''}
-          // The pages that add a server or a skill are the list's own.
-          onAdd={what => navigate(what === 'server' ? 'mcp' : 'skill-create')}
-          // Straight to the sign-in or the keys, past the plugin's own page.
-          onConnect={p => navigate('connector', p.connector as unknown as RowData)}
-          onOpenPlugin={p => navigate('plugin', p as unknown as RowData)}
-          plugins={plugins}
-          read={async () => pluginRows(await rpc<PluginsList>('hexbot.plugins.list'))}
-          reload={() => load()}
-          // The list comes from the plugins as just read, so it holds no bot
-          // deleted elsewhere and every bot made since this page opened.
-          setBots={(p, names) => rpc('hexbot.plugins.set_bots', { kind: p.kind, id: p.id, bots: names })}
-        />
+        <>
+          {voice}
+          <PluginAccess
+            bots={mobile.bots}
+            daemon={mobile.active?.id ?? ''}
+            // The pages that add a server or a skill are the list's own.
+            onAdd={what => navigate(what === 'server' ? 'mcp' : 'skill-create')}
+            // Straight to the sign-in or the keys, past the plugin's own page.
+            onConnect={p => navigate('connector', p.connector as unknown as RowData)}
+            onOpenPlugin={p => navigate('plugin', p as unknown as RowData)}
+            plugins={plugins}
+            read={async () => pluginRows(await rpc<PluginsList>('hexbot.plugins.list'))}
+            reload={() => load()}
+            // The list comes from the plugins as just read, so it holds no bot
+            // deleted elsewhere and every bot made since this page opened.
+            setBots={(p, names) => rpc('hexbot.plugins.set_bots', { kind: p.kind, id: p.id, bots: names })}
+          />
+        </>
       ) : (
         list
       )
@@ -2594,6 +2609,7 @@ export function Management({
         <VoiceSettings
           changes={mobile.voiceChanges}
           connected={mobile.connection === 'connected'}
+          onShown={mobile.voiceShown}
           rpc={rpc}
         />
       )

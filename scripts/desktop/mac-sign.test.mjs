@@ -11,7 +11,7 @@ import afterPack from './after-pack.cjs'
 
 const run = promisify(execFile)
 
-test('custom signing scopes unsigned executable memory to bundled Node', async () => {
+test('custom signing scopes its exceptions to bundled Node and the daemon', async () => {
   const app = '/build/Hexbot.app'
   let calls = 0
   await macSign.default({
@@ -23,9 +23,14 @@ test('custom signing scopes unsigned executable memory to bundled Node', async (
       calls++
       assert.equal(config.sign, null)
       assert.equal(identity.name, 'certificate hash')
-      for (const file of [app, join(app, 'Contents/Frameworks/Helper.app'), join(app, 'Contents/Resources/hexbot-native/hexbot-core')]) {
+      for (const file of [app, join(app, 'Contents/Frameworks/Helper.app')]) {
         assert.equal(options.optionsForFile(file).entitlements, 'app.plist')
       }
+      // Only the daemon loads Voice's engines, which another team signed.
+      const core = options.optionsForFile(join(app, 'Contents/Resources/hexbot-native/hexbot-core'))
+      assert.equal(core.hardenedRuntime, true)
+      assert.match(await readFile(core.entitlements, 'utf8'), /disable-library-validation/)
+      assert.doesNotMatch(await readFile(resolve('apps/desktop/entitlements.mac.plist'), 'utf8'), /disable-library-validation/)
       const node = options.optionsForFile(join(app, 'Contents/Resources/hexbot-native/node'))
       assert.equal(node.hardenedRuntime, true)
       assert.equal(node.timestamp, true)
@@ -88,6 +93,7 @@ test('electron-builder applies the custom entitlements to signed app contents', 
     const native = join(app, 'Contents/Resources/hexbot-native')
     await mkdir(native)
     await cp(process.execPath, join(native, 'node'))
+    await cp(process.execPath, join(native, 'hexbot-core'))
     await macSign.default({
       app, platform: 'darwin', identity: '-', identityValidation: false,
       version: require('electron/package.json').version, preAutoEntitlements: false,
@@ -98,12 +104,13 @@ test('electron-builder applies the custom entitlements to signed app contents', 
       info: { getWorkspaceRoot: async () => root },
       platformSpecificBuildOptions: {}
     })
-    for (const [file, unsignedMemory] of [[app, false], [join(native, 'node'), true],
-      [join(app, 'Contents/Frameworks/Electron Helper.app'), false]]) {
+    for (const [file, unsignedMemory, anyLibrary] of [[app, false, false], [join(native, 'node'), true, false],
+      [join(native, 'hexbot-core'), false, true], [join(app, 'Contents/Frameworks/Electron Helper.app'), false, false]]) {
       const details = await run('codesign', ['-dv', file])
       assert.match(details.stderr, /flags=.*\bruntime\b/)
       const entitlements = await run('codesign', ['-d', '--entitlements', ':-', file])
       assert.equal(/<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\s*\/>/.test(entitlements.stdout), unsignedMemory)
+      assert.equal(/<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\s*\/>/.test(entitlements.stdout), anyLibrary)
     }
   } finally { await rm(root, { recursive: true, force: true }) }
 })

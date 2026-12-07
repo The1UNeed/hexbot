@@ -86,15 +86,26 @@ Your model provider and your connectors may bill separately. A model key does no
 
 ## Speak instead of typing
 
-Voice turns what you say into text. It is for you and not a plugin, so no bot can use it. Press the microphone button beside Send and speak. Bars show that the microphone hears you. Press **Done** and your words go into the message where the cursor is, for you to edit; Hexbot never sends them for you. **Cancel** throws the recording away and keeps your message. On a computer, Enter is Done and Esc cancels. A recording can be up to 5 minutes.
+Voice turns what you say into text. It is for you alone, so no bot can use it. Install it in **Settings, Plugins**, where it is the one card under **For you**; nothing downloads until you choose a model or a service. The microphone button and Settings, Voice appear once it is installed. **Uninstall** on the same card removes its keys, choices, runtimes and models.
+
+Press the microphone button beside Send and speak. Bars show that the microphone hears you. Press **Done** and your words go into the message where the cursor is, for you to edit; Hexbot never sends them for you. **Cancel** throws the recording away and keeps your message. On a computer, Enter is Done and Esc cancels. A recording can be up to 5 minutes.
 
 Settings, Voice says what is in use and where your recordings go. The microphone button opens it while Voice is off. Looking through its tabs changes nothing.
 
-- **Local** runs on the daemon computer. **Parakeet v3** is fast and knows 25 European languages, including English. **Whisper large-v3-turbo** is slower and knows about 99 languages. They are 671 MB and 1.0 GB, and the first download adds about 25 MB. They run on Macs and on Linux x64, and use 1 to 3 GB of memory only while they transcribe. The first one you download is the one Voice uses. If something else already works, downloading a model doesn't switch to it: choose it once it is downloaded.
+- **Local** runs on the daemon computer, on a Mac or on Linux. First pick the runtime, the engine that runs the model. Hexbot offers only those your computer can use and suggests the quickest:
+  - **ONNX Runtime** runs on the processor anywhere, and runs every model but the NVFP4 Whisper.
+  - **whisper.cpp** uses a Mac's graphics chip, and the processor on Linux.
+  - **Neural Engine** uses an Apple silicon Mac's NPU through Core ML, with the least power. The first run after a download prepares the model for your Mac, which can take a few minutes.
+  - **MLX** uses an Apple silicon Mac's graphics chip, and installs about 500 MB of Python packages of its own.
+  - **vLLM** is for Linux with an NVIDIA card, and installs about 8 GB of Python packages of its own. On a Blackwell card it also runs a 4-bit NVFP4 Whisper.
+
+  Then pick a model. Each runtime lists only the models it can run: **Parakeet v3** (fast, 25 European languages), **Parakeet v2** (English only, the most accurate in English), **Whisper large-v3-turbo** (about 99 languages), **Whisper large-v3** (the most accurate Whisper, slow), **Whisper small** and **Whisper base** (small and quick, less accurate), **Moonshine base** (tiny, English only) and **SenseVoice Small** (Chinese, Cantonese, Japanese, Korean and English). Each row says how much it downloads, the runtime included the first time. The first one you download is the one Voice uses. If something else already works, downloading a model doesn't switch to it: choose it once it is downloaded.
+
+  **Keep the model in memory** decides how quick a recording is against how much memory Voice holds: **until each recording is done** (the default, which waits a moment for the model each time), **until it is unused** for 5, 15, 30 or 60 minutes, or **always**, which loads it as soon as you choose it and whenever the daemon starts. **Free memory** lets go of it now.
 - **Your server** is any server with an OpenAI-compatible `/audio/transcriptions` address, as the daemon computer reaches it. For Ollama, enter `http://127.0.0.1:11434/v1` and the name of a model that accepts audio. Use HTTPS for a server beyond a network you trust. A key saved for one server is never sent to another, so enter the new server's own key if it needs one.
 - **Cloud** is OpenAI, Groq, ElevenLabs or Mistral, with an API key. The key is for Voice alone, apart from a model provider's. A ChatGPT plan doesn't cover Voice. The service may charge for each recording.
 
-Hexbot sends a server or cloud service one second of sound before using it. If that fails, nothing changes and what you had keeps working. **Test** does the same with what is in use, and really runs a local model. **Turn off** removes Voice's keys and server and keeps downloaded models.
+Hexbot sends a server or cloud service one second of sound before using it. If that fails, nothing changes and what you had keeps working. **Test** does the same with what is in use, and really runs a local model. **Turn off** removes Voice's keys and server and keeps Voice installed and its downloaded models.
 
 Recordings go only to what you chose. If it fails, Hexbot says so and never tries another, so with a local model your voice doesn't go to a cloud service. From a phone or another computer, it still travels to your daemon. Hexbot doesn't keep recordings; a cloud service follows its own terms.
 

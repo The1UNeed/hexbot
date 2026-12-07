@@ -14,6 +14,15 @@ pub fn client(seconds: u64, redirects: usize) -> reqwest::Result<reqwest::Client
         .build()
 }
 
+/// For a server on this computer: never through a proxy, never redirected.
+pub fn direct_client(seconds: u64) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(seconds))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+}
+
 pub fn error(error: reqwest::Error, code: i64, messages: [&str; 3]) -> Error {
     Error::new(
         code,

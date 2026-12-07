@@ -8,23 +8,29 @@ import { refreshVoiceIfLoaded, useVoiceSettings } from '../../stores/voice'
 import { VoiceSettings } from './voice'
 
 const api = vi.hoisted(() => ({
+  add: vi.fn(),
   clear: vi.fn(),
+  configure: vi.fn(),
   confirm: vi.fn(),
   install: vi.fn(),
   remove: vi.fn(),
   setup: vi.fn(),
   status: vi.fn(),
-  test: vi.fn()
+  test: vi.fn(),
+  unload: vi.fn()
 }))
 
 vi.mock('../../lib/api', async original => ({
   ...(await original<typeof Api>()),
+  voiceAdd: api.add,
   voiceClear: api.clear,
+  voiceConfigure: api.configure,
   voiceInstall: api.install,
   voiceRemove: api.remove,
   voiceSetup: api.setup,
   voiceStatus: api.status,
-  voiceTest: api.test
+  voiceTest: api.test,
+  voiceUnload: api.unload
 }))
 vi.mock('../../components/ui/confirm', () => ({ confirm: api.confirm }))
 
@@ -125,11 +131,11 @@ it('uses the first model it downloads, and only downloads one while another work
 
   fireEvent.click(model('parakeet').getByRole('button', { name: 'Download' }))
   await waitFor(() => expect(inUse()).toHaveTextContent('Parakeet v3'))
-  expect(api.setup).toHaveBeenCalledWith('parakeet')
+  expect(api.setup).toHaveBeenCalledWith('parakeet', {}, undefined)
 
   api.install.mockResolvedValue(LOCAL)
   fireEvent.click(model('whisper').getByRole('button', { name: 'Download' }))
-  await waitFor(() => expect(api.install).toHaveBeenCalledWith('whisper'))
+  await waitFor(() => expect(api.install).toHaveBeenCalledWith('whisper', undefined))
   expect(api.setup).toHaveBeenCalledTimes(1)
 })
 
@@ -276,4 +282,106 @@ it('explains an older daemon and a computer that cannot run the models', async (
   expect(screen.getByRole('tab', { name: 'Cloud' })).toHaveAttribute('aria-selected', 'true')
   fireEvent.click(screen.getByRole('tab', { name: 'Local' }))
   expect(screen.getByText(/can't run these models/)).toBeVisible()
+})
+
+const runtime = (id: string, label: string, reason: null | string = null) => ({
+  available: !reason,
+  description: `${label} runs it.`,
+  id,
+  installed: id === 'onnx',
+  label,
+  reason
+})
+
+const build = (id: string, installed = false) => ({
+  download: installed ? 0 : 500e6,
+  installed,
+  reason: null,
+  runtime: id,
+  size: 500e6
+})
+
+const RUNTIMES: VoiceStatus = {
+  ...LOCAL,
+  idle_choices: [5, 15, 30, 60],
+  idle_minutes: 30,
+  installed: true,
+  loaded: null,
+  models: [
+    { ...LOCAL.models[0]!, builds: [build('onnx', true), build('mlx')] },
+    { ...LOCAL.models[1]!, builds: [build('onnx'), build('neural_engine')] }
+  ],
+  recommended: 'neural_engine',
+  runtime: 'onnx',
+  runtimes: [
+    runtime('onnx', 'ONNX Runtime'),
+    runtime('neural_engine', 'Neural Engine'),
+    runtime('mlx', 'MLX'),
+    runtime('vllm', 'vLLM', 'Needs an NVIDIA graphics card.')
+  ],
+  unload: 'after_use'
+}
+
+it('offers the runtimes this computer has, and each shows only the models built for it', async () => {
+  await open(RUNTIMES)
+  const tabs = screen.getByRole('tablist', { name: 'Runtime' })
+
+  expect(
+    within(tabs)
+      .getAllByRole('tab')
+      .map(tab => tab.textContent)
+  ).toEqual(['ONNX Runtime', 'Neural EngineSuggested', 'MLX'])
+  expect(within(tabs).getByRole('tab', { name: 'ONNX Runtime' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(screen.getByText('vLLM: Needs an NVIDIA graphics card.')).toBeInTheDocument()
+  expect(screen.getByTestId('voice-model-parakeet')).toBeInTheDocument()
+
+  fireEvent.click(within(tabs).getByRole('tab', { name: /Neural Engine/ }))
+  expect(screen.queryByTestId('voice-model-parakeet')).toBeNull()
+
+  api.install.mockResolvedValue(RUNTIMES)
+  fireEvent.click(model('whisper').getByRole('button', { name: 'Download' }))
+  await waitFor(() => expect(api.install).toHaveBeenCalledWith('whisper', 'neural_engine'))
+})
+
+it('keeps the model in memory as long as the user chooses', async () => {
+  await open(RUNTIMES)
+  const memory = screen.getByRole('radiogroup', { name: 'Keep the model in memory' })
+
+  expect(within(memory).getByRole('radio', { name: 'Until each recording is done' })).toBeChecked()
+  expect(inUse()).toHaveTextContent('Leaves memory after each recording.')
+
+  api.configure.mockResolvedValue({ ...RUNTIMES, unload: 'idle' })
+  fireEvent.click(within(memory).getByRole('radio', { name: 'Until it is unused for 30 minutes' }))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith('idle', 30))
+  expect(await within(memory).findByRole('radio', { name: /unused for 30/ })).toBeChecked()
+
+  api.configure.mockResolvedValue({ ...RUNTIMES, idle_minutes: 5, unload: 'idle' })
+  fireEvent.change(within(memory).getByLabelText('Minutes unused'), { target: { value: '5' } })
+  await waitFor(() => expect(api.configure).toHaveBeenLastCalledWith('idle', 5))
+  expect(await screen.findByText(/Leaves memory after 5 minutes unused/)).toBeInTheDocument()
+
+  api.configure.mockResolvedValue({ ...RUNTIMES, loaded: 'onnx/parakeet', unload: 'never' })
+  fireEvent.click(within(memory).getByRole('radio', { name: 'Always' }))
+  await waitFor(() => expect(api.configure).toHaveBeenLastCalledWith('never', undefined))
+  expect(await screen.findByText(/In memory now\. Always in memory\./)).toBeInTheDocument()
+
+  api.unload.mockResolvedValue({ ...RUNTIMES, loaded: null, unload: 'never' })
+  fireEvent.click(screen.getByRole('button', { name: 'Free memory' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Free memory' })).toBeNull())
+  expect(api.unload).toHaveBeenCalledTimes(1)
+})
+
+it('offers to install Voice when it is not installed, and then shows its settings', async () => {
+  api.status.mockResolvedValue({ ...OFF, installed: false })
+  render(<VoiceSettings />)
+  expect(await screen.findByText("Voice isn't installed")).toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'In use' })).toBeNull()
+
+  api.add.mockResolvedValue({ ...OFF, installed: true })
+  fireEvent.click(screen.getByRole('button', { name: 'Install Voice' }))
+  expect(await screen.findByRole('group', { name: 'In use' })).toBeInTheDocument()
+  expect(api.add).toHaveBeenCalledTimes(1)
 })
