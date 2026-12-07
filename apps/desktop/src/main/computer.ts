@@ -631,13 +631,20 @@ export class DesktopClient {
 /**
  * Runs one Mac app action with the daemon's script, the request on stdin so
  * no other user's `ps` sees it, and answers with its result or its refusal.
+ * `signal` ends the script at once, so a stopped request can't still change
+ * anything, even one waiting on macOS to ask for access.
  */
 export function runMacScript(
   request: { action: string; app: string; args?: unknown },
   waitMs = MAC_WAIT_MS,
-  script = MAC_SCRIPT
+  script = MAC_SCRIPT,
+  signal?: AbortSignal
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('The request was stopped.'))
+      return
+    }
     const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
       stdio: ['pipe', 'pipe', 'pipe']
     })
@@ -647,6 +654,13 @@ export function runMacScript(
       child.kill('SIGKILL')
       reject(new Error(`${MAC_APPS[request.app] ?? 'The Mac app'} took too long to answer.`))
     }, waitMs)
+    const abort = () => {
+      clearTimeout(timer)
+      child.kill('SIGKILL')
+      reject(new Error('The request was stopped.'))
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    child.on('close', () => signal?.removeEventListener('abort', abort))
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (out.length < 4 * 1024 * 1024) out += chunk
     })
@@ -699,6 +713,8 @@ export class ThisComputer {
   private readonly byRequest = new Map<string, ChildProcessWithoutNullStreams>()
   /** Requests the daemon stopped while they waited: refused before they reach the computer. */
   private readonly cancelled = new Set<string>()
+  /** Mac app scripts running now, by request, ended like commands. */
+  private readonly macRuns = new Map<AbortController, null | string>()
   /** The desktop request Cua is running now, which a cancel ends by ending Cua. */
   private desktopNow: null | string = null
   /** A Cua still exiting: no new one starts until it has. */
@@ -780,6 +796,8 @@ export class ThisComputer {
         this.running.delete(child)
         killTree(child)
       }
+      for (const control of this.macRuns.keys()) control.abort()
+      this.macRuns.clear()
       this.groups.end()
     }
     if (desktop) this.closeClient()
@@ -871,6 +889,13 @@ export class ThisComputer {
   /** The daemon stopped one request: its command and its process group end. */
   cancel(requestId: unknown): void {
     if (typeof requestId !== 'string') return
+    for (const [control, id] of this.macRuns) {
+      if (id === requestId) {
+        this.macRuns.delete(control)
+        control.abort()
+        return
+      }
+    }
     const child = this.byRequest.get(requestId)
     if (!child) {
       // In Cua now: ending Cua ends the action, and the request fails.
@@ -943,7 +968,18 @@ export class ThisComputer {
     this.host.acting(true)
     try {
       if (request.kind === 'mac') {
-        return await this.mac({ action: request.action!, app: request.app!, args: request.args })
+        const control = new AbortController()
+        this.macRuns.set(control, id)
+        try {
+          return await this.mac(
+            { action: request.action!, app: request.app!, args: request.args },
+            undefined,
+            undefined,
+            control.signal
+          )
+        } finally {
+          this.macRuns.delete(control)
+        }
       }
       if (request.kind === 'terminal') {
         const timeout = Math.min(

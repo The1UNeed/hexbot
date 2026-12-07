@@ -100,7 +100,7 @@ END:VCALENDAR]]></C:calendar-data><C:comp name="VEVENT"/></d:prop><d:status>HTTP
 #[test]
 fn icalendar_unfolds_unescapes_and_writes_back() {
     let cal = parse_ics(
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Lunch\\, then a\r\n  walk\\nby the sea\r\nATTENDEE;CN=\"Lima, Ana\";PARTSTAT=ACCEPTED:mailto:ana@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Lunch\\, then a\r\n  walk\\nby the sea\r\nATTENDEE;CN=\"Lima, Ana\";PARTSTAT=ACCEPTED:mailto:ana@example.com\r\nATTENDEE;CN=\"Doe; Jane\";PARTSTAT=TENTATIVE:mailto:jane@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
     let event = cal.all("VEVENT").next().unwrap();
@@ -111,6 +111,15 @@ fn icalendar_unfolds_unescapes_and_writes_back() {
     let attendee = event.prop("ATTENDEE").unwrap();
     assert_eq!(attendee.param("CN"), Some("Lima, Ana"));
     assert_eq!(attendee.value, "mailto:ana@example.com");
+    // A semicolon inside quotes belongs to the value, not between parameters.
+    let jane = event
+        .props
+        .iter()
+        .filter(|p| p.name == "ATTENDEE")
+        .nth(1)
+        .unwrap();
+    assert_eq!(jane.param("CN"), Some("Doe; Jane"));
+    assert_eq!(jane.param("PARTSTAT"), Some("TENTATIVE"));
 
     let long = "x".repeat(200);
     let mut written = cal.clone();
@@ -123,6 +132,7 @@ fn icalendar_unfolds_unescapes_and_writes_back() {
     assert!(text.lines().all(|l| l.trim_end_matches('\r').len() <= 75));
     // Quoted parameters stay quoted, so the round trip is the same.
     assert!(text.contains("CN=\"Lima, Ana\""));
+    assert!(text.contains("CN=\"Doe; Jane\";PARTSTAT=TENTATIVE"));
     let again = parse_ics(&text).unwrap();
     let event = again.all("VEVENT").next().unwrap();
     assert_eq!(

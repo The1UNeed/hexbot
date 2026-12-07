@@ -412,7 +412,15 @@ fn prop_line(line: &str) -> Option<Prop> {
         *c == ':' && !quoted
     })?;
     let (head, value) = (&line[..colon.0], &line[colon.0 + 1..]);
-    let mut parts = head.split(';');
+    // Parameters split at semicolons outside quotes too, so a quoted name
+    // such as CN="Doe; Jane" is written back whole.
+    let mut quoted = false;
+    let mut parts = head.split(|c| {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        c == ';' && !quoted
+    });
     let name = parts.next()?.trim().to_ascii_uppercase();
     let params = parts
         .filter_map(|p| p.split_once('='))

@@ -25,7 +25,7 @@ To give one bot a different mailbox, set up IMAP mail from that bot's settings a
 
 ### Mail on your Mac
 
-**Apple Mail** reads the inbox of Mail on a Mac that shares it, and drafts email Mail sends from its own account when you choose **Send**. [Calendars, your Mac and your phone](/docs/devices/) explains sharing a Mac's apps.
+**Apple Mail** reads the inbox of Mail on a Mac that shares it, and drafts email Mail sends from its own account when you choose **Send**. A reply goes out as a new email with the original's subject, outside its thread. [Calendars, your Mac and your phone](/docs/devices/) explains sharing a Mac's apps.
 
 ## What a bot can do
 

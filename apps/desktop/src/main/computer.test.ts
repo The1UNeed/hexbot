@@ -152,6 +152,43 @@ describe('Mac apps', () => {
     expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
   })
 
+  it('ends a Mac app script when its request is stopped, on Stop, and on release', async () => {
+    const signals: AbortSignal[] = []
+    const computer = new ThisComputer(
+      join(temp(), 'c.json'),
+      { acting: () => {}, changed: () => {}, confirm: async () => true },
+      undefined,
+      'darwin',
+      (_request, _wait, _script, signal) =>
+        new Promise((_, reject) => {
+          signals.push(signal!)
+          signal!.addEventListener('abort', () => reject(new Error('The request was stopped.')))
+        })
+    )
+    await computer.allow({ mac_apps: ['calendar'], terminal: true })
+    const ask = (request_id: string) =>
+      computer.run({ action: 'create', app: 'calendar', kind: 'mac', request_id })
+    const stopped = (request_id: string) =>
+      expect(ask(request_id)).rejects.toThrow('The request was stopped.')
+    const one = stopped('r1')
+    const two = stopped('r2')
+    await Promise.resolve()
+    computer.cancel('r1')
+    await one
+    expect(signals.map(s => s.aborted)).toEqual([true, false])
+    const three = stopped('r3')
+    await Promise.resolve()
+    await computer.release()
+    await two
+    await three
+    await computer.allow({ mac_apps: ['calendar'], terminal: true })
+    const four = stopped('r4')
+    await Promise.resolve()
+    await computer.stop()
+    await four
+    expect(signals.every(s => s.aborted)).toBe(true)
+  })
+
   it('offers no Mac apps off a Mac', async () => {
     const computer = new ThisComputer(
       join(temp(), 'c.json'),
@@ -183,6 +220,18 @@ describe('Mac apps', () => {
           'function run() { return JSON.stringify({ ok: true, result: 1 }) }'
         )
       ).resolves.toBe(1)
+      // Stopped, the script ends at once and answers nothing.
+      const control = new AbortController()
+      const slow = runMacScript(
+        { action: 'x', app: 'notes' },
+        30_000,
+        'function run() { delay(20); return JSON.stringify({ ok: true, result: 1 }) }',
+        control.signal
+      )
+      const started = Date.now()
+      setTimeout(() => control.abort(), 200)
+      await expect(slow).rejects.toThrow('The request was stopped.')
+      expect(Date.now() - started).toBeLessThan(5_000)
     }
   )
 })
