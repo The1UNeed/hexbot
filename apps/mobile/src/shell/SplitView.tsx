@@ -36,8 +36,10 @@ import {
 import {
   EmptyState,
   type SheetAction,
+  SoftEdges,
   SystemAvoidsKeyboard,
   type Theme,
+  TopFade,
   useCovered,
   useTheme
 } from '../ui'
@@ -131,7 +133,7 @@ function Sidebar({ app }: { app: AppScreens }) {
       modifiers={[
         // No title, as in the list's own header: your initials, then +.
         navigationBarTitleDisplayMode('inline'),
-        ignoreSafeArea({ edges: 'bottom', regions: covered ? 'all' : 'container' })
+        ignoreSafeArea({ edges: 'vertical', regions: covered ? 'all' : 'container' })
       ]}
     >
       <Column>
@@ -240,20 +242,23 @@ function Page({
       modifiers={[
         navigationTitle(title),
         navigationBarTitleDisplayMode('inline'),
-        ignoreSafeArea({ edges: 'bottom', regions: covered ? 'all' : 'container' }),
+        ignoreSafeArea({ edges: 'vertical', regions: covered ? 'all' : 'container' }),
         ...visibility
       ]}
     >
       <Column>
         <View style={[styles.fill, { backgroundColor: theme.grouped }]} testID="management-page">
-          <ScrollView
-            contentContainerStyle={styles.page}
-            contentInsetAdjustmentBehavior="automatic"
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-          >
-            <View style={styles.measure}>{children}</View>
-          </ScrollView>
+          <SoftEdges>
+            <ScrollView
+              contentContainerStyle={styles.page}
+              contentInsetAdjustmentBehavior="automatic"
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.measure}>{children}</View>
+            </ScrollView>
+          </SoftEdges>
+          <TopFade color={theme.grouped} />
         </View>
       </Column>
       <Toolbar.Content>
@@ -311,9 +316,10 @@ function Root({ app, onShown, theme }: { app: AppScreens; onShown: Shown; theme:
       modifiers={[
         navigationTitle(title),
         navigationBarTitleDisplayMode('inline'),
-        // Lists and the composer run down to the screen's edge, as in Messages.
+        // Lists and the composer run under the bars to the screen's edges, as in
+        // Messages, and fade out under the bars' glass instead of stopping at a line.
         // Under a card or sheet, the column holds still when it brings up the keyboard.
-        ignoreSafeArea({ edges: 'bottom', regions: covered ? 'all' : 'container' }),
+        ignoreSafeArea({ edges: 'vertical', regions: covered ? 'all' : 'container' }),
         ...visibility
       ]}
     >

@@ -11,9 +11,11 @@ import {
   radius,
   Row,
   Screen,
+  SoftEdges,
   STATUS_LABELS,
   SwitchRow,
   Text,
+  TopFade,
   useTheme,
   withAlpha
 } from '../ui'
@@ -103,194 +105,199 @@ export function SettingsScreen({
 
   return (
     <Screen background="grouped" edges={['left', 'right']} testID="settings-screen">
-      <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          onRefresh ? <RefreshControl onRefresh={onRefresh} refreshing={!!refreshing} /> : undefined
-        }
-        testID="settings-list"
-      >
-        <Pressable
-          accessibilityHint="Switch to another daemon"
-          accessibilityRole="button"
-          onPress={onSwitchDaemon}
-          style={({ pressed }) => [
-            styles.daemon,
-            { backgroundColor: pressed ? theme.pressed : theme.surface }
-          ]}
-          testID="daemon-current"
+      <SoftEdges>
+        <ScrollView
+          contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            onRefresh ? (
+              <RefreshControl onRefresh={onRefresh} refreshing={!!refreshing} />
+            ) : undefined
+          }
+          testID="settings-list"
         >
-          <View style={[styles.glyph, { backgroundColor: theme.fill }]}>
-            <Ionicons
-              color={theme.text}
-              name={
-                daemon?.via === 'connect'
-                  ? 'cloud-outline'
-                  : daemon?.via === 'demo'
-                    ? 'flask-outline'
-                    : 'desktop-outline'
-              }
-              size={26}
-            />
-            {daemon ? (
-              <View
-                style={[
-                  styles.glyphDot,
-                  {
-                    backgroundColor:
-                      daemon.state === 'connected'
-                        ? theme.success
-                        : daemon.state === 'offline' || daemon.state === 'unauthorized'
-                          ? theme.danger
-                          : theme.warning,
-                    borderColor: theme.surface
-                  }
-                ]}
-              />
-            ) : null}
-          </View>
-          <View style={styles.daemonText}>
-            <Text accessibilityRole="header" numberOfLines={1} variant="title">
-              {daemon?.name ?? 'Not connected'}
-            </Text>
-            <Text numberOfLines={2} tone="muted" variant="footnote">
-              {daemon
-                ? daemon.via === 'demo'
-                  ? via
-                  : `${STATE[daemon.state]} ${via}`
-                : 'Add a daemon to run your bots.'}
-            </Text>
-            {daemon?.version || daemon?.platform ? (
-              <Text numberOfLines={1} tone="faint" variant="caption">
-                {[daemon.version ? `Version ${daemon.version}` : null, daemon.platform]
-                  .filter(Boolean)
-                  .join(', ')}
-              </Text>
-            ) : null}
-          </View>
-          <IconButton
-            accessibilityLabel="Switch daemon"
-            icon="chevron-expand"
-            iconSize={20}
+          <Pressable
+            accessibilityHint="Switch to another daemon"
+            accessibilityRole="button"
             onPress={onSwitchDaemon}
-            testID="daemon-switch"
-            variant="tinted"
-          />
-        </Pressable>
-
-        {error ? (
-          <Banner
-            actionLabel="Dismiss"
-            message={error}
-            onAction={onDismissError}
-            testID="app-error"
-          />
-        ) : null}
-
-        {daemon && (daemon.state === 'offline' || daemon.state === 'unauthorized') ? (
-          <Banner
-            actionLabel={daemon.state === 'unauthorized' ? 'Pair again' : 'Try again'}
-            message={
-              daemon.state === 'unauthorized'
-                ? `${daemon.name} no longer accepts this phone.`
-                : `Cannot reach ${daemon.name}. It may be asleep or off the network.`
-            }
-            onAction={daemon.state === 'unauthorized' ? onPairAgain : onReconnect}
-            testID="daemon-reconnect"
-          />
-        ) : null}
-
-        {daemon && daemon.via !== 'demo' ? (
-          <Group testID="daemon-pulse" title="Right now">
-            {busy.length ? (
-              busy.slice(0, 5).map(bot => {
-                const color =
-                  bot.status === 'needs_you'
-                    ? theme.accent
-                    : bot.status === 'stopped'
-                      ? theme.danger
-                      : theme.info
-                return (
-                  <Row
-                    key={bot.id}
-                    leading={<BotFace {...bot} size={30} />}
-                    onPress={() => onOpenPulse(bot.id)}
-                    testID={`pulse-${bot.id}`}
-                    title={`${bot.name}: ${bot.activity || STATUS_LABELS[bot.status!]}`}
-                    trailing={
-                      <View style={[styles.tag, { backgroundColor: withAlpha(color, 0.14) }]}>
-                        <Text style={{ color }} variant="caption">
-                          {bot.status === 'needs_you' ? 'Review' : 'Open'}
-                        </Text>
-                      </View>
-                    }
-                  />
-                )
-              })
-            ) : (
-              <Row
-                leading={<Ionicons color={theme.success} name="checkmark-circle" size={22} />}
-                testID="pulse-idle"
-                title="Every bot is idle."
+            style={({ pressed }) => [
+              styles.daemon,
+              { backgroundColor: pressed ? theme.pressed : theme.surface }
+            ]}
+            testID="daemon-current"
+          >
+            <View style={[styles.glyph, { backgroundColor: theme.fill }]}>
+              <Ionicons
+                color={theme.text}
+                name={
+                  daemon?.via === 'connect'
+                    ? 'cloud-outline'
+                    : daemon?.via === 'demo'
+                      ? 'flask-outline'
+                      : 'desktop-outline'
+                }
+                size={26}
               />
-            )}
-          </Group>
-        ) : null}
+              {daemon ? (
+                <View
+                  style={[
+                    styles.glyphDot,
+                    {
+                      backgroundColor:
+                        daemon.state === 'connected'
+                          ? theme.success
+                          : daemon.state === 'offline' || daemon.state === 'unauthorized'
+                            ? theme.danger
+                            : theme.warning,
+                      borderColor: theme.surface
+                    }
+                  ]}
+                />
+              ) : null}
+            </View>
+            <View style={styles.daemonText}>
+              <Text accessibilityRole="header" numberOfLines={1} variant="title">
+                {daemon?.name ?? 'Not connected'}
+              </Text>
+              <Text numberOfLines={2} tone="muted" variant="footnote">
+                {daemon
+                  ? daemon.via === 'demo'
+                    ? via
+                    : `${STATE[daemon.state]} ${via}`
+                  : 'Add a daemon to run your bots.'}
+              </Text>
+              {daemon?.version || daemon?.platform ? (
+                <Text numberOfLines={1} tone="faint" variant="caption">
+                  {[daemon.version ? `Version ${daemon.version}` : null, daemon.platform]
+                    .filter(Boolean)
+                    .join(', ')}
+                </Text>
+              ) : null}
+            </View>
+            <IconButton
+              accessibilityLabel="Switch daemon"
+              icon="chevron-expand"
+              iconSize={20}
+              onPress={onSwitchDaemon}
+              testID="daemon-switch"
+              variant="tinted"
+            />
+          </Pressable>
 
-        {groups.map(group => (
-          <Group key={group.title ?? group.areas[0]?.key} separatorInset={56} title={group.title}>
-            {group.areas.map(area => (
+          {error ? (
+            <Banner
+              actionLabel="Dismiss"
+              message={error}
+              onAction={onDismissError}
+              testID="app-error"
+            />
+          ) : null}
+
+          {daemon && (daemon.state === 'offline' || daemon.state === 'unauthorized') ? (
+            <Banner
+              actionLabel={daemon.state === 'unauthorized' ? 'Pair again' : 'Try again'}
+              message={
+                daemon.state === 'unauthorized'
+                  ? `${daemon.name} no longer accepts this phone.`
+                  : `Cannot reach ${daemon.name}. It may be asleep or off the network.`
+              }
+              onAction={daemon.state === 'unauthorized' ? onPairAgain : onReconnect}
+              testID="daemon-reconnect"
+            />
+          ) : null}
+
+          {daemon && daemon.via !== 'demo' ? (
+            <Group testID="daemon-pulse" title="Right now">
+              {busy.length ? (
+                busy.slice(0, 5).map(bot => {
+                  const color =
+                    bot.status === 'needs_you'
+                      ? theme.accent
+                      : bot.status === 'stopped'
+                        ? theme.danger
+                        : theme.info
+                  return (
+                    <Row
+                      key={bot.id}
+                      leading={<BotFace {...bot} size={30} />}
+                      onPress={() => onOpenPulse(bot.id)}
+                      testID={`pulse-${bot.id}`}
+                      title={`${bot.name}: ${bot.activity || STATUS_LABELS[bot.status!]}`}
+                      trailing={
+                        <View style={[styles.tag, { backgroundColor: withAlpha(color, 0.14) }]}>
+                          <Text style={{ color }} variant="caption">
+                            {bot.status === 'needs_you' ? 'Review' : 'Open'}
+                          </Text>
+                        </View>
+                      }
+                    />
+                  )
+                })
+              ) : (
+                <Row
+                  leading={<Ionicons color={theme.success} name="checkmark-circle" size={22} />}
+                  testID="pulse-idle"
+                  title="Every bot is idle."
+                />
+              )}
+            </Group>
+          ) : null}
+
+          {groups.map(group => (
+            <Group key={group.title ?? group.areas[0]?.key} separatorInset={56} title={group.title}>
+              {group.areas.map(area => (
+                <Row
+                  chevron
+                  key={area.key}
+                  leading={<Ionicons color={theme.text} name={area.icon} size={22} />}
+                  meta={area.detail}
+                  onPress={() => onOpenArea(area.key)}
+                  testID={`daemon-${area.key}`}
+                  title={area.label}
+                />
+              ))}
+            </Group>
+          ))}
+
+          {usageData ? (
+            <Group
+              footer="Once a day: that the app was opened, its version, and whether this is a phone or a tablet. Never what you write, names, or your location."
+              title="Privacy"
+            >
+              <SwitchRow
+                onValueChange={usageData.onChange}
+                testID="settings-usage-data"
+                title="Share anonymous usage data"
+                value={usageData.on}
+              />
               <Row
                 chevron
-                key={area.key}
-                leading={<Ionicons color={theme.text} name={area.icon} size={22} />}
-                meta={area.detail}
-                onPress={() => onOpenArea(area.key)}
-                testID={`daemon-${area.key}`}
-                title={area.label}
+                onPress={usageData.onOpenDocs}
+                testID="settings-usage-docs"
+                title="Every event we collect"
               />
-            ))}
-          </Group>
-        ))}
+            </Group>
+          ) : null}
 
-        {usageData ? (
-          <Group
-            footer="Once a day: that the app was opened, its version, and whether this is a phone or a tablet. Never what you write, names, or your location."
-            title="Privacy"
-          >
-            <SwitchRow
-              onValueChange={usageData.onChange}
-              testID="settings-usage-data"
-              title="Share anonymous usage data"
-              value={usageData.on}
-            />
-            <Row
-              chevron
-              onPress={usageData.onOpenDocs}
-              testID="settings-usage-docs"
-              title="Every event we collect"
-            />
-          </Group>
-        ) : null}
-
-        {user || onDisconnect ? (
-          <View style={styles.footer}>
-            <Text numberOfLines={1} style={styles.fill} tone="muted" variant="footnote">
-              {user ? `Signed in as ${user.name}` : ''}
-            </Text>
-            {onDisconnect ? (
-              <Button
-                label={daemon?.via === 'demo' ? 'Leave the demo' : 'Disconnect'}
-                onPress={onDisconnect}
-                style={styles.footerButton}
-                testID="daemon-disconnect"
-                variant="plain"
-              />
-            ) : null}
-          </View>
-        ) : null}
-      </ScrollView>
+          {user || onDisconnect ? (
+            <View style={styles.footer}>
+              <Text numberOfLines={1} style={styles.fill} tone="muted" variant="footnote">
+                {user ? `Signed in as ${user.name}` : ''}
+              </Text>
+              {onDisconnect ? (
+                <Button
+                  label={daemon?.via === 'demo' ? 'Leave the demo' : 'Disconnect'}
+                  onPress={onDisconnect}
+                  style={styles.footerButton}
+                  testID="daemon-disconnect"
+                  variant="plain"
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </ScrollView>
+      </SoftEdges>
+      <TopFade color={theme.grouped} />
     </Screen>
   )
 }
