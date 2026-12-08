@@ -19,7 +19,8 @@ pub const CHAT: &str = "chat";
 pub const JOB: &str = "job";
 /// A dream; `target` is its room, or empty for the bot's own memory.
 pub const DREAM: &str = "dream";
-/// A heartbeat; `target` is its kind, `scheduled` or `manual`.
+/// A heartbeat; `target` is its kind, `scheduled` or `manual`, `extra` the
+/// cut-off run's id.
 pub const HEARTBEAT: &str = "heartbeat";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

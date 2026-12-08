@@ -914,8 +914,25 @@ impl Dreaming {
 
     /// At start, after `recover`: the heartbeats the daemon cut off when it
     /// last stopped run again, as the kind they were.
+    /// One that already told the user does not: one message per heartbeat.
     pub(super) fn resume_heartbeats(self: &Arc<Self>) -> Result<()> {
+        let conn = db::open(&self.home)?;
         for run in resume::take(&self.home, resume::HEARTBEAT)? {
+            let messaged = conn
+                .query_row(
+                    "SELECT message_id IS NOT NULL FROM heartbeats WHERE id=?",
+                    [run.extra.as_deref().unwrap_or("")],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional();
+            match messaged {
+                Ok(Some(true)) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("{}'s heartbeat cannot run again: {error}", run.bot);
+                    continue;
+                }
+            }
             let kind = if run.target == "manual" {
                 "manual"
             } else {
@@ -992,22 +1009,9 @@ impl Dreaming {
             tokio::select! {
                 result = self.runtime.run_hidden_job(owner, bot, &stored, &prompt, &options) => result,
                 _ = wait_stop(&mut stop) => {
-                    // Runs again at the next start (`resume.rs`), unless it
-                    // already told the user: one message per heartbeat.
+                    // Runs again at the next start (`resume_heartbeats`).
                     // Written down first: stopping the run may outlast the stop.
-                    let messaged = db::open(&self.home).and_then(|conn| {
-                        Ok(conn.query_row(
-                            "SELECT message_id IS NOT NULL FROM heartbeats WHERE id=?",
-                            [id],
-                            |r| r.get::<_, bool>(0),
-                        )?)
-                    });
-                    if let Err(error) = messaged.and_then(|messaged| {
-                        if messaged {
-                            return Ok(());
-                        }
-                        resume::record(&self.home, resume::HEARTBEAT, owner, bot, kind, None)
-                    }) {
+                    if let Err(error) = resume::record(&self.home, resume::HEARTBEAT, owner, bot, kind, Some(id)) {
                         eprintln!("{bot}'s heartbeat cannot run again: {}", error.message);
                     }
                     let _ = self.runtime.interrupt_stored(owner, &stored).await;

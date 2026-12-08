@@ -469,9 +469,20 @@ async fn a_heartbeat_that_already_messaged_the_user_does_not_run_again() {
         .unwrap();
     next(&mut events, "hexbot.heartbeat.message", |_| true).await;
     app.shutdown().await;
+    release(&h);
+
+    let app = start(&h);
+    app.dreaming.start().await.unwrap();
+    // A heartbeat saves its run as it starts, before `start` returns.
+    let runs: i64 = db::open(h.path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM heartbeats", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(runs, 1);
     assert!(
         resume::take(h.path(), resume::HEARTBEAT)
             .unwrap()
             .is_empty()
     );
+    app.shutdown().await;
 }
