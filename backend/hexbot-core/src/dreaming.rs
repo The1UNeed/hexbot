@@ -1283,6 +1283,11 @@ impl Dreaming {
         self.import_jobs()?;
         heartbeat::recover(&self.home)?;
         self.resume()?;
+        self.tasks.lock().unwrap().push(heartbeat::watch_badges(
+            self.home.clone(),
+            &self.events,
+            self.stop.subscribe(),
+        ));
         let this = self.clone();
         let mut stop = self.stop.subscribe();
         *ticker = Some(tokio::spawn(async move {

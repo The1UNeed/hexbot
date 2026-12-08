@@ -49,6 +49,7 @@ import {
 import { useSettings } from '../../stores/settings'
 import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
+import { useAppBadge } from '../app-badge'
 import { botRowState, chatShown } from '../bot-mood'
 import { rememberedTab } from '../bot-settings'
 import { type LiveMood, liveMoodsOf } from '../conversation/steps'
@@ -717,6 +718,20 @@ export function RosterColumn() {
   const listRoster = query ? roster : roster.filter(entry => !isPinned(entry))
 
   const activeRoom = (params as { room?: string }).room
+
+  // The chat you are looking at: on screen, in front, and not behind a thread.
+  const lookingAt =
+    pageFocused && !openThread && !peerRoute
+      ? (asking ?? (params.section ? params.bot : null))
+      : null
+
+  useAppBadge({
+    bots,
+    rooms,
+    sections: Object.values(sectionMap),
+    shownBot: lookingAt ?? null,
+    shownRoom: activeRoom ?? null
+  })
 
   const rosterEntry = (entry: RosterItem, tile: boolean) =>
     entry.kind === 'room' ? (
