@@ -912,6 +912,27 @@ impl Dreaming {
         Ok(())
     }
 
+    /// At start, after `recover`: the heartbeats the daemon cut off when it
+    /// last stopped run again, as the kind they were.
+    pub(super) fn resume_heartbeats(self: &Arc<Self>) -> Result<()> {
+        for run in resume::take(&self.home, resume::HEARTBEAT)? {
+            let kind = if run.target == "manual" {
+                "manual"
+            } else {
+                "scheduled"
+            };
+            if let Err(error) = common::bot_owner(&self.home, &run.owner, &run.bot)
+                .and_then(|_| self.launch_heartbeat(&run.owner, &run.bot, kind, common::now()))
+            {
+                eprintln!(
+                    "{}'s heartbeat cannot run again: {}",
+                    run.bot, error.message
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Starts a heartbeat dated `at`, the tick's time, which the next one counts from.
     fn launch_heartbeat(
         self: &Arc<Self>,
@@ -973,6 +994,23 @@ impl Dreaming {
                 _ = wait_stop(&mut stop) => {
                     let _ = self.runtime.interrupt_stored(owner, &stored).await;
                     let _ = self.runtime.close_stored(owner, &stored).await;
+                    // Runs again at the next start (`resume.rs`), unless it
+                    // already told the user: one message per heartbeat.
+                    let messaged = db::open(&self.home).and_then(|conn| {
+                        Ok(conn.query_row(
+                            "SELECT message_id IS NOT NULL FROM heartbeats WHERE id=?",
+                            [id],
+                            |r| r.get::<_, bool>(0),
+                        )?)
+                    });
+                    if let Err(error) = messaged.and_then(|messaged| {
+                        if messaged {
+                            return Ok(());
+                        }
+                        resume::record(&self.home, resume::HEARTBEAT, owner, bot, kind, None)
+                    }) {
+                        eprintln!("{bot}'s heartbeat cannot run again: {}", error.message);
+                    }
                     Err(Error::new(5240, "Daemon stopped before the heartbeat finished"))
                 }
             }

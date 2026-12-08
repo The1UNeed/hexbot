@@ -201,7 +201,10 @@ The native scheduler and digest builder live in
   them in a kept Dreams log that was never opened.
 - `hexbot.dreaming.run_now {bot}` starts a dream immediately.
   `hexbot.dreaming.status {bot}` reports the last run, next run, and last error.
-  Interrupted dreams are marked failed when the daemon restarts.
+  A dream the daemon cuts off by stopping in order, as it does to update, is
+  marked failed, keeping the memory it started from, and dreams again at the
+  next start (`resume.rs`). One running when the daemon crashed is marked
+  failed and waits for the next scheduled dream.
 
 ## Room memory
 

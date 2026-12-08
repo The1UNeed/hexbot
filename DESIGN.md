@@ -504,6 +504,17 @@ more freedom and more capability than a hosted product can offer.
   going. Rooms have one conversation each. Internally each is a section, its
   own persistent Pi conversation with its own context window; the threads in
   which bots message each other are sections too.
+- A daemon that stops in order, as it does to update, writes down the replies
+  it cut off (`resume.rs`). At its next start each of those chats gets a
+  hidden note to carry on, appended like any message, so the cached prefix
+  stays. A message the chat showed as sent while Pi summarised older ones,
+  which Pi never took, is sent again, hidden, in place of the note. A reply
+  the user stopped, a `/compact`, and threads between bots are
+  left alone: whatever asked in a thread asks again when it carries on.
+  Scheduled jobs, dreams and heartbeats it cut off run again the same way; a
+  cut job run never counts toward its repeats, and a heartbeat that already
+  messaged the user does not run again. A crash writes nothing, so
+  work that crashed the daemon never starts again by itself.
 - Updating from a build with many sections per bot keeps, for each bot, the
   section with the latest conversation (something said, not the old Dreams
   log, not archived, newest) and deletes the rest with their history. It runs

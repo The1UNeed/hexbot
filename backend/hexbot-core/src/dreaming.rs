@@ -1,6 +1,6 @@
 //! Persistent local dreaming and scheduled jobs. Each fire uses a fresh Pi session.
 use crate::{
-    Error, Result, common, db, events::EventHub, memory::MemoryStore, runtime::Runtime,
+    Error, Result, common, db, events::EventHub, memory::MemoryStore, resume, runtime::Runtime,
     runtime_store, settings,
 };
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Timelike, Utc};
@@ -1282,6 +1282,7 @@ impl Dreaming {
         )?;
         self.import_jobs()?;
         heartbeat::recover(&self.home)?;
+        self.resume()?;
         let this = self.clone();
         let mut stop = self.stop.subscribe();
         *ticker = Some(tokio::spawn(async move {
@@ -1536,6 +1537,11 @@ impl Dreaming {
             result = result => result,
             _ = wait_stop(&mut stop) => {
                 let _ = self.runtime.interrupt_stored(owner, stored).await;
+                // It stays failed, with the memory it started from, and runs
+                // again at the next start (`resume.rs`).
+                if let Err(error) = resume::record(&self.home, resume::DREAM, owner, bot, room.unwrap_or(""), None) {
+                    eprintln!("{bot}'s dream cannot run again: {}", error.message);
+                }
                 Err(Error::new(5240, "dream interrupted during shutdown"))
             }
         };
@@ -2151,14 +2157,14 @@ impl Dreaming {
         let id = job["id"].as_str().unwrap_or("").to_owned();
         let stored = format!("cron-{id}-{}", common::id());
         let mut stop = self.stop.subscribe();
+        let (asked, enabled) = (extra.clone(), job["enabled"] != false);
         let result = tokio::select! {
             result = self.job_output(owner, bot, &stored, &mut job, extra) => result,
             _ = wait_stop(&mut stop) => {
                 let _ = self.runtime.interrupt_stored(owner, &stored).await;
-                Err(Error::new(
-                    5240,
-                    "scheduled job interrupted during shutdown",
-                ))
+                let _ = self.runtime.close_stored(owner, &stored).await;
+                self.cut_off_job(owner, bot, &id, enabled, asked.as_deref());
+                return;
             }
         };
         let _ = self.runtime.close_stored(owner, &stored).await;
@@ -2243,6 +2249,57 @@ impl Dreaming {
         } else {
             self.running.lock().unwrap().remove(&format!("job:{id}"));
         }
+    }
+    /// The daemon stopped during this run: it neither counts nor reports, and
+    /// runs again at the next start (`resume.rs`), with what was asked for it,
+    /// unless the job was paused while it ran. `enabled`: as the run started.
+    fn cut_off_job(&self, owner: &str, bot: &str, id: &str, enabled: bool, extra: Option<&str>) {
+        if let Ok(mut latest) = self.job(owner, bot, id) {
+            let paused = latest["enabled"] == false;
+            latest["state"] = json!(if paused { "paused" } else { "scheduled" });
+            if let Err(error) = self.save_job(owner, bot, &latest) {
+                eprintln!("Scheduled job {id}: {}", error.message);
+            }
+            if !(enabled && paused)
+                && let Err(error) = resume::record(&self.home, resume::JOB, owner, bot, id, extra)
+            {
+                eprintln!("Scheduled job {id} cannot run again: {}", error.message);
+            }
+            self.events.emit(
+                owner,
+                None,
+                "hexbot.scheduled.changed",
+                json!({"bot":bot,"job":latest}),
+            );
+        }
+        self.running.lock().unwrap().remove(&format!("job:{id}"));
+    }
+    /// Runs again what the daemon cut off when it last stopped: scheduled jobs
+    /// (unless removed), dreams and heartbeats.
+    fn resume(self: &Arc<Self>) -> Result<()> {
+        for job in resume::take(&self.home, resume::JOB)? {
+            let launched = self
+                .job(&job.owner, &job.bot, &job.target)
+                .and_then(|latest| {
+                    self.launch_job(&job.owner, &job.bot, latest, job.extra.clone())
+                });
+            if let Err(error) = launched {
+                eprintln!(
+                    "Scheduled job {} cannot run again: {}",
+                    job.target, error.message
+                );
+            }
+        }
+        for dream in resume::take(&self.home, resume::DREAM)? {
+            let room = Some(dream.target.as_str()).filter(|room| !room.is_empty());
+            match self.start_dream(&dream.owner, &dream.bot, room) {
+                Ok(context) => self.spawn_dream(context),
+                Err(error) => {
+                    eprintln!("{}'s dream cannot run again: {}", dream.bot, error.message)
+                }
+            }
+        }
+        self.resume_heartbeats()
     }
     pub async fn tool_call(self: &Arc<Self>, owner: &str, bot: &str, p: &Value) -> Result<Value> {
         self.bot(owner, bot)?;

@@ -11,9 +11,11 @@ pub const SCHEMA_VERSION: i64 = 16;
 const ONE_PERSON_VERSION: i64 = 13;
 
 /// Native scheduler tables live in hexbot-runtime.db, separate from the legacy schema.
+/// `native_resumes` holds what a stopping daemon cut off (`resume.rs`).
 pub(crate) fn migrate_runtime(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS native_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,bot TEXT NOT NULL,job_json TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS native_job_imports(bot TEXT PRIMARY KEY);")?;
+        CREATE TABLE IF NOT EXISTS native_job_imports(bot TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS native_resumes(kind TEXT NOT NULL,owner TEXT NOT NULL,bot TEXT NOT NULL,target TEXT NOT NULL,extra TEXT,created_at REAL NOT NULL,PRIMARY KEY(kind,bot,target));")?;
     Ok(())
 }
 
