@@ -112,6 +112,11 @@ export interface HexbotBridge {
     open(): Promise<number>
     wait(port: number): Promise<null | string>
   }
+  /**
+   * The number on the app's icon; on Windows `overlay` is a PNG data URL of
+   * it. Apps from before it leave it out.
+   */
+  setBadge?(count: number, overlay?: string): Promise<void>
   /** Opens the system's page for Hexbot's notifications; apps from before it leave it out. */
   openNotificationSettings?(): Promise<void>
   onNavigate?(callback: (url: string) => void): () => void

@@ -2300,6 +2300,7 @@ async fn connection(
 ) {
     use futures_util::StreamExt;
     let _counted = crate::diagnostics::get().socket();
+    let _phone = crate::dreaming::heartbeat::PhoneApp::open(&app.home, &owner, &device_id);
     let (mut events, started) = app.events.subscribe_at();
     let mut stop = app.stop.subscribe();
     if *stop.borrow() {

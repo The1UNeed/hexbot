@@ -238,7 +238,9 @@ per minute per running app instance, when a registration is created.
    "Hexbot: One of your bots has a message for you.", with `section` and
    `device` (the phone's paired device id, so it opens the right saved daemon)
    as data, and `badge`, the owner's unread message count (0 to 9999), on the
-   app's icon. A daemon sends only ids, tokens and that count: the message never reaches
+   app's icon. Without `section` (then `badge` is required) the push is
+   silent: no words, no sound, no data, only `badge`, sent to iPhones and
+   iPads when the unread count changed while their app was closed. A daemon sends only ids, tokens and that count: the message never reaches
    Connect, and no daemon can put its own text in a push. Connect stores
    nothing. At most 20 targets per call and ten calls a minute per daemon. The
    reply is `{gone, failed, tickets}`: tokens Expo no longer knows, which the

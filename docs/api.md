@@ -859,7 +859,11 @@ live_session_id | null, peer_bot | null, purpose | null, unread_count}`
 `unread_count` is how many of the bot's messages you have not seen there:
 each finished reply and each heartbeat message adds one, and
 `hexbot.sections.mark_read` sets it back to 0. Apps show it beside the chat
-in their lists, and the phone's icon badge is the total over chats and rooms.
+in their lists, and the total over chats and rooms, less the one you are
+looking at, is the number on the app's icon: the phone's, the Dock's, the
+Linux launcher's where the desktop shows Unity's launcher count, an overlay
+on the Windows taskbar button, and the browser
+tab's title (`(3) Hexbot`) or an installed page's icon.
 Daemons from before it leave it out; apps then count an unread chat as one.
 
 `peer_bot` is set on a thread: the private conversation in which `peer_bot`
@@ -2561,7 +2565,11 @@ and [provider setup guide](https://hexbot.app/docs/providers/).
   bot's chat still unread 4 seconds after they finished, and approval and
   question cards there still unanswered 30 seconds after they appeared;
   `{token: null}` stops them. Each push sets the app's icon badge to the
-  owner's unread count over chats and rooms. Only
+  owner's unread count over chats and rooms. When that count changes
+  otherwise (a room message, a chat read on another device, a bot whose
+  Notify me is off), an iPhone or iPad also gets a silent push with only the
+  new count, 20 seconds after the first change and only if it differs from
+  the last one sent; Android sets no number on an icon. Only
   the calling connection's own paired device changes.
 
 ### Local daemon identity

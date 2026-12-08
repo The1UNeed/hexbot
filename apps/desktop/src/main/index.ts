@@ -35,6 +35,7 @@ import { resolveWebDevUrl } from './dev-url'
 import { appId, edition, hasRuntime, requireRuntime } from './edition'
 import { parseDeepLink } from './deep-link'
 import { askToNotify, notificationSettingsUrl, notify, reportShown, sendShown } from './notify'
+import { setBadge, showOverlay, validBadge } from './badge'
 import { OAuthReturns } from './oauth-return'
 import { pair, pairingReply, pairWithGrant, type GrantPairOptions, type PairOptions } from './pair'
 import { installService, serviceStatus, uninstallService } from './service'
@@ -245,6 +246,11 @@ async function buildWindow(): Promise<BrowserWindow> {
     if (details.isMainFrame && !details.isSameDocument) void thisComputer.release()
   })
   reportShown(window)
+  // Windows takes an overlay only on a shown window's taskbar button, which
+  // closing to the tray can take away and a show can come before: put the
+  // number back on each show and again once the window is in front.
+  window.on('show', () => showOverlay(window))
+  window.on('focus', () => showOverlay(window))
   guardWindow(window.webContents, url => shell.openExternal(url), webDevUrl)
   guardMicrophone(window.webContents, webDevUrl)
   window.once('ready-to-show', () => {
@@ -435,6 +441,9 @@ function registerIpc(): void {
       error => log.warn(`notification refused: ${error}`)
     )
   })
+  handle('hexbot:badge', (_event, count: unknown, overlay: unknown) =>
+    setBadge(validBadge(count, overlay), mainWindow)
+  )
   handle('hexbot:notifications:settings', async () => {
     const url = notificationSettingsUrl(process.platform, bundleId())
     if (!url) throw new Error('This system has no notification settings to open')
