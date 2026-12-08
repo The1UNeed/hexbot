@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef } from 'react'
 import { Spinner } from '../../components/ui/spinner'
 import { cn } from '../../lib/cn'
 import type { BotStatus } from '../../lib/types'
-import { useVoiceInstalled } from '../../stores/voice'
+import { useVoiceOn } from '../../stores/voice'
 
 import { focusField, type Voice, VoiceBar, VoiceButton, VoiceError } from './voice'
 
@@ -68,8 +68,8 @@ export function ComposerShell({
 }: ComposerShellProps) {
   const tone = TONES[status]
   const speaking = Boolean(voice && voice.phase !== 'idle')
-  // The microphone shows once Voice is installed from Plugins.
-  const voiceInstalled = useVoiceInstalled()
+  // The microphone shows once Voice is installed from Plugins and turned on.
+  const voiceOn = useVoiceOn()
   const spoke = useRef(false)
   const field = useRef<HTMLDivElement>(null)
 
@@ -113,7 +113,7 @@ export function ComposerShell({
           {children}
         </div>
         {speaking ? null : accessory}
-        {voice && voiceInstalled && !speaking ? <VoiceButton voice={voice} /> : null}
+        {voice && voiceOn && !speaking ? <VoiceButton voice={voice} /> : null}
         {speaking ? null : streaming && onStop && !canSend ? (
           <button
             aria-label="Stop"

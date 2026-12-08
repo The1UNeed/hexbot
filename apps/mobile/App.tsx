@@ -1064,7 +1064,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           areas: [
             area('about', 'About you', 'person-outline'),
             // Only once Voice is installed from Plugins.
-            ...(mobile.voiceOn ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')] : []),
+            ...(mobile.voiceInstalled ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')] : []),
             area('notifications', 'Notifications', 'notifications-outline'),
             area('settings', 'Daemon settings', 'options-outline', 'Approvals, budgets')
           ]
@@ -1882,7 +1882,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onRetryAttachment: uploadAttachment,
     onApprove: approve,
     rpc: mobile.rpc,
-    // The microphone shows once Voice is installed from Plugins.
+    // The microphone shows once Voice is installed from Plugins and turned on.
     voice:
       route && mobile.active && mobile.voiceOn
         ? {

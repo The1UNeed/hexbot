@@ -90,7 +90,7 @@ import type {
 } from './types'
 import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
-import { voiceInstalled, type VoiceStatus } from '../../../web/src/lib/voice'
+import { voiceInstalled, voiceOn, type VoiceStatus } from '../../../web/src/lib/voice'
 export type { ChatRoute }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** A room opens at its latest events and pages back this many at a time. */
@@ -190,10 +190,16 @@ export function useMobile() {
   /** Counts changes to Voice, so its open page reads it again. */
   const [voiceChanges, setVoiceChanges] = useState(0)
   /**
-   * Voice is installed on this daemon: the microphone beside Send and
-   * Settings, Voice show only then. Null until this connection says.
+   * Voice on this daemon: Settings, Voice shows once it is installed, the
+   * microphone beside Send once it is also turned on. Null until this
+   * connection says.
    */
-  const [voiceOn, setVoiceOn] = useState<boolean | null>(null)
+  const [voice, setVoice] = useState<null | { installed: boolean; on: boolean }>(null)
+  const showVoice = useCallback(
+    (status: null | VoiceStatus) =>
+      setVoice({ installed: voiceInstalled(status), on: voiceOn(status) }),
+    []
+  )
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
@@ -2155,20 +2161,20 @@ export function useMobile() {
   // Voice. Another daemon starts
   // unknown, so its microphone never shows on this one's word.
   const activeId = active?.id
-  useEffect(() => setVoiceOn(null), [activeId])
+  useEffect(() => setVoice(null), [activeId])
   useEffect(() => {
     const current = session.current
     if (!current || !voiceChanges) return
     void rpc<VoiceStatus>('hexbot.voice.status').then(
       status => {
-        if (session.current === current) setVoiceOn(voiceInstalled(status))
+        if (session.current === current) showVoice(status)
       },
       // A daemon from before Voice.
       () => {
-        if (session.current === current) setVoiceOn(false)
+        if (session.current === current) showVoice(null)
       }
     )
-  }, [rpc, voiceChanges])
+  }, [rpc, showVoice, voiceChanges])
 
   return {
     /** What this phone shares with bots, and turning one on or off. */
@@ -2226,9 +2232,11 @@ export function useMobile() {
     vaultChanges,
     voiceChanges,
     /** Voice is installed on this daemon; null until it says. */
-    voiceOn,
+    voiceInstalled: voice?.installed ?? null,
+    /** Voice is installed and turned on, so the microphone shows; null until it says. */
+    voiceOn: voice?.on ?? null,
     /** What a Voice change answered with, so the microphone follows at once. */
-    voiceShown: (status: VoiceStatus) => setVoiceOn(voiceInstalled(status)),
+    voiceShown: showVoice,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */

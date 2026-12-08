@@ -86,7 +86,7 @@ Your model provider and your connectors may bill separately. A model key does no
 
 ## Speak instead of typing
 
-Voice turns what you say into text. It is for you alone, so no bot can use it. Install it in **Settings, Plugins**, where it is the one card under **For you**; nothing downloads until you choose a model or a service. The microphone button and Settings, Voice appear once it is installed. **Uninstall** on the same card removes its keys, choices, runtimes and models.
+Voice turns what you say into text. It is for you alone, so no bot can use it. Install it in **Settings, Plugins**, where it is the one card under **For you**; nothing downloads until you choose a model or a service. Settings, Voice appears once it is installed, and the microphone button once you choose a model or a service there. **Uninstall** on the same card removes its keys, choices, runtimes and models.
 
 Press the microphone button beside Send and speak. Bars show that the microphone hears you. Press **Done** and your words go into the message where the cursor is, for you to edit; Hexbot never sends them for you. **Cancel** throws the recording away and keeps your message. On a computer, Enter is Done and Esc cancels. A recording can be up to 5 minutes.
 

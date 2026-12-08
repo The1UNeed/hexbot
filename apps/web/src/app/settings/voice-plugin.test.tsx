@@ -52,7 +52,7 @@ const card = () => within(screen.getByTestId('plugin-voice'))
 beforeEach(() => {
   vi.resetAllMocks()
   useVoiceSettings.setState({ error: null, loaded: false, status: null })
-  useVoicePlugin.setState({ installed: null })
+  useVoicePlugin.setState({ installed: null, on: null })
 })
 
 afterEach(cleanup)
@@ -69,8 +69,9 @@ it('installs Voice for the user, with no bots to choose', async () => {
   expect(
     await card().findByText('Installed. Choose where your words become text.')
   ).toBeInTheDocument()
-  // The microphone and Settings, Voice follow at once.
+  // Settings, Voice follows at once; the microphone waits until Voice is on.
   expect(useVoicePlugin.getState().installed).toBe(true)
+  expect(useVoicePlugin.getState().on).toBe(false)
 
   fireEvent.click(card().getByRole('button', { name: 'Settings' }))
   expect(mocks.navigate).toHaveBeenCalledWith({ params: { tab: 'voice' }, to: '/settings/$tab' })
