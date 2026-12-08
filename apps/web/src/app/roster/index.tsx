@@ -730,7 +730,8 @@ export function RosterColumn() {
     rooms,
     sections: Object.values(sectionMap),
     shownBot: lookingAt ?? null,
-    shownRoom: activeRoom ?? null
+    // The room reads what lands only while no thread or bot's face covers it.
+    shownRoom: !openThread && !asking ? (activeRoom ?? null) : null
   })
 
   const rosterEntry = (entry: RosterItem, tile: boolean) =>
