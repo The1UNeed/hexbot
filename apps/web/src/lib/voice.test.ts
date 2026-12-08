@@ -10,6 +10,7 @@ import {
   voiceBlocked,
   voiceKind,
   voiceLevel,
+  voiceOn,
   type VoiceStatus,
   voiceSummary,
   voiceTime,
@@ -124,6 +125,13 @@ it('says why Voice is not ready', () => {
   )
   expect(voiceBlocked({ ...status, provider: 'openai' })).toContain('Finish setting up')
   expect(voiceTime(67)).toBe('1:07')
+})
+
+it('shows the microphone only while Voice is installed and turned on', () => {
+  expect(voiceOn(status)).toBe(true)
+  expect(voiceOn({ ...status, provider: null })).toBe(false)
+  expect(voiceOn({ ...status, installed: false })).toBe(false)
+  expect(voiceOn(null)).toBe(false)
 })
 
 it('says what is in use and where recordings go', () => {

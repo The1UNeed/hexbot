@@ -8,7 +8,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 
 import { voiceStatus } from '../lib/api'
-import { voiceInstalled, type VoiceStatus } from '../lib/voice'
+import { voiceInstalled, voiceOn, type VoiceStatus } from '../lib/voice'
 
 import { connectionRead, useConnection } from './connection'
 
@@ -31,7 +31,7 @@ let timer: ReturnType<typeof setTimeout> | undefined
 export const useVoiceSettings = create<VoiceSettingsState>((set, get) => {
   const show = (status: VoiceStatus) => {
     set({ error: null, status })
-    useVoicePlugin.setState({ installed: voiceInstalled(status) })
+    useVoicePlugin.setState(voicePluginState(status))
     clearTimeout(timer)
 
     if (get().loaded && status.download && !status.download.error) {
@@ -92,7 +92,13 @@ export const useVoiceSettings = create<VoiceSettingsState>((set, get) => {
 interface VoicePluginState {
   /** Voice is installed on the daemon; null until known. */
   installed: boolean | null
+  /** Voice is installed and turned on; null until known. */
+  on: boolean | null
   refresh: () => Promise<void>
+}
+
+function voicePluginState(status: null | VoiceStatus): Pick<VoicePluginState, 'installed' | 'on'> {
+  return { installed: voiceInstalled(status), on: voiceOn(status) }
 }
 
 /**
@@ -102,11 +108,13 @@ interface VoicePluginState {
 let asking: null | { again: boolean; current: () => boolean; read: Promise<void> } = null
 
 /**
- * Whether Voice is installed, for the microphone button and the Settings
- * list. Read once for each connection and again on `hexbot.voice.changed`.
+ * Whether Voice is installed, for the Settings list, and turned on, for the
+ * microphone button. Read once for each connection and again on
+ * `hexbot.voice.changed`.
  */
 export const useVoicePlugin = create<VoicePluginState>(set => ({
   installed: null,
+  on: null,
 
   refresh() {
     // Another daemon's read in flight says nothing about this one.
@@ -122,13 +130,13 @@ export const useVoicePlugin = create<VoicePluginState>(set => ({
       .then(
         status => {
           if (current()) {
-            set({ installed: voiceInstalled(status) })
+            set(voicePluginState(status))
           }
         },
         // A daemon without Voice.
         () => {
           if (current()) {
-            set({ installed: false })
+            set(voicePluginState(null))
           }
         }
       )
@@ -152,7 +160,20 @@ export const useVoicePlugin = create<VoicePluginState>(set => ({
 
 /** Voice is installed on the daemon this app is connected to. */
 export function useVoiceInstalled(): boolean {
-  const installed = useVoicePlugin(state => state.installed)
+  useVoiceRead()
+
+  return useVoicePlugin(state => state.installed) === true
+}
+
+/** Voice is installed and turned on, so the microphone shows. */
+export function useVoiceOn(): boolean {
+  useVoiceRead()
+
+  return useVoicePlugin(state => state.on) === true
+}
+
+/** Reads Voice once for each connection, however many places ask. */
+function useVoiceRead(): void {
   const target = useConnection(state => state.target)
   const connects = useConnection(state => state.connects)
 
@@ -160,12 +181,10 @@ export function useVoiceInstalled(): boolean {
     // Once for each connection, however many places ask.
     if (readFor.target !== target || readFor.connects !== connects) {
       readFor = { connects, target }
-      useVoicePlugin.setState({ installed: null })
+      useVoicePlugin.setState({ installed: null, on: null })
       void useVoicePlugin.getState().refresh()
     }
   }, [connects, target])
-
-  return installed === true
 }
 
 let readFor: { connects: number; target: unknown } = { connects: -1, target: undefined }

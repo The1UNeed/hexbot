@@ -116,6 +116,11 @@ export function voiceInstalled(status: null | VoiceStatus | undefined): boolean 
   return Boolean(status) && status!.installed !== false
 }
 
+/** Voice is installed and turned on: the microphone beside Send shows only then. */
+export function voiceOn(status: null | VoiceStatus | undefined): boolean {
+  return voiceInstalled(status) && Boolean(status!.provider)
+}
+
 const ONNX: VoiceRuntime = {
   available: true,
   description: 'Runs on the processor.',
@@ -459,7 +464,7 @@ export function voiceTime(seconds: number): string {
 
 /**
  * Why Voice can't record yet, in words, or null when it can. With nothing
- * chosen, the microphone button opens Voice's set-up instead.
+ * chosen there is no microphone; one still on screen opens Voice's set-up.
  */
 export function voiceBlocked(status: VoiceStatus): null | string {
   if (!voiceInstalled(status)) {

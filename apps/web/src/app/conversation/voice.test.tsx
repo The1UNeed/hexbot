@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as Api from '../../lib/api'
 import { withSpoken } from '../../lib/voice'
+import { useVoicePlugin } from '../../stores/voice'
 
 import { ComposerShell } from './composer'
 import { useVoice } from './voice'
@@ -88,7 +89,7 @@ function Chat({ scope = 'chat-a' }: { scope?: string }) {
   )
 }
 
-/** The microphone shows once the daemon says Voice is installed. */
+/** The microphone shows once the daemon says Voice is installed and on. */
 async function show() {
   const view = render(<Chat />)
 
@@ -105,9 +106,10 @@ async function record() {
   await screen.findByRole('button', { name: 'Done' })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
   mocks.status.mockResolvedValue(READY)
+  await useVoicePlugin.getState().refresh()
   mocks.transcribe.mockResolvedValue({ text: 'Hello there.' })
   getUserMedia.mockResolvedValue(stream)
   vi.stubGlobal('MediaRecorder', FakeRecorder)
@@ -264,9 +266,28 @@ it('turns the microphone off when leaving while the browser asks', async () => {
   expect(track.stop).toHaveBeenCalled()
 })
 
-it('opens the set-up before it asks for the microphone', async () => {
-  mocks.status.mockResolvedValue({ ...READY, provider: null, ready: false })
+it('shows no microphone while Voice is not installed or turned off', async () => {
+  render(<Chat />)
+  await screen.findByRole('button', { name: 'Speak your message' })
+
+  for (const status of [
+    { ...READY, provider: null, ready: false },
+    { ...READY, installed: false }
+  ]) {
+    mocks.status.mockResolvedValue(status)
+    await act(() => useVoicePlugin.getState().refresh())
+    expect(screen.queryByRole('button', { name: 'Speak your message' })).toBeNull()
+  }
+
+  // Turned on again, it comes back.
+  mocks.status.mockResolvedValue(READY)
+  await act(() => useVoicePlugin.getState().refresh())
+  expect(screen.getByRole('button', { name: 'Speak your message' })).toBeInTheDocument()
+})
+
+it('opens the set-up when Voice was turned off since the microphone showed', async () => {
   await show()
+  mocks.status.mockResolvedValue({ ...READY, provider: null, ready: false })
   press('Speak your message')
 
   await waitFor(() =>
