@@ -35,7 +35,7 @@ describe('the number on the icon', () => {
     expect(unreadTotal({ ...base, shownRoom: 'plans' })).toBe(4)
   })
 
-  it('leaves out read chats, check-ins, archived chats and archived rooms', () => {
+  it('leaves out read chats, threads between bots, check-ins, archived chats and archived rooms', () => {
     expect(
       unreadTotal({
         ...base,
@@ -43,7 +43,8 @@ describe('the number on the icon', () => {
         sections: [
           section('owl', { done_at: null, unread_count: 3 }),
           section('fox', { done_at: 11, id: 'checkins', purpose: 'checkins', unread_count: 4 }),
-          section('fox', { archived_at: 9, done_at: 11, id: 'old', unread_count: 2 })
+          section('fox', { archived_at: 9, done_at: 11, id: 'old', unread_count: 2 }),
+          section('fox', { done_at: 11, id: 'thread', peer_bot: 'owl', unread_count: 5 })
         ]
       })
     ).toBe(0)

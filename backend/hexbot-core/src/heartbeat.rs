@@ -648,8 +648,13 @@ pub(crate) fn watch_badges(
 ) -> tokio::task::JoinHandle<()> {
     let mut received = events.subscribe();
     tokio::spawn(async move {
-        let mut owners = std::collections::BTreeSet::<String>::new();
-        let mut due: Option<tokio::time::Instant> = None;
+        // A restart forgets what was sent and what was about to be: each
+        // phone gets the number once soon after the daemon starts.
+        let mut owners = badge_owners(&home)
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<std::collections::BTreeSet<String>>();
+        let mut due = (!owners.is_empty()).then(|| tokio::time::Instant::now() + BADGE_DELAY);
         loop {
             let wait = async {
                 match due {

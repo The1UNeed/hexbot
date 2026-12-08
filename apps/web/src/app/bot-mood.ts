@@ -52,9 +52,15 @@ export const availableSections = (bot: Bot, sections: Section[]): Section[] => [
   ...bot.sections_recent.filter(recent => !sections.some(section => section.id === recent.id))
 ]
 
-/** Check-ins and archived sections do not count: opening the bot never clears them. */
+/**
+ * Threads with other bots, Check-ins and archived sections do not count:
+ * opening the bot never clears them. The mobile app and the daemon's phone
+ * pushes count the same chats.
+ */
 const unreadChats = (sections: Section[]) =>
-  sections.filter(section => section.done_at && !section.archived_at && !section.purpose)
+  sections.filter(
+    section => section.done_at && !section.archived_at && !section.purpose && !section.peer_bot
+  )
 
 /** A daemon from before the count marks a chat unread without one: that is one message. */
 const unreadMessages = (unread: Section[]) =>
