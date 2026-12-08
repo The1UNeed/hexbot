@@ -67,7 +67,9 @@ export function Dialog({
           initialFocus={openType => (alert || openType === 'keyboard' ? true : popup.current)}
           ref={popup}
         >
-          <div className="hex-glass-strong flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px]">
+          {/* Clipped, never scrollable: focusing a hidden input placed outside
+              the page's scroller would otherwise scroll the whole window. */}
+          <div className="hex-glass-strong flex min-h-0 flex-1 flex-col overflow-clip rounded-[24px]">
             {scroll ? (
               // The title row floats over the content as the chat's header
               // does, so its actions stay in reach and nothing stops at a line.
