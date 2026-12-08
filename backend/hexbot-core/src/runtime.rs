@@ -850,6 +850,10 @@ const SECTION_CAPACITY: usize = 16;
 /// What a message says when it has files and no words, as the apps send it
 /// (`attachmentPrompt` in apps/web/src/lib/media.ts); change both together.
 const FILES_PROMPT: &str = "Please review the attached files.";
+/// The hidden note that carries on a reply the daemon cut off when it stopped.
+const RESUME_PROMPT: &str = "Hexbot restarted while you were working on your last reply, so it stopped partway. Carry on from where you were. Don't repeat what you already said, and before you do a step again, check whether it already happened.";
+/// Added to a message sent again after a restart when its files were lost.
+const LOST_FILES: &str = "\n\n(Hexbot restarted before this message reached you, and the files sent with it were lost. Ask for them again if you need them.)";
 
 pub struct Runtime {
     pub(crate) admission: Arc<crate::admission::Admission>,
@@ -3121,6 +3125,60 @@ impl Runtime {
             .map_err(|error| Error::new(5201, error.to_string()))?
     }
 
+    /// Carries on the chat replies the daemon cut off when it last stopped,
+    /// such as for an update (`resume.rs`). Each chat gets a hidden note, or
+    /// the user's message Pi never took, and runs on without waiting; one the
+    /// user wrote in first keeps their message.
+    pub fn resume_chats(self: &Arc<Self>) -> Result<()> {
+        // Opened before anything is taken; one chat failing skips only it.
+        let conn = db::open(&self.home)?;
+        for chat in crate::resume::take(&self.home, crate::resume::CHAT)? {
+            let open = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sections s JOIN bots b ON b.name=s.bot AND b.owner_id=s.owner_id JOIN users u ON u.id=s.owner_id WHERE s.id=? AND s.bot=? AND s.owner_id=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND u.disabled_at IS NULL)",
+                params![chat.target, chat.bot, chat.owner],
+                |r| r.get::<_, bool>(0),
+            );
+            match open {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("Could not carry on {}'s reply: {error}", chat.bot);
+                    continue;
+                }
+            }
+            let this = self.clone();
+            tokio::spawn(async move {
+                let text = chat.extra.as_deref().unwrap_or(RESUME_PROMPT);
+                if let Err(error) = this
+                    .resume_chat(&chat.owner, &chat.bot, &chat.target, text)
+                    .await
+                {
+                    eprintln!("Could not carry on {}'s reply: {}", chat.bot, error.message);
+                }
+            });
+        }
+        Ok(())
+    }
+    /// Hidden: the chat already shows the message `text` stands for.
+    async fn resume_chat(&self, owner: &str, bot: &str, stored: &str, text: &str) -> Result<()> {
+        common::bot_owner(&self.home, owner, bot)?;
+        let (s, landing) = self.open_to_land(owner, bot, stored).await?;
+        // Never the files waiting in the user's composer.
+        self.submit_admitted(
+            &s,
+            text,
+            true,
+            false,
+            None,
+            Some(&[]),
+            landing.into_admission(),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
     /// Callers share the live ID with room viewers before running, so a section
     /// moves to its bot's new model here rather than mid-turn.
     pub async fn ensure_hidden(&self, owner: &str, bot: &str, stored: &str) -> Result<String> {
@@ -4115,11 +4173,56 @@ impl Runtime {
             }
         }
         crate::computers::notify_stop(&self.home);
+        let mut cut_off = vec![];
         for s in &sessions {
             let _gate = s.event_gate.lock().unwrap();
             let mut state = s.state.lock().unwrap();
+            // A reply still being written, not one the user stopped or a
+            // `/compact`, carries on at the next start (`resume_chats`).
+            if state.busy
+                && !state.compacting
+                && !state.interrupted
+                && !state.superseded
+                && state.stops == 0
+                && s.peer_bot.is_none()
+            {
+                // A message shown as sent while Pi summarised first never
+                // reached Pi: it is sent again instead of the note.
+                let unsent = state
+                    .inputs
+                    .iter()
+                    .find(|input| {
+                        input
+                            .answered
+                            .as_ref()
+                            .is_some_and(|answered| answered.load(Ordering::Acquire))
+                    })
+                    .map(|input| {
+                        let mut text = input.command["message"].as_str().unwrap_or("").to_owned();
+                        if !input.command["images"].as_array().is_none_or(Vec::is_empty) {
+                            text.push_str(LOST_FILES);
+                        }
+                        text
+                    });
+                cut_off.push((s.clone(), unsent));
+            }
             state.closed = true;
             s.run_ended.send_modify(|v| *v += 1);
+        }
+        for (s, unsent) in &cut_off {
+            if let Err(error) = crate::resume::record(
+                &self.home,
+                crate::resume::CHAT,
+                &s.owner,
+                &s.bot,
+                &s.stored,
+                unsent.as_deref(),
+            ) {
+                eprintln!(
+                    "Could not keep {}'s reply to carry on: {}",
+                    s.bot, error.message
+                );
+            }
         }
         // Stop every section at once: a service manager gives the whole daemon
         // a few seconds, not a few seconds per section. Keep `dispatch_gate`

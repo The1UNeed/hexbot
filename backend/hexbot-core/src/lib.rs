@@ -39,6 +39,7 @@ pub mod plugins;
 pub mod provider_acp;
 pub mod providers;
 pub mod reactions;
+pub mod resume;
 pub mod rooms;
 pub mod rpc;
 pub mod runtime;

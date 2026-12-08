@@ -1136,6 +1136,9 @@ on or off for every bot through `hexbot.settings.set`.
 - `hexbot.heartbeat.run_now {bot}` → `{id, kind, status}`, even while the
   heartbeat is off. Error 4246 while the checklist is empty, 4243 while one
   runs.
+- A run the daemon cuts off by stopping in order, as it does to update, ends
+  `failed` and runs again, as the same `kind`, at the next start, unless it
+  already messaged the user.
 - Changes broadcast `hexbot.heartbeat.changed {bot?}`: a run started or
   ended, a checklist changed, or (without `bot`) the setting. A message from
   a heartbeat broadcasts `hexbot.sections.changed {id, bot}` and then
@@ -1356,6 +1359,13 @@ broadcast `hexbot.jobs.changed`.
 - `hexbot.jobs.pause {bot, job_id}` / `hexbot.jobs.resume {bot, job_id}` return `{job}`.
 - `hexbot.jobs.remove {bot, job_id}` removes the job.
 - `hexbot.jobs.run {bot, job_id}` starts the job without waiting for its schedule.
+
+A run the daemon cuts off by stopping in order, as it does to update, leaves
+`last_status`, `last_error` and `repeat.completed` as they were, sets `state`
+back to `scheduled` (or `paused`), and runs again at the next start with any
+`prompt` given to `hexbot.jobs.run`. A job paused during that run does not run
+again. A run that was going when the daemon crashed ends with `last_status:
+"error"` and waits for its next time.
 
 The daemon enforces unattended approval rules and script workspace restrictions.
 The mobile app displays the last status, error and up to 12,000 characters of output
