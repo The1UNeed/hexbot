@@ -20,8 +20,8 @@ const note = 'text-[length:var(--text-secondary)] text-muted'
 
 /**
  * A choice with room for its own control beside it. The browser's own radio
- * sits under the mark, so the keyboard and screen readers work as they do
- * everywhere.
+ * sits in its row, under the mark, so the keyboard and screen readers work as
+ * they do everywhere.
  */
 export function VoiceRadio({
   checked,
@@ -47,7 +47,8 @@ export function VoiceRadio({
     <div className="flex min-h-[60px] items-center gap-3 pr-4">
       <label
         className={cn(
-          'flex min-w-0 flex-1 items-center gap-3 self-stretch py-3 pl-4',
+          // Relative, so the hidden radio scrolls with its row.
+          'relative flex min-w-0 flex-1 items-center gap-3 self-stretch py-3 pl-4',
           disabled ? 'cursor-default' : 'cursor-pointer'
         )}
       >
