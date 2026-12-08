@@ -585,7 +585,8 @@ more freedom and more capability than a hosted product can offer.
   on its own computer, on the user's server or in the cloud, and never falls
   back to another, so choosing this computer keeps audio off the cloud. It
   is the user's and no bot's: it is installed from Settings, Plugins, which
-  brings the microphone and Settings, Voice, and bots never get it. Its
+  brings Settings, Voice, and bots never get it. The microphone shows once
+  a provider is chosen there. Its
   engines and models are not in any package; they download when the user
   chooses a model. A local model runs in the runtime the user picks among
   those the computer can use (ONNX Runtime, whisper.cpp, the Mac's Neural
