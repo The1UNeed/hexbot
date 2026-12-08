@@ -1536,12 +1536,13 @@ impl Dreaming {
         let result = tokio::select! {
             result = result => result,
             _ = wait_stop(&mut stop) => {
-                let _ = self.runtime.interrupt_stored(owner, stored).await;
                 // It stays failed, with the memory it started from, and runs
-                // again at the next start (`resume.rs`).
+                // again at the next start (`resume.rs`). Written down first:
+                // stopping the run may outlast the stop.
                 if let Err(error) = resume::record(&self.home, resume::DREAM, owner, bot, room.unwrap_or(""), None) {
                     eprintln!("{bot}'s dream cannot run again: {}", error.message);
                 }
+                let _ = self.runtime.interrupt_stored(owner, stored).await;
                 Err(Error::new(5240, "dream interrupted during shutdown"))
             }
         };
@@ -2161,9 +2162,10 @@ impl Dreaming {
         let result = tokio::select! {
             result = self.job_output(owner, bot, &stored, &mut job, extra) => result,
             _ = wait_stop(&mut stop) => {
+                // Written down first: stopping the run may outlast the stop.
+                self.cut_off_job(owner, bot, &id, enabled, asked.as_deref());
                 let _ = self.runtime.interrupt_stored(owner, &stored).await;
                 let _ = self.runtime.close_stored(owner, &stored).await;
-                self.cut_off_job(owner, bot, &id, enabled, asked.as_deref());
                 return;
             }
         };
@@ -2256,14 +2258,14 @@ impl Dreaming {
     fn cut_off_job(&self, owner: &str, bot: &str, id: &str, enabled: bool, extra: Option<&str>) {
         if let Ok(mut latest) = self.job(owner, bot, id) {
             let paused = latest["enabled"] == false;
-            latest["state"] = json!(if paused { "paused" } else { "scheduled" });
-            if let Err(error) = self.save_job(owner, bot, &latest) {
-                eprintln!("Scheduled job {id}: {}", error.message);
-            }
             if !(enabled && paused)
                 && let Err(error) = resume::record(&self.home, resume::JOB, owner, bot, id, extra)
             {
                 eprintln!("Scheduled job {id} cannot run again: {}", error.message);
+            }
+            latest["state"] = json!(if paused { "paused" } else { "scheduled" });
+            if let Err(error) = self.save_job(owner, bot, &latest) {
+                eprintln!("Scheduled job {id}: {}", error.message);
             }
             self.events.emit(
                 owner,

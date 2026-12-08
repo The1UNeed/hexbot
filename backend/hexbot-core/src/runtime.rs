@@ -3130,14 +3130,21 @@ impl Runtime {
     /// the user's message Pi never took, and runs on without waiting; one the
     /// user wrote in first keeps their message.
     pub fn resume_chats(self: &Arc<Self>) -> Result<()> {
+        // Opened before anything is taken; one chat failing skips only it.
+        let conn = db::open(&self.home)?;
         for chat in crate::resume::take(&self.home, crate::resume::CHAT)? {
-            let open: bool = db::open(&self.home)?.query_row(
+            let open = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sections s JOIN bots b ON b.name=s.bot AND b.owner_id=s.owner_id JOIN users u ON u.id=s.owner_id WHERE s.id=? AND s.bot=? AND s.owner_id=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND u.disabled_at IS NULL)",
                 params![chat.target, chat.bot, chat.owner],
-                |r| r.get(0),
-            )?;
-            if !open {
-                continue;
+                |r| r.get::<_, bool>(0),
+            );
+            match open {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("Could not carry on {}'s reply: {error}", chat.bot);
+                    continue;
+                }
             }
             let this = self.clone();
             tokio::spawn(async move {

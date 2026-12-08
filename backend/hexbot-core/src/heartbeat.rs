@@ -992,10 +992,9 @@ impl Dreaming {
             tokio::select! {
                 result = self.runtime.run_hidden_job(owner, bot, &stored, &prompt, &options) => result,
                 _ = wait_stop(&mut stop) => {
-                    let _ = self.runtime.interrupt_stored(owner, &stored).await;
-                    let _ = self.runtime.close_stored(owner, &stored).await;
                     // Runs again at the next start (`resume.rs`), unless it
                     // already told the user: one message per heartbeat.
+                    // Written down first: stopping the run may outlast the stop.
                     let messaged = db::open(&self.home).and_then(|conn| {
                         Ok(conn.query_row(
                             "SELECT message_id IS NOT NULL FROM heartbeats WHERE id=?",
@@ -1011,6 +1010,8 @@ impl Dreaming {
                     }) {
                         eprintln!("{bot}'s heartbeat cannot run again: {}", error.message);
                     }
+                    let _ = self.runtime.interrupt_stored(owner, &stored).await;
+                    let _ = self.runtime.close_stored(owner, &stored).await;
                     Err(Error::new(5240, "Daemon stopped before the heartbeat finished"))
                 }
             }
