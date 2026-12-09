@@ -1507,10 +1507,15 @@ function Composer({
   return (
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
       {/* Why you can't send yet is in the empty field's placeholder; a draft hides it, so it gets a line. */}
-      {(sendDisabledReason && text !== '') || commentsWait ? (
+      {sendDisabledReason ? (
+        text !== '' ? (
+          <Text align="center" tone="muted" variant="footnote">
+            {sendDisabledReason}
+          </Text>
+        ) : null
+      ) : commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          {sendDisabledReason ||
-            'Answer the question first. Your comments go with your next message.'}
+          Answer the question first. Your comments go with your next message.
         </Text>
       ) : null}
       {voiceError ? (

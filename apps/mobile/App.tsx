@@ -534,6 +534,16 @@ function MobileApp({ children }: { children?: ReactNode }) {
     if (!openKey) setSelected(current => (current === 'chat' ? null : current))
     shownChat.current = openKey
   }, [openKey])
+  // Crossing the split width swaps the stack for the split view or back: the
+  // open chat moves across.
+  const wasSplit = useRef(split)
+  useEffect(() => {
+    if (wasSplit.current === split) return
+    wasSplit.current = split
+    if (!openKey) return
+    if (split) setSelected('chat')
+    else router.navigate('/chat')
+  }, [split])
   // Search belongs to the conversation it was opened in.
   useEffect(() => {
     setSearchOpen(false)

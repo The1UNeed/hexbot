@@ -1287,3 +1287,22 @@ it('shows the running ask immediately when opening a busy chat mid-call and pres
     { before: 'Messaging', name: 'Yak', running: true }
   ])
 })
+
+it('on iOS, keeps the open chat when the window crosses the split width', async () => {
+  state.width = 400
+  const view = renderApp()
+  fireEvent.click(await screen.findByRole('button', { name: 'Bot Owl' }))
+  await screen.findByTestId('chat')
+  expect(state.navigate).toHaveBeenCalledWith('/chat')
+  // Wider: the split view takes over and shows the same chat beside the list.
+  state.navigate.mockClear()
+  state.width = 1024
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.screens!.selected).toBe('bot-owl'))
+  expect(state.navigate).not.toHaveBeenCalled()
+  // Narrower again: the stack shows it as its pushed chat.
+  state.width = 400
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.navigate).toHaveBeenCalledWith('/chat'))
+  expect(screen.getByTestId('chat')).toBeTruthy()
+})

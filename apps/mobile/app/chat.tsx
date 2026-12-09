@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 
 import { useAppScreens } from '../App'
 import { type BarAction, chatActions, ChatTitle } from '../src/screens'
+import { splitNow } from '../src/shell/layout'
 import { Pushed } from '../src/shell/PhoneStack'
 import { IconButton, type IconName, useTheme } from '../src/ui'
 
@@ -30,7 +31,9 @@ export default function Chat() {
   usePreventRemove(app.uploading || app.hasThreadReturn, () => {
     if (!app.uploading && app.hasThreadReturn) app.onChatClosed()
   })
-  useEffect(() => () => closed.current(), [])
+  // A window grown wide enough for the list beside the chat swaps this stack
+  // for the split view, which shows the same chat: only leaving closes it.
+  useEffect(() => () => (splitNow() ? undefined : closed.current()), [])
   // The chat closed from inside, as when its room is archived: back to the
   // list rather than a second list on top of it.
   const gone = !app.chat || !app.chatProps

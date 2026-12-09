@@ -1,4 +1,4 @@
-import { Platform, useWindowDimensions } from 'react-native'
+import { Dimensions, Platform, useWindowDimensions } from 'react-native'
 
 /** The narrowest window that holds the list beside the chat: iPad, iPhone Duo open. */
 export const SPLIT_MIN_WIDTH = 700
@@ -12,3 +12,7 @@ export function useSplitLayout() {
   const { width } = useWindowDimensions()
   return Platform.OS === 'ios' && width >= SPLIT_MIN_WIDTH
 }
+
+/** The same, read now: for code outside a render, such as a screen unmounting. */
+export const splitNow = () =>
+  Platform.OS === 'ios' && Dimensions.get('window').width >= SPLIT_MIN_WIDTH
