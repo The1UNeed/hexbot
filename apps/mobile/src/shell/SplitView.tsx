@@ -70,11 +70,22 @@ export function SplitView() {
    */
   const onScreen = useRef(new Set<string>())
   const check = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A window narrowed below the split width takes this view away, and its
+  // columns report going off screen: that is not going back to the list.
+  const gone = useRef(false)
+  useEffect(
+    () => () => {
+      gone.current = true
+      if (check.current) clearTimeout(check.current)
+    },
+    []
+  )
   const settle = () => {
     if (check.current) clearTimeout(check.current)
     check.current = setTimeout(() => {
       check.current = null
       const now = latest.current
+      if (gone.current) return
       if (!onScreen.current.size && (now.selected || now.panels.length)) now.select(null)
     }, 400)
   }
