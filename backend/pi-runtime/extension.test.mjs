@@ -365,6 +365,9 @@ test('each new turn restores primary and uses live fallback without changing pro
   const f=fixture(t);
   f.settings.fallback={provider:'test',model:'fallback'};
   assert.deepEqual(await f.handlers.before_agent_start({},f.ctx),{systemPrompt:'Frozen prompt'});
+  // The same model carries on first; a second failure goes to the fallback.
+  await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
+  assert.equal(f.ctx.model.id,'primary');
   await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
   assert.equal(f.ctx.model.id,'fallback');
   await f.handlers.before_agent_start({},f.ctx);
@@ -372,7 +375,46 @@ test('each new turn restores primary and uses live fallback without changing pro
   f.settings.fallback={provider:'test',model:'replacement'};
   await f.handlers.before_agent_start({},f.ctx);
   await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
+  await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
   assert.equal(f.ctx.model.id,'replacement');
+});
+test('a run whose model request fails carries on once with the same model, then settles', async t => {
+  const f=fixture(t);
+  const fail = errorMessage => f.handlers.turn_end({message:{stopReason:'error',errorMessage}},f.ctx);
+  await f.handlers.before_agent_start({},f.ctx);
+  // A 400 after a dropped connection, as Biology hit: carry on, hidden, with the cache kept.
+  await fail('{"detail":"Bad Request"}');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  assert.equal(f.ctx.model.id,'primary');
+  assert.deepEqual(f.sent.map(m=>[m.customType,m.display]),[['hexbot_fallback',false]]);
+  // Failing again with no fallback model, the run settles with its error.
+  await fail('{"detail":"Bad Request"}');
+  assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined);
+  assert.equal(f.sent.length,1);
+  // Stopped, completed and limited runs never carry on.
+  await f.handlers.before_agent_start({},f.ctx);
+  assert.equal(await f.handlers.agent_before_settle({outcome:'aborted'},f.ctx),undefined);
+  assert.equal(await f.handlers.agent_before_settle({outcome:'completed'},f.ctx),undefined);
+  // Each run gets its own try.
+  await fail('fetch failed');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  // A used-up plan fails the same way again, so it goes straight to the fallback, or settles.
+  await f.handlers.before_agent_start({},f.ctx);
+  await fail('Codex error: The usage limit has been reached');
+  assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined);
+  f.settings.fallback={provider:'test',model:'fallback'};
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  assert.equal(f.ctx.model.id,'fallback');
+  f.settings.fallback=undefined;
+  for (const error of ['FreeUsageLimitError: free usage is used up','No openai-codex credentials are available. Sign in again.','Provider request interrupted']) {
+    await f.handlers.before_agent_start({},f.ctx);
+    await fail(error);
+    assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined,error);
+  }
+  // A dropped stream is transient, though its words say interrupted.
+  await f.handlers.before_agent_start({},f.ctx);
+  await fail('Stream was interrupted');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
 });
 test('fast mode asks each provider its own way, from the next run, and is billed at its price', async t => {
   const f = fixture(t, 'manual', [], {provider:'anthropic'});
@@ -810,6 +852,7 @@ test('Auto asks before full access, with the bot reason, and before writes outsi
   assert.equal(f.choices.length, 6);
   // After the primary model fails, the reviewer uses the fallback Pi switched to.
   f.settings.fallback = {provider:'test', model:'fallback'};
+  await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   assert.equal((await f.gate('write', {path:'/usr/local/hexbot-other.txt'}))?.block, true);
   assert.deepEqual(f.choices[6].model, {provider:'test', model:'fallback'});

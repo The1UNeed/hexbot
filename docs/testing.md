@@ -483,6 +483,10 @@ untrusted workspace config, and stable provider prompt/tool declarations across
 turns. No provider account is needed. Rust tests cover frozen names, restricted
 and legacy sections, probe counts, SSE compatibility, and warning events.
 
+`carry-on.test.mjs` runs real Pi against a model fixture that refuses a request
+mid-run with a 400 Pi does not retry. It checks that the run carries on once
+with the same model, from its last tool result, without the failed reply.
+
 `node scripts/dev/mcp-smoke.mjs` runs `pnpm dev` with disposable state, configures
 a bot and connected servers by RPC, and exercises the browser with a local model
 fixture. Set `HEXBOT_SMOKE_ARTIFACTS` to choose where its screenshots and proof

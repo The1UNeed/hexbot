@@ -20,6 +20,8 @@ Credentials belong to the daemon deployment, not to one bot. Every bot on that d
 
 Provider settings also hold two deployment-wide choices. The **default model** is pre-filled whenever you create a bot. The optional **fallback** is the model every bot switches to when its own provider is down or rate limited.
 
+When a model request fails partway through a reply, even after the provider's own retries, the bot carries on once with the same model from where it was, without repeating finished steps. If that fails too, or the plan's usage limit was reached or the sign-in refused, the fallback model takes over. Without a fallback, the reply stops and shows the error.
+
 Treat provider keys like passwords. Do not paste them into a chat, a bot persona, or a project file. Hexbot stores credentials in the daemon's private configuration. Replacing a provider key applies to open chats from their next provider request.
 
 ## Choose a model
