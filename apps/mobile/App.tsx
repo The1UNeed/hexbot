@@ -22,7 +22,7 @@ import {
 } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
-import { router } from 'expo-router'
+import { router, usePathname } from 'expo-router'
 import * as ExpoLinking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
@@ -535,14 +535,26 @@ function MobileApp({ children }: { children?: ReactNode }) {
     shownChat.current = openKey
   }, [openKey])
   // Crossing the split width swaps the stack for the split view or back: the
-  // open chat moves across.
+  // open chat, Settings or Bots & jobs moves across.
+  const pathname = usePathname()
   const wasSplit = useRef(split)
   useEffect(() => {
     if (wasSplit.current === split) return
     wasSplit.current = split
-    if (!openKey) return
-    if (split) setSelected('chat')
-    else router.navigate('/chat')
+    if (split)
+      setSelected(
+        openKey ? 'chat' : pathname === '/settings' ? 'settings' : pathname === '/bots' ? 'library' : null
+      )
+    else {
+      const path = openKey
+        ? '/chat'
+        : selected === 'settings'
+          ? '/settings'
+          : selected === 'library'
+            ? '/bots'
+            : null
+      if (path) router.navigate(path)
+    }
   }, [split])
   // Search belongs to the conversation it was opened in.
   useEffect(() => {

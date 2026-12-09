@@ -99,7 +99,7 @@ function NoticeCard({
         ) : null}
       </View>
       {notice.detail ? (
-        <Text numberOfLines={3} style={styles.inset} tone="muted" variant="footnote">
+        <Text style={styles.inset} tone="muted" variant="footnote">
           {notice.detail}
         </Text>
       ) : null}

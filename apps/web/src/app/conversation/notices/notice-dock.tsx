@@ -114,7 +114,7 @@ function NoticeCard({
         </span>
       </div>
       {notice.detail ? (
-        <p className="line-clamp-3 pr-2 pl-[23px] text-[length:var(--text-secondary)] break-words text-muted">
+        <p className="pr-2 pl-[23px] text-[length:var(--text-secondary)] break-words text-muted">
           {notice.detail}
         </p>
       ) : null}

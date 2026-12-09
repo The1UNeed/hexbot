@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   event: (_event: unknown) => {},
   chat: null as ChatScreenProps | null,
   navigate: vi.fn(),
+  pathname: '/',
   platform: { OS: 'ios' },
   // Wide enough for the list beside the chat, as on iPad; a phone is narrower.
   width: 1024,
@@ -36,7 +37,7 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
 vi.mock('expo-status-bar', () => ({ StatusBar: () => null }))
 // The native navigator is Expo Router's; the app only asks it to show the chat route.
-vi.mock('expo-router', () => ({ router: { navigate: state.navigate } }))
+vi.mock('expo-router', () => ({ router: { navigate: state.navigate }, usePathname: () => state.pathname }))
 vi.mock('expo-linking', () => ({ useURL: () => null }))
 vi.mock('expo-web-browser', () => ({ maybeCompleteAuthSession() {} }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'message' }))
@@ -158,6 +159,7 @@ beforeEach(() => {
   rooms = []
   state.chat = null
   state.navigate.mockReset()
+  state.pathname = '/'
   state.platform.OS = 'ios'
   state.width = 1024
   state.screens = null
@@ -1305,4 +1307,23 @@ it('on iOS, keeps the open chat when the window crosses the split width', async 
   view.rerender(createElement(App, null, createElement(Routes)))
   await waitFor(() => expect(state.navigate).toHaveBeenCalledWith('/chat'))
   expect(screen.getByTestId('chat')).toBeTruthy()
+})
+
+it('on iOS, keeps Settings and Bots & jobs open when the window crosses the split width', async () => {
+  state.width = 400
+  const view = renderApp()
+  await screen.findByRole('button', { name: 'Bot Owl' })
+  state.screens!.homeProps.onOpenSettings!()
+  expect(state.navigate).toHaveBeenCalledWith('/settings')
+  state.pathname = '/settings'
+  // Wider: the split view shows Settings beside the list.
+  state.width = 1024
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.screens!.selected).toBe('settings'))
+  act(() => state.screens!.select('library'))
+  // Narrower again: the stack opens Bots & jobs.
+  state.navigate.mockClear()
+  state.width = 400
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.navigate).toHaveBeenCalledWith('/bots'))
 })
