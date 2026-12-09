@@ -134,7 +134,7 @@ hexbot computers forget device:ID          # one of your computers: take it from
 hexbot plugins assign connector computer_use owl fox   # owl and fox see and use their computers' screens
 ```
 
-A computer is `vm` (the bots' computer), `host` (this computer, where the daemon runs) or `device:ID` (one of your computers). `hexbot computers` lists the IDs. A computer you give a bot is one of its environments: its terminal runs there. **Computer Use** is a plugin: with it, a bot also sees and uses the screens of its environments where they are shared. One of your computers shows up once Hexbot there has **Let bots work here** on, and only that app can turn it, or **Computer Use here**, on. `forget` works only on one of your computers. Taking back an always allowed app is in the app, under Settings, Computers.
+A computer is `vm` (the bots' computer), `host` (this computer, where the daemon runs) or `device:ID` (one of your computers). `hexbot computers` lists the IDs. A computer you give a bot is one of its environments: its terminal runs there. **Computer Use** is a plugin: with it, a bot also sees and uses the screens of its environments where they are shared. One of your computers shows up once Hexbot there has **Let bots work here** on, and only that app can turn it, or **Computer Use here**, on. `forget` works only on one of your computers. Taking back an always allowed app is in the app, under Settings, Environments.
 
 ## Send a message and list rooms
 

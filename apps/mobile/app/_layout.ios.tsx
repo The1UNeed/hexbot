@@ -1,14 +1,15 @@
 import App from '../App'
+import { useSplitLayout } from '../src/shell/layout'
+import { PhoneStack } from '../src/shell/PhoneStack'
 import { SplitView } from '../src/shell/SplitView'
 
 /**
- * iOS draws the whole app as SwiftUI's split view: every bot and room in the
- * sidebar, what you choose beside it. See `src/shell/SplitView.tsx`.
+ * iOS: the list beside the chat where there is room (iPad, iPhone Duo open),
+ * placed by SwiftUI's split view; otherwise the same stack of Hexbot's own
+ * screens as Android.
  */
 export default function RootLayout() {
-  return (
-    <App>
-      <SplitView />
-    </App>
-  )
+  const split = useSplitLayout()
+
+  return <App>{split ? <SplitView /> : <PhoneStack />}</App>
 }

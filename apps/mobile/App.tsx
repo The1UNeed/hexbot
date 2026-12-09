@@ -92,7 +92,6 @@ import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
 import { canShare as canSharePhone } from './src/core/phone'
-import { USAGE_DOCS_URL } from '@hermes/shared'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
 import { clearTapped, useTappedSection } from './src/core/tapped'
@@ -127,6 +126,7 @@ import {
   saveOpenedFiles
 } from './src/core/storage'
 import { chatFiles } from './src/core/recent-files'
+import { useSplitLayout } from './src/shell/layout'
 import {
   type ChatFile,
   recentFiles,
@@ -160,7 +160,6 @@ const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
 const NO_COMMENTS: FileComment[] = []
 /** Which status a conversation shows when several bots are busy in it. */
 const URGENCY: Partial<Record<BotStatus, number>> = { needs_you: 3, stopped: 2, working: 1 }
-const PINNED: Record<string, number> = { needs_you: 0, stopped: 1, working: 2 }
 /** Rows Search and Files read at a time from a long chat, the most the daemon sends at once. */
 const WHOLE_ROWS = 2000
 // A face picked in an app is drawn live, with its colour; otherwise the picture.
@@ -277,6 +276,7 @@ type Staging = { daemon: string | null; epoch: string | null; session: string | 
 
 function MobileApp({ children }: { children?: ReactNode }) {
   const mobile = useMobile()
+  const split = useSplitLayout()
   const usage = useUsageData()
   const notificationsPrompt = useNotificationsPrompt(
     mobile.rpc,
@@ -525,7 +525,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   useEffect(() => {
     if (openKey) setAsked(null)
     if (openKey && openKey !== shownChat.current) {
-      if (Platform.OS === 'ios') {
+      if (split) {
         setSelected('chat')
         // Pages pushed beside the list belong to what was there, such as New bot.
         setPanels([])
@@ -836,7 +836,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
   })
   const botByName = (name: string) => mobile.bots.find(b => b.name === name)
-  // The bots' computer, once the Computer card or Settings, Computers read it.
+  // The bots' computer, once the Computer card or Settings, Environments read it.
   const vmComputer = mobile.computers?.find(c => c.id === 'vm')
   // A tapped bot message opens its chat once the daemon's lists have it.
   const tapped = useTappedSection()
@@ -992,9 +992,6 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const bot = botByName(b.id)
     return bot?.status === 'needs_you' && !!elsewhere(bot)?.section?.peer_bot
   })
-  const busyBots = bots
-    .filter(bot => bot.status && PINNED[bot.status] !== undefined)
-    .sort((a, b) => PINNED[a.status!]! - PINNED[b.status!]!)
   const daemon = demo
     ? {
         name: 'Demo',
@@ -1047,38 +1044,40 @@ function MobileApp({ children }: { children?: ReactNode }) {
               'Connectors, MCP servers, skills'
             ),
             area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities'),
-            area('computer', 'Computers', 'desktop-outline', 'Where your bots work'),
-            area('activity', 'Bot activity', 'pulse-outline')
+            area('computer', 'Environments', 'desktop-outline', 'Where your bots work')
           ]
         },
         {
-          title: 'Devices',
+          title: 'Clients',
           areas: [
-            area('network', 'Network', 'wifi-outline'),
-            area('devices', 'Paired devices', 'phone-portrait-outline'),
+            area('network', 'Clients', 'phone-portrait-outline', 'Apps connected to this daemon'),
             area('connect', 'Hex Connect', 'globe-outline')
           ]
         },
         {
           title: 'You',
           areas: [
-            area('about', 'About you', 'person-outline'),
+            area('daemon-memory', 'Memory', 'bulb-outline', 'About you, dreaming'),
             // Only once Voice is installed from Plugins.
             ...(mobile.voiceInstalled ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')] : []),
-            area('notifications', 'Notifications', 'notifications-outline'),
-            area('settings', 'Daemon settings', 'options-outline', 'Approvals, budgets')
+            area('approvals', 'Approvals', 'shield-checkmark-outline'),
+            area('notifications', 'Notifications', 'notifications-outline')
           ]
         },
         {
           title: 'App',
           areas: [
             area('updates', 'Updates', 'download-outline', mobile.info?.version ?? null),
+            area('privacy', 'Privacy', 'eye-off-outline'),
             area('licenses', 'Licenses', 'document-text-outline')
           ]
         },
         {
           title: 'Advanced',
-          areas: [area('experimental', 'Experimental', 'flask-outline', 'Features still being tried')]
+          areas: [
+            area('activity', 'Bot activity', 'pulse-outline'),
+            area('experimental', 'Experimental', 'flask-outline', 'Features still being tried')
+          ]
         }
       ]
   // The bot whose chat this is; a room's messages name their own.
@@ -2172,6 +2171,20 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }}
     />
   ) : null
+  // What this phone shares, and its usage data switch, for Environments and Privacy.
+  const phoneShares =
+    canSharePhone() && !demo
+      ? {
+          ...mobile.phoneShares,
+          onChange: (what: 'calendar' | 'location', on: boolean) =>
+            void mobile
+              .setPhoneShare(what, on)
+              .catch(error =>
+                Alert.alert('Not turned on', error instanceof Error ? error.message : String(error))
+              )
+        }
+      : undefined
+  const phoneUsage = usage.available ? usage : undefined
   const settingsScreen = (
     <SettingsScreen
       daemon={daemon}
@@ -2179,8 +2192,6 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onDismissError={() => mobile.setError(null)}
       user={mobile.user ? { name: mobile.user.display_name } : null}
       onSwitchDaemon={() => setSwitcherOpen(true)}
-      busy={demo ? [] : busyBots}
-      onOpenPulse={openPulse}
       groups={settingsGroups}
       onOpenArea={key => setPanels([{ kind: key }])}
       onReconnect={reconnect}
@@ -2190,31 +2201,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
         setBotPage(null)
         // The next daemon opens on its list, not on this one's Settings.
         setSelected(null)
-        if (Platform.OS !== 'ios' && router.canDismiss()) router.dismissAll()
+        if (!split && router.canDismiss()) router.dismissAll()
         void mobile.disconnect()
       }}
       refreshing={refreshing}
       onRefresh={demo ? undefined : refresh}
-      phone={
-        canSharePhone() && !demo
-          ? {
-              ...mobile.phoneShares,
-              onChange: (what, on) =>
-                void mobile
-                  .setPhoneShare(what, on)
-                  .catch(error => Alert.alert('Not turned on', error instanceof Error ? error.message : String(error)))
-            }
-          : undefined
-      }
-      usageData={
-        usage.available
-          ? {
-              on: usage.on,
-              onChange: usage.setOn,
-              onOpenDocs: () => void WebBrowser.openBrowserAsync(USAGE_DOCS_URL)
-            }
-          : undefined
-      }
     />
   )
   const libraryScreen = (
@@ -2320,8 +2311,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
     error: mobile.error,
     onDismissError: () => mobile.setError(null),
     conversations,
-    // Beside the sidebar on iOS; Android pushes the chat route when one opens.
-    onOpen: Platform.OS === 'ios' ? c => select(`${c.kind}-${c.id}`) : openConversation,
+    // Beside the list where there is room; elsewhere the chat route opens.
+    onOpen: split ? c => select(`${c.kind}-${c.id}`) : openConversation,
     onSettings: demo ? undefined : openPanelFor,
     // A daemon from before pins sends no pinned_at and can't pin.
     onPin: demo || mobile.bots.every(b => b.pinned_at === undefined) ? undefined : pinConversation,
@@ -2368,10 +2359,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : null,
     daemon,
     user: mobile.user ? { name: mobile.user.display_name } : null,
-    // Beside the sidebar on iOS; pushed on the stack on Android.
-    onOpenSettings: () =>
-      Platform.OS === 'ios' ? select('settings') : router.navigate('/settings'),
-    onOpenLibrary: () => (Platform.OS === 'ios' ? select('library') : router.navigate('/bots')),
+    // Beside the list where there is room; pushed on the stack elsewhere.
+    onOpenSettings: () => (split ? select('settings') : router.navigate('/settings')),
+    onOpenLibrary: () => (split ? select('library') : router.navigate('/bots')),
     onSwitchDaemon: saved.length > 1 ? () => setSwitcherOpen(true) : undefined,
     selected: selected === 'chat' ? (opening && askedRow) || openChatRow || null : selected,
     onReconnect: reconnect,
@@ -2402,6 +2392,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
           onNavigate={navigate}
           mobile={mobile}
           onOpenRoom={openRoomFromPanel}
+          phoneShares={phoneShares}
+          phoneUsage={phoneUsage}
         />
       ) : null,
     keepPanels: count => setPanels(stack => (stack.length > count ? stack.slice(0, count) : stack))
@@ -2607,8 +2599,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
             />
           ) : null}
         </Layer>
-        {/* iOS pushes these pages on its own navigation stack, in `src/shell/SplitView.tsx`. */}
-        {Platform.OS === 'ios' ? null : (
+        {/* Beside the list, iOS pushes these pages on its stack (`src/shell/SplitView.tsx`). */}
+        {split ? null : (
           <Management
             panel={panel}
             onClose={() => setPanels([])}
@@ -2616,6 +2608,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
             onNavigate={navigate}
             mobile={mobile}
             onOpenRoom={openRoomFromPanel}
+            phoneShares={phoneShares}
+            phoneUsage={phoneUsage}
           />
         )}
         <ChatChooser

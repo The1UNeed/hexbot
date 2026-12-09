@@ -66,7 +66,7 @@ setup is in
 
 ## Connect locally
 
-Enable local connections on your daemon. Open Settings, Devices on an
+Enable local connections on your daemon. Open Settings, Clients on an
 existing client, or run `hexbot pair` on that computer. Enter its LAN or
 Tailscale address and the one-time code on your phone. A `hexbot://pair` link
 opens the installed app with the address filled in. Check the host shown above

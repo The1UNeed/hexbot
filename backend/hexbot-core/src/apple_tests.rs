@@ -93,7 +93,7 @@ fn a_call_with_no_mac_sharing_says_how_to_share_one() {
     let none = pick(home.path(), "owner", mail, None).unwrap_err();
     assert_eq!(none.code, 4210);
     assert!(
-        none.message.contains("Mac apps in Settings, Computers"),
+        none.message.contains("Mac apps in Settings, Environments"),
         "{}",
         none.message
     );

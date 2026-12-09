@@ -97,7 +97,7 @@ const computers = (
 
 const owl = { display_name: 'Owl', name: 'owl' } as Bot
 
-describe('Settings, Computers', () => {
+describe('Settings, Environments', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useComputer.setState({ error: null, status: null })

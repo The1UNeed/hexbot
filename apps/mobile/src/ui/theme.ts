@@ -51,7 +51,8 @@ export interface Palette {
 }
 
 const light: Palette = {
-  accent: '#4f46e5',
+  // Neutral, as the web's tokens: unread, links and focus use the text colour.
+  accent: '#141414',
   chart: ['#4f46e5', '#0d9488', '#d97706', '#db2777', '#2f7cf6', '#65a30d'],
   background: '#ffffff',
   chrome: 'rgba(250, 250, 252, 0.96)',
@@ -77,7 +78,7 @@ const light: Palette = {
 }
 
 const dark: Palette = {
-  accent: '#8b85ff',
+  accent: '#f4f4f4',
   chart: ['#8b85ff', '#2dd4bf', '#fbbf24', '#f472b6', '#4c9aff', '#a3e635'],
   background: '#000000',
   chrome: 'rgba(28, 28, 30, 0.96)',

@@ -265,6 +265,18 @@ export function HomeScreen(props: HomeScreenProps) {
                 )}
               </>
             }
+            ListFooterComponent={
+              query && props.onOpenLibrary ? (
+                <View style={styles.banner}>
+                  <Button
+                    label="Bots, scheduled jobs and all rooms"
+                    onPress={props.onOpenLibrary}
+                    testID="home-library"
+                    variant="secondary"
+                  />
+                </View>
+              ) : undefined
+            }
             contentContainerStyle={[
               styles.list,
               { paddingBottom: dockHeight + FLOAT_GAP, paddingTop: topHeight + FLOAT_GAP }
@@ -314,18 +326,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   <DaemonSwitch daemon={daemon} onPress={props.onSwitchDaemon} />
                 ) : null}
               </View>
-              {canCreate ? (
-                <IconButton
-                  accessibilityLabel="New bot or room"
-                  icon="add"
-                  iconSize={26}
-                  onPress={() => setCreating(true)}
-                  testID="home-new"
-                  variant="glass"
-                />
-              ) : (
-                <View style={styles.headerSpacer} />
-              )}
+              <View style={styles.headerSpacer} />
             </View>
           )}
         </View>
@@ -338,14 +339,14 @@ export function HomeScreen(props: HomeScreenProps) {
             { paddingBottom: keyboard ? 8 : Math.max(insets.bottom, 10) }
           ]}
         >
-          {props.onOpenLibrary ? (
+          {canCreate ? (
             <IconButton
-              accessibilityLabel="Bots and jobs"
-              icon="grid-outline"
-              iconSize={22}
-              onPress={props.onOpenLibrary}
+              accessibilityLabel="New bot or room"
+              icon="add"
+              iconSize={26}
+              onPress={() => setCreating(true)}
               size={52}
-              testID="home-library"
+              testID="home-new"
               variant="glass"
             />
           ) : null}
@@ -380,14 +381,15 @@ export function HomeScreen(props: HomeScreenProps) {
         </View>
       </View>
 
-      {system ? null : (
+      {canCreate ? (
         <NewMenu
+          bottom={dockHeight + 8}
           onClose={() => setCreating(false)}
           onNewBot={props.onNewBot}
           onNewRoom={props.onNewRoom}
           visible={creating}
         />
-      )}
+      ) : null}
       <RowMenu
         onClose={() => setMenu(null)}
         onMarkRead={props.onMarkRead}
@@ -673,18 +675,20 @@ function RenameSheet({
 
 /** What + makes, as a small menu under the button. */
 function NewMenu({
+  bottom,
   onClose,
   onNewBot,
   onNewRoom,
   visible
 }: {
   visible: boolean
+  /** How far above the screen's bottom edge it opens: just over the dock. */
+  bottom: number
   onClose: () => void
   onNewBot?: () => void
   onNewRoom?: () => void
 }) {
   const theme = useTheme()
-  const insets = useSafeAreaInsets()
   const items = [
     onNewBot ? { icon: 'happy-outline', key: 'bot', label: 'New bot', run: onNewBot } : null,
     onNewRoom ? { icon: 'people-outline', key: 'room', label: 'New room', run: onNewRoom } : null
@@ -710,7 +714,7 @@ function NewMenu({
           {
             backgroundColor: theme.surface,
             borderColor: theme.chromeBorder,
-            top: insets.top + HIT + 14
+            bottom
           }
         ]}
         testID="home-new-menu"
@@ -1096,8 +1100,8 @@ const styles = StyleSheet.create({
     elevation: 16,
     minWidth: 220,
     overflow: 'hidden',
+    left: 16,
     position: 'absolute',
-    right: 16,
     shadowColor: '#000',
     shadowOffset: { height: 10, width: 0 },
     shadowOpacity: 0.18,

@@ -7,7 +7,7 @@ import {
   type ReactNode,
   useContext
 } from 'react'
-import { Pressable, StyleSheet, Switch, View } from 'react-native'
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native'
 
 import { Text, type TextTone } from './Text'
 import { HIT, radius, useTheme } from './theme'
@@ -257,6 +257,8 @@ export function SwitchRow({
         onValueChange={onValueChange}
         testID={testID}
         thumbColor="#ffffff"
+        // react-native-web colours the on thumb separately (teal by default).
+        {...(Platform.OS === 'web' ? { activeThumbColor: '#ffffff' } : null)}
         trackColor={{ false: theme.hairline, true: theme.success }}
         value={value}
       />

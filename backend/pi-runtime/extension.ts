@@ -366,8 +366,8 @@ export default function hexbot(pi: any) {
         // when it can't run: say so rather than naming a computer.
         const none = Array.isArray(config.computers) && !config.computers.some((item: any) => item?.terminal === true);
         return {block: true, reason: none
-          ? "No computer with a terminal is available in this conversation (the bots' computer is off or can't run here). Tell the user; they change it in Settings, Computers."
-          : `You can't use the terminal of ${computer}. Your Computers list says what you may use; the user changes it in Settings, Computers.`};
+          ? "No computer with a terminal is available in this conversation (the bots' computer is off or can't run here). Tell the user; they change it in Settings, Environments."
+          : `You can't use the terminal of ${computer}. Your Computers list says what you may use; the user changes it in Settings, Environments.`};
       }
       // Saved keys a command asks for: checked even in Bypass, asked or
       // reviewed every time otherwise, and never covered by Allow for now.

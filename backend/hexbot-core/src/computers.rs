@@ -2455,7 +2455,7 @@ fn still_granted(home: &Path, bot: &str) -> Result<()> {
     } else {
         Err(Error::new(
             4302,
-            "You can't use the bots' computer's desktop any more. The user changes it in Settings, Computers.",
+            "You can't use the bots' computer's desktop any more. The user changes it in Settings, Environments.",
         ))
     }
 }

@@ -8,7 +8,7 @@ A fresh daemon listens only on its own computer. Turn on "Allow other devices" b
 
 ## On the daemon computer
 
-Open Settings, Network and enable **Allow other devices**. On a [Headless](/docs/install/#headless) daemon, run `hexbot lan on`.
+Open Settings, Clients and enable **Allow other devices**. On a [Headless](/docs/install/#headless) daemon, run `hexbot lan on`.
 
 Then create a pairing code in Network settings or run:
 

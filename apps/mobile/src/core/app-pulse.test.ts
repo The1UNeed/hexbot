@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   chat: null as ChatScreenProps | null,
   navigate: vi.fn(),
   platform: { OS: 'ios' },
+  // Wide enough for the list beside the chat, as on iPad; a phone is narrower.
+  width: 1024,
   screens: null as AppScreens | null
 }))
 
@@ -25,6 +27,7 @@ vi.mock('react-native', async () => {
     ActivityIndicator: () => null,
     StyleSheet: { absoluteFill: {} },
     Platform: state.platform,
+    useWindowDimensions: () => ({ height: 1000, width: state.width }),
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) }
   }
@@ -156,6 +159,7 @@ beforeEach(() => {
   state.chat = null
   state.navigate.mockReset()
   state.platform.OS = 'ios'
+  state.width = 1024
   state.screens = null
   state.request.mockReset().mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
     if (method === 'hexbot.info') return { one_chat: true, install_id: 'first' }
@@ -333,7 +337,7 @@ it('on iOS, opens a chat, Settings and Bots & jobs from the sidebar', async () =
   await waitFor(() => expect(state.screens!.selected).toBe('library'))
 })
 
-it('opens Settings and Bots & jobs from your initials and the grid button', async () => {
+it('opens Settings and Bots & jobs beside the list where there is room', async () => {
   renderApp()
   await screen.findByRole('button', { name: 'Bot Owl' })
   act(() => state.screens!.homeProps.onOpenSettings!())
@@ -353,7 +357,17 @@ it('on Android, pushes Settings and Bots & jobs on the stack', async () => {
   expect(state.navigate).toHaveBeenCalledWith('/bots')
 })
 
-it('offers a new bot and a new room from the bar', async () => {
+it('on an iPhone, pushes Settings and Bots & jobs on the stack like Android', async () => {
+  state.width = 390
+  renderApp()
+  await screen.findByRole('button', { name: 'Bot Owl' })
+  state.screens!.homeProps.onOpenSettings!()
+  expect(state.navigate).toHaveBeenCalledWith('/settings')
+  state.screens!.homeProps.onOpenLibrary!()
+  expect(state.navigate).toHaveBeenCalledWith('/bots')
+})
+
+it('offers a new bot and a new room from the dock', async () => {
   renderApp()
   await screen.findByRole('button', { name: 'Bot Owl' })
   expect(state.screens!.homeProps.onNewBot).toBeTypeOf('function')

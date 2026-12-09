@@ -1,5 +1,5 @@
 /**
- * Settings, Computers: every place bots can work (`machines.rs`), and the
+ * Settings, Environments: every place bots can work (`machines.rs`), and the
  * bots each one is an environment of; its screen comes with the Computer Use
  * plugin, where the computer shares it. The bots' own computer, one
  * Cua sandbox per daemon, is where they run code, browse and use apps first;
@@ -403,7 +403,7 @@ function ThisComputerShare() {
             onCheckedChange={next => void change(() => computer.allow({ terminal: next }))}
           />
         }
-        description="It becomes an environment you can give bots on the daemon's Settings, Computers. They run commands here, outside any sandbox."
+        description="It becomes an environment you can give bots on the daemon's Settings, Environments. They run commands here, outside any sandbox."
         title="Let bots work here"
       />
       <Row
@@ -658,7 +658,7 @@ export function ComputerSettings(): React.JSX.Element {
                 ))
               ) : (
                 <Row
-                  description="Open Hexbot on another computer, connect it to this daemon, then turn on Let bots work here in its Settings, Computers."
+                  description="Open Hexbot on another computer, connect it to this daemon, then turn on Let bots work here in its Settings, Environments."
                   title="None yet"
                 />
               )}
