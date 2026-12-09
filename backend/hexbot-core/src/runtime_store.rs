@@ -2547,7 +2547,8 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
     Some(result)
 }
 /// Hidden instructions Hexbot's Pi extension adds to a chat: the todo list
-/// after a compaction and the notice that the fallback model took over.
+/// after a compaction and the note that carries a run on after a model
+/// failure, with the same model or the fallback.
 /// Neither the user nor the bot said them.
 pub(crate) fn hexbot_instruction(kind: &Value, hidden: bool) -> bool {
     hidden

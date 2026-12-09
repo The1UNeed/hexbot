@@ -18,6 +18,12 @@ export function fastPayload(api: string | undefined, payload: any): any {
 
 /** A chat this large is summarised before a reply that would reread all of it uncached. */
 export const COLD_CHAT_TOKENS = 100_000;
+/**
+ * Failures the same model hits again at once: a used-up plan or quota, a
+ * sign-in the provider refused, or Hexbot stopping the request. A run that
+ * fails this way goes straight to the fallback model.
+ */
+const PERSISTENT_PROVIDER_ERROR = /usage ?limit|quota|billing|credit balance|insufficient|unauthori[sz]ed|forbidden|authentication|api key|sign in again|\b40[123]\b|(?:provider request|provider authentication|turn was) interrupted/i;
 /** For models whose cache lifetime Pi does not know, longer than providers keep one by default. */
 const UNKNOWN_CACHE_SECONDS = 24 * 60 * 60;
 
@@ -164,10 +170,14 @@ export default function hexbot(pi: any) {
     }});
   }
   let fallbackUsed = false;
+  let recovered = false;
+  // What the run's latest failed model request said, for agent_before_settle.
+  let lastError: string | undefined;
   let iterations = 0;
   let limitReached = false;
   const maxTurns = Number(config.maxTurns);
   pi.on('turn_end', async (event: any, ctx: any) => {
+    lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
     iterations++;
     if (Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns && event.message?.stopReason === 'toolUse') {
       limitReached = true;
@@ -714,7 +724,7 @@ export default function hexbot(pi: any) {
     } catch (error: any) {
       if (!error?.interrupted) ctx.ui.notify(`Could not load this bot's latest settings, so this message uses the previous ones.\n${error?.message ?? error}`, 'warning');
     }
-    fallbackUsed = false; iterations = 0; limitReached = false;
+    fallbackUsed = false; recovered = false; lastError = undefined; iterations = 0; limitReached = false;
 
     if (pendingPrompt !== undefined) {
       // The daemon saves the prompt as our adoption arrives, before an
@@ -778,16 +788,27 @@ export default function hexbot(pi: any) {
     },
   });
   pi.on('agent_settled', () => { requested = false; });
+  // A run whose model request failed, after Pi's own retries for transient
+  // errors, carries on once with the same model, which keeps its cache, and
+  // then once with the fallback model. Pi leaves the failed reply out of the
+  // next request, so the run picks up from its last tool result.
+  const carryOn = () => {
+    pi.sendMessage({customType: 'hexbot_fallback', content: 'The model service failed. Continue the current task from the existing conversation and tool results. Do not repeat completed actions.', display: false}, {triggerTurn: true, deliverAs: 'followUp'});
+    return {continue: true};
+  };
   pi.on('agent_before_settle', async (event: any, ctx: any) => {
     if (limitReached || event.outcome !== 'error' || fallbackUsed) return;
+    if (!recovered && !(lastError && PERSISTENT_PROVIDER_ERROR.test(lastError))) {
+      recovered = true;
+      return carryOn();
+    }
     await refresh(ctx);
     if (!live.fallback?.provider || !live.fallback?.model) return;
     fallbackUsed = true;
     const model = ctx.modelRegistry.find(live.fallback.provider, live.fallback.model);
     if (!model || (ctx.model?.provider === model.provider && ctx.model?.id === model.id)) return;
     if (!await pi.setModel(model)) return;
-    pi.sendMessage({customType: 'hexbot_fallback', content: 'The model service failed. Continue the current task from the existing conversation and tool results. Do not repeat completed actions.', display: false}, {triggerTurn: true, deliverAs: 'followUp'});
-    return {continue: true};
+    return carryOn();
   });
   pi.on('tool_call', gate);
   for (const tool of config.tools) {
