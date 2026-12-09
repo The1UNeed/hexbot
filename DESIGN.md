@@ -44,6 +44,18 @@ own comes later; until then, consistency beats novelty.
   Transparency, glass falls back to a solid chrome colour.
 - **Flat, not boxed.** Structure comes from whitespace, hairlines and one
   level of rounded cards. Never nest cards.
+- **Rounded.** The chat and the list float as panes (radius 22) inset 7px
+  on a grey canvas. Rows in a list are rounded tiles (radius 12) inset from
+  the pane edge; selection and press fill the tile. Settings rows lead with
+  a 28px icon chip. The composer is one glass pill holding the attach
+  button, the field and send. Switches are black when on, never tinted.
+- **Notices** sit in one card just above the composer, never as a toast
+  over the screen. The card is flat: solid surface, hairline, no tint, no
+  timestamp; only its icon is red, amber or blue. The title says what
+  happened, the detail says what to change, and the first button goes to
+  the fix ("Change model"); Retry is plain text. Provider errors are put
+  in plain words (`apps/web/src/lib/explain-error.ts`). Why you can't send
+  yet goes in the message field's placeholder.
 - **Type:** the system font, 14px base on desktop, the platform's body size
   on phones. Monospace for code.
 - **Tokens:** every colour, radius and shadow is a token

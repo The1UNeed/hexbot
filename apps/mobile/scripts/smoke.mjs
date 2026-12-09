@@ -452,7 +452,8 @@ try {
   // The bot row opens its one chat.
   await page.getByTestId('bot-row-owl').click()
   await expect(page.getByTestId('chat-empty')).toBeVisible()
-  await expect(page.getByText('Opening conversation', { exact: true })).not.toBeVisible({
+  // The field says why you can't send while the chat opens, then "Message Owl".
+  await expect(page.getByPlaceholder('Message Owl', { exact: true })).toBeVisible({
     timeout: 30000
   })
   await page.getByTestId('chat-settings').click()

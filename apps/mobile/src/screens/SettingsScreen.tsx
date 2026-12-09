@@ -5,7 +5,7 @@ import {
   Banner,
   Button,
   Group,
-  IconButton,
+  IconChip,
   type IconName,
   radius,
   Row,
@@ -165,14 +165,11 @@ export function SettingsScreen({
                 </Text>
               ) : null}
             </View>
-            <IconButton
-              accessibilityLabel="Switch daemon"
-              icon="chevron-expand"
-              iconSize={20}
-              onPress={onSwitchDaemon}
-              testID="daemon-switch"
-              variant="tinted"
-            />
+            {/* The whole card switches daemons; a button inside a button
+                breaks on the web, so this is only its mark. */}
+            <View style={[styles.switchMark, { backgroundColor: theme.fill }]} testID="daemon-switch">
+              <Ionicons color={theme.text} name="chevron-expand" size={20} />
+            </View>
           </Pressable>
 
           {error ? (
@@ -203,7 +200,7 @@ export function SettingsScreen({
                 <Row
                   chevron
                   key={area.key}
-                  leading={<Ionicons color={theme.text} name={area.icon} size={22} />}
+                  leading={<IconChip name={area.icon} />}
                   meta={area.detail}
                   onPress={() => onOpenArea(area.key)}
                   testID={`daemon-${area.key}`}
@@ -237,6 +234,7 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
+  switchMark: { alignItems: 'center', borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
   content: { gap: 24, paddingHorizontal: 16, paddingTop: 8 },
   daemon: {
     alignItems: 'center',

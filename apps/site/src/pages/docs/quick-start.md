@@ -34,7 +34,7 @@ Give it a small first task, such as "Make me a bot that reviews my writing." In 
 
 ## 5. Give it a workspace
 
-For file work, set **Working directory** in Bot settings, Tools to the project folder on the daemon computer. Enable the tools the task needs. Auto is the default [approval mode](/docs/approvals/). Commands run on the [computers](/docs/tools-and-skills/#computers) a bot may use. On the bots' computer they run freely without prompts; on the daemon computer they run in a sandbox, and requests for more access are checked by the bot's model, a judgment rather than a sandbox; on one of your own computers each one is checked first. Risky or unreviewable steps wait for your approval.
+For file work, set **Working directory** in Bot settings, Tools to the project folder on the daemon computer. Enable the tools the task needs. Auto is the default [approval mode](/docs/approvals/). Commands run on the [computers](/docs/tools-and-skills/#environments) a bot may use. On the bots' computer they run freely without prompts; on the daemon computer they run in a sandbox, and requests for more access are checked by the bot's model, a judgment rather than a sandbox; on one of your own computers each one is checked first. Risky or unreviewable steps wait for your approval.
 
 If you connect remotely, the bot's files still belong to the daemon computer, and its commands run on the computers it may use, never on yours unless you turn that on there. Attach a file from your device when the bot needs to read it: drop it on the chat, paste it or pick it with +. It uploads straight away and shows how far it is; Send waits until every file is up, and clicking one previews it. Images can be up to 25 MiB; PDFs, videos, audio and other files can be up to 45 MiB each. A video or audio file you send plays in the chat, and so do the voice replies, clips and files your bots make or share. Select an audio or video filename to load its player from the daemon. If the file changes while you listen or watch, select **Reload** to open the current version.
 
@@ -47,5 +47,5 @@ If you connect remotely, the bot's files still belong to the daemon computer, an
 - Turn on Message other bots and give each bot a description so the others know which one to ask for context about you and your work.
 - Enable [Scheduling](/docs/scheduling/) when you want a job to run while you are away.
 - Choose which bots get web search, Notion, or an MCP server in Settings, [Plugins](/docs/tools-and-skills/#plugins).
-- Choose where your bots work in Settings, Environments: [a computer of their own](/docs/tools-and-skills/#computers) you can watch, this computer, or your other computers.
+- Choose where your bots work in Settings, Environments: [a computer of their own](/docs/tools-and-skills/#environments) you can watch, this computer, or your other computers.
 - [Pair another client](/docs/pairing-and-lan/) or use [Hex Connect](/docs/connect/) to reach the same daemon.

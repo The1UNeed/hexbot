@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { Bell, BellOff } from 'lucide-react'
 
 import { getBridge } from '../../../lib/bridge'
+import { explainError, FIX_LABELS } from '../../../lib/explain-error'
 import { systemNotificationSettings, useNotificationsPrompt } from '../../../lib/notify'
 import { plainError } from '../../../lib/plain-error'
 import { toMillis } from '../../../lib/time'
@@ -130,6 +131,7 @@ export function stoppedNotice({
   connectorName,
   onDismiss,
   onFix,
+  onOpen,
   onRetry
 }: {
   message: TranscriptMessage
@@ -137,23 +139,33 @@ export function stoppedNotice({
   connectorName?: string
   onDismiss?: () => void
   onFix?: () => void
+  /** Opens where an explained error's fix is: the bot's model, or Providers. */
+  onOpen?: (fix: 'model' | 'providers') => void
   onRetry?: () => void
 }): Notice {
+  const explained = message.request
+    ? { detail: plainError(message.error ?? ''), fix: undefined, title: "Didn't go through" }
+    : explainError(message.error ?? '', name)
+
+  const fix = explained.fix
+
   const actions: NoticeAction[] = [
     ...(onFix && connectorName
       ? [{ label: `Fix ${connectorName}`, onSelect: onFix, primary: true }]
-      : []),
-    ...(onRetry ? [{ label: 'Retry', onSelect: onRetry, primary: !onFix }] : [])
+      : fix && onOpen
+        ? [{ label: FIX_LABELS[fix], onSelect: () => onOpen(fix), primary: true }]
+        : []),
+    ...(onRetry ? [{ label: 'Retry', onSelect: onRetry }] : [])
   ]
 
   return {
     actions,
-    detail: plainError(message.error ?? ''),
+    detail: explained.detail,
     id: `stopped:${message.id}`,
     testId: 'stopped-card',
     onDismiss,
     time: message.createdAt > 0 ? toMillis(message.createdAt) : undefined,
-    title: message.request ? "Didn't go through" : `${name} stopped`,
+    title: explained.title,
     tone: 'danger'
   }
 }

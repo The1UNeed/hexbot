@@ -542,7 +542,7 @@ export function ComputerSettings(): React.JSX.Element {
   return (
     <>
       <Heading description="Where your bots work. Each computer you give a bot is one of its environments, where it runs commands; with the Computer Use plugin it also sees and uses that computer's screen.">
-        Computers
+        Environments
       </Heading>
       {notices.map(notice => (
         <div

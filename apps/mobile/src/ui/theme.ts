@@ -16,6 +16,8 @@ export interface Palette {
   scheme: 'dark' | 'light'
   /** Screen background. */
   background: string
+  /** Behind floating panes, as the desktop's --hex-canvas. */
+  canvas: string
   /** Background behind grouped form sections. */
   grouped: string
   /** Grouped rows, cards and sheets. */
@@ -55,6 +57,7 @@ const light: Palette = {
   accent: '#141414',
   chart: ['#4f46e5', '#0d9488', '#d97706', '#db2777', '#2f7cf6', '#65a30d'],
   background: '#ffffff',
+  canvas: '#f3f3f5',
   chrome: 'rgba(250, 250, 252, 0.96)',
   chromeBorder: 'rgba(0, 0, 0, 0.08)',
   danger: '#d92d20',
@@ -81,6 +84,7 @@ const dark: Palette = {
   accent: '#f4f4f4',
   chart: ['#8b85ff', '#2dd4bf', '#fbbf24', '#f472b6', '#4c9aff', '#a3e635'],
   background: '#000000',
+  canvas: '#0e0e10',
   chrome: 'rgba(28, 28, 30, 0.96)',
   chromeBorder: 'rgba(255, 255, 255, 0.1)',
   danger: '#f4645b',
@@ -125,7 +129,17 @@ export type TypeVariant = keyof typeof type
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const
 
 /** Radii by role: controls are capsules, bubbles round, panels softer. */
-export const radius = { bubble: 20, card: 18, field: 14, panel: 24, pill: 999 } as const
+export const radius = {
+  bubble: 20,
+  card: 16,
+  field: 14,
+  panel: 24,
+  /** A floating pane, as the desktop's chat pane. */
+  pane: 22,
+  pill: 999,
+  /** A row's pressed or selected tile, as the desktop's rounded-panel. */
+  tile: 12
+} as const
 
 /** Smallest touch target, in points. */
 export const HIT = 44

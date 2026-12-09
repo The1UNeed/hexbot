@@ -504,14 +504,14 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
         <Monitor className="text-muted" size={20} />
         <p className="max-w-64 text-[length:var(--text-secondary)] text-muted">
           Your bots aren't using their computer. Turn on Use the bots' computer in Settings,
-          Computers.
+          Environments.
         </p>
         <Button
           onClick={() => void navigate({ params: { tab: 'computer' }, to: '/settings/$tab' })}
           size="sm"
           variant="secondary"
         >
-          Open Computers
+          Open Environments
         </Button>
       </Placeholder>
     )

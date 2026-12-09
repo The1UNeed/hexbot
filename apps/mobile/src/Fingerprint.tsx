@@ -5,7 +5,7 @@ import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-nat
 
 import { applyFormat, type Format, type Selection } from './core/markdown-edit'
 import { MarkdownText } from './MarkdownText'
-import { Group, mono, radius, Row, Segmented, Text, useTheme } from './ui'
+import { Group, IconChip, mono, radius, Row, Segmented, Text, useTheme } from './ui'
 
 export type FingerprintFile = 'memory' | 'soul'
 
@@ -275,7 +275,7 @@ export function DocumentPanel({
       ) : null}
       <Group>
         <Row
-          leading={<Ionicons color={theme.text} name="share-outline" size={20} />}
+          leading={<IconChip name="share-outline" />}
           onPress={() => void Share.share({ message: value, title: fileName })}
           testID="document-share"
           title="Share"

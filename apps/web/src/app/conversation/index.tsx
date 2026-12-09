@@ -3079,6 +3079,18 @@ function BotConversation() {
     [botName, navigate]
   )
 
+  // A stopped turn's fix: the bot's model, or the providers in Settings.
+  const openFix = useCallback(
+    (fix: 'model' | 'providers') => {
+      if (fix === 'providers') {
+        void navigate({ params: { tab: 'providers' }, to: '/settings/$tab' })
+      } else if (botName) {
+        void navigate({ params: { bot: botName, tab: 'model' }, to: '/b/$bot/settings/$tab' })
+      }
+    },
+    [botName, navigate]
+  )
+
   const send = (prompt: string) => {
     if (canPrompt() && liveId && section) {
       const pending = transcriptActions().appendUserMessage(liveId, prompt)
@@ -3224,6 +3236,7 @@ function BotConversation() {
         name: bot?.display_name ?? 'The bot',
         onDismiss: () => dismiss(card),
         onFix: connector ? () => fixConnector(connector) : undefined,
+        onOpen: openFix,
         onRetry: retryWith ? () => retryWith[0](retryWith[1]) : undefined
       })
     }),

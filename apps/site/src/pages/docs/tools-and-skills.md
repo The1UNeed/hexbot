@@ -26,7 +26,7 @@ On a phone the table shows one account's plugins at a time.
 
 ## Local tools
 
-Open Bot settings, Tools. Each switch controls one capability. Terminal acts on [computers](#computers): turning it on gives the bot its default computer, and turning it off takes every one. Which computers each bot works on is chosen in Settings, Environments, and Computer Use, for their screens, in Settings, Plugins.
+Open Bot settings, Tools. Each switch controls one capability. Terminal acts on [computers](#environments): turning it on gives the bot its default computer, and turning it off takes every one. Which computers each bot works on is chosen in Settings, Environments, and Computer Use, for their screens, in Settings, Plugins.
 
 | Tool | What it does |
 | --- | --- |
@@ -38,9 +38,9 @@ Open Bot settings, Tools. Each switch controls one capability. Terminal acts on 
 | Delegate | Hands a subtask to an isolated subagent. |
 | Scheduling | Creates and manages reminders and recurring jobs. |
 
-Tools execute where the daemon runs, even when you use the client app on another computer. The terminal and Computer Use are the exception: they act on the [computers](#computers) a bot works on, which can be the bots' computer or one of your own. A tool that needs something the daemon computer doesn't have is hidden from this list and from the bot until it's set up: vision needs a key or endpoint for its vision model, and voice needs edge-tts or a voice provider key. Adding or removing a provider key refreshes tool availability in connected apps. A hidden tool that was switched on is switched off the next time you save the bot's tools. Full and Headless install Python for the voice tools. Neither installs Poppler: to render PDF pages, install it on the daemon computer (`brew install poppler` or `sudo apt install poppler-utils`).
+Tools execute where the daemon runs, even when you use the client app on another computer. The terminal and Computer Use are the exception: they act on the [computers](#environments) a bot works on, which can be the bots' computer or one of your own. A tool that needs something the daemon computer doesn't have is hidden from this list and from the bot until it's set up: vision needs a key or endpoint for its vision model, and voice needs edge-tts or a voice provider key. Adding or removing a provider key refreshes tool availability in connected apps. A hidden tool that was switched on is switched off the next time you save the bot's tools. Full and Headless install Python for the voice tools. Neither installs Poppler: to render PDF pages, install it on the daemon computer (`brew install poppler` or `sudo apt install poppler-utils`).
 
-### Computers
+### Environments
 
 Settings, Environments lists every place your bots can work, and you give each one to the bots that may work there: it becomes one of the bot's **environments**, and its terminal runs commands in every environment it has. **Computer Use**, a plugin in Settings, Plugins that you turn on for each bot, adds the screens of those computers: the bot sees them, clicks, types and opens apps, with [Cua](https://cua.ai) (on the daemon computer for the bots' computer, which also needs Docker, and for this computer; your computers run their own). Setup asks both once; change them for any bot at any time.
 

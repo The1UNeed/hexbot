@@ -80,3 +80,4 @@ export {
 } from './theme'
 export { useKeyboardVisible } from './useKeyboard'
 export { VaultIcon } from './VaultIcon'
+export { IconChip, InPane, Pane, PANE_GAP } from './Pane'

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { TopBar, useTheme } from '../ui'
+import { Pane, TopBar, useKeyboardVisible, useTheme } from '../ui'
 
 /**
  * The app as one stack: the chat list draws its own header and dock, and a
@@ -23,7 +23,12 @@ export function PhoneStack() {
   )
 }
 
-/** A screen pushed on the stack, under Hexbot's top bar with its back button. */
+/**
+ * A screen pushed on the stack, under Hexbot's top bar with its back button.
+ * A chat floats as one rounded pane on the canvas, bar and all, as the
+ * desktop's chat pane does; grouped screens such as Settings already read as
+ * cards on grey and fill the screen.
+ */
 export function Pushed({
   background = 'background',
   center,
@@ -41,18 +46,29 @@ export function Pushed({
 }) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
+  const keyboard = useKeyboardVisible()
+  const bar = (
+    <TopBar
+      center={center}
+      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+      testID={testID}
+      title={title}
+      trailing={trailing}
+    />
+  )
+
+  if (background === 'background') {
+    return (
+      <Pane keyboard={keyboard}>
+        {bar}
+        <View style={styles.fill}>{children}</View>
+      </Pane>
+    )
+  }
 
   return (
     <View style={[styles.fill, { backgroundColor: theme[background] }]}>
-      <View style={{ paddingTop: insets.top }}>
-        <TopBar
-          center={center}
-          onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-          testID={testID}
-          title={title}
-          trailing={trailing}
-        />
-      </View>
+      <View style={{ paddingTop: insets.top }}>{bar}</View>
       <View style={styles.fill}>{children}</View>
     </View>
   )

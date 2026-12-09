@@ -1910,16 +1910,16 @@ function MobileApp({ children }: { children?: ReactNode }) {
                   ? 'Open this chat to send'
                   : undefined,
     error: mobile.chat.error || mobile.error || stoppedElsewhere?.text || null,
-    // A turn that stopped names who stopped; anything else, such as a refused
-    // send, is its own heading.
-    errorTitle: (() => {
+    // A turn that stopped is explained in the bot's name; anything else, such
+    // as a refused send, is its own heading.
+    errorBot: (() => {
       if (route?.kind !== 'section' || (mobile.error && !mobile.chat.error)) return undefined
       const owner = botByName(route.bot.name) ?? route.bot
       return stoppedElsewhere ||
         (mobile.chat.error &&
           owner.status === 'stopped' &&
           owner.status_detail?.section_id === route.section.id)
-        ? `${route.bot.display_name} stopped`
+        ? route.bot.display_name
         : undefined
     })(),
     errorAt:

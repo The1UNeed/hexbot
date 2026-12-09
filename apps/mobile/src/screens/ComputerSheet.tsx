@@ -490,7 +490,7 @@ export function ComputerSheet({
         {placeholder(
           "Your bots aren't using their computer. Turn on Use the bots' computer in Settings, Environments.",
           onSettings
-            ? { label: 'Open Computers', onPress: onSettings, testID: 'computer-settings' }
+            ? { label: 'Open Environments', onPress: onSettings, testID: 'computer-settings' }
             : undefined
         )}
       </View>

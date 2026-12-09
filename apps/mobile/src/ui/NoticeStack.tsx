@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons'
 import { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 
-import { withAlpha } from './Badge'
 import { Button, IconButton } from './Button'
 import { Text } from './Text'
 import { radius, useTheme } from './theme'
@@ -38,12 +37,6 @@ export function sortNotices(notices: Notice[]): Notice[] {
 
 const ICONS = { danger: 'alert-circle', info: 'notifications', warning: 'warning' } as const
 
-function clock(time: number | undefined) {
-  return time
-    ? new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    : null
-}
-
 function NoticeCard({
   notice,
   more,
@@ -55,7 +48,6 @@ function NoticeCard({
 }) {
   const theme = useTheme()
   const color = theme[notice.tone]
-  const time = clock(notice.time)
 
   return (
     <View
@@ -70,13 +62,6 @@ function NoticeCard({
       ]}
       testID={notice.testID}
     >
-      <View
-        pointerEvents="none"
-        style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: withAlpha(color, theme.scheme === 'dark' ? 0.16 : 0.06) }
-        ]}
-      />
       <View style={styles.header}>
         <Ionicons
           color={notice.tone === 'info' ? theme.text : color}
@@ -84,7 +69,7 @@ function NoticeCard({
           size={17}
         />
         {/* A notice without detail, such as a refused send, has its reason as the title: all of it shows. */}
-        <Text numberOfLines={notice.detail ? 1 : undefined} style={styles.title} variant="subhead">
+        <Text numberOfLines={notice.detail ? 2 : undefined} style={styles.title} variant="subhead">
           {notice.title}
         </Text>
         {more ? (
@@ -100,11 +85,6 @@ function NoticeCard({
             </Text>
           </Pressable>
         ) : null}
-        {time ? (
-          <Text tone="muted" variant="caption">
-            {time}
-          </Text>
-        ) : null}
         {notice.onDismiss ? (
           <IconButton
             accessibilityLabel="Dismiss"
@@ -119,7 +99,7 @@ function NoticeCard({
         ) : null}
       </View>
       {notice.detail ? (
-        <Text style={styles.inset} tone="muted" variant="footnote">
+        <Text numberOfLines={3} style={styles.inset} tone="muted" variant="footnote">
           {notice.detail}
         </Text>
       ) : null}
@@ -132,7 +112,7 @@ function NoticeCard({
               onPress={action.onPress}
               size="small"
               testID={`${notice.testID}-action`}
-              variant={action.primary ? 'primary' : 'secondary'}
+              variant={action.primary ? 'secondary' : 'plain'}
             />
           ))}
         </View>
@@ -142,8 +122,8 @@ function NoticeCard({
 }
 
 /**
- * The chat's notices above its composer: the most urgent card in front, the
- * others peeking out behind it, all of them on "N more".
+ * The chat's notices above its composer: the most urgent card, the others
+ * on "N more". Flat on solid colour; only the icon carries the tone.
  */
 export function NoticeStack({ notices }: { notices: Notice[] }) {
   const theme = useTheme()
@@ -173,27 +153,8 @@ export function NoticeStack({ notices }: { notices: Notice[] }) {
     )
   }
 
-  const layers = Math.min(rest.length, 2)
-
   return (
-    <View style={{ paddingTop: layers * 6 }} testID="notices">
-      {Array.from({ length: layers }, (_, layer) => (
-        <View
-          key={layer}
-          pointerEvents="none"
-          style={[
-            styles.layer,
-            {
-              backgroundColor: theme.surface,
-              borderColor: theme.hairline,
-              bottom: (layer + 1) * 6,
-              left: (layer + 1) * 12,
-              right: (layer + 1) * 12,
-              top: (layers - layer - 1) * 6
-            }
-          ]}
-        />
-      ))}
+    <View testID="notices">
       <NoticeCard
         key={front.id}
         more={rest.length}
@@ -219,11 +180,6 @@ const styles = StyleSheet.create({
   dismiss: { marginVertical: -4 },
   header: { alignItems: 'center', flexDirection: 'row', gap: 8, minHeight: 24 },
   inset: { paddingLeft: 25, paddingRight: 6 },
-  layer: {
-    borderRadius: radius.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    position: 'absolute'
-  },
   less: { alignSelf: 'flex-end', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 },
   list: { gap: 6 },
   more: { borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 },

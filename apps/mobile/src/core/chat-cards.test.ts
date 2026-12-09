@@ -27,12 +27,13 @@ vi.mock('../ui/PluginIcon', () => ({ PluginIcon: () => null }))
 vi.mock('../screens/MediaAttachment', () => ({ MediaAttachment: () => null }))
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
 vi.mock('../ui', async () => {
-  const { createElement } = await import('react')
+  const { createContext, createElement } = await import('react')
   const format = await import('../ui/format')
   const view = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children)
   return {
     ...format,
+    InPane: createContext(false),
     Text: view, Screen: view, Glass: view, TopBar: () => null,
     EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, RoomFace: () => null, LoadingFace: () => null,

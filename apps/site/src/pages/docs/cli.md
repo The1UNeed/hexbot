@@ -122,7 +122,7 @@ hexbot heartbeat set owl "- Has Sam replied about the lease?"
 
 The checklist is also a plain file, `profiles/BOT/HEARTBEAT.md` in the daemon's data directory. `status`, `now`, and `set` need the daemon running.
 
-## Computers
+## Environments
 
 ```sh
 hexbot computers                           # every computer, what each offers, and its bots
