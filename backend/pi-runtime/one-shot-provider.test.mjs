@@ -71,3 +71,15 @@ test('daemon-auth providers keep their header and request hooks', async () => {
     assert.deepEqual(f.requests[1], {name: 'hexbot_provider_request', args: {provider, model: 'review-model', thinking: 'off', payload: {messages: []}}});
   }
 });
+test('a saved server never sends the placeholder key, even when the daemon cannot answer', async () => {
+  const placeholder = () => ({authorization: 'Bearer hexbot-server', 'x-api-key': 'hexbot-server'});
+  const f = fixture({provider: 'box', model: 'local', servers: ['box']}, () => ({headers: {authorization: 'Bearer saved'}}));
+  let event = {headers: placeholder()};
+  await f.handlers.before_provider_headers(event, {...f.context, model: {...f.context.model, baseUrl: 'http://box/v1'}});
+  assert.deepEqual(event.headers, {authorization: 'Bearer saved', 'x-api-key': null});
+  assert.deepEqual(f.requests[0], {name: 'hexbot_provider_auth', args: {provider: 'box', base_url: 'http://box/v1'}});
+  const down = fixture({provider: 'box', model: 'local', servers: ['box']}, () => { throw new Error('daemon unavailable'); });
+  event = {headers: placeholder()};
+  await assert.rejects(down.handlers.before_provider_headers(event, down.context), /daemon unavailable/);
+  assert.deepEqual(event.headers, {authorization: null, 'x-api-key': null});
+});

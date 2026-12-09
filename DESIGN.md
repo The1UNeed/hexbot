@@ -248,7 +248,8 @@ the terminal is granted per environment.
 - **Secrets:** the Vault (one KeePass file per user) never returns a secret
   to a bot; the daemon types logins and passes keys to one command at a
   time. Connector grants and keys live where bots' shells cannot read them,
-  except in Bypass. The model never sees an OAuth token.
+  except in Bypass. The model never sees an OAuth token. An OpenAI-compatible
+  server's key stays in the daemon's `.env`.
 - **Windows daemons** have no tool sandbox yet, so Manual and Auto refuse
   local commands, file tools, local Computer Use and Vault fills there.
 - **Usage data** is anonymous counts sent to PostHog only after the user

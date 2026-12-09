@@ -1734,6 +1734,9 @@ impl Runtime {
         let mut options = options;
         options["cwd"] = json!(cwd);
         options["home"] = json!(self.home);
+        // Servers from Settings, as they are now: a chat that switches to a
+        // server added after it started still sends that server its key.
+        options["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
         common::atomic_write(&dir.join("config.json"), options.to_string().as_bytes())?;
         for (name, bytes) in [
             (
@@ -5582,9 +5585,11 @@ impl Runtime {
                 "--extension".into(),
                 extension.to_string_lossy().into_owned(),
             ]);
+            let mut provider = saved.clone();
+            provider["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
             options
                 .env
-                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), saved.to_string());
+                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), provider.to_string());
             let (provider, model) = (
                 saved["provider"].as_str(),
                 saved["model"].as_str().filter(|s| !s.is_empty()),
@@ -5651,7 +5656,12 @@ impl Runtime {
                                     crate::providers::adapt_request(&self.home, bot, parent.map_or(&call_id, |s| &s.stored), args)
                                 }
                                 Some("hexbot_provider_auth") => {
-                                    crate::providers::request_auth(&self.home, bot, args["provider"].as_str().unwrap_or("")).await
+                                    let provider = args["provider"].as_str().unwrap_or("");
+                                    match crate::providers::server_auth(&self.home, bot, provider, args["base_url"].as_str()) {
+                                        Ok(Some(headers)) => Ok(headers),
+                                        Ok(None) => crate::providers::request_auth(&self.home, bot, provider).await,
+                                        Err(error) => Err(error),
+                                    }
                                 }
                                 _ => Err(Error::new(4302, "One-shot calls cannot use tools")),
                             }
@@ -6668,12 +6678,16 @@ impl Runtime {
                 crate::providers::adapt_request(&self.home, &s.bot, &s.stored, args)
             }
             "hexbot_provider_auth" => {
-                crate::providers::request_auth(
+                let provider = args["provider"].as_str().unwrap_or("");
+                match crate::providers::server_auth(
                     &self.home,
                     &s.bot,
-                    args["provider"].as_str().unwrap_or(""),
-                )
-                .await
+                    provider,
+                    args["base_url"].as_str(),
+                )? {
+                    Some(headers) => Ok(headers),
+                    None => crate::providers::request_auth(&self.home, &s.bot, provider).await,
+                }
             }
             "hexbot_mcp_servers" => {
                 let raw: String = store::open(&self.home)?.query_row(
@@ -9795,6 +9809,35 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         let workspace = json!(fs::canonicalize(home.workspace()).unwrap());
         assert_eq!(config["cwd"], workspace);
         assert_eq!(runtime.session_settings(&s).unwrap()["cwd"], workspace);
+    }
+    /// A chat stored before a server was added still sends that server its key.
+    #[tokio::test]
+    async fn reopened_sections_know_servers_added_after_they_started() {
+        let (home, runtime, _) = setup();
+        store::open(home.path())
+            .unwrap()
+            .execute(
+                "INSERT INTO native_sessions(stored_id,owner,bot,prompt,options) VALUES('first','alice','owl','frozen',?)",
+                [json!({"tools": [], "enabledToolsets": [], "servers": []}).to_string()],
+            )
+            .unwrap();
+        common::update_config(home.path(), |cfg| {
+            cfg["custom_providers"] =
+                json!([{"name":"box","base_url":"http://127.0.0.1:1/v1","models":["m"]}]);
+            Ok(())
+        })
+        .unwrap();
+        runtime.open_session("alice", "owl", "first").await.unwrap();
+        let config: Value = serde_json::from_str(
+            &fs::read_to_string(
+                store::session_dir(home.path(), "first")
+                    .unwrap()
+                    .join("config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["servers"], json!(["box", "custom:box"]));
     }
     /// Fast mode follows the bot's switch, on a model that offers it, where someone waits.
     #[tokio::test]

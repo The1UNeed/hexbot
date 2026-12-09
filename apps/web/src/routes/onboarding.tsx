@@ -44,6 +44,7 @@ import { avatarPng, type AvatarStyle, botFace, randomStyle } from '../lib/avatar
 import { type DaemonProgress, getBridge, hasLocalRuntime, isElectron } from '../lib/bridge'
 import { cn } from '../lib/cn'
 import { connectTo, setLocalDaemonPort } from '../lib/connection'
+import { SERVER_DESCRIPTION, SERVER_PROVIDER } from '../lib/servers'
 import type {
   Bot,
   BotCreateInput,
@@ -617,16 +618,26 @@ function ProvidersStep({
     void refresh()
   }, [refresh])
 
-  const configured = (providers ?? []).filter(item => item.configured === true)
+  const configured = (providers ?? []).filter(
+    item => item.configured === true && item.id !== SERVER_PROVIDER
+  )
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
 
     // Connected first, then subscription sign-ins, then the long tail of keys.
-    const rank = (item: Provider) => (item.configured ? 0 : isSubscription(item) ? 1 : 2)
+    // The server row adds servers and is never connected itself.
+    const rank = (item: Provider) =>
+      item.configured && item.id !== SERVER_PROVIDER ? 0 : isSubscription(item) ? 1 : 2
 
     return (providers ?? [])
-      .filter(item => !query || `${item.label} ${item.id}`.toLowerCase().includes(query))
+      .filter(
+        item =>
+          !query ||
+          `${item.label} ${item.id} ${item.id === SERVER_PROVIDER ? SERVER_DESCRIPTION : ''}`
+            .toLowerCase()
+            .includes(query)
+      )
       .sort((left, right) => rank(left) - rank(right))
   }, [providers, search])
 
@@ -660,13 +671,15 @@ function ProvidersStep({
                   <Chip
                     tone={item.configured ? 'success' : isSubscription(item) ? 'accent' : 'neutral'}
                   >
-                    {item.configured
-                      ? 'Connected'
-                      : isSubscription(item)
-                        ? 'Subscription'
-                        : supportsApiKey(item)
-                          ? 'API key'
-                          : 'Setup required'}
+                    {item.id === SERVER_PROVIDER
+                      ? 'Your server'
+                      : item.configured
+                        ? 'Connected'
+                        : isSubscription(item)
+                          ? 'Subscription'
+                          : supportsApiKey(item)
+                            ? 'API key'
+                            : 'Setup required'}
                   </Chip>
                 </button>
                 {open ? (

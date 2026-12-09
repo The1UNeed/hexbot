@@ -659,7 +659,7 @@ export default function hexbot(pi: any) {
     const provider = ctx.model?.provider ?? config.provider;
     // The daemon says when this section runs fast; a fallback model never does.
     const payload = fastModel !== undefined && ctx.model?.id === fastModel ? fastPayload(ctx.model?.api, event.payload) : event.payload;
-    if (!['qwen-oauth', 'nous', 'openrouter', 'kimi-coding', 'kimi-coding-cn', 'moonshotai', 'moonshotai-cn', 'deepseek', 'zai', 'minimax', 'minimax-cn', 'minimax-oauth', 'custom', 'ollama'].includes(provider)) return payload === event.payload ? undefined : payload;
+    if (!['qwen-oauth', 'nous', 'openrouter', 'kimi-coding', 'kimi-coding-cn', 'moonshotai', 'moonshotai-cn', 'deepseek', 'zai', 'minimax', 'minimax-cn', 'minimax-oauth', 'custom', 'ollama'].includes(provider) && !(config.servers ?? []).includes(provider)) return payload === event.payload ? undefined : payload;
     const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_provider_request', args: {provider, model: ctx.model?.id, thinking: pi.getThinkingLevel(), payload}}));
     if (!raw) throw new Error('Provider request interrupted');
     const reply = JSON.parse(raw);
@@ -668,8 +668,12 @@ export default function hexbot(pi: any) {
   });
   pi.on('before_provider_headers', async (event: any, ctx: any) => {
     const provider = ctx.model?.provider ?? config.provider;
-    if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider)) return;
-    const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_provider_auth', args: {provider}}));
+    // A server from Settings gets its key for the address this request goes to.
+    const server = (config.servers ?? []).includes(provider);
+    if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider) && !server) return;
+    // Pi holds a placeholder key for it; never send that, even if the daemon cannot answer.
+    if (server) Object.assign(event.headers, {authorization: null, 'x-api-key': null});
+    const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_provider_auth', args: {provider, base_url: ctx.model?.baseUrl}}));
     if (!raw) throw new Error('Provider authentication interrupted');
     const reply = JSON.parse(raw);
     if (reply.error) throw new Error(reply.error);

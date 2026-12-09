@@ -1167,6 +1167,39 @@ export function providersClearKey(
   })
 }
 
+/**
+ * Ask an OpenAI-compatible server for its models. `id` names a saved server,
+ * whose key is used when the address keeps its origin.
+ */
+export function providersServerTest(params: {
+  api_key?: string
+  base_url: string
+  id?: string
+}): Promise<{ base_url: string; models: string[] }> {
+  return rpcCall<{ base_url: string; models: string[] }>('hexbot.providers.server_test', params)
+}
+
+/**
+ * Add an OpenAI-compatible server, or change the one `id` names. An omitted
+ * `api_key` keeps the saved key; an empty one removes it.
+ */
+export function providersServerSave(params: {
+  api_key?: string
+  base_url: string
+  context_length?: null | number
+  id?: string
+  name: string
+}): Promise<{ base_url: string; models: string[]; provider: string }> {
+  return rpcCall<{ base_url: string; models: string[]; provider: string }>(
+    'hexbot.providers.server_save',
+    params
+  )
+}
+
+export function providersServerRemove(id: string): Promise<{ provider: string }> {
+  return rpcCall<{ provider: string }>('hexbot.providers.server_remove', { id })
+}
+
 export function providersLoginStart(provider: string): Promise<ProviderLogin> {
   return rpcCall<ProviderLogin>('hexbot.providers.login_start', { provider })
 }
