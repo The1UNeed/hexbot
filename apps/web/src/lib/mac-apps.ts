@@ -1,6 +1,6 @@
 /**
  * The Mac apps a Mac can share with bots (`apple.rs` on the daemon), in the
- * order Settings, Computers shows them. Each is turned on for bots as its
+ * order Settings, Environments shows them. Each is turned on for bots as its
  * own plugin in Settings, Plugins; a Mac shares it here.
  */
 export const MAC_APPS: { description: string; id: string; name: string }[] = [

@@ -75,3 +75,12 @@ daemon downloads them only when you choose a local model:
 The licenses and notices of the third-party software each Hexbot package
 includes are in THIRD_PARTY_NOTICES beside this file, in the hexbot-install
 --license output, and in the app under Settings, About, Licenses.
+
+Bot faces are Hexbot's own artwork under this repository's license. The
+outlines were drawn by hand in a 100-unit space, the capsule eyes are those
+of the Hexbot icon, and the motion engine (apps/web/src/lib/face-motion.ts)
+and emotion rules were written for Hexbot. No face engine, geometry,
+behaviour data, sounds or other assets are taken from xAI's bot or Grok
+products, the Morph Bot reconstruction in iduu/grokbot-animation (proposed
+in #123 and closed), or Cursor; none of #123's code, timings, curves or
+shapes is used. Sound cues are synthesised at run time from sine notes.

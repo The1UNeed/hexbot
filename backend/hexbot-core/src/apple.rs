@@ -1,7 +1,7 @@
 //! Mac apps: Calendar, Reminders, Contacts, Notes, Mail and Messages on a
 //! Mac, and where the Mac is (Location), for bots. Each is a connector the user turns on for each bot in
 //! Settings, Plugins (`apple_calendar`, ...), and each Mac decides which of
-//! its apps bots may use, in Settings, Computers:
+//! its apps bots may use, in Settings, Environments:
 //!
 //! - this computer, when the daemon runs on macOS: `computers.host.mac_apps`
 //!   in config.yaml, set by the owner from any app;
@@ -118,7 +118,7 @@ pub(crate) fn host_apps(home: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// This computer's Mac apps as Settings, Computers shows them: `here`, as
+/// This computer's Mac apps as Settings, Environments shows them: `here`, as
 /// the owner sets them from any app.
 pub(crate) fn host_entry(home: &Path) -> Result<Value> {
     Ok(if host_is_mac() {
@@ -190,7 +190,7 @@ pub(crate) fn pick(
             Error::new(
                 4210,
                 format!(
-                    "{want} doesn't share {} with bots now: it isn't a Mac, Hexbot isn't open there, or the app is off under Mac apps in Settings, Computers. Leave device out to use a Mac that shares it.",
+                    "{want} doesn't share {} with bots now: it isn't a Mac, Hexbot isn't open there, or the app is off under Mac apps in Settings, Environments. Leave device out to use a Mac that shares it.",
                     app.name
                 ),
             )
@@ -199,7 +199,7 @@ pub(crate) fn pick(
             Error::new(
                 4210,
                 format!(
-                    "No Mac shares {} with bots now. The user turns it on under Mac apps in Settings, Computers, on a Mac where Hexbot is open.",
+                    "No Mac shares {} with bots now. The user turns it on under Mac apps in Settings, Environments, on a Mac where Hexbot is open.",
                     app.name
                 ),
             )
@@ -224,7 +224,7 @@ pub(crate) async fn call(
             return Err(Error::new(
                 4302,
                 format!(
-                    "This computer doesn't share {} with bots now. The user turns it on under Mac apps in Settings, Computers.",
+                    "This computer doesn't share {} with bots now. The user turns it on under Mac apps in Settings, Environments.",
                     app.name
                 ),
             ));

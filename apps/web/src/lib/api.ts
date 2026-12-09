@@ -1,6 +1,6 @@
 /**
  * Typed wrappers for every daemon method the client calls: the `hexbot.*`
- * surface and chat contract from docs/api.md.
+ * surface and chat contract from DESIGN.md, "Architecture".
  * Everything goes through the active RPC client, so
  * a call before the connection is up rejects with `NotConnectedError`.
  */
@@ -147,7 +147,7 @@ export function daemonInfo(): Promise<DaemonInfo> {
   return rpcCall<DaemonInfo>('hexbot.info')
 }
 
-/** Ask the daemon to update itself to `version` (docs/api.md, "Updates"). */
+/** Ask the daemon to update itself to `version` (DESIGN.md, "Architecture"). */
 export function updateRequest(version: string): Promise<{
   accepted: boolean
   method: 'desktop' | 'service'
@@ -161,7 +161,7 @@ export function updateStatus(): Promise<DaemonUpdateStatus> {
   return rpcCall<DaemonUpdateStatus>('hexbot.update.status')
 }
 
-// Update everything (docs/api.md, "Updates").
+// Update everything (DESIGN.md, "Architecture").
 
 /** The newest build on a track, and whether this daemon would take it. */
 export const updateCheck = (track?: 'nightly' | 'stable') =>

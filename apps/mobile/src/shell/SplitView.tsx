@@ -1,7 +1,6 @@
 import {
   Button,
   Host,
-  Menu,
   NavigationDestination,
   NavigationSplitView,
   NavigationStack,
@@ -47,13 +46,12 @@ import {
 /**
  * The app on iOS: SwiftUI's split view, like Messages on iPad. The sidebar is
  * Hexbot's chat list; what you choose opens beside it. Where there is no room
- * for two columns (iPhone, iPhone Duo closed) it collapses to the list and
- * pushes what you choose, with native back.
+ * for two columns the app uses `PhoneStack` instead.
  *
- * Only what iOS has to place is native: the split view and the top bars'
- * items, which it moves into the side rail on iPhone Duo closed and against
- * the fold when it is half open. Everything inside the columns, including
- * the list's grid button and Search, is Hexbot's own.
+ * Used only where the list and the chat fit side by side (`layout.ts`);
+ * narrower screens use Hexbot's own stack (`PhoneStack.tsx`). Only what iOS
+ * has to place is native: the columns and their bars. Everything inside the
+ * columns, including the list's + and Search, is Hexbot's own.
  */
 export function SplitView() {
   const app = useAppScreens()
@@ -72,11 +70,22 @@ export function SplitView() {
    */
   const onScreen = useRef(new Set<string>())
   const check = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A window narrowed below the split width takes this view away, and its
+  // columns report going off screen: that is not going back to the list.
+  const gone = useRef(false)
+  useEffect(
+    () => () => {
+      gone.current = true
+      if (check.current) clearTimeout(check.current)
+    },
+    []
+  )
   const settle = () => {
     if (check.current) clearTimeout(check.current)
     check.current = setTimeout(() => {
       check.current = null
       const now = latest.current
+      if (gone.current) return
       if (!onScreen.current.size && (now.selected || now.panels.length)) now.select(null)
     }, 400)
   }
@@ -125,13 +134,12 @@ function Column({ children }: { children: ReactElement }) {
 
 function Sidebar({ app }: { app: AppScreens }) {
   const home = app.homeProps
-  const canCreate = !!(home.onNewBot || home.onNewRoom)
   const covered = useCovered()
 
   return (
     <Toolbar
       modifiers={[
-        // No title, as in the list's own header: your initials, then +.
+        // No title, as in the list's own header: your initials; + is in the dock.
         navigationBarTitleDisplayMode('inline'),
         ignoreSafeArea({ edges: 'vertical', regions: covered ? 'all' : 'container' })
       ]}
@@ -159,22 +167,6 @@ function Sidebar({ app }: { app: AppScreens }) {
             <RNHostView matchContents>
               <DaemonSwitch daemon={home.daemon} onPress={home.onSwitchDaemon} />
             </RNHostView>
-          </ToolbarItem>
-        ) : null}
-        {canCreate ? (
-          <ToolbarItem placement="topBarTrailing">
-            <Menu
-              label="New"
-              modifiers={[accessibilityLabel('New bot or room')]}
-              systemImage="plus"
-            >
-              {home.onNewBot ? (
-                <Button label="New bot" onPress={home.onNewBot} systemImage="face.smiling" />
-              ) : null}
-              {home.onNewRoom ? (
-                <Button label="New room" onPress={home.onNewRoom} systemImage="person.2" />
-              ) : null}
-            </Menu>
           </ToolbarItem>
         ) : null}
       </Toolbar.Content>

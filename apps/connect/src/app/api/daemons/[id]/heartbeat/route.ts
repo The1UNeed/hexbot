@@ -7,7 +7,7 @@ const schema = z.object({ port: z.number().int().min(1).max(65535) }).strict();
 /**
  * Through Cloudflare a heartbeat records nothing and reads nothing: online state comes from probing the
  * daemon's address, and a database query every five minutes per daemon would keep the database from
- * ever scaling to zero (docs/connect.md, "Online state"). Daemons of every version keep sending it, so it
+ * ever scaling to zero (DESIGN.md, "Architecture"). Daemons of every version keep sending it, so it
  * still answers. Only fake tunnels need it, for the loopback port.
  */
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {

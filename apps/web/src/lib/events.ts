@@ -1,6 +1,6 @@
 /**
  * Routes gateway notifications to store actions. The mapping table in
- * docs/client-architecture.md is the spec:
+ * DESIGN.md, "Architecture" is the spec:
  *
  *   message.start          begin assistant message (streaming)
  *   message.delta          append text

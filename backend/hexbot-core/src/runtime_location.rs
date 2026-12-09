@@ -1,5 +1,5 @@
 //! `hexbot_location`: where the user is, from a device they chose to share
-//! it on. A Mac shares it as one of its Mac apps (Settings, Computers), a
+//! it on. A Mac shares it as one of its Mac apps (Settings, Environments), a
 //! phone in Hexbot's own settings there. A bot asks for the position when it
 //! needs it; nothing is tracked or kept. The tool is in the bot's own chat
 //! and its jobs only, like the other connectors of the user's own things.
@@ -73,7 +73,7 @@ impl Runtime {
                 None => {
                     return Err(Error::new(
                         4210,
-                        "No device shares its location now. The user turns it on in Hexbot's settings on their phone, or under Mac apps in Settings, Computers on a Mac, and Hexbot must be open there. Tell the user.",
+                        "No device shares its location now. The user turns it on in Hexbot's settings on their phone, or under Mac apps in Settings, Environments on a Mac, and Hexbot must be open there. Tell the user.",
                     ));
                 }
             },

@@ -2,7 +2,7 @@
 //! each is given to. Setup stays with each kind (`hexbot.connectors.setup`,
 //! the skill's own prerequisites); this module lists what is ready and
 //! assigns it to bots in one call. Computer Use is one of its connectors:
-//! the screens of a bot's environments, which Settings, Computers chooses
+//! the screens of a bot's environments, which Settings, Environments chooses
 //! (`machines.rs`).
 //!
 //! A package installs an MCP server with the skills that explain it, or

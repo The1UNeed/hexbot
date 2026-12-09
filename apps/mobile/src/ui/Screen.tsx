@@ -12,8 +12,8 @@ export interface ScreenProps {
   testID: string
   /** Safe-area edges to pad. Screens with a floating bottom bar leave out `bottom`. */
   edges?: Edge[]
-  /** `grouped` for settings-style screens. */
-  background?: 'background' | 'grouped'
+  /** `grouped` for settings-style screens, `canvas` behind a floating pane. */
+  background?: 'background' | 'canvas' | 'grouped'
   /** Lift the content above the keyboard. */
   avoidKeyboard?: boolean
 }

@@ -1,7 +1,7 @@
 # Tests and builds on every pull request and every push to main. Publishes
 # nothing.
 # release.yml calls this workflow before it builds packages, so a release
-# runs the same checks as a pull request (docs/channels.md, docs/testing.md).
+# runs the same checks as a pull request (DESIGN.md, "Channels", AGENTS.md, "Verify").
 name: CI
 
 # A branch is checked through its pull request. Pushing a branch with an open

@@ -1173,7 +1173,7 @@ fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
     Ok(if names.is_empty() {
         json!({
             "ok": false,
-            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Computers; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
+            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Environments; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
         })
     } else {
         json!({"ok": true, "message": format!("Shared now by {}.", names.join(", "))})
@@ -1253,9 +1253,9 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         let host = crate::machines::host_desktop_on(home)?;
         // What to do about the bots' computer: set it up, then turn it on.
         let vm_note = match (on, cua) {
-            (false, true) => "The bots' computer is off; turn it on in Settings, Computers.",
+            (false, true) => "The bots' computer is off; turn it on in Settings, Environments.",
             (false, false) => {
-                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Computers."
+                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Environments."
             }
             _ => "The bots' computer needs Cua (uv tool install cua) and Docker here.",
         };
@@ -1268,7 +1268,7 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
                 json!({"ok":true,"message":format!("This computer's screen is shared. {vm_note}")})
             }
             (false, false) => {
-                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Computers; your own computers share theirs from Hexbot there.")})
+                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Environments; your own computers share theirs from Hexbot there.")})
             }
         });
     }

@@ -400,7 +400,7 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
   const step = useComputer(state => state.step)
   const [open, setOpen] = useState(false)
   // computer_use means a desktop on any computer; this tab is the bots'
-  // computer, so it waits for Settings, Computers to say whether this bot
+  // computer, so it waits for Settings, Environments to say whether this bot
   // works there. Only a daemon from before computers goes by its tools.
   const computers = useComputers(state => state.computers)
   const older = useComputers(state => state.older)
@@ -504,14 +504,14 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
         <Monitor className="text-muted" size={20} />
         <p className="max-w-64 text-[length:var(--text-secondary)] text-muted">
           Your bots aren't using their computer. Turn on Use the bots' computer in Settings,
-          Computers.
+          Environments.
         </p>
         <Button
           onClick={() => void navigate({ params: { tab: 'computer' }, to: '/settings/$tab' })}
           size="sm"
           variant="secondary"
         >
-          Open Computers
+          Open Environments
         </Button>
       </Placeholder>
     )

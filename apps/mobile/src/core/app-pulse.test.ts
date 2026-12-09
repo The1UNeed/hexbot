@@ -11,7 +11,10 @@ const state = vi.hoisted(() => ({
   event: (_event: unknown) => {},
   chat: null as ChatScreenProps | null,
   navigate: vi.fn(),
+  pathname: '/',
   platform: { OS: 'ios' },
+  // Wide enough for the list beside the chat, as on iPad; a phone is narrower.
+  width: 1024,
   screens: null as AppScreens | null
 }))
 
@@ -25,6 +28,7 @@ vi.mock('react-native', async () => {
     ActivityIndicator: () => null,
     StyleSheet: { absoluteFill: {} },
     Platform: state.platform,
+    useWindowDimensions: () => ({ height: 1000, width: state.width }),
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) }
   }
@@ -33,7 +37,7 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
 vi.mock('expo-status-bar', () => ({ StatusBar: () => null }))
 // The native navigator is Expo Router's; the app only asks it to show the chat route.
-vi.mock('expo-router', () => ({ router: { navigate: state.navigate } }))
+vi.mock('expo-router', () => ({ router: { navigate: state.navigate }, usePathname: () => state.pathname }))
 vi.mock('expo-linking', () => ({ useURL: () => null }))
 vi.mock('expo-web-browser', () => ({ maybeCompleteAuthSession() {} }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'message' }))
@@ -155,7 +159,9 @@ beforeEach(() => {
   rooms = []
   state.chat = null
   state.navigate.mockReset()
+  state.pathname = '/'
   state.platform.OS = 'ios'
+  state.width = 1024
   state.screens = null
   state.request.mockReset().mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
     if (method === 'hexbot.info') return { one_chat: true, install_id: 'first' }
@@ -333,7 +339,7 @@ it('on iOS, opens a chat, Settings and Bots & jobs from the sidebar', async () =
   await waitFor(() => expect(state.screens!.selected).toBe('library'))
 })
 
-it('opens Settings and Bots & jobs from your initials and the grid button', async () => {
+it('opens Settings and Bots & jobs beside the list where there is room', async () => {
   renderApp()
   await screen.findByRole('button', { name: 'Bot Owl' })
   act(() => state.screens!.homeProps.onOpenSettings!())
@@ -353,7 +359,17 @@ it('on Android, pushes Settings and Bots & jobs on the stack', async () => {
   expect(state.navigate).toHaveBeenCalledWith('/bots')
 })
 
-it('offers a new bot and a new room from the bar', async () => {
+it('on an iPhone, pushes Settings and Bots & jobs on the stack like Android', async () => {
+  state.width = 390
+  renderApp()
+  await screen.findByRole('button', { name: 'Bot Owl' })
+  state.screens!.homeProps.onOpenSettings!()
+  expect(state.navigate).toHaveBeenCalledWith('/settings')
+  state.screens!.homeProps.onOpenLibrary!()
+  expect(state.navigate).toHaveBeenCalledWith('/bots')
+})
+
+it('offers a new bot and a new room from the dock', async () => {
   renderApp()
   await screen.findByRole('button', { name: 'Bot Owl' })
   expect(state.screens!.homeProps.onNewBot).toBeTypeOf('function')
@@ -1272,4 +1288,42 @@ it('shows the running ask immediately when opening a busy chat mid-call and pres
   expect(state.chat!.items.filter(item => item.kind === 'ask')).toMatchObject([
     { before: 'Messaging', name: 'Yak', running: true }
   ])
+})
+
+it('on iOS, keeps the open chat when the window crosses the split width', async () => {
+  state.width = 400
+  const view = renderApp()
+  fireEvent.click(await screen.findByRole('button', { name: 'Bot Owl' }))
+  await screen.findByTestId('chat')
+  expect(state.navigate).toHaveBeenCalledWith('/chat')
+  // Wider: the split view takes over and shows the same chat beside the list.
+  state.navigate.mockClear()
+  state.width = 1024
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.screens!.selected).toBe('bot-owl'))
+  expect(state.navigate).not.toHaveBeenCalled()
+  // Narrower again: the stack shows it as its pushed chat.
+  state.width = 400
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.navigate).toHaveBeenCalledWith('/chat'))
+  expect(screen.getByTestId('chat')).toBeTruthy()
+})
+
+it('on iOS, keeps Settings and Bots & jobs open when the window crosses the split width', async () => {
+  state.width = 400
+  const view = renderApp()
+  await screen.findByRole('button', { name: 'Bot Owl' })
+  state.screens!.homeProps.onOpenSettings!()
+  expect(state.navigate).toHaveBeenCalledWith('/settings')
+  state.pathname = '/settings'
+  // Wider: the split view shows Settings beside the list.
+  state.width = 1024
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.screens!.selected).toBe('settings'))
+  act(() => state.screens!.select('library'))
+  // Narrower again: the stack opens Bots & jobs.
+  state.navigate.mockClear()
+  state.width = 400
+  view.rerender(createElement(App, null, createElement(Routes)))
+  await waitFor(() => expect(state.navigate).toHaveBeenCalledWith('/bots'))
 })

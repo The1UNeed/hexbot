@@ -1,6 +1,6 @@
 /**
  * Every computer bots can use and the bots on each (`machines.rs`). Loaded
- * when Settings, Computers or onboarding shows it; `hexbot.computers.changed`
+ * when Settings, Environments or onboarding shows it; `hexbot.computers.changed`
  * keeps it current as computers come online, go away, or change bots.
  */
 

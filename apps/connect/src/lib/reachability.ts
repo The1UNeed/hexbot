@@ -6,7 +6,7 @@ import { daemonOrigin } from "./daemons";
 /**
  * A daemon counts as online only when its address answers. Connect keeps no
  * background record of daemons: heartbeats no longer reach the database, so it
- * can scale to zero between the requests people make (docs/connect.md,
+ * can scale to zero between the requests people make (DESIGN.md, "Architecture",
  * "Online state").
  *
  * - `online`: the address answers and, when a key is known, proves the daemon's identity.

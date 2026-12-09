@@ -3040,7 +3040,7 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                 }
                 "hexbot.update.status" => update_status(home).await,
                 // The fleet's track: the daemon moves when the new track has a
-                // newer build, and every app moves with it (docs/channels.md).
+                // newer build, and every app moves with it (DESIGN.md, "Channels").
                 "hexbot.update.set_track" => {
                     let track = match p.get("track").and_then(Value::as_str) {
                         Some(track @ ("stable" | "nightly")) => track,

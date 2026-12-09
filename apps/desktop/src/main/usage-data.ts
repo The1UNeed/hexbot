@@ -3,7 +3,7 @@ import { sendUsageEvent, type UsageContext, usageDay, type UsageProperties } fro
 import { app } from 'electron'
 import { desktopStateFile, readDesktopState, updateDesktopState } from './desktop-state'
 
-// Anonymous usage data from the app itself (docs/usage-data.md). Off until the
+// Anonymous usage data from the app itself (DESIGN.md, "Security and privacy"). Off until the
 // user turns it on in the setup guide or Settings, Privacy. The daemon has its
 // own switch, because a client-only app may connect to someone else's daemon.
 

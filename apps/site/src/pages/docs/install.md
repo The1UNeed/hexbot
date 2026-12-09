@@ -103,13 +103,13 @@ Full asks where Hexbot should run:
 
 Client opens straight on the connect screen.
 
-Setup then asks about you (your name, your work, and how bots should speak to you), then for a model provider and your default models. Next it suggests accounts for your bots to help with: Microsoft or Google, which you sign in to, then GitHub, X, and web search, followed by the other connectors. Connect any of them or skip; add them later in Settings, Plugins. Then it asks where bots can work: the bots' computer (suggested, when it can run here), this computer, or both, and whether they get Computer Use, to see and use those computers' screens. Change them later in Settings, Computers and Settings, Plugins.
+Setup then asks about you (your name, your work, and how bots should speak to you), then for a model provider and your default models. Next it suggests accounts for your bots to help with: Microsoft or Google, which you sign in to, then GitHub, X, and web search, followed by the other connectors. Connect any of them or skip; add them later in Settings, Plugins. Then it asks where bots can work: the bots' computer (suggested, when it can run here), this computer, or both, and whether they get Computer Use, to see and use those computers' screens. Change them later in Settings, Environments and Settings, Plugins.
 
 Setup finishes by creating HexBot, your primary bot, and opening your chat with it. [Quick start](/docs/quick-start/) walks through each step. Model providers and optional tool services bill your own accounts.
 
 The daemon must keep running and the computer must stay awake for remote devices and scheduled work. Closing the window keeps Full running your bots and Client receiving notifications. On macOS the window hides; on Linux it minimizes, so you can restore it from the dock or task switcher even without a tray icon. Launching the app again can also restore it, depending on your Linux desktop's activation support. GNOME Wayland has not been verified.
 
-To exit, choose **Quit** from the app menu on macOS, **File > Quit** on Linux, or **Quit** from the tray menu. Quitting stops an app-owned daemon unless "Start the daemon at login" is on in Settings, Network. Logging out or shutting down still exits the app. Closing or quitting Client does not stop the daemon on another computer. For a daemon without the app, install [Headless](#headless). For a second device, turn on **Allow other devices** in Settings, Network and follow [Pairing and LAN](/docs/pairing-and-lan/).
+To exit, choose **Quit** from the app menu on macOS, **File > Quit** on Linux, or **Quit** from the tray menu. Quitting stops an app-owned daemon unless "Start the daemon at login" is on in Settings, Clients. Logging out or shutting down still exits the app. Closing or quitting Client does not stop the daemon on another computer. For a daemon without the app, install [Headless](#headless). For a second device, turn on **Allow other devices** in Settings, Clients and follow [Pairing and LAN](/docs/pairing-and-lan/).
 
 ## Headless
 

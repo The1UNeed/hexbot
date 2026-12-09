@@ -1043,7 +1043,7 @@ export function NetworkSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Pair devices with this daemon over your local network.">
+      <Heading description="Pair phones and computers with this daemon over your local network.">
         Network
       </Heading>
       {reconnecting ? (
@@ -1116,9 +1116,9 @@ export function NetworkSettings(): React.JSX.Element {
           footer={
             network?.lan_enabled
               ? undefined
-              : 'Turn on network access above to create a link for another device.'
+              : 'Turn on network access above to create a link for another client.'
           }
-          title="Paired devices"
+          title="Paired clients"
         >
           {devices.map(device => (
             <Row
@@ -1157,7 +1157,7 @@ export function NetworkSettings(): React.JSX.Element {
           ) : null}
         </Group>
         {code && network?.lan_enabled && !reconnecting ? (
-          <Group title="Pair another device">
+          <Group title="Pair another client">
             <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-4">
               <div>
                 <p className="font-mono text-[28px] tracking-[0.2em]">{code.code}</p>

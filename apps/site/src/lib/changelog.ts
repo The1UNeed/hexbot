@@ -1,5 +1,5 @@
 // The changelog page renders docs/releases/<version>.md, the same files the
-// release workflow hands to GitHub as release notes (docs/release.md).
+// release workflow hands to GitHub as release notes (AGENTS.md, "Releases").
 
 // Sorts versions newest first. A plain X.Y.Z ranks above its own prereleases.
 export function newestFirst(a: string, b: string): number {

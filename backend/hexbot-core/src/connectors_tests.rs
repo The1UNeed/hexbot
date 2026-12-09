@@ -133,7 +133,7 @@ async fn testing_computer_use_says_which_screens_bots_reach_and_never_marks_it_b
     let test = rpc(h, "hexbot.connectors.test", json!({"id":"computer_use"})).await;
     let message = test["message"].as_str().unwrap();
     assert!(
-        message.contains("is off; turn it on in Settings, Computers"),
+        message.contains("is off; turn it on in Settings, Environments"),
         "{message}"
     );
     assert!(!message.contains("uv tool install"), "{message}");

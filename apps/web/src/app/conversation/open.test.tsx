@@ -424,7 +424,7 @@ it("shows a failure with nowhere else to show, such as a dream's, in an empty ch
       : reply(method, input)
   )
   render(<ConversationColumn />)
-  expect(await screen.findByTestId('stopped-card')).toHaveTextContent('fetch failed')
+  expect(await screen.findByTestId('stopped-card')).toHaveTextContent("Owl couldn't reach its provider")
   // The card floats above the composer; the empty chat keeps its welcome.
   expect(await screen.findByRole('heading', { name: 'Owl' })).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))

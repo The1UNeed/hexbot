@@ -1,5 +1,5 @@
 //! The desktop apps connected to this daemon, for Update everything
-//! (docs/channels.md, "Updating everything at once"). Each app reports its
+//! (DESIGN.md, "Channels"). Each app reports its
 //! version and its updater on its own connection. The client that plans a
 //! run lists them and has the daemon pass prepare, commit or cancel on to
 //! one app. Like `machines.rs`, the daemon only relays: each app updates

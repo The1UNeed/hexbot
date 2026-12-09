@@ -62,11 +62,11 @@ waits for its result. If uploading fails after a successful build,
 the upload without rebuilding. Both workflows show their stages and logs in
 Expo. Apple decides when a reviewed build reaches public testers. Maintainer
 setup is in
-`apps/mobile/README.md` and `docs/release.md`.
+`AGENTS.md`, Releases.
 
 ## Connect locally
 
-Enable local connections on your daemon. Open Settings, Devices on an
+Enable local connections on your daemon. Open Settings, Clients on an
 existing client, or run `hexbot pair` on that computer. Enter its LAN or
 Tailscale address and the one-time code on your phone. A `hexbot://pair` link
 opens the installed app with the address filled in. Check the host shown above
@@ -138,4 +138,4 @@ the message stays on your daemon until you open it. Tap it to open that bot's
 chat, on the right daemon if you have several. Each bot's checklist is under
 Heartbeat in its profile. The app does not
 provide computer power controls. For development checks and native simulator flows,
-see `apps/mobile/README.md` and `docs/testing.md` in the repository.
+see `AGENTS.md`, Verify, in the repository.

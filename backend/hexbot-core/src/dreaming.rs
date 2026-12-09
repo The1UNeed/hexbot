@@ -1875,7 +1875,7 @@ impl Dreaming {
         )? {
             return Err(Error::new(
                 4302,
-                "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Computers.",
+                "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Environments.",
             ));
         }
         let supplied = PathBuf::from(script);
@@ -2494,7 +2494,7 @@ fn script_terminal(home: &Path, bot: &str, job: &Value) -> Result<()> {
     {
         return Err(Error::new(
             4302,
-            "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Computers.",
+            "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Environments.",
         ));
     }
     Ok(())

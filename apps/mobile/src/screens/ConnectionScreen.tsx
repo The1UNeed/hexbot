@@ -280,7 +280,7 @@ export function ConnectionScreen({
                   autoComplete="one-time-code"
                   autoCorrect={false}
                   editable={!busy}
-                  hint="Run hexbot pair on the daemon's computer, or open Settings, Devices in the app there."
+                  hint="Run hexbot pair on the daemon's computer, or open Settings, Clients in the app there."
                   label="Pairing code"
                   onChangeText={setCode}
                   onSubmitEditing={submit}

@@ -6,7 +6,7 @@ export const APP_SIGNIN_TTL_MS = 10 * 60_000
 /**
  * One Hex Connect sign-in in progress. The verifier never leaves this app until
  * it collects the session, so the session reaches the app that asked even when
- * several Hexbot apps on the computer claim hexbot:// (docs/connect.md, "App sign-in").
+ * several Hexbot apps on the computer claim hexbot:// (DESIGN.md, "Architecture").
  */
 export interface AppSignIn {
   challenge: string

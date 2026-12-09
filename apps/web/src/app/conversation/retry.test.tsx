@@ -453,7 +453,7 @@ it('identity-equipped: retries an accepted turn without its consumed uploads or 
       payload: { turn_id: 'accepted-own', message: 'Provider overloaded' }
     } as GatewayEvent)
   })
-  const card = cards().find(item => item.textContent?.includes('Provider overloaded'))!
+  const card = cards().find(item => item.textContent?.includes('provider is busy'))!
   fireEvent.click(retryOn(card)!)
   await waitFor(() => expect(delivered).toHaveLength(2))
   expect(submits()[1]).toEqual({

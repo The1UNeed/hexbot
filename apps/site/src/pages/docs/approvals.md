@@ -47,7 +47,7 @@ Manual is for work you want to watch closely. Reads are free; every change asks.
 
 ## Other computers
 
-The sandbox above is this computer's. On the bots' own computer and on your other computers ([Computers](/docs/tools-and-skills/#computers)), the mode works this way:
+The sandbox above is this computer's. On the bots' own computer and on your other computers ([Environments](/docs/tools-and-skills/#environments)), the mode works this way:
 
 | | Auto | Manual | Bypass |
 | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ The sandbox above is this computer's. On the bots' own computer and on your othe
 | Commands on your computers | Each is checked first | Each asks | Run |
 | A new app on this computer's desktop or yours | Asks the first time in each conversation: Allow for now, or Always allow | Asks the same way | Runs |
 
-Terminals (and apps with one of their own, such as Docker Desktop), editors, coding agents, script and launcher apps, remote desktops, a browser's developer tools and Hexbot itself never take a bot's input, in any mode (see [Computers](/docs/tools-and-skills/#computers)). Scheduled jobs and heartbeats cannot ask, so a step that would ask is refused.
+Terminals (and apps with one of their own, such as Docker Desktop), editors, coding agents, script and launcher apps, remote desktops, a browser's developer tools and Hexbot itself never take a bot's input, in any mode (see [Environments](/docs/tools-and-skills/#environments)). Scheduled jobs and heartbeats cannot ask, so a step that would ask is refused.
 
 ## Bypass
 

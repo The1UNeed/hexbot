@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, View } from 'react-native'
 
-import { withAlpha } from './Badge'
 import { Button, IconButton } from './Button'
 import { Text } from './Text'
 import { radius, useTheme } from './theme'
@@ -17,7 +16,7 @@ export interface BannerProps {
   onDismiss?: () => void
 }
 
-/** An inline notice: what happened and what to do about it. */
+/** An inline notice: what happened and what to do about it. Only the icon carries the tone. */
 export function Banner({
   actionLabel,
   message,
@@ -36,13 +35,10 @@ export function Banner({
     <View
       accessibilityLiveRegion="polite"
       accessibilityRole={tone === 'danger' ? 'alert' : undefined}
-      style={[
-        styles.banner,
-        { backgroundColor: withAlpha(color, theme.scheme === 'dark' ? 0.18 : 0.09) }
-      ]}
+      style={[styles.banner, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
       testID={testID}
     >
-      <Ionicons color={color} name={icon} size={20} style={styles.icon} />
+      <Ionicons color={tone === 'info' ? theme.text : color} name={icon} size={20} style={styles.icon} />
       <View style={styles.body}>
         {title ? <Text variant="subhead">{title}</Text> : null}
         <Text variant="callout">{message}</Text>
@@ -74,7 +70,13 @@ export function Banner({
 
 const styles = StyleSheet.create({
   action: { marginLeft: -12, marginTop: -4 },
-  banner: { borderRadius: radius.card, flexDirection: 'row', gap: 10, padding: 14 },
+  banner: {
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 10,
+    padding: 14
+  },
   body: { flex: 1, gap: 2 },
   dismiss: { marginRight: -6, marginTop: -4 },
   icon: { marginTop: 1 }

@@ -1027,7 +1027,7 @@ pub fn attach(
     if device_row(home, owner, device)?.is_none() {
         return Err(Error::new(
             4302,
-            "This is the daemon's own computer. Set it up under This computer in Settings, Computers.",
+            "This is the daemon's own computer. Set it up under This computer in Settings, Environments.",
         ));
     }
     let terminal = p[TERMINAL] == true;
@@ -1536,7 +1536,7 @@ where
                 detach_device(home, device);
                 return Err(Error::new(
                     4302,
-                    "That computer is no longer paired. Pair it again in Settings, Computers.",
+                    "That computer is no longer paired. Pair it again in Settings, Environments.",
                 ));
             }
             None => "That computer".into(),
@@ -1588,7 +1588,7 @@ where
             return Err(Error::new(
                 4302,
                 format!(
-                    "{label} doesn't share {app} with bots. The user turns it on under Mac apps in Hexbot's Settings, Computers on that Mac."
+                    "{label} doesn't share {app} with bots. The user turns it on under Mac apps in Hexbot's Settings, Environments on that Mac."
                 ),
             ));
         }
@@ -2013,9 +2013,9 @@ fn command_result(mut output: String, code: i32, timed_out: bool, seconds: u64) 
 }
 fn not_granted(computer: &str, what: &str) -> Error {
     let where_ = if what == DESKTOP {
-        "Settings, Computers (the computer) and Settings, Plugins (Computer Use)"
+        "Settings, Environments (the computer) and Settings, Plugins (Computer Use)"
     } else {
-        "Settings, Computers"
+        "Settings, Environments"
     };
     Error::new(
         4302,
@@ -2063,7 +2063,7 @@ fn local_direct(id: &str) -> bool {
 fn host_not_set_up() -> Error {
     Error::new(
         4302,
-        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Computers.",
+        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Environments.",
     )
 }
 /// Sets this computer up so Cua can use its desktop: a direct connection on

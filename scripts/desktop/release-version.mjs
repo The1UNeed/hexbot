@@ -1,5 +1,5 @@
 // Resolve the channel and version of one release, the way T3 Code's preflight
-// job does (docs/channels.md, "Borrowed from T3 Code").
+// job does (DESIGN.md, "Channels").
 //
 //   stable   a v<version> tag, or a manual run on main, which releases the
 //            version in apps/desktop/package.json and lets the workflow

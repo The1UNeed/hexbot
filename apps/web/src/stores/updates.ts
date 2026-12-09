@@ -1,5 +1,5 @@
 /**
- * App and daemon updates (docs/channels.md, "Updating").
+ * App and daemon updates (DESIGN.md, "Channels").
  *
  * `app` mirrors the desktop updater over the bridge, so every window and the
  * roster pill see the same state as Settings. `daemon` follows an update the

@@ -15,11 +15,11 @@ import { cn } from '../../../lib/cn'
 
 import { type Notice, type NoticeTone, sortNotices } from './notice'
 
-const TONES: Record<NoticeTone, { icon: LucideIcon; text: string; wash: string }> = {
-  accent: { icon: CircleHelp, text: 'text-accent', wash: 'bg-accent/[0.06]' },
-  danger: { icon: CircleAlert, text: 'text-danger', wash: 'bg-danger/[0.06]' },
-  info: { icon: Bell, text: 'text-foreground', wash: '' },
-  warning: { icon: TriangleAlert, text: 'text-warning', wash: 'bg-warning/[0.06]' }
+const TONES: Record<NoticeTone, { icon: LucideIcon; text: string }> = {
+  accent: { icon: CircleHelp, text: 'text-accent' },
+  danger: { icon: CircleAlert, text: 'text-danger' },
+  info: { icon: Bell, text: 'text-foreground' },
+  warning: { icon: TriangleAlert, text: 'text-warning' }
 }
 
 /** What the stack draws: never empty. */
@@ -28,10 +28,6 @@ type Notices = [Notice, ...Notice[]]
 const iconOf = (notice: Notice) => notice.icon ?? TONES[notice.tone].icon
 
 const roleOf = (notice: Notice) => (notice.tone === 'danger' ? 'alert' : 'status')
-
-function clock(time: number | undefined): null | string {
-  return time ? new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null
-}
 
 const roundButton =
   'hex-focus grid size-6 shrink-0 place-items-center rounded-full text-muted transition-colors duration-[var(--hex-motion-fast)] hover:bg-foreground/[0.06] hover:text-foreground'
@@ -72,7 +68,7 @@ function Actions({ notice, className }: { notice: Notice; className?: string }) 
           key={action.label}
           onClick={action.onSelect}
           size="sm"
-          variant={action.primary ? 'primary' : 'secondary'}
+          variant={action.primary ? 'secondary' : 'ghost'}
         >
           {action.label}
         </Button>
@@ -82,8 +78,8 @@ function Actions({ notice, className }: { notice: Notice; className?: string }) 
 }
 
 /**
- * The full card every design opens into: icon, title, time, what happened,
- * and what you can do about it.
+ * The card: what happened, what to do about it, and the buttons that do it.
+ * Flat on solid colour; only the icon carries the tone.
  */
 function NoticeCard({
   notice,
@@ -92,37 +88,27 @@ function NoticeCard({
 }: {
   notice: Notice
   className?: string
-  /** Extra controls in the title row, before the time. */
+  /** Extra controls in the title row, before More and Dismiss. */
   header?: React.ReactNode
 }) {
   const tone = TONES[notice.tone]
   const Icon = iconOf(notice)
-  const time = clock(notice.time)
 
   return (
     <div
       className={cn(
-        'hex-glass-strong relative flex flex-col gap-1 overflow-hidden rounded-[18px] py-2.5 pr-2 pl-3.5',
+        'relative flex flex-col gap-1 rounded-[18px] border border-border bg-surface py-2.5 pr-2 pl-3.5',
         className
       )}
       data-testid={notice.testId ?? 'notice'}
       data-tone={notice.tone}
       role={roleOf(notice)}
     >
-      {tone.wash ? (
-        <span
-          aria-hidden
-          className={cn('pointer-events-none absolute inset-0 -z-[1]', tone.wash)}
-        />
-      ) : null}
-      <div className="flex min-h-6 items-center gap-2">
-        <Icon aria-hidden className={cn('shrink-0', tone.text)} size={15} />
-        <span className="min-w-0 truncate font-medium">{notice.title}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div className="flex min-h-6 items-start gap-2">
+        <Icon aria-hidden className={cn('mt-[3px] shrink-0', tone.text)} size={15} />
+        <span className="line-clamp-2 min-w-0 flex-1 font-medium">{notice.title}</span>
+        <span className="flex shrink-0 items-center gap-0.5">
           {header}
-          {time ? (
-            <time className="px-1 text-[length:var(--text-meta)] text-muted">{time}</time>
-          ) : null}
           <More notice={notice} />
           <Dismiss notice={notice} />
         </span>
@@ -137,12 +123,12 @@ function NoticeCard({
   )
 }
 
-/** The most urgent card in front, the others peeking out behind it. */
+/** The most urgent card; "N more" lists them all. */
 function NoticeStack({ notices }: { notices: Notices }) {
   const [open, setOpen] = useState(false)
   const [front, ...rest] = notices
 
-  // Down to one card, the list closes: the next one arrives stacked.
+  // Down to one card, the list closes.
   useEffect(() => {
     if (!rest.length) {
       setOpen(false)
@@ -153,7 +139,7 @@ function NoticeStack({ notices }: { notices: Notices }) {
     return (
       <div className="hex-fade mx-auto flex max-w-[36rem] flex-col gap-1.5">
         <button
-          className="hex-glass hex-glass-press hex-focus mr-1 self-end rounded-full px-3 py-1 text-[length:var(--text-meta)] font-medium text-muted hover:text-foreground"
+          className="hex-focus mr-1 self-end rounded-full bg-foreground/[0.07] px-3 py-1 text-[length:var(--text-meta)] font-medium text-muted hover:text-foreground"
           onClick={() => setOpen(false)}
           type="button"
         >
@@ -173,26 +159,9 @@ function NoticeStack({ notices }: { notices: Notices }) {
     )
   }
 
-  const layers = Math.min(rest.length, 2)
-
   return (
-    <div className="relative mx-auto max-w-[36rem]" style={{ paddingTop: layers * 7 }}>
-      {Array.from({ length: layers }, (_, layer) => (
-        <div
-          aria-hidden
-          className="absolute rounded-[18px] border border-border bg-surface shadow-[var(--hex-card-shadow)]"
-          key={layer}
-          style={{
-            bottom: (layer + 1) * 7,
-            left: (layer + 1) * 12,
-            right: (layer + 1) * 12,
-            top: (layers - layer - 1) * 7,
-            zIndex: 1 - layer
-          }}
-        />
-      ))}
+    <div className="mx-auto max-w-[36rem]">
       <NoticeCard
-        className="z-[2]"
         header={
           rest.length ? (
             <button
@@ -213,8 +182,7 @@ function NoticeStack({ notices }: { notices: Notices }) {
 
 /**
  * The one place a chat shows notices: just above the composer. The most
- * urgent card is in front and the others peek out behind it; "N more" lists
- * them all.
+ * urgent card shows; "N more" lists them all.
  */
 export function NoticeDock({ notices }: { notices: Notice[] }) {
   const [first, ...rest] = sortNotices(notices)

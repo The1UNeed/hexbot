@@ -1,7 +1,7 @@
 // The desktop updater's state, mirrored to every window over IPC (the
 // `updater` bridge). Transitions are pure so they can be tested without
 // Electron; updater.ts wires them to electron-updater. Modelled on T3 Code's
-// updateMachine.ts (docs/channels.md, "Borrowed from T3 Code").
+// updateMachine.ts (DESIGN.md, "Channels").
 import { isNightlyVersion, type PendingInstall, type UpdateChannel } from './desktop-state'
 
 export type UpdateStatus =
