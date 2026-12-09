@@ -6,6 +6,8 @@ use crate::{Error, Result, common};
 
 #[path = "provider_recovery.rs"]
 mod recovery;
+#[path = "provider_servers.rs"]
+mod servers;
 use base64::Engine;
 pub use recovery::{
     attach, check_recovery, check_recovery_at, detach, note_provider_recovered,
@@ -168,6 +170,9 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 fn credentials_lock() -> &'static Mutex<()> {
     common::credentials_lock()
 }
+/// What Pi holds as a server's key. The daemon replaces it with the real one
+/// on each request; a keyless server ignores it.
+const SERVER_KEY_PLACEHOLDER: &str = "hexbot-server";
 /// Assumed for a model whose window neither the models.dev cache, `model_overrides`,
 /// nor `model.context_length` gives. Small enough that a local server does not
 /// truncate the prompt unnoticed; compaction scales to it below.
@@ -598,7 +603,8 @@ pub fn clear_key(home: &Path, provider: &str) -> Result<Value> {
 }
 fn custom_profiles(cfg: &Value) -> Vec<Value> {
     let mut rows = Vec::new();
-    let mut add = |name: &str, entry: &Value| {
+    // `saved` marks the `custom_providers` entries Settings can change.
+    let mut add = |name: &str, entry: &Value, saved: bool| {
         let base = entry["base_url"]
             .as_str()
             .or_else(|| entry["api"].as_str())
@@ -627,8 +633,10 @@ fn custom_profiles(cfg: &Value) -> Vec<Value> {
         }
         rows.push(json!({
             "name": slug,
-            "display_name": name,
+            "display_name": entry["display_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(name),
             "base_url": base,
+            "context_length": entry["context_length"].as_u64().filter(|&n| n > 0),
+            "saved": saved,
             "api_key": entry["api_key"],
             "env_vars": entry["key_env"]
                 .as_str()
@@ -642,12 +650,12 @@ fn custom_profiles(cfg: &Value) -> Vec<Value> {
     };
     if let Some(providers) = cfg["providers"].as_object() {
         for (name, entry) in providers {
-            add(name, entry);
+            add(name, entry, false);
         }
     }
     if let Some(providers) = cfg["custom_providers"].as_array() {
         for entry in providers {
-            add(string(entry, "name"), entry);
+            add(string(entry, "name"), entry, true);
         }
     }
     rows
@@ -684,7 +692,21 @@ pub fn list_providers(home: &Path) -> Result<Value> {
         })
         .collect::<Result<Vec<Value>>>()?;
     for p in custom_profiles(&common::read_config(home)?) {
-        rows.push(json!({"id":p["name"],"label":p["display_name"],"configured":true,"auth_type":"api_key","key_supported":!p["env_vars"].as_array().unwrap().is_empty(),"models_source":"live"}));
+        let has_key = custom_key(home, &p)?.is_some();
+        rows.push(json!({
+            "id": p["name"],
+            "label": p["display_name"],
+            "configured": true,
+            "auth_type": "api_key",
+            "key_supported": false,
+            "models_source": "live",
+            "server": {
+                "base_url": p["base_url"],
+                "has_key": has_key,
+                "context_length": p["context_length"],
+                "editable": p["saved"],
+            }
+        }));
     }
     rows.sort_by_key(|p| {
         (
@@ -815,6 +837,14 @@ fn metadata(cache: &Value, cfg: &Value, provider: &str, model: &str) -> Value {
     } else {
         None
     };
+    // A server's own window, from Settings, applies to every model on it.
+    if let Some(window) = custom_profiles(cfg)
+        .iter()
+        .find(|p| p["name"] == provider || format!("custom:{}", string(p, "name")) == provider)
+        .and_then(|p| p["context_length"].as_u64())
+    {
+        data["limit"]["context"] = json!(window);
+    }
     for patch in defaults.into_iter().chain(patch) {
         if let Some(context) = patch["context_window"].as_u64() {
             data["limit"]["context"] = json!(context)
@@ -943,7 +973,14 @@ async fn live_models(home: &Path, p: &Value) -> Result<(Vec<String>, Value)> {
     if slug == "anthropic" {
         req = req.header("anthropic-version", "2023-06-01");
     }
-    if let Some(k) = custom_key(home, p)? {
+    // A server from Settings sends its key only to the address it was saved
+    // for, read with that address under the lock that saving holds.
+    let key = if p["saved"] == true {
+        servers::key_for_address(home, None, slug, Some(base))?.and_then(|(_, key)| key)
+    } else {
+        custom_key(home, p)?
+    };
+    if let Some(k) = key {
         req = match slug {
             "anthropic" => req.header("x-api-key", k),
             "gemini" => req.header("x-goog-api-key", k),
@@ -1660,6 +1697,17 @@ fn prepare_pi_config_locked(
             .flatten()
             .or(custom_key(home, &custom)?);
         for id in [slug.to_owned(), format!("custom:{slug}")] {
+            if custom["saved"] == true {
+                // A server from Settings gets its key from the daemon on each
+                // request, for the address it was saved for (`server_auth`):
+                // a running Pi keeps its address but rereads auth.json. Pi
+                // needs some key to send anything, even to a keyless server.
+                providers[&id] = json!({"baseUrl":custom["base_url"],"api":api,"models":models,"apiKey":SERVER_KEY_PLACEHOLDER});
+                if let Some(auth) = auth.as_object_mut() {
+                    auth.remove(&id);
+                }
+                continue;
+            }
             providers[&id] = json!({"baseUrl":custom["base_url"],"api":api,"models":models,"authHeader":key.is_some()});
             if let Some(key) = &key {
                 auth[&id] = json!({"type":"api_key","key":key})
@@ -2055,6 +2103,9 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
             | "hexbot.providers.login_start"
             | "hexbot.providers.login_poll"
             | "hexbot.providers.login_cancel"
+            | "hexbot.providers.server_test"
+            | "hexbot.providers.server_save"
+            | "hexbot.providers.server_remove"
             | "hexbot.models.list"
             | "model.options"
             | "model.save_key"
@@ -2090,6 +2141,9 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                     )
                     .await
                 }
+                "hexbot.providers.server_test" => servers::test(home, p).await,
+                "hexbot.providers.server_save" => servers::save(home, p).await,
+                "hexbot.providers.server_remove" => servers::remove(home, caller, p),
                 "hexbot.models.list" => list_models(home, p).await,
                 "model.options" => model_options(home, p).await,
                 "model.save_key" => {
@@ -2553,6 +2607,55 @@ pub async fn xai_credentials_from(home: &Path, bot: &str, source: Option<&str>) 
 
 /// Apply Hermes provider wire rules to the outgoing copy. Stored conversation messages
 /// and the system-prompt/tool prefix remain unchanged.
+/// The bot's servers from Settings, by every name Pi may give them. The
+/// extension sends their requests through the daemon, which adds the key
+/// for the address the key was saved for, and adapts Ollama's requests.
+pub fn server_ids(home: &Path, bot: &str) -> Result<Vec<String>> {
+    common::identifier(bot)?;
+    let mut cfg = common::read_config(home)?;
+    let profile_cfg = common::read_config(&home.join("profiles").join(bot))?;
+    for key in ["providers", "custom_providers"] {
+        if profile_cfg.get(key).is_some() {
+            cfg[key] = profile_cfg[key].clone();
+        }
+    }
+    Ok(custom_profiles(&cfg)
+        .iter()
+        .filter(|p| p["saved"] == true)
+        .flat_map(|p| {
+            let name = string(p, "name");
+            [name.to_owned(), format!("custom:{name}")]
+        })
+        .collect())
+}
+/// Headers for a request to one of the bot's servers from Settings at
+/// `base_url`, or None when `provider` is not one.
+pub fn server_auth(
+    home: &Path,
+    bot: &str,
+    provider: &str,
+    base_url: Option<&str>,
+) -> Result<Option<Value>> {
+    common::identifier(bot)?;
+    servers::headers(home, &home.join("profiles").join(bot), provider, base_url)
+}
+/// Reasoning on a local or self-hosted OpenAI-compatible server: `none` turns
+/// it off, and Ollama also needs `think: false`.
+fn local_reasoning(
+    object: &mut serde_json::Map<String, Value>,
+    base: &str,
+    off: bool,
+    effort: Option<&str>,
+) {
+    if off {
+        object.insert("reasoning_effort".into(), json!("none"));
+        if servers::is_ollama(base) {
+            object.insert("think".into(), json!(false));
+        }
+    } else if let Some(effort) = effort {
+        object.insert("reasoning_effort".into(), json!(effort));
+    }
+}
 pub fn adapt_request(home: &Path, bot: &str, session: &str, p: &Value) -> Result<Value> {
     common::identifier(bot)?;
     let provider = canonical_provider(string(p, "provider"));
@@ -2708,23 +2811,28 @@ pub fn adapt_request(home: &Path, bot: &str, session: &str, p: &Value) -> Result
             if let Some(context) = custom_context_window(&provider, &root, &profile_cfg) {
                 object.entry("options").or_insert_with(|| json!({}))["num_ctx"] = json!(context);
             }
-            if off {
-                object.insert("reasoning_effort".into(), json!("none"));
-                if url::Url::parse(base).ok().is_some_and(|u| {
-                    u.port() == Some(11434)
-                        || u.host_str().is_some_and(|h| {
-                            h == "ollama.com"
-                                || h.ends_with(".ollama.com")
-                                || h.split('.').any(|p| p == "ollama")
-                        })
-                }) {
-                    object.insert("think".into(), json!(false));
+            local_reasoning(object, base, off, effort);
+        }
+        _ => {
+            // A server from Settings, Providers. Only Ollama gets its own
+            // fields; another server keeps the request Pi built, since some
+            // reject fields a model does not support. Ollama's OpenAI API
+            // ignores `num_ctx`, so the window only sizes the context here.
+            let mut cfg = root.clone();
+            for key in ["providers", "custom_providers"] {
+                if profile_cfg.get(key).is_some() {
+                    cfg[key] = profile_cfg[key].clone();
                 }
-            } else if let Some(effort) = effort {
-                object.insert("reasoning_effort".into(), json!(effort));
+            }
+            if let Some(server) = custom_profiles(&cfg).into_iter().find(|p| {
+                p["name"] == provider || format!("custom:{}", string(p, "name")) == provider
+            }) {
+                let base = string(&server, "base_url");
+                if servers::is_ollama(base) {
+                    local_reasoning(object, base, off, effort);
+                }
             }
         }
-        _ => {}
     }
     Ok(payload)
 }

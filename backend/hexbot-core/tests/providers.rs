@@ -1072,3 +1072,298 @@ async fn lmstudio_picker_discovers_models_without_refresh_and_keeps_offline_defa
     assert_eq!(models["all"][0]["id"], "offline-model");
     assert!(models["error"].is_string());
 }
+
+#[tokio::test]
+async fn openai_compatible_servers_are_added_changed_and_removed_from_settings() {
+    let home = setup();
+    fs::create_dir_all(home.path().join("profiles/owl/pi")).unwrap();
+    fs::create_dir_all(home.path().join("pi")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Models only under /v1, and only with the key.
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer s3cret") {
+                return Err(axum::http::StatusCode::UNAUTHORIZED);
+            }
+            Ok(axum::Json(
+                json!({"data":[{"id":"qwen3:8b"},{"id":"llama3.3"},{"id":"qwen3:8b"}]}),
+            ))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // Without the key the server refuses, and nothing is saved.
+    let refused = call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_save",
+        json!({"name":"Ollama","base_url":url}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message.contains("refused the API key"),
+        "{}",
+        refused.message
+    );
+    assert!(common::read_config(home.path()).unwrap()["custom_providers"].is_null());
+
+    // Testing finds the API under /v1.
+    let tested = call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_test",
+        json!({"base_url":format!("{url}/"),"api_key":"s3cret"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tested["base_url"], format!("{url}/v1"));
+    assert_eq!(tested["models"], json!(["llama3.3", "qwen3:8b"]));
+
+    // `ollama` already names the built-in custom provider.
+    let saved = call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_save",
+        json!({"name":"Ollama","base_url":url,"api_key":"s3cret","context_length":65536}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["provider"], "ollama-2");
+    let config = common::read_config(home.path()).unwrap();
+    assert_eq!(
+        config["custom_providers"][0],
+        json!({"name":"ollama-2","display_name":"Ollama","base_url":format!("{url}/v1"),
+            "models":["llama3.3","qwen3:8b"],"key_env":"HEXBOT_SERVER_OLLAMA_2_KEY","context_length":65536})
+    );
+    assert!(!config.to_string().contains("s3cret"));
+    assert!(
+        fs::read_to_string(home.path().join(".env"))
+            .unwrap()
+            .contains("HEXBOT_SERVER_OLLAMA_2_KEY='s3cret'")
+    );
+    let rows = call(home.path(), "local", "hexbot.providers.list", json!({}))
+        .await
+        .unwrap();
+    assert!(!rows.to_string().contains("s3cret"));
+    let row = rows["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "ollama-2")
+        .unwrap();
+    assert_eq!(row["label"], "Ollama");
+    assert_eq!(row["configured"], true);
+    assert_eq!(
+        row["server"],
+        json!({"base_url":format!("{url}/v1"),"has_key":true,"context_length":65536,"editable":true})
+    );
+    // Two servers may not share a name.
+    let duplicate = call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_save",
+        json!({"name":"ollama","base_url":url,"api_key":"s3cret"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(duplicate.message.contains("already have a server"));
+
+    // Every bot gets the server and its window. Its key never lands in a
+    // bot's Pi copy: the daemon adds it to each request, and only for the
+    // origin it was saved for, since a running Pi keeps its old address.
+    for dir in [home.path().join("pi"), home.path().join("profiles/owl/pi")] {
+        let models: Value =
+            serde_json::from_slice(&fs::read(dir.join("models.json")).unwrap()).unwrap();
+        let entry = &models["providers"]["ollama-2"];
+        assert_eq!(entry["baseUrl"], format!("{url}/v1"));
+        assert_eq!(entry["api"], "openai-completions");
+        assert_eq!(entry["apiKey"], "hexbot-server");
+        assert_eq!(entry["models"][0]["id"], "llama3.3");
+        assert_eq!(entry["models"][0]["contextWindow"], 65536);
+        assert!(
+            !fs::read_to_string(dir.join("auth.json"))
+                .unwrap_or_default()
+                .contains("s3cret")
+        );
+    }
+    assert_eq!(
+        providers::server_ids(home.path(), "owl").unwrap(),
+        ["ollama-2", "custom:ollama-2"]
+    );
+    for (provider, base, expected) in [
+        (
+            "ollama-2",
+            format!("{url}/v1"),
+            json!({"authorization":"Bearer s3cret"}),
+        ),
+        (
+            "custom:ollama-2",
+            format!("{url}/v1"),
+            json!({"authorization":"Bearer s3cret"}),
+        ),
+        // Pi holds a placeholder key, which must not reach another address.
+        (
+            "ollama-2",
+            "http://127.0.0.1:1/v1".to_owned(),
+            json!({"authorization":null}),
+        ),
+    ] {
+        assert_eq!(
+            providers::server_auth(home.path(), "owl", provider, Some(&base)).unwrap(),
+            Some(json!({"headers": expected}))
+        );
+    }
+    assert_eq!(
+        providers::server_auth(home.path(), "owl", "openai-codex", Some(&url)).unwrap(),
+        None
+    );
+    let picker = providers::list_models(home.path(), &json!({"provider":"ollama-2"}))
+        .await
+        .unwrap();
+    assert_eq!(picker["all"][0]["provider"], "ollama-2");
+    assert_eq!(picker["all"][0]["context"], 65536);
+    settings::update(
+        home.path(),
+        "local",
+        &json!({"default_model":"ollama-2/qwen3:8b"}),
+    )
+    .unwrap();
+
+    // Renaming keeps the id and the saved key; a new address elsewhere
+    // never receives the old key.
+    call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_save",
+        json!({"id":"ollama-2","name":"Studio","base_url":format!("{url}/v1"),"context_length":null}),
+    )
+    .await
+    .unwrap();
+    let entry = &common::read_config(home.path()).unwrap()["custom_providers"][0];
+    assert_eq!(entry["name"], "ollama-2");
+    assert_eq!(entry["display_name"], "Studio");
+    assert!(entry.get("context_length").is_none());
+    assert_eq!(entry["key_env"], "HEXBOT_SERVER_OLLAMA_2_KEY");
+    assert_eq!(
+        providers::server_auth(home.path(), "owl", "ollama-2", Some(&format!("{url}/v1"))).unwrap(),
+        Some(json!({"headers":{"authorization":"Bearer s3cret"}}))
+    );
+    let moved = call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_test",
+        json!({"id":"ollama-2","base_url":"http://localhost:1/v1"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(moved.message.contains("Could not list"));
+
+    // Removing it takes its key and the default that chose it.
+    call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_remove",
+        json!({"id":"ollama-2"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        common::read_config(home.path()).unwrap()["custom_providers"],
+        json!([])
+    );
+    assert!(
+        !fs::read_to_string(home.path().join(".env"))
+            .unwrap()
+            .contains("HEXBOT_SERVER_OLLAMA_2_KEY")
+    );
+    assert!(settings::get(home.path()).unwrap()["default_model"].is_null());
+    let models: Value =
+        serde_json::from_slice(&fs::read(home.path().join("pi/models.json")).unwrap()).unwrap();
+    assert!(models["providers"].get("ollama-2").is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_keyless_server_reaches_pi_and_removing_a_hand_written_one_keeps_shared_keys() {
+    let home = setup();
+    fs::create_dir_all(home.path().join("pi")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async { axum::Json(json!({"data":[{"id":"local"}]})) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_save",
+        json!({"name":"Box","base_url":url}),
+    )
+    .await
+    .unwrap();
+    // Pi sends nothing for a provider with no key, so a keyless server
+    // still carries the placeholder.
+    let models: Value =
+        serde_json::from_slice(&fs::read(home.path().join("pi/models.json")).unwrap()).unwrap();
+    assert_eq!(models["providers"]["box"]["apiKey"], "hexbot-server");
+    assert_eq!(
+        providers::server_auth(home.path(), "owl", "box", Some(&url)).unwrap(),
+        Some(json!({"headers":{"authorization":null}}))
+    );
+    server.abort();
+
+    // A hand-written Anthropic Messages server takes its key as x-api-key.
+    common::update_config(home.path(), |cfg| {
+        cfg["custom_providers"].as_array_mut().unwrap().push(json!({
+            "name":"claude-proxy",
+            "base_url":"https://claude-proxy.example",
+            "api_mode":"anthropic_messages",
+            "api_key":"proxy-key"
+        }));
+        Ok(())
+    })
+    .unwrap();
+    for (base, expected) in [
+        (
+            "https://claude-proxy.example/v1",
+            json!({"authorization":null,"x-api-key":"proxy-key"}),
+        ),
+        (
+            "https://elsewhere.example",
+            json!({"authorization":null,"x-api-key":null}),
+        ),
+    ] {
+        assert_eq!(
+            providers::server_auth(home.path(), "owl", "claude-proxy", Some(base)).unwrap(),
+            Some(json!({"headers": expected}))
+        );
+    }
+
+    // A server written by hand may name a key another provider uses.
+    fs::write(home.path().join(".env"), "OPENAI_API_KEY='shared'\n").unwrap();
+    common::update_config(home.path(), |cfg| {
+        cfg["custom_providers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"proxy","base_url":"https://proxy.example/v1","key_env":"OPENAI_API_KEY"}));
+        Ok(())
+    })
+    .unwrap();
+    call(
+        home.path(),
+        "local",
+        "hexbot.providers.server_remove",
+        json!({"id":"proxy"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        fs::read_to_string(home.path().join(".env"))
+            .unwrap()
+            .contains("OPENAI_API_KEY='shared'")
+    );
+}

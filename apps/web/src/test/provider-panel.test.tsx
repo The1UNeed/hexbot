@@ -9,6 +9,9 @@ vi.mock('../lib/api', () => ({
   providersLoginCancel: vi.fn(() => Promise.resolve({})),
   providersLoginPoll: vi.fn(),
   providersLoginStart: vi.fn(),
+  providersServerRemove: vi.fn(),
+  providersServerSave: vi.fn(),
+  providersServerTest: vi.fn(),
   providersSetKey: vi.fn()
 }))
 
@@ -106,15 +109,35 @@ describe('provider sign-in panel', () => {
         provider={{
           auth_type: 'api_key',
           configured: false,
-          id: 'custom',
+          id: 'copilot-acp',
           key_supported: false,
-          label: 'Custom endpoint',
+          label: 'Copilot ACP',
           models_source: 'registry'
         }}
       />
     )
 
-    expect(screen.getByText(/Set model\.base_url/)).toBeVisible()
+    expect(screen.getByText(/credentials managed outside Hexbot/)).toBeVisible()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
+  it('adds an OpenAI-compatible server instead of pointing at config.yaml', () => {
+    render(
+      <ProviderPanel
+        onConfigured={() => Promise.resolve()}
+        provider={{
+          auth_type: 'api_key',
+          configured: true,
+          id: 'custom',
+          key_supported: false,
+          label: 'OpenAI-compatible server',
+          models_source: 'registry'
+        }}
+      />
+    )
+
+    expect(screen.getByLabelText('Server address')).toBeVisible()
+    expect(screen.queryByText(/config\.yaml/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument()
   })
 })

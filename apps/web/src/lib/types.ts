@@ -1007,6 +1007,18 @@ export interface Provider {
   key_supported?: boolean
   label: string
   models_source: string
+  /** Set on an OpenAI-compatible server the user added. */
+  server?: ProviderServer
+}
+
+/** An OpenAI-compatible server: its address, never its key. */
+export interface ProviderServer {
+  base_url: string
+  /** Tokens; null when the daemon assumes its default. */
+  context_length: null | number
+  /** False for a server written into the daemon's config.yaml by hand. */
+  editable: boolean
+  has_key: boolean
 }
 
 export interface Section {

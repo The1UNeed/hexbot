@@ -8,8 +8,10 @@ import {
   providersSetKey
 } from '../lib/api'
 import { getBridge } from '../lib/bridge'
+import { SERVER_PROVIDER } from '../lib/servers'
 import type { Provider, ProviderLogin } from '../lib/types'
 
+import { ServerForm } from './server-form'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 
@@ -135,6 +137,11 @@ export function ProviderPanel({
     }
   }
 
+  // The OpenAI-compatible row adds a server of its own; it never connects.
+  if (provider.id === SERVER_PROVIDER) {
+    return <ServerForm onSaved={onConfigured} />
+  }
+
   if (provider.configured) {
     return (
       <p className="flex items-center gap-2 text-secondary text-success">
@@ -234,9 +241,8 @@ export function ProviderPanel({
     return (
       <div className="space-y-2 text-secondary text-muted">
         <p>
-          {provider.id === 'custom'
-            ? "Set model.base_url in the daemon's config.yaml, then refresh this page."
-            : 'This provider uses credentials managed outside Hexbot. Configure them on the daemon, then refresh this page.'}
+          This provider uses credentials managed outside Hexbot. Configure them on the daemon, then
+          refresh this page.
         </p>
       </div>
     )

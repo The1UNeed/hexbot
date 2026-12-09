@@ -66,10 +66,25 @@ import {
 } from '../../web/src/lib/plugin-rows'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
 import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
+import {
+  modelsSummary,
+  SERVER_ADDRESS_HINT,
+  SERVER_DESCRIPTION,
+  SERVER_PROVIDER,
+  SERVER_TITLE,
+  SERVER_WINDOW_HINT,
+  serverDraft,
+  type ServerDraft,
+  serverDraftProblem,
+  serverSaveParams,
+  serverSubtitle,
+  serverTestParams
+} from '../../web/src/lib/servers'
 import { skillContent } from '../../web/src/lib/skill-file'
 import type {
   DaemonUpdateOutcome,
   IdentityField,
+  Provider,
   VaultItemType,
   VaultRevealed
 } from '../../web/src/lib/types'
@@ -127,6 +142,7 @@ export type Panel = {
     | 'privacy'
     | 'provider'
     | 'providers'
+    | 'server'
     | 'room'
     | 'room-create'
     | 'rooms'
@@ -857,6 +873,12 @@ export function Management({
       case 'provider':
         fields = { key: '' }
         break
+      case 'server': {
+        // A saved server's own values, or an empty form to add one.
+        const draft = serverDraft(panel?.data as unknown as Provider | undefined)
+        fields = { name: draft.name, base_url: draft.address, key: '', window: draft.window }
+        break
+      }
       case 'network': {
         // Clients: local connections, pairing, and every client paired to the daemon.
         const [result, { devices }] = await Promise.all([
@@ -2105,19 +2127,33 @@ export function Management({
       break
     }
     case 'providers': {
+      // The server row adds OpenAI-compatible servers; each saved one opens
+      // its own form.
+      const adds = (p: RowData) => p.id === SERVER_PROVIDER
       const provider = (p: RowData) => (
         <Row
           key={str(p.id)}
           title={str(p.label)}
-          subtitle={p.configured ? 'Connected' : 'Not connected'}
+          subtitle={
+            adds(p)
+              ? SERVER_DESCRIPTION
+              : p.server
+                ? serverSubtitle(p as unknown as Provider)
+                : p.configured
+                  ? 'Connected'
+                  : 'Not connected'
+          }
           testID={`provider-${p.id}`}
           chevron
-          onPress={() => navigate('provider', p)}
+          onPress={() =>
+            adds(p) ? navigate('server') : navigate(p.server ? 'server' : 'provider', p)
+          }
         />
       )
-      // Connected ones first, under their own label, as on the desktop.
-      const connected = rows.filter(p => p.configured === true)
-      const rest = rows.filter(p => p.configured !== true)
+      // Connected ones first, under their own label, as on the desktop, and
+      // the server row on top of the rest: adding a server never connects it.
+      const connected = rows.filter(p => p.configured === true && !adds(p))
+      const rest = [...rows.filter(adds), ...rows.filter(p => p.configured !== true && !adds(p))]
       content = (
         <>
           {connected.length ? <Group title="Connected">{connected.map(provider)}</Group> : null}
@@ -2169,6 +2205,82 @@ export function Management({
               )}
             </Group>
           </>
+        </>
+      )
+      break
+    }
+    case 'server': {
+      const saved = panel?.data as unknown as Provider | undefined
+      const id = saved?.id
+      const draft: ServerDraft = {
+        address: str(values.base_url),
+        forgetKey: false,
+        key: str(values.key),
+        name: str(values.name),
+        window: str(values.window)
+      }
+      const problem = serverDraftProblem(draft)
+      if (saved && !saved.server?.editable) {
+        content = (
+          <Text>Set in the daemon&apos;s config.yaml. Change it there, then refresh.</Text>
+        )
+        break
+      }
+      if (!problem) {
+        save = async () => {
+          const result = await rpc('hexbot.providers.server_save', serverSaveParams(draft, id))
+          setNotice(`Saved. ${modelsSummary((result.models as string[]) ?? [])}`)
+        }
+      }
+      content = (
+        <>
+          <Group>
+            {field('name', 'Name', false, undefined, false, 40)}
+            {field('base_url', 'Address', false, SERVER_ADDRESS_HINT)}
+            {field(
+              'key',
+              'API key',
+              false,
+              saved?.server?.has_key ? 'Saved. Type to replace.' : 'Optional.',
+              true
+            )}
+            {field('window', 'Context window', false, SERVER_WINDOW_HINT)}
+          </Group>
+          <Group footer={problem ?? undefined}>
+            {action(
+              'Test',
+              async () => {
+                const found = await rpc('hexbot.providers.server_test', serverTestParams(draft, id))
+                // The daemon may have found the API under /v1.
+                set('base_url', str(found.base_url))
+                setNotice(`Found ${modelsSummary((found.models as string[]) ?? [])}`)
+              },
+              false,
+              '',
+              !draft.address.trim()
+            )}
+            {saved?.server?.has_key
+              ? action('Forget key', async () => {
+                  await rpc(
+                    'hexbot.providers.server_save',
+                    serverSaveParams({ ...draft, forgetKey: true, key: '' }, id)
+                  )
+                  // The panel holds the server as it was opened, so go back.
+                  ;(onBack ?? onClose)()
+                })
+              : null}
+            {saved
+              ? action(
+                  'Remove server',
+                  async () => {
+                    await rpc('hexbot.providers.server_remove', { id })
+                    ;(onBack ?? onClose)()
+                  },
+                  true,
+                  'Bots on it stop answering until you choose another model for them.'
+                )
+              : null}
+          </Group>
         </>
       )
       break
@@ -4116,6 +4228,7 @@ export function Management({
     room: room?.name ?? 'Room',
     providers: 'Providers',
     provider: str(panel?.data?.label),
+    server: str(panel?.data?.label) || SERVER_TITLE,
     network: 'Clients',
     devices: 'Clients',
     notifications: 'Notifications',
@@ -4165,6 +4278,7 @@ export function Management({
       'Features still being tried. Each is off until you switch it on, applies to this phone only, and may change or go.',
     providers:
       'The model providers your bots can use. Usage is billed by them; Hexbot includes no credits.',
+    server: `${SERVER_DESCRIPTION}. Saving asks it for its models first.`,
     settings:
       'Choose when Hexbot asks before a bot acts, and set the defaults, budgets and daily work of every bot.',
     updates: 'Version and release status for this daemon.',

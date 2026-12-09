@@ -209,6 +209,52 @@ describe('settings', () => {
     )
   })
 
+  it('lists saved servers as connected and keeps offering another', () => {
+    useSettings.setState({
+      providers: [
+        {
+          auth_type: 'api_key',
+          configured: false,
+          id: 'custom',
+          key_supported: false,
+          label: 'OpenAI-compatible server',
+          models_source: 'registry'
+        },
+        {
+          auth_type: 'api_key',
+          configured: true,
+          id: 'ollama-2',
+          key_supported: false,
+          label: 'Ollama',
+          models_source: 'live',
+          server: {
+            base_url: 'http://127.0.0.1:11434/v1',
+            context_length: null,
+            editable: true,
+            has_key: false
+          }
+        },
+        { auth_type: 'key', configured: false, id: 'groq', label: 'Groq', models_source: 'api' }
+      ],
+      refreshProviders: vi.fn().mockResolvedValue(undefined)
+    })
+    render(<ProvidersSettings />)
+    expect(within(group('Connected')).getByText('Ollama')).toBeVisible()
+    expect(within(group('Connected')).getByText('http://127.0.0.1:11434/v1')).toBeVisible()
+    // The add row leads the providers still to add, and search finds it by server.
+    const rest = within(group('More providers')).getAllByRole('button', { expanded: false })
+    expect(rest[0]).toHaveTextContent('OpenAI-compatible server')
+    fireEvent.change(screen.getByLabelText('Search providers'), { target: { value: 'vllm' } })
+    expect(screen.getByText('OpenAI-compatible server')).toBeVisible()
+    expect(screen.queryByText('Groq')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByTestId('server-form')).toBeVisible()
+    // A saved server opens on its own form.
+    fireEvent.change(screen.getByLabelText('Search providers'), { target: { value: '' } })
+    fireEvent.click(screen.getByText('Ollama'))
+    expect(screen.getByTestId('server-form-ollama-2')).toBeVisible()
+  })
+
   it('shows LAN off and explains the reconnect when enabled', async () => {
     const setLanEnabled = vi.fn().mockResolvedValue(undefined)
     useSettings.setState({

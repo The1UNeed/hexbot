@@ -2323,6 +2323,7 @@ impl Runtime {
                 .map(Value::from)
                 .unwrap_or_else(|| config["model"]["default"].clone()),
             "provider": config["model"]["provider"],
+            "servers": crate::providers::server_ids(&self.home, bot)?,
             "enabledToolsets": crate::connectors::toolsets(&self.home, bot)?,
             "computers": computers,
             "restricted": restricted,
@@ -5582,9 +5583,11 @@ impl Runtime {
                 "--extension".into(),
                 extension.to_string_lossy().into_owned(),
             ]);
+            let mut provider = saved.clone();
+            provider["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
             options
                 .env
-                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), saved.to_string());
+                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), provider.to_string());
             let (provider, model) = (
                 saved["provider"].as_str(),
                 saved["model"].as_str().filter(|s| !s.is_empty()),
@@ -5651,7 +5654,12 @@ impl Runtime {
                                     crate::providers::adapt_request(&self.home, bot, parent.map_or(&call_id, |s| &s.stored), args)
                                 }
                                 Some("hexbot_provider_auth") => {
-                                    crate::providers::request_auth(&self.home, bot, args["provider"].as_str().unwrap_or("")).await
+                                    let provider = args["provider"].as_str().unwrap_or("");
+                                    match crate::providers::server_auth(&self.home, bot, provider, args["base_url"].as_str()) {
+                                        Ok(Some(headers)) => Ok(headers),
+                                        Ok(None) => crate::providers::request_auth(&self.home, bot, provider).await,
+                                        Err(error) => Err(error),
+                                    }
                                 }
                                 _ => Err(Error::new(4302, "One-shot calls cannot use tools")),
                             }
@@ -6668,12 +6676,16 @@ impl Runtime {
                 crate::providers::adapt_request(&self.home, &s.bot, &s.stored, args)
             }
             "hexbot_provider_auth" => {
-                crate::providers::request_auth(
+                let provider = args["provider"].as_str().unwrap_or("");
+                match crate::providers::server_auth(
                     &self.home,
                     &s.bot,
-                    args["provider"].as_str().unwrap_or(""),
-                )
-                .await
+                    provider,
+                    args["base_url"].as_str(),
+                )? {
+                    Some(headers) => Ok(headers),
+                    None => crate::providers::request_auth(&self.home, &s.bot, provider).await,
+                }
             }
             "hexbot_mcp_servers" => {
                 let raw: String = store::open(&self.home)?.query_row(

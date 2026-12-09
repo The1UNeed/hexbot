@@ -213,6 +213,11 @@ Use these words in code comments, UI copy, docs and commits.
   (`computer_use`).
 - **Vault:** logins, API keys, SSH keys and identities saved for bots, one
   KeePass file per user. Internal also `passwords` for old clients.
+- **OpenAI-compatible server:** a model server the user runs or rents
+  (Ollama, LM Studio, vLLM, llama.cpp), added in Settings, Providers or
+  setup. A `custom_providers` entry; its key stays in the daemon's `.env`.
+  UI says server, not endpoint. Internal `provider_servers.rs`, `hexbot.providers.server_*`,
+  `apps/web/src/lib/servers.ts`.
 - **Voice:** speaking instead of typing; transcribed by the one provider the
   user chose, never a fallback. Installed from Plugins.
 - **Visual:** an HTML page a bot shows in its chat (`hexbot_show_html`).

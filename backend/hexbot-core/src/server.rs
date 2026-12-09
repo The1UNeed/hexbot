@@ -1013,6 +1013,8 @@ impl App {
             method,
             "hexbot.providers.set_key"
                 | "hexbot.providers.clear_key"
+                | "hexbot.providers.server_save"
+                | "hexbot.providers.server_remove"
                 | "model.save_key"
                 | "model.disconnect"
         ) || (method == "hexbot.providers.login_poll" && result["status"] == "done")
