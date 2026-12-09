@@ -2303,8 +2303,9 @@ async fn actual_pi_owner_input_clears_stopped_where_pi_starts_it() {
                 .unwrap()["content"],
         );
         provider.requests.send(text.clone()).unwrap();
-        // The background run fails, so its end clears nothing either.
-        if text == "background result" {
+        // The background run fails, and so does the one try the extension
+        // gives it to carry on, so its end clears nothing either.
+        if text == "background result" || text.starts_with("The model service failed.") {
             let error = json!({"error":{"message":"Bad request","type":"invalid_request_error"}});
             return (axum::http::StatusCode::BAD_REQUEST, Json(error)).into_response();
         }
@@ -2416,6 +2417,14 @@ export default function(pi) {{
         .unwrap();
     assert_eq!(started(&mut events).await["payload"]["name"], "owl");
     assert_eq!(wait(received.recv()).await.unwrap(), "background result");
+    assert!(
+        wait(received.recv())
+            .await
+            .unwrap()
+            .starts_with("The model service failed.")
+    );
+    // That try is a turn of its own.
+    next_kind(&mut events, "message.start").await;
     let (mut hold, _) = wait(settled.accept()).await.unwrap();
     let mut marker = [0; 5];
     hold.read_exact(&mut marker).await.unwrap();

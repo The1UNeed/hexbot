@@ -913,8 +913,9 @@ async fn actual_pi_transcript_identity_userless_fallback_is_a_new_operation() {
                 .to_string(),
         ))
         .unwrap();
+    // The run carries on once with the same model before any fallback.
     let second = receive(&mut f.requests).await;
-    assert_eq!(second.body["model"], "secondary");
+    assert_eq!(second.body["model"], "test-model");
     let user_contents = second.body["messages"]
         .as_array()
         .unwrap()
