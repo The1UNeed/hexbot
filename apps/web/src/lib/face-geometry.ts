@@ -3,7 +3,7 @@
  * Hexbot icon. Every mood is a pose of the same capsule. New shapes go after
  * the ones there are, and the daemon lists every id too
  * (`backend/hexbot-core/src/faces.rs`). No third-party geometry or behaviour
- * data. See docs/face-provenance.md.
+ * data. See NOTICE.
  */
 
 export interface AvatarStyle {

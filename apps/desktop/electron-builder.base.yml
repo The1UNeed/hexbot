@@ -89,7 +89,7 @@ publish:
   url: https://updates.hexbot.app/full/${os}/${arch}
 # Prerelease versions (0.1.5-alpha.1) would otherwise get an "alpha" feed name.
 # The feed has two channels only, latest (stable) and nightly; the updater and
-# scripts/desktop/make-update-feed.mjs pick the file (docs/channels.md).
+# scripts/desktop/make-update-feed.mjs pick the file (DESIGN.md, "Channels").
 detectUpdateChannel: false
 
 afterPack: ../../scripts/desktop/after-pack.cjs

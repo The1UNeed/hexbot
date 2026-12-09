@@ -1,5 +1,5 @@
 // Decide whether a scheduled nightly has anything new to ship
-// (docs/channels.md, "Nightly").
+// (DESIGN.md, "Channels").
 //
 // A nightly builds only when main has commits since the last nightly and at
 // least one of them changes a file that goes into a package. Docs, the site,

@@ -1,5 +1,5 @@
 /**
- * Typed accessor for the Electron preload bridge (docs/client-architecture.md).
+ * Typed accessor for the Electron preload bridge (DESIGN.md, "Architecture").
  * In a plain browser `window.hexbot` is undefined and every native-only
  * control hides itself behind `isElectron()`.
  */
@@ -177,7 +177,7 @@ export interface PrivacyState {
   usageDataAvailable: boolean
 }
 
-/** The update track (docs/channels.md): tagged releases, or nightly builds of main. */
+/** The update track (DESIGN.md, "Channels"): tagged releases, or nightly builds of main. */
 export type UpdateChannel = 'nightly' | 'stable'
 
 export interface PairResult {

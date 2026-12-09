@@ -4,7 +4,7 @@
 //! large answer on a slow link held back every event, answer and ping behind
 //! it, and a client that fell 2048 events behind was closed. Three things
 //! replace that, all negotiated in the socket's address so older apps see no
-//! change (`docs/api.md`, "Connection"):
+//! change (`DESIGN.md, "Architecture"`, "Connection"):
 //!
 //! - an [`Outbox`] the connection fills without waiting. While the link is
 //!   slow, text the bot streams collects into fewer frames; a large frame

@@ -1,7 +1,7 @@
 // Build one desktop package.
 //   --mac|--linux        platform (required)
 //   --client             the client-only edition (no daemon runtime)
-//   --channel <name>     stable | nightly | dev (default dev). See docs/channels.md.
+//   --channel <name>     stable | nightly | dev (default dev). See DESIGN.md, "Channels".
 // Remaining arguments go to electron-builder.
 import { execFile, spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'

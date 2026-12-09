@@ -156,7 +156,7 @@ Earlier versions let you keep many conversations per bot. The first time the upd
 
 An updated app connected to a daemon that hasn't been updated yet asks which conversation to keep as the chat when a bot has several, once per bot while the app runs. Your choice is saved on the daemon and kept when it updates. Cancelling opens nothing.
 
-The daemon API reference, `docs/api.md` in the source, describes the update and what clients can rely on in detail.
+The wire types in `apps/web/src/lib/types.ts` describe the update and what clients can rely on.
 
 For sections kept from an earlier version, archiving hides the section's own failed-turn status; restoring it brings that status back. Archiving leaves failures from its subagents visible. Deleting a private conversation between bots clears its own turn failures and removes its delegated conversations. Connector problems and failures in other surviving rooms, sections, or background runs remain.
 

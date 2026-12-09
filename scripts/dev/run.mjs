@@ -1,4 +1,4 @@
-// The dev channel: run Hexbot from this checkout (docs/channels.md, "Dev").
+// The dev channel: run Hexbot from this checkout (DESIGN.md, "Channels").
 //
 //   pnpm dev                daemon + web bundle, open the printed sign-in link
 //   pnpm dev --desktop      web bundle + Electron app (the app runs the daemon)

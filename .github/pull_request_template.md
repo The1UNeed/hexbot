@@ -6,7 +6,7 @@
 
 ## Checked
 
-<!-- The suites that cover the files you touched (docs/testing.md), and what you tried by hand. -->
+<!-- The suites that cover the files you touched (AGENTS.md, "Verify"), and what you tried by hand. -->
 
 - [ ] Tests for the touched surfaces pass locally
 - [ ] Both editions considered (full and client) where the change touches the app

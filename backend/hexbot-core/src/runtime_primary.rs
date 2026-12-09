@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn only_the_user_can_turn_on_usage_data() {
-        // Consent to usage data is the user's alone (docs/usage-data.md).
+        // Consent to usage data is the user's alone (DESIGN.md, "Security and privacy").
         assert!(!SETTINGS.contains(&"usage_data"));
     }
 

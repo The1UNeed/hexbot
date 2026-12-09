@@ -3,10 +3,10 @@
  *
  * Wire shapes (`Bot`, `Section`, `DaemonInfo`, `Settings`, `Provider`,
  * `ModelOption`, `Device`, `NetworkInfo`) keep the daemon's snake_case field
- * names from docs/api.md so they can be used straight off the RPC result.
+ * names from DESIGN.md, "Architecture" so they can be used straight off the RPC result.
  * Client-side view models (`Message`, `ToolCall`, `Attachment`,
  * `ApprovalRequest`) use camelCase as described in
- * docs/client-architecture.md.
+ * DESIGN.md, "Architecture".
  */
 
 /** `always`: Always allow on Auto-reviewed cards and per-app desktop cards. */
@@ -426,7 +426,7 @@ export interface Bot {
   memory_cap?: number
 }
 
-/** The bots' computer, one Cua sandbox per daemon (docs/api.md, "Computer"). */
+/** The bots' computer, one Cua sandbox per daemon (DESIGN.md, "Architecture"). */
 /** `repairing`: the daemon brings back a computer lost with its container engine. */
 export type ComputerState =
   | 'absent'
@@ -824,7 +824,7 @@ export interface DaemonInfo {
   version: string
 }
 
-/** The last service update's result, by its id (docs/channels.md, "Trial and rollback"). */
+/** The last service update's result, by its id (DESIGN.md, "Channels"). */
 export interface DaemonUpdateOutcome {
   at: string
   from: string
@@ -834,7 +834,7 @@ export interface DaemonUpdateOutcome {
   to: string
 }
 
-/** `hexbot.update.status` (docs/api.md, "Updates"). */
+/** `hexbot.update.status` (DESIGN.md, "Architecture"). */
 export interface DaemonUpdateStatus {
   at: null | string
   capability: 'desktop' | 'service' | null
@@ -1067,7 +1067,7 @@ export interface Settings {
   dream_time: string
   /** Every bot's heartbeat. Absent on daemons from before the heartbeat. */
   heartbeat_enabled?: boolean
-  /** Anonymous usage data from this daemon (docs/usage-data.md). Absent on older daemons. */
+  /** Anonymous usage data from this daemon (DESIGN.md, "Security and privacy"). Absent on older daemons. */
   usage_data?: boolean
   /** Default soul and memory limits in characters for bots without their own. Absent on older daemons. */
   soul_char_limit?: number

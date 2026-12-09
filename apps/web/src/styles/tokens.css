@@ -5,7 +5,7 @@
 
 /*
  * Hexbot design tokens. Every colour, radius, shadow and motion value the UI
- * uses lives here (docs/ui-design.md). Components reference the Tailwind
+ * uses lives here (DESIGN.md, "Design language"). Components reference the Tailwind
  * theme names below, never raw hex.
  */
 

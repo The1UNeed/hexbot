@@ -8,12 +8,12 @@ export interface ClientSession { id: string; userId: string; tokenHash: string; 
 /** Spent and expired codes and registrations are cleared a day after they expire, as the privacy policy says. */
 export const GRANT_CODE_RETENTION_MS = 24 * 60 * 60_000;
 export const REGISTRATION_ATTEMPTS_PER_MINUTE = 10;
-/** How long an approval owns a registration before a retry may take it over, longer than the approve route's `maxDuration` (docs/connect.md). */
+/** How long an approval owns a registration before a retry may take it over, longer than the approve route's `maxDuration` (DESIGN.md, "Architecture"). */
 export const REGISTRATION_CLAIM_LEASE_MS = 2 * 60_000;
 /** Who claimed a registration and when; the pair that a later write must match. */
 export interface RegistrationClaim { userId: string; at: Date }
-/** A one-time code handed to a browser signing in to a daemon; the daemon exchanges it for a grant (docs/connect.md). */
-/** An app sign-in the user approved, waiting for the app to collect it with the verifier behind `challenge` (docs/connect.md, "App sign-in"). */
+/** A one-time code handed to a browser signing in to a daemon; the daemon exchanges it for a grant (DESIGN.md, "Architecture"). */
+/** An app sign-in the user approved, waiting for the app to collect it with the verifier behind `challenge` (DESIGN.md, "Architecture"). */
 export interface ClientAuthorization { id: string; challenge: string; userId: string; deviceName: string; createdAt: Date; expiresAt: Date; consumedAt: Date | null }
 export interface GrantCode { id: string; codeHash: string; daemonId: string; userId: string; deviceName: string; challenge: string; redirectUri: string; createdAt: Date; expiresAt: Date; consumedAt: Date | null }
 

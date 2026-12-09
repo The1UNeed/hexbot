@@ -1,5 +1,5 @@
 /**
- * Update everything (docs/channels.md, "Updating everything at once"): the
+ * Update everything (DESIGN.md, "Channels"): the
  * rows the run updates, the dialog that confirms it, the Settings group, and
  * the "Restart in 10s · Later" notice on an app the run reached. T3 Code's
  * UpdateEverythingDialog and its capsule.

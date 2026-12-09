@@ -1,5 +1,5 @@
 /**
- * Connect sequence and reconnect supervisor (docs/client-architecture.md).
+ * Connect sequence and reconnect supervisor (DESIGN.md, "Architecture").
  *
  *   1. `POST /api/auth/ws-ticket` with the device token as bearer (the browser
  *      cookie when the page came from the daemon), then open

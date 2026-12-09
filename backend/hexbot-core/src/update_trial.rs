@@ -1,5 +1,5 @@
 //! A daemon a service runs starts each update on trial and rolls back on its
-//! own (T3 Code's server update, `docs/channels.md`, "Trial and rollback").
+//! own (T3 Code's server update, `DESIGN.md, "Channels"`, "Trial and rollback").
 //!
 //! The old build snapshots the databases, writes `runtime/update-trial.json`
 //! and switches to the new build. The new build counts its starts in the trial

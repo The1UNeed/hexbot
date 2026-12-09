@@ -1,6 +1,6 @@
 /**
  * `hexbot://pair?host=...&port=...#code=...` — the link behind the pairing QR
- * (docs/api.md, `hexbot.pairing.code`). The code travels in the fragment so it
+ * (DESIGN.md, "Architecture", `hexbot.pairing.code`). The code travels in the fragment so it
  * never reaches a server if the link is opened in a browser.
  */
 

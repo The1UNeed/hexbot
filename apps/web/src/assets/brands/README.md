@@ -27,7 +27,7 @@ Rules these follow:
 - Other product icons: <https://about.google/brand-resource-center/brand-elements/#product-icons>.
   Use the latest version, never modified, with Hexbot's own brand more
   prominent. Google asks for permission through its Partner Marketing Hub
-  before a product icon is used; see `docs/release.md`, "Brand permissions".
+  before a product icon is used; see `AGENTS.md, "Releases"`, "Brand permissions".
 - Sign-in: <https://developers.google.com/identity/branding-guidelines>. The
   button keeps its "G", words, colours and shape.
 

@@ -53,7 +53,7 @@ Tailscale, or Hex Connect.
 
 Stable and Nightly share `~/.hexbot`. Back it up before opening a nightly.
 The app follows the track it was installed from; switch in Settings, Updates.
-`docs/channels.md` has the full matrix.
+`DESIGN.md, "Channels"` has the full matrix.
 
 ## What it does
 
@@ -90,7 +90,7 @@ The app follows the track it was installed from; switch in Settings, Updates.
   even when requesting full access. Manual asks
   before every change; Bypass asks nothing. Git metadata is read-only and
   project secrets and browser stores are hidden within the platform limits in
-  [SECURITY.md](SECURITY.md#tool-isolation). Linux scans existing repositories
+  `DESIGN.md`. Linux scans existing repositories
   through three nested folders and skips dependency/runtime folders. Only Linux
   bubblewrap commands require an approved full-access retry when the scan
   exceeds 1,000 directories or 50,000 entries. macOS uses partial scan
@@ -128,7 +128,7 @@ Hexbot's daemon is Rust in `backend/hexbot-core/`; agents run on pinned Pi
 Electron app, site, and Connect service live in `apps/`. `backend/python-handoff/` provides the service handoff for
 existing Python installs. Hexbot began as a fork of
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research. `AGENTS.md` is the guide for anyone, human or agent, working on the
-code; `backend/hexbot-core/README.md` covers storage compatibility.
+code, and `DESIGN.md` says what we build and why.
 
 Install rustup and Node 26, then use the Rust toolchain pinned in
 `rust-toolchain.toml`:
@@ -162,8 +162,7 @@ pnpm --filter ./apps/site run check
 pnpm --filter ./apps/connect run typecheck && pnpm --filter ./apps/connect run test --run
 ```
 
-`docs/testing.md` lists everything, including the handoff package and
-Electron end-to-end tests.
+`AGENTS.md` lists every suite.
 
 ## How releases work
 
@@ -180,8 +179,8 @@ One workflow, `.github/workflows/release.yml`, modelled on
   builds `0.x.y-nightly.YYYYMMDD.<run>` and publishes a prerelease and the
   nightly feed. The last 14 nightlies are kept.
 
-`docs/channels.md` explains the channels and what was borrowed from T3 Code;
-`docs/release.md` is the procedure and the one-time setup.
+`DESIGN.md` explains the channels; `AGENTS.md` has the procedure and the
+secrets it needs.
 
 ## Where things are
 
@@ -191,16 +190,14 @@ One workflow, `.github/workflows/release.yml`, modelled on
 | Hex Connect | [connect.hexbot.app](https://connect.hexbot.app), `apps/connect` |
 | Update server | `https://updates.hexbot.app/` (Cloudflare R2, written by `release.yml`) |
 | Design | `DESIGN.md` |
-| Channels | `docs/channels.md` |
-| Release procedure | `docs/release.md` |
-| Agent guide | `AGENTS.md` |
+| Agent guide and releases | `AGENTS.md` |
 
 ## Status
 
-Milestones 1 through 6 of `DESIGN.md` are implemented: daemon, pairing, the
-desktop app on macOS, Linux and Windows, sections and memory, Connect end to end,
-rooms and the turn engine, dreaming, and packaging. Milestone 5 now makes
-a daemon one person's; rooms with other people will go through Hex Connect. The first
+The daemon, pairing, the desktop app on macOS, Linux and Windows, the phone
+app, chats and memory, Connect, rooms, dreaming and packaging all work. A
+daemon is one person's; rooms with other people will go through Hex Connect.
+The first
 public alpha waits on Apple signing credentials and the Connect production
 accounts (Clerk, Neon, Cloudflare). Until then hexbot.app/download offers
 the current nightly and says stable is coming soon.
