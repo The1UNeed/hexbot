@@ -385,8 +385,8 @@ try {
   // A bot's message in the open chat; the list under it shows the latest too.
   const message = (text, options) =>
     page.getByTestId(/^chat-message-/).getByText(text, options)
-  // The stack's own back button, named after the list it returns to.
-  const back = () => page.getByLabel('Chats, back', { exact: true }).click()
+  // The pushed screen's own top bar back button (src/shell/PhoneStack.tsx).
+  const back = () => page.locator('[data-testid$="-bar-back"]:visible').first().click()
   page = await context.newPage()
   page.on('pageerror', e => errors.push(e.message))
   const sent = []
@@ -876,7 +876,7 @@ try {
   await expect(page.getByTestId('home-screen')).toBeVisible()
   await expect(page.getByTestId(`room-row-${room.id}`)).not.toBeVisible()
   await expect(page.getByTestId(`room-row-${launch.id}`)).toBeVisible()
-  // All rooms, under Bots & jobs, restores it.
+  // All rooms, under Bots, scheduled jobs and all rooms, restores it.
   await page.getByTestId('home-library').click()
   await expect(page.getByTestId('library-rooms')).toContainText('1 archived')
   await page.getByTestId('library-rooms').click()
@@ -902,15 +902,20 @@ try {
   await back()
   await page.getByTestId('home-settings').click()
   await shot('settings')
-  await page.getByTestId('daemon-about').click()
+  await page.getByTestId('daemon-daemon-memory').click()
+  await page.getByTestId('manage-about').click()
   await page.getByTestId('field-text').fill('I prefer brief updates from my phone.')
   await page.getByTestId('management-sheet-action').click()
   await expect
     .poll(async () => (await rpc('hexbot.memory.user.get')).text)
     .toBe('I prefer brief updates from my phone.')
+  // About you sits inside Memory: saving goes back there, and Close leaves.
+  await expect(page.getByTestId('manage-about')).toBeVisible()
+  await page.getByTestId('management-sheet-close').click()
   await expect(page.getByTestId('management-sheet')).not.toBeVisible()
   for (const area of [
-    'settings',
+    'approvals',
+    'daemon-memory',
     'providers',
     'plugins',
     'vault',
@@ -918,7 +923,6 @@ try {
     'usage',
     'voice',
     'network',
-    'devices',
     'connect',
     'updates'
   ]) {
@@ -941,14 +945,14 @@ try {
       const voice = await rpc('hexbot.voice.status')
       assert.deepEqual([voice.provider, voice.download], [null, null])
     }
-    if (area === 'settings') {
+    if (area === 'approvals') {
       await page.getByTestId('field-room_bot_turns_per_human_turn').fill('')
       await page.getByTestId('management-sheet-action').click()
       await expect
         .poll(async () => (await rpc('hexbot.settings.get')).room_bot_turns_per_human_turn)
         .toBe(null)
       await expect(page.getByTestId('management-sheet')).not.toBeVisible()
-      await page.getByTestId('daemon-settings').click()
+      await page.getByTestId('daemon-approvals').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible()
     }
     if (area === 'vault') {

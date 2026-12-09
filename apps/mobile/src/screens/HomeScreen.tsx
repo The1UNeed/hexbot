@@ -296,7 +296,8 @@ export function HomeScreen(props: HomeScreenProps) {
               </>
             }
             ListFooterComponent={
-              query && props.onOpenLibrary ? (
+              // Bots, jobs and archived rooms are one tap from the end of the list, searching or not.
+              props.onOpenLibrary ? (
                 <View style={styles.banner}>
                   <Button
                     label="Bots, scheduled jobs and all rooms"

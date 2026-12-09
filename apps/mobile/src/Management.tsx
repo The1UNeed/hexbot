@@ -1502,16 +1502,18 @@ export function Management({
             />
           ) : null}
           {chooseMode('approval_mode', false)}
-          {mobile.settings && 'review_model' in mobile.settings ? (
-            <Group title="Review">
-              {field(
-                'review_model',
-                'Review model for Auto',
-                false,
-                "Reviews each step outside the sandbox. Empty uses each bot's own model."
-              )}
-            </Group>
-          ) : null}
+          <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
+            {field('default_model', 'Default for new bots')}
+            {field('fallback_model', 'Fallback when a provider fails')}
+            {mobile.settings && 'review_model' in mobile.settings
+              ? field(
+                  'review_model',
+                  'Review model for Auto',
+                  false,
+                  "Reviews each step outside the sandbox. Empty uses each bot's own model."
+                )
+              : null}
+          </Group>
           {field('workspace_dir', 'Workspace on the daemon')}
           <Group title="Budgets" footer="Leave a budget empty for no limit.">
             {field('bot_daily_token_budget', 'Daily tokens for each bot')}

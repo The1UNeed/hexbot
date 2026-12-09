@@ -138,6 +138,8 @@ export interface ChatScreenProps {
   sendDisabledReason?: string | null
 
   onOpenSettings?: () => void
+  /** Opens Settings, Providers, the fix a refused provider key names. */
+  onOpenProviders?: () => void
 
   onApprove: (
     requestId: string,
@@ -681,7 +683,9 @@ function ChatBody(props: ChatScreenProps) {
                       // The profile holds the bot's model, the fix a model error names.
                       ...(explained?.fix === 'model' && props.onOpenSettings
                         ? [{ label: FIX_LABELS.model, onPress: props.onOpenSettings, primary: true }]
-                        : []),
+                        : explained?.fix === 'providers' && props.onOpenProviders
+                          ? [{ label: FIX_LABELS.providers, onPress: props.onOpenProviders, primary: true }]
+                          : []),
                       ...(onRetry ? [{ label: 'Retry', onPress: onRetry }] : [])
                     ],
                     detail: explained?.detail,
@@ -1502,10 +1506,11 @@ function Composer({
 
   return (
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
-      {/* Why you can't send yet is in the field's placeholder; only this needs a line. */}
-      {commentsWait && !sendDisabledReason ? (
+      {/* Why you can't send yet is in the empty field's placeholder; a draft hides it, so it gets a line. */}
+      {(sendDisabledReason && text !== '') || commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          Answer the question first. Your comments go with your next message.
+          {sendDisabledReason ||
+            'Answer the question first. Your comments go with your next message.'}
         </Text>
       ) : null}
       {voiceError ? (

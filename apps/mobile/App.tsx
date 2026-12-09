@@ -1060,7 +1060,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             area('daemon-memory', 'Memory', 'bulb-outline', 'About you, dreaming'),
             // Only once Voice is installed from Plugins.
             ...(mobile.voiceInstalled ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')] : []),
-            area('approvals', 'Approvals', 'shield-checkmark-outline'),
+            area('approvals', 'Approvals', 'shield-checkmark-outline', 'Models, budgets, workspace'),
             area('notifications', 'Notifications', 'notifications-outline')
           ]
         },
@@ -1894,6 +1894,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
     onReact: mobile.react,
     onOpenThread: openThread,
+    onOpenProviders: () => setPanels([{ kind: 'providers' }]),
     sendDisabledReason: uploading
       ? 'Sending attachments'
       : attachments.some(file => file.status === 'uploading')
