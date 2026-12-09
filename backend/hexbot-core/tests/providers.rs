@@ -1228,7 +1228,7 @@ async fn openai_compatible_servers_are_added_changed_and_removed_from_settings()
     settings::update(
         home.path(),
         "local",
-        &json!({"default_model":"ollama-2/qwen3:8b"}),
+        &json!({"default_model":"ollama-2/qwen3:8b","fallback_model":"custom:ollama-2/llama3.3"}),
     )
     .unwrap();
 
@@ -1279,7 +1279,9 @@ async fn openai_compatible_servers_are_added_changed_and_removed_from_settings()
             .unwrap()
             .contains("HEXBOT_SERVER_OLLAMA_2_KEY")
     );
-    assert!(settings::get(home.path()).unwrap()["default_model"].is_null());
+    let after = settings::get(home.path()).unwrap();
+    assert!(after["default_model"].is_null());
+    assert!(after["fallback_model"].is_null());
     let models: Value =
         serde_json::from_slice(&fs::read(home.path().join("pi/models.json")).unwrap()).unwrap();
     assert!(models["providers"].get("ollama-2").is_none());

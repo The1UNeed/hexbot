@@ -488,7 +488,10 @@ pub(super) fn remove(home: &Path, caller: &str, p: &Value) -> Result<Value> {
         }
         refresh_pi_mirrors(home)?;
     }
-    crate::settings::forget_provider(home, caller, &id)?;
+    // A default may name it either way.
+    for provider in [id.clone(), format!("custom:{id}")] {
+        crate::settings::forget_provider(home, caller, &provider)?;
+    }
     Ok(json!({"provider": id, "configured": false}))
 }
 
