@@ -126,6 +126,30 @@ it('says why Voice is not ready', () => {
     'Disk full.'
   )
   expect(voiceBlocked({ ...status, provider: 'openai' })).toContain('Finish setting up')
+
+  // Downloaded, but this computer can't run its runtime any more.
+  const stranded = {
+    ...status,
+    models: [
+      {
+        ...status.models[0]!,
+        builds: [
+          {
+            download: 0,
+            installed: true,
+            reason: 'Needs macOS 13.3 or later.',
+            runtime: 'whisper_cpp',
+            size: 1
+          }
+        ]
+      }
+    ],
+    runtime: 'whisper_cpp'
+  }
+
+  expect(voiceBlocked(stranded)).toBe(
+    "Parakeet v3 doesn't run on this computer. Needs macOS 13.3 or later. Choose another model in Settings, Voice."
+  )
   expect(voiceTime(67)).toBe('1:07')
 })
 

@@ -497,6 +497,13 @@ export function voiceBlocked(status: VoiceStatus): null | string {
     return `${label} is ${voiceDownloadText(download)}. Voice works once it is here.`
   }
 
+  const chosen = status.models.find(model => model.id === status.provider)
+  const build = chosen ? voiceBuild(chosen, status.runtime ?? 'onnx') : null
+
+  if (build?.installed && build.reason) {
+    return `${label} doesn't run on this computer. ${build.reason} Choose another model in Settings, Voice.`
+  }
+
   return label
     ? `${label} isn't downloaded. Download it in Settings, Voice.`
     : 'Finish setting up Voice in Settings.'

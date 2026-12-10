@@ -1211,7 +1211,6 @@ async fn start(home: &Path, runtime: &str, id: &str, generation: u64) -> Result<
 /// downloaded model.
 async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64) -> Result<Worker> {
     let dir = python_dir(home, &runtime.id);
-    // The system's temporary folder keeps the path within a socket's limit.
     let mut folder = tempfile::Builder::new();
     folder.prefix("hexbot-vllm-");
     // Made owner-only at once, whatever the daemon's umask: no other user
@@ -1221,7 +1220,13 @@ async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64)
         use std::os::unix::fs::PermissionsExt;
         folder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let folder = folder.tempdir()?;
+    // Under /tmp, not the user's temporary folder, which may be long: vLLM's
+    // engine sockets are named inside it and a socket's path is short.
+    let folder = folder.tempdir_in(if cfg!(unix) {
+        Path::new("/tmp").to_owned()
+    } else {
+        std::env::temp_dir()
+    })?;
     let socket = folder.path().join("vllm.sock");
     let secret = format!("hexbot-{}", common::id());
     let mut command = tokio::process::Command::new(dir.join("env/bin/python"));
@@ -1461,6 +1466,7 @@ fn preload_if(home: &Path, only: Option<(String, String)>) {
         if only.is_some_and(|only| only != (runtime.clone(), id.clone()))
             || unload(&home) != Unload::Never
             || !ready(&home, &runtime, &id)
+            || runs_here(&id, &runtime).is_err()
             || workers
                 .get(&home)
                 .is_some_and(|w| w.key == key(&runtime, &id))

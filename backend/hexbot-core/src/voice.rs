@@ -493,10 +493,13 @@ pub(super) fn chosen_model(home: &Path) -> Option<(String, String)> {
         .unwrap_or("onnx");
     Some((runtime.to_owned(), provider.to_owned()))
 }
-/// Whether `provider` can transcribe now.
+/// Whether `provider` can transcribe now. A model chosen in a runtime this
+/// computer can no longer run is not, though its files are here.
 fn provider_ready(home: &Path, provider: &str) -> bool {
     if is_model(provider) {
-        chosen_runtime(home).is_ok_and(|runtime| local::ready(home, &runtime, provider))
+        chosen_runtime(home).is_ok_and(|runtime| {
+            local::ready(home, &runtime, provider) && local::runs_here(provider, &runtime).is_ok()
+        })
     } else {
         saved(home).is_ok_and(|values| request_for(&values, provider).is_ok())
     }
@@ -761,7 +764,9 @@ async fn configure(home: &Path, p: &Value) -> Result<()> {
 async fn test(home: &Path) -> Result<Value> {
     let provider = chosen(home)?.ok_or_else(not_chosen)?;
     if is_model(&provider) {
-        local::transcribe(home, &chosen_runtime(home)?, &provider, &[&tone()]).await?;
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        local::transcribe(home, &runtime, &provider, &[&tone()]).await?;
     } else {
         send(request_for(&saved(home)?, &provider)?, &tone()).await?;
     }
@@ -848,7 +853,9 @@ async fn transcribe(home: &Path, p: &Value) -> Result<Value> {
             .into_iter()
             .filter(|piece| !silent(piece))
             .collect::<Vec<_>>();
-        join(&local::transcribe(home, &chosen_runtime(home)?, &provider, &audible).await?)
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        join(&local::transcribe(home, &runtime, &provider, &audible).await?)
     } else {
         send(request_for(&saved(home)?, &provider)?, &audio).await?
     };

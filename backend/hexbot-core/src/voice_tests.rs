@@ -1181,6 +1181,37 @@ async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
     assert_eq!(local::loaded(h), None);
 }
 
+/// A model downloaded and chosen before this computer could no longer run
+/// its runtime, as after moving to a computer without an NVIDIA card.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_chosen_where_its_runtime_no_longer_runs_is_not_ready() {
+    if local::unavailable(local::runtime("vllm").unwrap()).is_none() {
+        return;
+    }
+    let home = fixture();
+    let h = home.path();
+    fake_vllm(h, None);
+    common::update_config(h, |config| {
+        config["voice_input"] =
+            json!({"provider": "whisper", "runtime": "vllm", "installed": true});
+        Ok(())
+    })
+    .unwrap();
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["ready"], false);
+    for method in ["hexbot.voice.transcribe", "hexbot.voice.test"] {
+        let error = rpc(h, method, encoded(&loud(RATE))).await.unwrap_err();
+        assert!(
+            error.message.contains("NVIDIA"),
+            "{method}: {}",
+            error.message
+        );
+    }
+    // vLLM never started.
+    assert!(!local::python_dir(h, "vllm").join("home/asked").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
