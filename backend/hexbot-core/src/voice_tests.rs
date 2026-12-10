@@ -1075,7 +1075,7 @@ fn runtime_requirements_compare_as_versions() {
     assert_eq!(macos("onnx"), None);
     assert_eq!(macos("whisper_cpp").as_deref(), Some("13.3"));
     assert_eq!(macos("neural_engine").as_deref(), Some("13.3"));
-    assert_eq!(macos("mlx").as_deref(), Some("13.0"));
+    assert_eq!(macos("mlx").as_deref(), Some("13.5"));
 }
 
 /// Stands in for vLLM: a Python server on the Unix socket `--uds` names,

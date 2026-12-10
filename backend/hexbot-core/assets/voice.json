@@ -102,7 +102,7 @@
    "label": "MLX",
    "python": "voice-mlx.requirements.txt",
    "description": "Apple's machine learning framework, on the Mac's graphics chip. Installs its own Python packages, about 500 MB.",
-   "macos": "13.0",
+   "macos": "13.5",
    "targets": [
     "darwin-arm64"
    ]

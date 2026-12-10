@@ -500,7 +500,8 @@ export function voiceBlocked(status: VoiceStatus): null | string {
   const chosen = status.models.find(model => model.id === status.provider)
   const build = chosen ? voiceBuild(chosen, status.runtime ?? 'onnx') : null
 
-  if (build?.installed && build.reason) {
+  // Downloaded or not, it can't be downloaded again here.
+  if (build?.reason) {
     return `${label} doesn't run on this computer. ${build.reason} Choose another model in Settings, Voice.`
   }
 

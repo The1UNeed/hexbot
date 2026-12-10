@@ -218,7 +218,7 @@ pub(super) fn unavailable(runtime: &Runtime) -> Option<&'static str> {
     {
         return Some(match needed {
             "13.3" => "Needs macOS 13.3 or later.",
-            "13.0" => "Needs macOS 13 or later.",
+            "13.5" => "Needs macOS 13.5 or later.",
             _ => "Needs a newer macOS.",
         });
     }

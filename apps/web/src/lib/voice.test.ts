@@ -147,9 +147,20 @@ it('says why Voice is not ready', () => {
     runtime: 'whisper_cpp'
   }
 
-  expect(voiceBlocked(stranded)).toBe(
+  const said =
     "Parakeet v3 doesn't run on this computer. Needs macOS 13.3 or later. Choose another model in Settings, Voice."
-  )
+
+  expect(voiceBlocked(stranded)).toBe(said)
+
+  // Deleted since, it still can't be downloaded again here.
+  const deleted = {
+    ...stranded,
+    models: [
+      { ...stranded.models[0]!, builds: [{ ...stranded.models[0]!.builds[0]!, installed: false }] }
+    ]
+  }
+
+  expect(voiceBlocked(deleted)).toBe(said)
   expect(voiceTime(67)).toBe('1:07')
 })
 
