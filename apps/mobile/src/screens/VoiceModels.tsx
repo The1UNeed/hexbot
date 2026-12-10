@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import {
   voiceBuild,
+  voiceDeleteText,
   type VoiceModel,
   voiceModelText,
   type VoiceStatus
@@ -125,9 +126,7 @@ export function VoiceModels({
               onPress={() =>
                 confirm(
                   `Delete ${model.label}`,
-                  inUse(model)
-                    ? 'Voice stops working until you download it again or use something else.'
-                    : 'You can download it again later.',
+                  voiceDeleteText(model, runtime, inUse(model)),
                   () => remove(model)
                 )
               }

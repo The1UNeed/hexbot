@@ -510,6 +510,22 @@ export function voiceBlocked(status: VoiceStatus): null | string {
     : 'Finish setting up Voice in Settings.'
 }
 
+/**
+ * What deleting a downloaded model means, for its confirmation. One this
+ * computer can't run can't be downloaded again here.
+ */
+export function voiceDeleteText(model: VoiceModel, runtime: string, inUse: boolean): string {
+  const reason = voiceBuild(model, runtime)?.reason
+
+  if (reason) {
+    return `It doesn't run on this computer, so it can't be downloaded again here. ${reason}`
+  }
+
+  return inUse
+    ? 'Voice stops working until you download it again or use something else.'
+    : 'You can download it again later.'
+}
+
 /** A download in progress, in a few words: "downloading, 40% done". */
 export function voiceDownloadText(download: VoiceDownload): string {
   switch (download.stage) {

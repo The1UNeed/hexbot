@@ -8,6 +8,7 @@ import {
   voiceAddressNote,
   voiceAudio,
   voiceBlocked,
+  voiceDeleteText,
   voiceKind,
   voiceLevel,
   voiceOn,
@@ -161,6 +162,15 @@ it('says why Voice is not ready', () => {
   }
 
   expect(voiceBlocked(deleted)).toBe(said)
+
+  // Deleting it warns that it can't come back here.
+  const model = stranded.models[0]!
+  const runtime = model.builds[0]!.runtime
+
+  expect(voiceDeleteText(model, runtime, true)).toBe(
+    "It doesn't run on this computer, so it can't be downloaded again here. Needs macOS 13.3 or later."
+  )
+  expect(voiceDeleteText(status.models[0]!, 'onnx', false)).toBe('You can download it again later.')
   expect(voiceTime(67)).toBe('1:07')
 })
 

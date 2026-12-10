@@ -8,6 +8,7 @@ import { cn } from '../../lib/cn'
 import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
 import {
   voiceBuild,
+  voiceDeleteText,
   type VoiceModel,
   voiceModelText,
   voiceRuntimes,
@@ -186,9 +187,7 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
     const here = sameConnection()
 
     const yes = await confirm({
-      detail: inUse(model)
-        ? 'Voice stops working until you download it again or use something else.'
-        : 'You can download it again later.',
+      detail: voiceDeleteText(model, runtime, inUse(model)),
       title: `Delete ${model.label}?`
     })
 
