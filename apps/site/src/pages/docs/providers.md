@@ -51,6 +51,8 @@ Saving asks the server for its models, so a server that cannot answer is never s
 
 The key is kept in the daemon's `.env`, never in `config.yaml`, and is only sent to the address it was saved for: when you move a server to another address, enter its key again. Use HTTPS for a server beyond a network you trust. Local models need the capabilities your task uses, such as tool calling or image input.
 
+Bots send images to a model when the server's model list says it takes them, as llama.cpp does for a model loaded with its vision projector. On llama.cpp, Hexbot also asks each loaded model which reasoning levels its chat template offers, with one-token requests, when you save the server and when a model picker first sees the model. The bot's Model settings then list only those levels, and Off turns thinking off. Other servers keep their own default unless `supports_reasoning` below says otherwise.
+
 ### Context window
 
 Tell Hexbot the model's context window when it cannot find out itself. When a chat's context fills, the daemon summarises its oldest part, starting at 75% of the window or later. The reserve defaults to 16,384 tokens and the recent context kept defaults to 20,000 tokens; both are capped at a quarter of the model's window. A model the daemon does not know is assumed to have 32,768 tokens, so a larger model would be summarised far earlier than it needs to be.
