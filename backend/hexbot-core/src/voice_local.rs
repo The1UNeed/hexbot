@@ -158,25 +158,37 @@ fn nvidia() -> bool {
     Path::new("/proc/driver/nvidia/version").exists()
 }
 /// The highest compute capability among the NVIDIA cards, as (7, 5), or
-/// nothing when `nvidia-smi` can't say.
+/// nothing when `nvidia-smi` can't say. Only an answer is kept: a driver
+/// still loading at boot is asked again, at most once a minute.
 fn compute_capability() -> Option<(u32, u32)> {
-    static FOUND: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    *FOUND.get_or_init(|| {
-        if !nvidia() {
-            return None;
-        }
-        let out = std::process::Command::new("nvidia-smi")
-            .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())?;
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| version(line.trim()))
-            .max()
-    })
+    static FOUND: OnceLock<(u32, u32)> = OnceLock::new();
+    static FAILED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Some(found) = FOUND.get() {
+        return Some(*found);
+    }
+    if !nvidia() {
+        return None;
+    }
+    let mut failed = FAILED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if failed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)) {
+        return None;
+    }
+    *failed = Some(std::time::Instant::now());
+    let out = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let found = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| version(line.trim()))
+        .max()?;
+    *failed = None;
+    Some(*FOUND.get_or_init(|| found))
 }
 /// "13.3" as (13, 3); a missing minor part is 0.
 pub(super) fn version(text: &str) -> Option<(u32, u32)> {
