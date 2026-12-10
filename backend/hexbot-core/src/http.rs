@@ -23,6 +23,29 @@ pub fn direct_client(seconds: u64) -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+/// A client for a server on a Unix socket, such as Voice's vLLM: never the
+/// network, a proxy or a redirect.
+#[cfg(unix)]
+pub fn socket_client(path: &std::path::Path, seconds: u64) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(seconds))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .unix_socket(path)
+        .build()
+}
+/// No Unix sockets here: the client refuses the plain `http` address it is
+/// given, so nothing is sent anywhere else.
+#[cfg(not(unix))]
+pub fn socket_client(_: &std::path::Path, seconds: u64) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(seconds))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .https_only(true)
+        .build()
+}
+
 pub fn error(error: reqwest::Error, code: i64, messages: [&str; 3]) -> Error {
     Error::new(
         code,

@@ -229,6 +229,8 @@ struct Request {
     url: url::Url,
     auth: Option<(&'static str, String)>,
     fields: Vec<(String, String)>,
+    /// A Unix socket to send it over instead of the network, as vLLM's.
+    socket: Option<std::path::PathBuf>,
 }
 
 /// `http://127.0.0.1:11434/v1` as its transcriptions address.
@@ -284,6 +286,7 @@ fn request_for(values: &Saved, provider: &str) -> Result<Request> {
             url: server_url(&base)?,
             auth: value(SERVER_KEY).map(|key| ("authorization", format!("Bearer {key}"))),
             fields: vec![("model".into(), model)],
+            socket: None,
         });
     }
     let service = SERVICES
@@ -301,6 +304,7 @@ fn request_for(values: &Saved, provider: &str) -> Result<Request> {
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect(),
+        socket: None,
     })
 }
 
@@ -328,15 +332,17 @@ async fn send(request: Request, audio: &[i16]) -> Result<String> {
     let name = &request.name;
     let boundary = format!("hexbot-{}", common::id());
     // No redirects: the recording and the key go to this address alone.
-    // A server on this computer (vLLM, Ollama) is reached directly, so no
-    // proxy sees the recording or the key.
+    // A server on this computer (Ollama, or vLLM over its socket) is reached
+    // directly, so no proxy sees the recording or the key.
     let local = match request.url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
         None => false,
     };
-    let client = if local {
+    let client = if let Some(socket) = &request.socket {
+        crate::http::socket_client(socket, 120)
+    } else if local {
         crate::http::direct_client(120)
     } else {
         crate::http::client(120, 0)
@@ -727,6 +733,10 @@ async fn configure(home: &Path, p: &Value) -> Result<()> {
         None => None,
     };
     let _guard = settings_lock().lock().await;
+    // One queued behind Uninstall would leave its choice for a reinstall.
+    if !installed(home)? {
+        return Err(not_installed());
+    }
     change(home, |voice| {
         voice["unload"] = json!(unload);
         if let Some(minutes) = minutes {

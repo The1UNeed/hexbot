@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { voiceConfigure, voiceInstall, voiceRemove, voiceSetup } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
 import {
   voiceBuild,
   type VoiceModel,
@@ -182,6 +183,8 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
   }
 
   const remove = async (model: VoiceModel) => {
+    const here = sameConnection()
+
     const yes = await confirm({
       detail: inUse(model)
         ? 'Voice stops working until you download it again or use something else.'
@@ -189,9 +192,17 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
       title: `Delete ${model.label}?`
     })
 
-    if (yes) {
-      run(model, voiceRemove(model.id, sent))
+    if (!yes) {
+      return
     }
+
+    if (!here()) {
+      setError(DAEMON_CHANGED)
+
+      return
+    }
+
+    run(model, voiceRemove(model.id, sent))
   }
 
   return (

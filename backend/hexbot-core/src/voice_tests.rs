@@ -860,6 +860,7 @@ async fn voice_installs_from_plugins_and_uninstall_takes_everything() {
     for (method, p) in [
         ("hexbot.voice.setup", json!({"provider":"parakeet"})),
         ("hexbot.voice.install", json!({"model":"parakeet"})),
+        ("hexbot.voice.configure", json!({"unload":"never"})),
     ] {
         let error = rpc(h, method, p).await.unwrap_err();
         assert!(
@@ -893,6 +894,14 @@ async fn voice_installs_from_plugins_and_uninstall_takes_everything() {
         .await
         .unwrap_err();
     assert!(error.message.contains("Plugins"), "{}", error.message);
+    // A change of memory queued behind Uninstall leaves no choice behind
+    // for the next install.
+    let error = rpc(h, "hexbot.voice.configure", json!({"unload":"never"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Plugins"), "{}", error.message);
+    let again = rpc(h, "hexbot.voice.add", json!({})).await.unwrap();
+    assert_eq!(again["unload"], "after_use");
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -959,7 +968,11 @@ async fn voice_set_up_before_plugins_counts_as_installed_and_keeps_its_models() 
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("tokens.txt"), "tokens").unwrap();
     fs::create_dir_all(local::root(h).join("engine/2.0.3/bin")).unwrap();
+    // And a recording an interrupted run of it left behind.
+    fs::create_dir_all(local::root(h).join("audio/run")).unwrap();
+    fs::write(local::root(h).join("audio/run/0.wav"), "RIFF").unwrap();
     local::migrate(h);
+    assert!(!local::root(h).join("audio").exists());
     assert!(
         local::model_dir(h, "onnx", "parakeet")
             .join("tokens.txt")
@@ -1034,4 +1047,150 @@ async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
         "{}",
         error.message
     );
+}
+
+#[test]
+fn runtime_requirements_compare_as_versions() {
+    assert_eq!(local::version("13.3"), Some((13, 3)));
+    assert_eq!(local::version("13"), Some((13, 0)));
+    assert_eq!(local::version("7.5"), Some((7, 5)));
+    assert_eq!(local::version("12.7.6"), Some((12, 7)));
+    assert_eq!(local::version("x"), None);
+    assert!(local::version("12.7").unwrap() < local::version("13.3").unwrap());
+    assert!(local::version("6.1").unwrap() < (7, 5));
+    // What the pinned builds need, as voice.json says.
+    let macos = |id: &str| local::runtime(id).unwrap().macos.clone();
+    assert_eq!(macos("onnx"), None);
+    assert_eq!(macos("whisper_cpp").as_deref(), Some("13.3"));
+    assert_eq!(macos("neural_engine").as_deref(), Some("13.3"));
+    assert_eq!(macos("mlx").as_deref(), Some("13.0"));
+}
+
+/// Stands in for vLLM: a Python server on the Unix socket `--uds` names,
+/// which answers only with the run's key. With `die` it starts an engine
+/// process in its group, then exits before it is ready, as vLLM does when
+/// the graphics card is short of memory.
+#[cfg(unix)]
+fn fake_vllm(home: &Path, die: bool) {
+    let build = local::build("whisper", "vllm").unwrap();
+    let dir = local::model_dir(home, "vllm", "whisper");
+    fs::create_dir_all(&dir).unwrap();
+    for file in &build.files {
+        fs::File::create(dir.join(&file.name))
+            .unwrap()
+            .set_len(file.size)
+            .unwrap();
+    }
+    let env = local::python_dir(home, "vllm");
+    fs::create_dir_all(env.join("env/bin")).unwrap();
+    fs::create_dir_all(env.join("home")).unwrap();
+    let runtime = local::runtime("vllm").unwrap();
+    fs::write(
+        env.join("requirements.txt"),
+        local::python_requirements(runtime),
+    )
+    .unwrap();
+    let server = env.join("fake_vllm.py");
+    fs::write(
+        &server,
+        format!(
+            r#"import http.server, json, os, socketserver, subprocess, sys
+args = sys.argv[1:]
+assert "--host" not in args and "--port" not in args, args
+uds = args[args.index("--uds") + 1]
+if {die}:
+    engine = subprocess.Popen(["sleep", "300"])
+    open("engine.pid", "w").write(str(engine.pid))
+    sys.exit(1)
+key = "Bearer " + os.environ["VLLM_API_KEY"]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def address_string(self): return "socket"
+    def answer(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.headers.get("authorization") != key: return self.answer(401, {{}})
+        self.answer(200, {{"data": [{{"id": "voice"}}]}})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        if self.headers.get("authorization") != key: return self.answer(401, {{}})
+        open("asked", "a").write(self.path + "\n")
+        self.answer(200, {{"text": "over the socket"}})
+class Server(socketserver.UnixStreamServer):
+    def get_request(self):
+        request, _ = super().get_request()
+        return request, ("socket", 0)
+Server(uds, Handler).serve_forever()
+"#,
+            die = if die { "True" } else { "False" }
+        ),
+    )
+    .unwrap();
+    let python = env.join("env/bin/python");
+    fs::write(
+        &python,
+        format!(
+            "#!/bin/sh\nshift 2\nexec python3 {} \"$@\"\n",
+            server.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
+    let home = fixture();
+    let h = home.path();
+    fake_vllm(h, false);
+    let out = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
+        .await
+        .unwrap();
+    assert_eq!(out, ["over the socket"]);
+    let asked = fs::read_to_string(local::python_dir(h, "vllm").join("home/asked")).unwrap();
+    assert_eq!(asked, "/v1/audio/transcriptions\n");
+    // After each recording, the default, vLLM goes and its socket with it.
+    assert_eq!(local::loaded(h), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
+    let home = fixture();
+    let h = home.path();
+    fake_vllm(h, true);
+    let error = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("stopped while it loaded"),
+        "{}",
+        error.message
+    );
+    let pid: i32 = fs::read_to_string(local::python_dir(h, "vllm").join("home/engine.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The engine was killed with the group; it is gone once its parent,
+    // which exited, has had it reaped by init.
+    let mut alive = true;
+    for _ in 0..100 {
+        // SAFETY: signal 0 only asks whether the process exists.
+        alive = unsafe { libc::kill(pid, 0) } == 0
+            && !fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| stat.contains(") Z "));
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "the engine process {pid} outlived vLLM");
 }
