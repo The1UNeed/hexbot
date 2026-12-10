@@ -6,7 +6,7 @@
 //! daemon's `.env` under a name of its own, never in the config, and a saved
 //! key is only ever sent to the address it was saved for.
 use super::{
-    NATIVE, canonical_provider, client, credentials_lock, custom_key, custom_profiles, edit_env,
+    NATIVE, SERVER_FACTS, canonical_provider, client, credentials_lock, custom_key, custom_profiles, edit_env,
     env_paths, pi_catalog, profiles, provider_json, read_json, recovery, refresh_pi_mirrors,
     string, write_json,
 };
@@ -102,7 +102,7 @@ fn saved_key(home: &Path, entry: &Value) -> Result<Option<String>> {
 
 /// Models the server lists at `<base>/models`. An address without `/v1`
 /// is tried with it too, since Ollama and most servers serve the API there.
-async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>)> {
+async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Value)> {
     let mut candidates = vec![base.to_owned()];
     if !base.ends_with("/v1") {
         candidates.push(format!("{base}/v1"));
@@ -142,7 +142,7 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>)> {
                     ));
                     continue;
                 }
-                return Ok((candidate, models));
+                return Ok((candidate, models, data));
             }
             Err(error) => keep(error),
         }
@@ -163,6 +163,126 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>)> {
         )
     };
     Err(Error::new(error.code, message))
+}
+
+/// What a server says about its models, for Pi and the model picker: per
+/// model, the inputs it takes (`input`) and the thinking levels it accepts
+/// (`levels`), with the address that said it.
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The address that said it; empty to forget the server.
+    base: String,
+    models: serde_json::Map<String, Value>,
+}
+
+/// Read a server's model list for what its models take, and ask llama.cpp
+/// which thinking levels each loaded model accepts. Levels already in `known`
+/// (what this address said before) are kept rather than asked again.
+pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known: &Value) -> Facts {
+    let mut facts = Facts {
+        base: base.trim_end_matches('/').to_owned(),
+        ..Facts::default()
+    };
+    // llama.cpp lists each model twice: OpenAI style under `data` and Ollama
+    // style under `models`, and each half says something different.
+    let mut entries: Vec<(String, Vec<&Value>)> = vec![];
+    for entry in ["data", "models"]
+        .iter()
+        .filter_map(|list| listing[*list].as_array())
+        .flatten()
+    {
+        let Some(id) = ["id", "name", "model"]
+            .iter()
+            .find_map(|field| entry[*field].as_str().filter(|s| !s.is_empty()))
+        else {
+            continue;
+        };
+        match entries.iter_mut().find(|(known, _)| known == id) {
+            Some((_, list)) => list.push(entry),
+            None => entries.push((id.to_owned(), vec![entry])),
+        }
+    }
+    for (id, list) in entries {
+        let has = |value: &Value, wanted: &[&str]| {
+            value
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| wanted.iter().any(|w| item == w)))
+        };
+        let mut model = json!({});
+        if list.iter().any(|e| {
+            has(&e["architecture"]["input_modalities"], &["image"])
+                || has(&e["capabilities"], &["vision", "multimodal"])
+        }) {
+            model["input"] = json!(["text", "image"]);
+        }
+        let llama = list.iter().any(|e| e["owned_by"] == "llamacpp")
+            && !list.iter().any(|e| {
+                e["status"]["value"]
+                    .as_str()
+                    .is_some_and(|state| state != "loaded")
+            });
+        let levels = match &known[&id]["levels"] {
+            Value::Array(levels) => Some(Value::Array(levels.clone())),
+            _ if llama => thinking_levels(base, key, &id).await.map(Value::from),
+            _ => None,
+        };
+        if let Some(levels) = levels {
+            model["levels"] = levels;
+        }
+        if model.as_object().is_some_and(|m| !m.is_empty()) {
+            facts.models.insert(id, model);
+        }
+    }
+    facts
+}
+
+/// The thinking levels a llama.cpp model accepts. llama.cpp refuses a
+/// `reasoning_effort` its chat template does not offer, so each level is
+/// asked for once, one token long. None when the server stops answering.
+async fn thinking_levels(base: &str, key: Option<&str>, model: &str) -> Option<Vec<String>> {
+    let client = client().ok()?;
+    let mut levels = vec![];
+    for &level in crate::pi::THINKING_LEVELS {
+        let mut req = client.post(format!("{base}/chat/completions")).json(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1,
+            "stream": false,
+            "reasoning_effort": if level == "off" { "none" } else { level },
+        }));
+        if let Some(key) = key {
+            req = req.bearer_auth(key);
+        }
+        let status = req.send().await.ok()?.status();
+        if status.is_success() {
+            levels.push(level.to_owned());
+        } else if !matches!(status.as_u16(), 400 | 500) {
+            return None;
+        }
+    }
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// Keep what `learn` found for the server `slug` as one entry, replacing
+/// what was known. The caller holds `credentials_lock`.
+pub(super) fn remember(home: &Path, slug: &str, facts: Facts) -> Result<()> {
+    let path = home.join(SERVER_FACTS);
+    let mut saved = read_json(&path).unwrap_or_else(|_| json!({}));
+    if !saved.is_object() {
+        saved = json!({});
+    }
+    let saved_map = saved.as_object_mut().unwrap();
+    if facts.base.is_empty() {
+        if saved_map.remove(slug).is_none() {
+            return Ok(());
+        }
+    } else {
+        saved_map.insert(
+            slug.to_owned(),
+            json!({"base_url": facts.base, "models": facts.models}),
+        );
+    }
+    write_json(&path, &saved)
 }
 
 /// The key to try for a server: the one typed, else the one saved for the
@@ -267,7 +387,7 @@ pub(super) fn headers(
 pub(super) async fn test(home: &Path, p: &Value) -> Result<Value> {
     let base = normalize(common::required(p, "base_url")?)?;
     let key = key_for(home, p, &base)?;
-    let (base, models) = probe(&base, key.as_deref()).await?;
+    let (base, models, _) = probe(&base, key.as_deref()).await?;
     Ok(json!({"base_url": base, "models": models}))
 }
 
@@ -366,7 +486,8 @@ pub(super) async fn save(home: &Path, p: &Value) -> Result<Value> {
     }
     let key = key_for(home, p, &base)?;
     // The network call runs before the lock; the write below checks again.
-    let (base, models) = probe(&base, key.as_deref()).await?;
+    let (base, models, listing) = probe(&base, key.as_deref()).await?;
+    let facts = learn(&base, key.as_deref(), &listing, &json!({})).await;
 
     let _lock = credentials_lock()
         .lock()
@@ -435,6 +556,7 @@ pub(super) async fn save(home: &Path, p: &Value) -> Result<Value> {
             edit_env(&dir.join(".env"), &[&env], None)?;
         }
     }
+    remember(home, &slug, facts)?;
     refresh_pi_mirrors(home)?;
     recovery::on_credentials_updated(home, &slug);
     Ok(json!({"provider": slug, "configured": true, "base_url": base, "models": models}))
@@ -486,6 +608,7 @@ pub(super) fn remove(home: &Path, caller: &str, p: &Value) -> Result<Value> {
                 }
             }
         }
+        remember(home, &id, Facts::default())?;
         refresh_pi_mirrors(home)?;
     }
     // A default may name it either way.
@@ -567,6 +690,93 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_saved_server_tells_pi_what_its_models_take() {
+        // A llama.cpp server: its chat template offers no medium, minimal or max.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    axum::Json(json!({
+                        "models": [{"name": "qwen", "capabilities": ["completion", "multimodal"]}],
+                        "data": [{"id": "qwen", "owned_by": "llamacpp"}]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+                    let effort = body["reasoning_effort"].as_str().unwrap_or("");
+                    if ["none", "low", "high", "xhigh"].contains(&effort) {
+                        (axum::http::StatusCode::OK, axum::Json(json!({"choices": []})))
+                    } else {
+                        (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({"error": {}})))
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        save(home.path(), &json!({"name": "Box", "base_url": base})).await.unwrap();
+        let picker_levels = |home: std::path::PathBuf| async move {
+            let listed = super::super::list_models(&home, &json!({"provider": "box"})).await.unwrap();
+            listed["all"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "qwen")
+                .map(|row| row["reasoning_levels"].clone())
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(
+            picker_levels(home.path().to_owned()).await,
+            json!(["off", "low", "high", "xhigh"])
+        );
+        server.abort();
+
+        let profile = home.path().join("profiles/owl");
+        std::fs::create_dir_all(&profile).unwrap();
+        common::write_config(&profile, &json!({"model": {"provider": "box", "default": "qwen"}}))
+            .unwrap();
+        // A provider kept from an earlier write lists an input Pi does not know.
+        let dir = profile.join("pi");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_json(
+            &dir.join("models.json"),
+            &json!({"providers": {"old": {"models": [{"id": "m", "input": ["text", "image", "video", "pdf"]}]}}}),
+        )
+        .unwrap();
+        super::super::prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
+        let models = read_json(&dir.join("models.json")).unwrap();
+        let model = &models["providers"]["box"]["models"][0];
+        assert_eq!(model["input"], json!(["text", "image"]));
+        assert_eq!(model["reasoning"], true);
+        assert_eq!(
+            model["thinkingLevelMap"],
+            json!({"off": "none", "minimal": null, "medium": null, "xhigh": "xhigh", "max": null})
+        );
+        assert_eq!(models["providers"]["old"]["models"][0]["input"], json!(["text", "image"]));
+
+        // Moved by hand to another address, it answers for itself again.
+        common::update_config(home.path(), |cfg| {
+            cfg["custom_providers"][0]["base_url"] = json!("http://127.0.0.1:9/v1");
+            Ok(())
+        })
+        .unwrap();
+        super::super::prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
+        let models = read_json(&dir.join("models.json")).unwrap();
+        let model = &models["providers"]["box"]["models"][0];
+        assert_eq!(model["reasoning"], false);
+        assert_eq!(model["input"], json!(["text"]));
+        assert_eq!(picker_levels(home.path().to_owned()).await, Value::Null);
+
+        // Removing the server forgets what it said.
+        remove(home.path(), "owner", &json!({"id": "box"})).unwrap();
+        assert!(read_json(&home.path().join(SERVER_FACTS)).unwrap()["box"].is_null());
     }
 
     #[test]
