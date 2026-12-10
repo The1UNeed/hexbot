@@ -14,6 +14,7 @@ import {
   voiceOn,
   type VoiceRuntime,
   voiceRuntimes,
+  voiceRuntimeShown,
   type VoiceStatus,
   voiceSummary,
   voiceTime,
@@ -208,8 +209,10 @@ it('offers the runtimes this computer runs, and any it no longer runs that holds
     'onnx',
     'whisper_cpp'
   ])
-  // With nothing downloaded in it, whisper.cpp goes too.
+  // With nothing downloaded in it, whisper.cpp goes too, even while picked.
   expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual(['onnx'])
+  expect(voiceRuntimeShown({ ...status, models, runtimes }, 'whisper_cpp')).toBe('whisper_cpp')
+  expect(voiceRuntimeShown({ ...status, runtimes }, 'whisper_cpp')).toBe('onnx')
 })
 
 it('shows the microphone only while Voice is installed and turned on', () => {

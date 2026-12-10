@@ -165,12 +165,21 @@ export function voiceBuild(model: VoiceModel, runtime: string): null | VoiceBuil
     : null
 }
 
-/** The runtime to show first: the one in use, or the one suggested for this computer. */
-export function voiceRuntimeShown(status: VoiceStatus): string {
+/**
+ * The runtime to show: the one the user picked while it is still offered,
+ * then the one in use, then the one suggested for this computer. One that
+ * can't run here goes with its last model, and so does the user's pick.
+ */
+export function voiceRuntimeShown(status: VoiceStatus, picked?: null | string): string {
   const runtimes = voiceRuntimes(status)
   const wanted = status.local ? status.runtime : status.recommended
 
-  return runtimes.find(runtime => runtime.id === wanted)?.id ?? runtimes[0]?.id ?? 'onnx'
+  return (
+    runtimes.find(runtime => runtime.id === picked)?.id ??
+    runtimes.find(runtime => runtime.id === wanted)?.id ??
+    runtimes[0]?.id ??
+    'onnx'
+  )
 }
 
 export function voiceRuntimeLabel(status: VoiceStatus, id: string | undefined): string {

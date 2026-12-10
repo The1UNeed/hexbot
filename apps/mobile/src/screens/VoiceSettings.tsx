@@ -383,7 +383,7 @@ export function VoiceSettings({
   const { detail, title } = voiceSummary(status)
   const kind = picked ?? voiceKind(status)
   const open = opened ?? status.provider
-  const shown = runtime ?? voiceRuntimeShown(status)
+  const shown = voiceRuntimeShown(status, runtime)
   const loaded = Boolean(status.loaded) && status.loaded === `${status.runtime}/${status.provider}`
   const memory =
     status.local && status.ready && status.unload

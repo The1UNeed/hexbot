@@ -424,7 +424,7 @@ export function VoiceSettings(): React.JSX.Element {
   }, [connects, open, target])
 
   const kind = picked ?? (status ? voiceKind(status) : 'local')
-  const shown = runtime ?? (status ? voiceRuntimeShown(status) : 'onnx')
+  const shown = status ? voiceRuntimeShown(status, runtime) : (runtime ?? 'onnx')
 
   return (
     <>
