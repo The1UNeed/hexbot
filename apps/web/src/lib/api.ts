@@ -340,10 +340,14 @@ export function voiceTest(): Promise<{ ok: true }> {
   return rpcCall<{ ok: true }>('hexbot.voice.test', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
-/** Turns Voice off and removes its keys. Downloaded models stay. */
+/**
+ * Turns Voice off and removes its keys. Downloaded models stay. Like
+ * deleting a model and Uninstall, it goes to the connection there is now or
+ * fails: it never waits for one, which could be another daemon's.
+ */
 export function voiceClear(): Promise<VoiceStatus> {
   // Waits for a recording, or a model loading, to finish first.
-  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, undefined, VOICE_TIMEOUT_MS)
+  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, 0, VOICE_TIMEOUT_MS)
 }
 
 /** Starts downloading a local model for a runtime, or tries one that failed again. */
@@ -356,7 +360,7 @@ export function voiceRemove(model: string, runtime?: string): Promise<VoiceStatu
   return rpcCall<VoiceStatus>(
     'hexbot.voice.remove',
     runtime ? { model, runtime } : { model },
-    undefined,
+    0,
     VOICE_TIMEOUT_MS
   )
 }
@@ -383,7 +387,7 @@ export function voiceAdd(): Promise<VoiceStatus> {
 
 /** Uninstalls Voice: its keys, choices, runtimes and models go. */
 export function voiceUninstall(): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, undefined, VOICE_TIMEOUT_MS)
+  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, 0, VOICE_TIMEOUT_MS)
 }
 
 // ---------------------------------------------------------------------------

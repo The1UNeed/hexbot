@@ -130,9 +130,22 @@ const ONNX: VoiceRuntime = {
   reason: null
 }
 
-/** The runtimes the daemon's computer can use, in the order it lists them. */
+/** Said when the daemon changed while a confirmation was open. */
+export const DAEMON_CHANGED = "You're now connected to another daemon, so nothing was done."
+
+/**
+ * The runtimes the daemon's computer can use, in the order it lists them,
+ * and any it can no longer use that still holds a downloaded model, so it
+ * can be deleted. Engine files alone don't count: whisper.cpp and the
+ * Neural Engine share theirs.
+ */
 export function voiceRuntimes(status: VoiceStatus): VoiceRuntime[] {
-  return status.runtimes ? status.runtimes.filter(runtime => runtime.available) : [ONNX]
+  return status.runtimes
+    ? status.runtimes.filter(
+        runtime =>
+          runtime.available || status.models.some(model => voiceBuild(model, runtime.id)?.installed)
+      )
+    : [ONNX]
 }
 
 /** A model's build for a runtime. Daemons from before runtimes had ONNX alone. */
@@ -152,12 +165,23 @@ export function voiceBuild(model: VoiceModel, runtime: string): null | VoiceBuil
     : null
 }
 
-/** The runtime to show first: the one in use, or the one suggested for this computer. */
-export function voiceRuntimeShown(status: VoiceStatus): string {
+/**
+ * The runtime to show: the one the user picked while it is still offered,
+ * then the one in use, then the one suggested for this computer, then the
+ * first offered. One that can't run here goes with its last model, and so
+ * does the user's pick.
+ */
+export function voiceRuntimeShown(status: VoiceStatus, picked?: null | string): string {
   const runtimes = voiceRuntimes(status)
   const wanted = status.local ? status.runtime : status.recommended
 
-  return runtimes.find(runtime => runtime.id === wanted)?.id ?? runtimes[0]?.id ?? 'onnx'
+  return (
+    runtimes.find(runtime => runtime.id === picked)?.id ??
+    runtimes.find(runtime => runtime.id === wanted)?.id ??
+    runtimes.find(runtime => runtime.id === status.recommended)?.id ??
+    runtimes[0]?.id ??
+    'onnx'
+  )
 }
 
 export function voiceRuntimeLabel(status: VoiceStatus, id: string | undefined): string {
@@ -491,9 +515,33 @@ export function voiceBlocked(status: VoiceStatus): null | string {
     return `${label} is ${voiceDownloadText(download)}. Voice works once it is here.`
   }
 
+  const chosen = status.models.find(model => model.id === status.provider)
+  const build = chosen ? voiceBuild(chosen, status.runtime ?? 'onnx') : null
+
+  // Downloaded or not, it can't be downloaded again here.
+  if (build?.reason) {
+    return `${label} doesn't run on this computer. ${build.reason} Choose another model in Settings, Voice.`
+  }
+
   return label
     ? `${label} isn't downloaded. Download it in Settings, Voice.`
     : 'Finish setting up Voice in Settings.'
+}
+
+/**
+ * What deleting a downloaded model means, for its confirmation. One this
+ * computer can't run can't be downloaded again here.
+ */
+export function voiceDeleteText(model: VoiceModel, runtime: string, inUse: boolean): string {
+  const reason = voiceBuild(model, runtime)?.reason
+
+  if (reason) {
+    return `It doesn't run on this computer, so it can't be downloaded again here. ${reason}`
+  }
+
+  return inUse
+    ? 'Voice stops working until you download it again or use something else.'
+    : 'You can download it again later.'
 }
 
 /** A download in progress, in a few words: "downloading, 40% done". */
@@ -539,7 +587,10 @@ export function voiceModelText(model: VoiceModel, status: VoiceStatus, runtime =
   }
 
   if (build.installed) {
-    return `Downloaded, ${voiceSize(build.size)}`
+    // Downloaded before an update found this computer can't run it.
+    return build.reason
+      ? `Downloaded, ${voiceSize(build.size)}. ${build.reason}`
+      : `Downloaded, ${voiceSize(build.size)}`
   }
 
   if (build.reason) {

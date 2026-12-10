@@ -94,10 +94,10 @@ Settings, Voice says what is in use and where your recordings go. Looking throug
 
 - **Local** runs on the daemon computer, on a Mac or on Linux. First pick the runtime, the engine that runs the model. Hexbot offers only those your computer can use and suggests the quickest:
   - **ONNX Runtime** runs on the processor anywhere, and runs every model but the NVFP4 Whisper.
-  - **whisper.cpp** uses a Mac's graphics chip, and the processor on Linux.
-  - **Neural Engine** uses an Apple silicon Mac's NPU through Core ML, with the least power. The first run after a download prepares the model for your Mac, which can take a few minutes.
-  - **MLX** uses an Apple silicon Mac's graphics chip, and installs about 500 MB of Python packages of its own.
-  - **vLLM** is for Linux with an NVIDIA card, and installs about 8 GB of Python packages of its own. On a Blackwell card it also runs a 4-bit NVFP4 Whisper.
+  - **whisper.cpp** uses a Mac's graphics chip, and the processor on Linux. On a Mac it needs macOS 13.3 or later.
+  - **Neural Engine** uses an Apple silicon Mac's NPU through Core ML, with the least power, on macOS 13.3 or later. The first run after a download prepares the model for your Mac, which can take a few minutes.
+  - **MLX** uses an Apple silicon Mac's graphics chip, on macOS 13.5 or later, and installs about 500 MB of Python packages of its own.
+  - **vLLM** is for Linux with an NVIDIA card from the RTX 20 series (Turing) or later, and installs about 8 GB of Python packages of its own. On a Blackwell card it also runs a 4-bit NVFP4 Whisper.
 
   Then pick a model. Each runtime lists only the models it can run: **Parakeet v3** (fast, 25 European languages), **Parakeet v2** (English only, the most accurate in English), **Whisper large-v3-turbo** (about 99 languages), **Whisper large-v3** (the most accurate Whisper, slow), **Whisper small** and **Whisper base** (small and quick, less accurate), **Moonshine base** (tiny, English only) and **SenseVoice Small** (Chinese, Cantonese, Japanese, Korean and English). Each row says how much it downloads, the runtime included the first time. The first one you download is the one Voice uses. If something else already works, downloading a model doesn't switch to it: choose it once it is downloaded.
 

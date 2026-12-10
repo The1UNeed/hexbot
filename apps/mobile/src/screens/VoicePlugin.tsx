@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
+  DAEMON_CHANGED,
   VOICE_TIMEOUT_MS,
   voiceInstalled,
   type VoiceStatus,
@@ -25,7 +26,8 @@ export function VoicePlugin({
   connected,
   onOpen,
   onShown,
-  rpc
+  rpc,
+  sameSession
 }: {
   /** Counts `hexbot.voice.changed`. */
   changes: number
@@ -35,6 +37,8 @@ export function VoicePlugin({
   /** What a change answered with, so the microphone follows at once. */
   onShown: (status: VoiceStatus) => void
   rpc: Rpc
+  /** Whether the daemon is still the one selected when a question opened. */
+  sameSession: () => () => boolean
 }) {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
   const [busy, setBusy] = useState(false)
@@ -94,13 +98,14 @@ export function VoicePlugin({
           <Row
             destructive
             disabled={busy || !connected}
-            onPress={() =>
+            onPress={() => {
+              const here = sameSession()
               confirm(
                 'Uninstall',
                 "The microphone button goes, with Voice's keys, its choices, and every runtime and model it downloaded.",
-                () => void run('hexbot.voice.uninstall')
+                () => (here() ? void run('hexbot.voice.uninstall') : setError(DAEMON_CHANGED))
               )
-            }
+            }}
             subtitle={error}
             subtitleTone="danger"
             testID="plugin-voice-uninstall"

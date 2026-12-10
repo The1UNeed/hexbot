@@ -381,6 +381,15 @@ export function useMobile() {
       throw new Error('The selected daemon changed. Retry on this daemon.')
     return value as never
   }, [])
+  /**
+   * Whether the daemon is still the one selected now. Taken when a question
+   * opens and checked on its answer, so a switch to another daemon meanwhile
+   * sends nothing there.
+   */
+  const sameSession = useCallback(() => {
+    const at = session.current
+    return () => session.current === at
+  }, [])
   // Offers what this phone shares on the connection up now; a daemon from
   // before phones refuses, and the phone simply shares nothing there.
   const offerSharesRef = useRef(async () => {})
@@ -2237,6 +2246,7 @@ export function useMobile() {
     voiceOn: voice?.on ?? null,
     /** What a Voice change answered with, so the microphone follows at once. */
     voiceShown: showVoice,
+    sameSession,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */

@@ -8,9 +8,13 @@ import {
   voiceAddressNote,
   voiceAudio,
   voiceBlocked,
+  voiceDeleteText,
   voiceKind,
   voiceLevel,
   voiceOn,
+  type VoiceRuntime,
+  voiceRuntimes,
+  voiceRuntimeShown,
   type VoiceStatus,
   voiceSummary,
   voiceTime,
@@ -124,7 +128,102 @@ it('says why Voice is not ready', () => {
     'Disk full.'
   )
   expect(voiceBlocked({ ...status, provider: 'openai' })).toContain('Finish setting up')
+
+  // Downloaded, but this computer can't run its runtime any more.
+  const stranded = {
+    ...status,
+    models: [
+      {
+        ...status.models[0]!,
+        builds: [
+          {
+            download: 0,
+            installed: true,
+            reason: 'Needs macOS 13.3 or later.',
+            runtime: 'whisper_cpp',
+            size: 1
+          }
+        ]
+      }
+    ],
+    runtime: 'whisper_cpp'
+  }
+
+  const said =
+    "Parakeet v3 doesn't run on this computer. Needs macOS 13.3 or later. Choose another model in Settings, Voice."
+
+  expect(voiceBlocked(stranded)).toBe(said)
+
+  // Deleted since, it still can't be downloaded again here.
+  const deleted = {
+    ...stranded,
+    models: [
+      { ...stranded.models[0]!, builds: [{ ...stranded.models[0]!.builds[0]!, installed: false }] }
+    ]
+  }
+
+  expect(voiceBlocked(deleted)).toBe(said)
+
+  // Deleting it warns that it can't come back here.
+  const model = stranded.models[0]!
+  const runtime = model.builds[0]!.runtime
+
+  expect(voiceDeleteText(model, runtime, true)).toBe(
+    "It doesn't run on this computer, so it can't be downloaded again here. Needs macOS 13.3 or later."
+  )
+  expect(voiceDeleteText(status.models[0]!, 'onnx', false)).toBe('You can download it again later.')
   expect(voiceTime(67)).toBe('1:07')
+})
+
+it('offers the runtimes this computer runs, and any it no longer runs that holds a model', () => {
+  const runtime = (id: string, available: boolean, installed: boolean): VoiceRuntime => ({
+    available,
+    description: '',
+    id,
+    installed,
+    label: id,
+    reason: available ? null : 'Needs macOS 13.3 or later.'
+  })
+
+  const runtimes = [
+    runtime('onnx', true, true),
+    runtime('whisper_cpp', false, true),
+    // Shares whisper.cpp's engine, so it reads as installed with no model of its own.
+    runtime('neural_engine', false, true),
+    runtime('mlx', false, false)
+  ]
+
+  const build = (runtime: string) => ({
+    download: 0,
+    installed: true,
+    reason: 'Needs macOS 13.3 or later.',
+    runtime,
+    size: 1
+  })
+
+  const models = [{ ...status.models[0]!, builds: [build('whisper_cpp')] }]
+
+  // whisper.cpp stays so its model can be deleted; the Neural Engine, with
+  // engine files alone, and MLX, never downloaded, are not offered.
+  expect(voiceRuntimes({ ...status, models, runtimes }).map(item => item.id)).toEqual([
+    'onnx',
+    'whisper_cpp'
+  ])
+  // With nothing downloaded in it, whisper.cpp goes too, even while picked.
+  expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual(['onnx'])
+  expect(voiceRuntimeShown({ ...status, models, runtimes }, 'whisper_cpp')).toBe('whisper_cpp')
+  expect(voiceRuntimeShown({ ...status, runtimes }, 'whisper_cpp')).toBe('onnx')
+  // In use but gone, it falls to the one suggested for this computer.
+  const suggested = [...runtimes, runtime('vllm', true, false)]
+  expect(
+    voiceRuntimeShown({
+      ...status,
+      local: true,
+      recommended: 'vllm',
+      runtime: 'whisper_cpp',
+      runtimes: suggested
+    })
+  ).toBe('vllm')
 })
 
 it('shows the microphone only while Voice is installed and turned on', () => {

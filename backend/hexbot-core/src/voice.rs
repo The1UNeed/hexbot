@@ -229,6 +229,8 @@ struct Request {
     url: url::Url,
     auth: Option<(&'static str, String)>,
     fields: Vec<(String, String)>,
+    /// A Unix socket to send it over instead of the network, as vLLM's.
+    socket: Option<std::path::PathBuf>,
 }
 
 /// `http://127.0.0.1:11434/v1` as its transcriptions address.
@@ -284,6 +286,7 @@ fn request_for(values: &Saved, provider: &str) -> Result<Request> {
             url: server_url(&base)?,
             auth: value(SERVER_KEY).map(|key| ("authorization", format!("Bearer {key}"))),
             fields: vec![("model".into(), model)],
+            socket: None,
         });
     }
     let service = SERVICES
@@ -301,6 +304,7 @@ fn request_for(values: &Saved, provider: &str) -> Result<Request> {
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect(),
+        socket: None,
     })
 }
 
@@ -328,15 +332,17 @@ async fn send(request: Request, audio: &[i16]) -> Result<String> {
     let name = &request.name;
     let boundary = format!("hexbot-{}", common::id());
     // No redirects: the recording and the key go to this address alone.
-    // A server on this computer (vLLM, Ollama) is reached directly, so no
-    // proxy sees the recording or the key.
+    // A server on this computer (Ollama, or vLLM over its socket) is reached
+    // directly, so no proxy sees the recording or the key.
     let local = match request.url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
         None => false,
     };
-    let client = if local {
+    let client = if let Some(socket) = &request.socket {
+        crate::http::socket_client(socket, 120)
+    } else if local {
         crate::http::direct_client(120)
     } else {
         crate::http::client(120, 0)
@@ -473,16 +479,27 @@ async fn choose(home: &Path, provider: Option<&str>, runtime: Option<&str>) -> R
     local::settle(home).await;
     Ok(())
 }
-/// The local model in use, as `(runtime, model)`.
+/// The local model in use, as `(runtime, model)`, both from one reading of
+/// the settings, so a change between them never pairs one choice's model
+/// with another's runtime.
 pub(super) fn chosen_model(home: &Path) -> Option<(String, String)> {
-    let provider = chosen(home).ok()??;
-    is_model(&provider).then_some(())?;
-    Some((chosen_runtime(home).ok()?, provider))
+    let voice = voice_config(home).ok()?;
+    let provider = voice["provider"]
+        .as_str()
+        .filter(|provider| known(provider) && is_model(provider))?;
+    let runtime = voice["runtime"]
+        .as_str()
+        .filter(|runtime| local::runtime(runtime).is_ok())
+        .unwrap_or("onnx");
+    Some((runtime.to_owned(), provider.to_owned()))
 }
-/// Whether `provider` can transcribe now.
+/// Whether `provider` can transcribe now. A model chosen in a runtime this
+/// computer can no longer run is not, though its files are here.
 fn provider_ready(home: &Path, provider: &str) -> bool {
     if is_model(provider) {
-        chosen_runtime(home).is_ok_and(|runtime| local::ready(home, &runtime, provider))
+        chosen_runtime(home).is_ok_and(|runtime| {
+            local::ready(home, &runtime, provider) && local::runs_here(provider, &runtime).is_ok()
+        })
     } else {
         saved(home).is_ok_and(|values| request_for(&values, provider).is_ok())
     }
@@ -669,7 +686,7 @@ async fn setup(home: &Path, p: &Value) -> Result<()> {
     }
     if is_model(provider) {
         let runtime = runtime_param(p)?;
-        local::build(provider, &runtime)?;
+        local::runs_here(provider, &runtime)?;
         if !local::ready(home, &runtime, provider) {
             if chosen(home)?.is_some_and(|now| provider_ready(home, &now)) {
                 return Err(not_ready(home, provider, &runtime));
@@ -727,6 +744,10 @@ async fn configure(home: &Path, p: &Value) -> Result<()> {
         None => None,
     };
     let _guard = settings_lock().lock().await;
+    // One queued behind Uninstall would leave its choice for a reinstall.
+    if !installed(home)? {
+        return Err(not_installed());
+    }
     change(home, |voice| {
         voice["unload"] = json!(unload);
         if let Some(minutes) = minutes {
@@ -743,7 +764,9 @@ async fn configure(home: &Path, p: &Value) -> Result<()> {
 async fn test(home: &Path) -> Result<Value> {
     let provider = chosen(home)?.ok_or_else(not_chosen)?;
     if is_model(&provider) {
-        local::transcribe(home, &chosen_runtime(home)?, &provider, &[&tone()]).await?;
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        local::transcribe(home, &runtime, &provider, &[&tone()]).await?;
     } else {
         send(request_for(&saved(home)?, &provider)?, &tone()).await?;
     }
@@ -830,7 +853,9 @@ async fn transcribe(home: &Path, p: &Value) -> Result<Value> {
             .into_iter()
             .filter(|piece| !silent(piece))
             .collect::<Vec<_>>();
-        join(&local::transcribe(home, &chosen_runtime(home)?, &provider, &audible).await?)
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        join(&local::transcribe(home, &runtime, &provider, &audible).await?)
     } else {
         send(request_for(&saved(home)?, &provider)?, &audio).await?
     };

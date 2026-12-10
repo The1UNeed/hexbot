@@ -54,17 +54,25 @@ const rpc = vi.fn((method: string) =>
 )
 const shown = vi.fn()
 const opened = vi.fn()
+// The daemon selected now; a question checks it is still the one it opened on.
+let selected = 'a'
+const sameSession = () => {
+  const at = selected
+  return () => selected === at
+}
 const ui = () =>
   createElement(VoicePlugin, {
     changes: 0,
     connected: true,
     onOpen: opened,
     onShown: shown,
-    rpc: rpc as never
+    rpc: rpc as never,
+    sameSession
   })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  selected = 'a'
 })
 afterEach(cleanup)
 
@@ -88,6 +96,20 @@ it('uninstalls only once the user agrees', async () => {
   await act(async () => asked.confirm.mock.calls[0]![2]())
   await waitFor(() => expect(screen.getByTestId('plugin-voice-install')).toBeTruthy())
   expect(shown).toHaveBeenCalledWith(NOT_INSTALLED)
+})
+
+it('never uninstalls from a daemon switched to while the question was open', async () => {
+  status = INSTALLED
+  render(ui())
+  fireEvent.click(await screen.findByTestId('plugin-voice-uninstall'))
+  // A notification from another saved daemon opens it under the alert.
+  selected = 'b'
+  answer = async () => NOT_INSTALLED
+  await act(async () => asked.confirm.mock.calls[0]![2]())
+  expect(rpc.mock.calls.map(([method]) => method)).not.toContain('hexbot.voice.uninstall')
+  expect(screen.getByTestId('plugin-voice-uninstall').textContent).toContain(
+    'now connected to another daemon'
+  )
 })
 
 it('shows nothing for a daemon from before Voice', async () => {
