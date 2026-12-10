@@ -3,32 +3,30 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-n
 
 import {
   Banner,
-  BotFace,
   Button,
   Group,
-  IconButton,
+  IconChip,
   type IconName,
   radius,
   Row,
   Screen,
   SoftEdges,
-  STATUS_LABELS,
-  SwitchRow,
   Text,
   TopFade,
-  useTheme,
-  withAlpha
+  useTheme
 } from '../ui'
-import type { BotSummary, ConnectionState, DaemonOverview } from './types'
+import type { ConnectionState, DaemonOverview } from './types'
 
 /** One of the daemon's areas, opened on a front card. */
 export interface DaemonArea {
   key:
     | 'about'
     | 'activity'
+    | 'approvals'
     | 'computer'
     | 'connect'
     | 'connectors'
+    | 'daemon-memory'
     | 'devices'
     | 'experimental'
     | 'licenses'
@@ -36,6 +34,7 @@ export interface DaemonArea {
     | 'notifications'
     | 'vault'
     | 'plugins'
+    | 'privacy'
     | 'providers'
     | 'settings'
     | 'skills'
@@ -55,9 +54,6 @@ export interface SettingsScreenProps {
   user?: { name: string } | null
   /** Opens the list of saved daemons to switch between. */
   onSwitchDaemon: () => void
-  /** Bots that are working, stopped or waiting; each opens where it is. */
-  busy: BotSummary[]
-  onOpenPulse: (id: string) => void
   groups: { title?: string; areas: DaemonArea[] }[]
   onOpenArea: (key: DaemonArea['key']) => void
   onReconnect?: () => void
@@ -65,8 +61,6 @@ export interface SettingsScreenProps {
   onDisconnect?: () => void
   refreshing?: boolean
   onRefresh?: () => void
-  /** Anonymous usage data from this phone; leave out where it cannot be sent. */
-  usageData?: { on: boolean; onChange: (on: boolean) => void; onOpenDocs: () => void }
 }
 
 const STATE: Record<ConnectionState, string> = {
@@ -77,22 +71,19 @@ const STATE: Record<ConnectionState, string> = {
   unauthorized: 'Signed out'
 }
 
-/** The daemon this phone talks to, what its bots are doing, and its settings. */
+/** The daemon this phone talks to and its settings, in the desktop's order. */
 export function SettingsScreen({
-  busy,
   daemon,
   error,
   groups,
   onDisconnect,
   onDismissError,
   onOpenArea,
-  onOpenPulse,
   onPairAgain,
   onReconnect,
   onRefresh,
   onSwitchDaemon,
   refreshing,
-  usageData,
   user
 }: SettingsScreenProps) {
   const theme = useTheme()
@@ -174,14 +165,11 @@ export function SettingsScreen({
                 </Text>
               ) : null}
             </View>
-            <IconButton
-              accessibilityLabel="Switch daemon"
-              icon="chevron-expand"
-              iconSize={20}
-              onPress={onSwitchDaemon}
-              testID="daemon-switch"
-              variant="tinted"
-            />
+            {/* The whole card switches daemons; a button inside a button
+                breaks on the web, so this is only its mark. */}
+            <View style={[styles.switchMark, { backgroundColor: theme.fill }]} testID="daemon-switch">
+              <Ionicons color={theme.text} name="chevron-expand" size={20} />
+            </View>
           </Pressable>
 
           {error ? (
@@ -206,50 +194,13 @@ export function SettingsScreen({
             />
           ) : null}
 
-          {daemon && daemon.via !== 'demo' ? (
-            <Group testID="daemon-pulse" title="Right now">
-              {busy.length ? (
-                busy.slice(0, 5).map(bot => {
-                  const color =
-                    bot.status === 'needs_you'
-                      ? theme.accent
-                      : bot.status === 'stopped'
-                        ? theme.danger
-                        : theme.info
-                  return (
-                    <Row
-                      key={bot.id}
-                      leading={<BotFace {...bot} size={30} />}
-                      onPress={() => onOpenPulse(bot.id)}
-                      testID={`pulse-${bot.id}`}
-                      title={`${bot.name}: ${bot.activity || STATUS_LABELS[bot.status!]}`}
-                      trailing={
-                        <View style={[styles.tag, { backgroundColor: withAlpha(color, 0.14) }]}>
-                          <Text style={{ color }} variant="caption">
-                            {bot.status === 'needs_you' ? 'Review' : 'Open'}
-                          </Text>
-                        </View>
-                      }
-                    />
-                  )
-                })
-              ) : (
-                <Row
-                  leading={<Ionicons color={theme.success} name="checkmark-circle" size={22} />}
-                  testID="pulse-idle"
-                  title="Every bot is idle."
-                />
-              )}
-            </Group>
-          ) : null}
-
           {groups.map(group => (
             <Group key={group.title ?? group.areas[0]?.key} separatorInset={56} title={group.title}>
               {group.areas.map(area => (
                 <Row
                   chevron
                   key={area.key}
-                  leading={<Ionicons color={theme.text} name={area.icon} size={22} />}
+                  leading={<IconChip name={area.icon} />}
                   meta={area.detail}
                   onPress={() => onOpenArea(area.key)}
                   testID={`daemon-${area.key}`}
@@ -258,26 +209,6 @@ export function SettingsScreen({
               ))}
             </Group>
           ))}
-
-          {usageData ? (
-            <Group
-              footer="Once a day: that the app was opened, its version, and whether this is a phone or a tablet. Never what you write, names, or your location."
-              title="Privacy"
-            >
-              <SwitchRow
-                onValueChange={usageData.onChange}
-                testID="settings-usage-data"
-                title="Share anonymous usage data"
-                value={usageData.on}
-              />
-              <Row
-                chevron
-                onPress={usageData.onOpenDocs}
-                testID="settings-usage-docs"
-                title="Every event we collect"
-              />
-            </Group>
-          ) : null}
 
           {user || onDisconnect ? (
             <View style={styles.footer}>
@@ -303,6 +234,7 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
+  switchMark: { alignItems: 'center', borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
   content: { gap: 24, paddingHorizontal: 16, paddingTop: 8 },
   daemon: {
     alignItems: 'center',
@@ -331,5 +263,4 @@ const styles = StyleSheet.create({
     right: -2,
     width: 14
   },
-  tag: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }
 })

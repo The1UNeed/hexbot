@@ -12,13 +12,16 @@ Open Settings, Providers and choose a provider.
 
 - **Subscription** providers, including ChatGPT or Codex, SuperGrok, and Nous Portal, sign you in through your browser. Follow the provider's sign-in page and enter the displayed code if it asks for one.
 - **API key** providers take a key from your account with them. Hexbot saves the key for the daemon. A saved key does not guarantee that your account can use every model in the list; send a short test message after choosing one.
-- Local or externally managed providers may require endpoint or credentials configuration on the daemon computer. Follow the setup message shown for that provider.
+- **OpenAI-compatible server** adds a server you run or rent, such as Ollama, LM Studio, vLLM or llama.cpp. See [Local and self-hosted servers](#local-and-self-hosted-servers).
+- Externally managed providers may require credentials configuration on the daemon computer. Follow the setup message shown for that provider.
 
 Credentials belong to the daemon deployment, not to one bot. Every bot on that daemon may use any configured provider. Setup walks you through the first provider and then lets you add more before it asks for a default.
 
 ## Default and fallback models
 
 Provider settings also hold two deployment-wide choices. The **default model** is pre-filled whenever you create a bot. The optional **fallback** is the model every bot switches to when its own provider is down or rate limited.
+
+When a model request fails partway through a reply, even after the provider's own retries, the bot carries on once with the same model from where it was, without repeating finished steps. If that fails too, or the plan's usage limit was reached or the sign-in refused, the fallback model takes over. Without a fallback, the reply stops and shows the error.
 
 Treat provider keys like passwords. Do not paste them into a chat, a bot persona, or a project file. Hexbot stores credentials in the daemon's private configuration. Replacing a provider key applies to open chats from their next provider request.
 
@@ -34,24 +37,31 @@ A new model, level or speed applies from the next message, in the chat and in ro
 
 LM Studio lists the models available at its local `/v1/models` endpoint when you open its model picker. Start LM Studio's server before choosing a model. If discovery fails, the daemon's current configured model stays in the list.
 
-## Local and custom servers
+## Local and self-hosted servers
 
-Start the model server on the daemon computer, or at an address that computer can reach. `localhost` means the daemon's computer, even when your client app runs elsewhere.
+Any server with an OpenAI-style API can run your bots: Ollama, LM Studio, vLLM, llama.cpp, LocalAI, or a hosted service that offers one. Start the server and load a model first.
 
-For an OpenAI-compatible custom server, set the `model` fields in the daemon's `config.yaml`. Merge them into the existing configuration rather than replacing the whole file. For example, an Ollama server can use:
+1. Open Settings, Providers, and choose **OpenAI-compatible server**. Setup offers the same row.
+2. Give it a name, such as Ollama. The name is how it appears in model pickers.
+3. Enter its address as the daemon's computer reaches it. `localhost` means the daemon's computer, even when your app runs elsewhere. Ollama's is `http://127.0.0.1:11434/v1`. If you leave out `/v1`, Hexbot tries it for you.
+4. Enter an API key only if the server needs one.
+5. Choose **Test** to see the models it lists, then **Add server**.
 
-```yaml
-model:
-  provider: custom
-  base_url: http://127.0.0.1:11434/v1
-  default: your-loaded-model
-```
+Saving asks the server for its models, so a server that cannot answer is never saved. The server then shows under Connected, and every bot can choose its models; the picker asks the server for its current list. You can add as many servers as you like. Open one to change its name, address, key or context window, or to remove it. Removing a server clears a default or fallback model on it, and bots on it stop answering until you choose another model for them.
 
-Replace `your-loaded-model` with an actual model name on that server. Refresh provider settings after configuration changes; the chat uses them from your next message. For an authenticated endpoint, configure its credentials on the daemon too. Local models need the capabilities your task uses, such as tool calling or image input.
+The key is kept in the daemon's `.env`, never in `config.yaml`, and is only sent to the address it was saved for: when you move a server to another address, enter its key again. Use HTTPS for a server beyond a network you trust. Local models need the capabilities your task uses, such as tool calling or image input.
 
-Tell the daemon the model's context window when it cannot find out itself. When a chat's context fills, the daemon summarises its oldest part, starting at 75% of the window or later. The reserve defaults to 16,384 tokens and the recent context kept defaults to 20,000 tokens; both are capped at a quarter of the model's window. A model the daemon does not know is assumed to have 32,768 tokens, so a larger model would be summarised far earlier than it needs to be.
+Bots send images to a model when the server's model list says it takes them, as llama.cpp does for a model loaded with its vision projector. On llama.cpp, Hexbot also asks each loaded model which reasoning levels its chat template offers, with one-token requests, when you save the server and when a model picker first sees the model. The bot's Model settings then list only those levels, and Off turns thinking off. Other servers keep their own default unless `supports_reasoning` below says otherwise.
 
-For Ollama, set `context_length` under `model`. The daemon sends it to the custom endpoint as `num_ctx` and uses that window for every model there, including fallback models:
+### Context window
+
+Tell Hexbot the model's context window when it cannot find out itself. When a chat's context fills, the daemon summarises its oldest part, starting at 75% of the window or later. The reserve defaults to 16,384 tokens and the recent context kept defaults to 20,000 tokens; both are capped at a quarter of the model's window. A model the daemon does not know is assumed to have 32,768 tokens, so a larger model would be summarised far earlier than it needs to be.
+
+Enter the window in the server's **Context window** field. It applies to every model on that server. A `model_overrides` entry for one model, below, takes precedence. The field tells Hexbot the window; it does not change the server's. Ollama loads models with its own default window, which its OpenAI-compatible API cannot change: set `OLLAMA_CONTEXT_LENGTH` where Ollama runs, or a model's `num_ctx` in its Modelfile, and enter the same number here.
+
+### Servers in config.yaml
+
+Servers can also be written into the daemon's `config.yaml`, under `custom_providers`, and changed in Settings like any other. The older single endpoint still works too. Merge these fields into the existing configuration rather than replacing the whole file:
 
 ```yaml
 model:
@@ -61,15 +71,13 @@ model:
   context_length: 32768
 ```
 
-For another server that manages its own window, use `model_overrides` instead of `context_length`:
+Replace `your-loaded-model` with an actual model name on that server. `context_length` is sent to that endpoint as `num_ctx` and used for every model there, including fallback models. Refresh provider settings after configuration changes; the chat uses them from your next message.
+
+For a model whose window differs from the rest of its server, use `model_overrides` under the server's id: the part before the slash in a model's `provider/model` value, such as `studio` for `studio/your-loaded-model`, or `custom` for the single endpoint above:
 
 ```yaml
-model:
-  provider: custom
-  base_url: https://your-server.example/v1
-  default: your-loaded-model
 model_overrides:
-  custom:
+  studio:
     your-loaded-model:
       context_window: 131072
       max_output_tokens: 8192

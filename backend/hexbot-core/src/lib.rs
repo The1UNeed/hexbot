@@ -41,6 +41,7 @@ pub mod plugins;
 pub mod provider_acp;
 pub mod providers;
 pub mod reactions;
+pub mod resume;
 pub mod rooms;
 pub mod rpc;
 pub mod runtime;
@@ -88,6 +89,11 @@ mod slides;
 mod tasks;
 mod word;
 mod zip;
+// Calendars and apps beyond those accounts: CalDAV, a Mac's own apps, and
+// the calendar of the user's phone.
+mod apple;
+mod caldav;
+mod phone;
 
 pub fn version() -> String {
     serde_json::from_str::<serde_json::Value>(include_str!("../../../apps/desktop/package.json"))

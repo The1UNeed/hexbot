@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { tunnelSecret } from "./tokens";
 
-// Tunnel hostnames sit one label under CONNECT_DOMAIN, a zone of its own (docs/deploy.md), so Cloudflare's
+// Tunnel hostnames sit one label under CONNECT_DOMAIN, a zone of its own (AGENTS.md, "Releases"), so Cloudflare's
 // Universal SSL wildcard certificate covers them; deeper names would not be.
 // `kind` rather than instanceof: Next gives pages and route handlers separate module graphs, so the class identity differs.
 // Tunnels are locally managed: the daemon's sidecar sets ingress to its own loopback port, and this

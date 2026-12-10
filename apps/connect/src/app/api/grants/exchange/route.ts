@@ -7,7 +7,7 @@ import { hashToken, issueGrant, pkceChallenge } from "@/lib/tokens";
 
 const schema = z.object({ code: z.string().min(1).max(200), code_verifier: z.string().min(43).max(128), redirect_uri: z.string().min(1).max(2000) }).strict();
 
-/** The daemon trades the one-time code its browser callback received for a login grant (docs/connect.md, browser sign-in). */
+/** The daemon trades the one-time code its browser callback received for a login grant (DESIGN.md, "Architecture", browser sign-in). */
 export async function POST(request: Request) {
   const daemon = await requireDaemon(request); if (daemon instanceof NextResponse) return daemon;
   const body = await parseJson(request, schema); if (body instanceof NextResponse) return body;

@@ -1,4 +1,4 @@
-//! Anonymous usage data (docs/usage-data.md). Nothing leaves the daemon until
+//! Anonymous usage data (DESIGN.md, "Security and privacy"). Nothing leaves the daemon until
 //! the user turns on `usage_data` in Settings or the setup guide; bots cannot
 //! change it. Events carry counts, the version, and the platform, keyed to a
 //! random install id that is deleted when usage data is turned off. Never a

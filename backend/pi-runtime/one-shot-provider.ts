@@ -47,13 +47,17 @@ export default function oneShotProvider(pi: any) {
   }
   pi.on('before_provider_request', async (event: any, ctx: any) => {
     const provider = ctx.model?.provider ?? config.provider;
-    if (!['qwen-oauth', 'nous', 'openrouter', 'kimi-coding', 'kimi-coding-cn', 'moonshotai', 'moonshotai-cn', 'deepseek', 'zai', 'minimax', 'minimax-cn', 'minimax-oauth', 'custom', 'ollama'].includes(provider)) return;
+    if (!['qwen-oauth', 'nous', 'openrouter', 'kimi-coding', 'kimi-coding-cn', 'moonshotai', 'moonshotai-cn', 'deepseek', 'zai', 'minimax', 'minimax-cn', 'minimax-oauth', 'custom', 'ollama'].includes(provider) && !(config.servers ?? []).includes(provider)) return;
     return bridge('hexbot_provider_request', {provider, model: ctx.model?.id, thinking: pi.getThinkingLevel(), payload: event.payload});
   });
   pi.on('before_provider_headers', async (event: any, ctx: any) => {
     const provider = ctx.model?.provider ?? config.provider;
-    if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider)) return;
-    const result = await bridge('hexbot_provider_auth', {provider});
+    // A server from Settings gets its key for the address this request goes to.
+    const server = (config.servers ?? []).includes(provider);
+    if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider) && !server) return;
+    // Pi holds a placeholder key for it; never send that, even if the daemon cannot answer.
+    if (server) Object.assign(event.headers, {authorization: null, 'x-api-key': null});
+    const result = await bridge('hexbot_provider_auth', {provider, base_url: ctx.model?.baseUrl});
     Object.assign(event.headers, result?.headers ?? {});
   });
 }

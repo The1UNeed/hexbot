@@ -1,4 +1,4 @@
-// Release signatures for update manifests (docs/release.md, "Update signing").
+// Release signatures for update manifests (AGENTS.md, "Releases").
 // release.yml signs every manifest a client verifies with HEXBOT_UPDATE_SIGNING_KEY
 // and checks each signature against packaging/update-signing-key.pub before
 // upload. The daemon, the installer engine, and the Python handoff refuse a
@@ -49,7 +49,7 @@ function checkedKey(key, expected, name) {
 
 /** Validate both secrets in preflight, before any package builds. */
 export function signingKeys(environment = process.env, expected = releaseKeys()) {
-  if (!environment.HEXBOT_UPDATE_SIGNING_KEY) throw new Error('HEXBOT_UPDATE_SIGNING_KEY is not set. See docs/release.md, "Update signing".')
+  if (!environment.HEXBOT_UPDATE_SIGNING_KEY) throw new Error('HEXBOT_UPDATE_SIGNING_KEY is not set. See AGENTS.md, "Releases".')
   return ['HEXBOT_UPDATE_SIGNING_KEY', 'HEXBOT_UPDATE_SIGNING_KEY_NEXT']
     .filter(name => environment[name])
     .map(name => checkedKey(environment[name], expected, name))
@@ -107,7 +107,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log('Update signing keys match the committed public keys.')
   } else if (command === 'generate' && path) {
     generate(resolve(path))
-    console.log(`Wrote ${resolve(path)} and added its public key to ${PUBLIC_KEY}. See docs/release.md, "Update signing".`)
+    console.log(`Wrote ${resolve(path)} and added its public key to ${PUBLIC_KEY}. See AGENTS.md, "Releases".`)
   } else {
     throw new Error('Usage: node update-signing.mjs sign DIR --channel CHANNEL --version VERSION | check | generate FILE')
   }

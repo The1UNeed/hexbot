@@ -489,7 +489,7 @@ describe('ProfilePanel', () => {
     useBots.setState({ byName: { scout: { ...bot, tools: ['computer_use'] } } })
     render(<ProfilePanel />)
     fireEvent.click(screen.getByRole('tab', { name: 'Computer' }))
-    // Off: turning it on happens in Settings, Computers, not here.
+    // Off: turning it on happens in Settings, Environments, not here.
     expect(
       await screen.findByText(/Your bots aren't using their computer\. Turn on Use the bots'/)
     ).toBeVisible()

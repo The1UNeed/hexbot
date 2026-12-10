@@ -4,6 +4,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -29,6 +30,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { FileComment } from '../../../web/src/lib/file-comments'
+import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
 import { plainError } from '../../../web/src/lib/plain-error'
 import { withSpoken } from '../../../web/src/lib/voice'
 import type { WorkLabel } from '../../../web/src/lib/work-label'
@@ -50,6 +52,7 @@ import {
   formatDayDivider,
   Glass,
   IconButton,
+  InPane,
   mono,
   NoticeStack,
   radius,
@@ -135,6 +138,8 @@ export interface ChatScreenProps {
   sendDisabledReason?: string | null
 
   onOpenSettings?: () => void
+  /** Opens Settings, Providers, the fix a refused provider key names. */
+  onOpenProviders?: () => void
 
   onApprove: (
     requestId: string,
@@ -169,8 +174,11 @@ export interface ChatScreenProps {
   onLoadEarlier?: () => void
 
   error?: string | null
-  /** Heads the error's card, such as "Owl stopped"; without it the error is the heading. */
-  errorTitle?: string
+  /**
+   * The bot whose turn the error stopped: its card then says what happened in
+   * plain words (`explainError`). Without it the error is the heading.
+   */
+  errorBot?: string
   /** When the error happened, in milliseconds. */
   errorAt?: number
   onRetry?: () => void
@@ -372,12 +380,16 @@ function ChatBody(props: ChatScreenProps) {
     waiting
   } = props
   const room = !!members
+  // A stopped turn's error, in plain words and with where its fix is.
+  const explained = error && props.errorBot ? explainError(error, props.errorBot) : null
   const theme = useTheme()
   const keyboard = useKeyboardVisible()
   const insets = useSafeAreaInsets()
   // The system's bar above, which the transcript runs under on iOS.
   const top = useUnderBar()
-  const bottom = keyboard ? 8 : Math.max(insets.bottom, 8)
+  // In a pane the home indicator sits on the canvas below, not under the composer.
+  const paned = useContext(InPane)
+  const bottom = keyboard || paned ? 8 : Math.max(insets.bottom, 8)
   const [measuredDock, onDock] = useFloatHeight()
   // The message box's own row; anything above it in the dock is words.
   const [row, onRow] = useFloatHeight()
@@ -667,13 +679,21 @@ function ChatBody(props: ChatScreenProps) {
               <NoticeStack
                 notices={[
                   {
-                    actions: onRetry ? [{ label: 'Retry', onPress: onRetry, primary: true }] : [],
-                    detail: props.errorTitle ? plainError(error) : undefined,
+                    actions: [
+                      // The profile holds the bot's model, the fix a model error names.
+                      ...(explained?.fix === 'model' && props.onOpenSettings
+                        ? [{ label: FIX_LABELS.model, onPress: props.onOpenSettings, primary: true }]
+                        : explained?.fix === 'providers' && props.onOpenProviders
+                          ? [{ label: FIX_LABELS.providers, onPress: props.onOpenProviders, primary: true }]
+                          : []),
+                      ...(onRetry ? [{ label: 'Retry', onPress: onRetry }] : [])
+                    ],
+                    detail: explained?.detail,
+                    title: explained?.title ?? plainError(error),
                     id: 'chat-error',
                     onDismiss: onDismissError,
                     testID: 'chat-error',
                     time: props.errorAt,
-                    title: props.errorTitle ?? plainError(error),
                     tone: 'danger'
                   }
                 ]}
@@ -1486,10 +1506,16 @@ function Composer({
 
   return (
     <View style={[styles.composer, { paddingBottom: bottom }]} testID="chat-composer">
-      {sendDisabledReason || commentsWait ? (
+      {/* Why you can't send yet is in the empty field's placeholder; a draft hides it, so it gets a line. */}
+      {sendDisabledReason ? (
+        text !== '' ? (
+          <Text align="center" tone="muted" variant="footnote">
+            {sendDisabledReason}
+          </Text>
+        ) : null
+      ) : commentsWait ? (
         <Text align="center" tone="muted" variant="footnote">
-          {sendDisabledReason ??
-            'Answer the question first. Your comments go with your next message.'}
+          Answer the question first. Your comments go with your next message.
         </Text>
       ) : null}
       {voiceError ? (
@@ -1636,20 +1662,28 @@ function Composer({
         </ScrollView>
       ) : null}
       <View onLayout={onRowLayout} style={styles.composerRow}>
-        {onAttach && !speaking ? (
-          <View collapsable={false} ref={plus}>
-            <IconButton
-              accessibilityLabel="Attach a photo, video or file"
-              icon="add"
-              iconSize={24}
-              onPress={() => plus.current?.measureInWindow((x, y, w, h) => setMenu({ h, w, x, y }))}
-              testID="chat-attach"
-              variant="glass"
-            />
-            <AttachMenu anchor={menu} onChoose={onAttach} onClose={() => setMenu(null)} />
-          </View>
-        ) : null}
+        {/* One rounded box holds +, the words and Send, as the desktop's composer. */}
         <Glass radius={24} style={styles.inputWell}>
+          {onAttach && !speaking ? (
+            <View
+              collapsable={Platform.OS === 'web' ? undefined : false}
+              ref={plus}
+              style={styles.wellLead}
+            >
+              <IconButton
+                accessibilityLabel="Attach a photo, video or file"
+                icon="add"
+                iconSize={22}
+                onPress={() =>
+                  plus.current?.measureInWindow((x, y, w, h) => setMenu({ h, w, x, y }))
+                }
+                size={36}
+                testID="chat-attach"
+                variant="tinted"
+              />
+              <AttachMenu anchor={menu} onChoose={onAttach} onClose={() => setMenu(null)} />
+            </View>
+          ) : null}
           {speaking ? <VoiceBar voice={recorder} /> : null}
           {/* Always here, so the draft and its cursor stay behind the recording bar. */}
           <TextInput
@@ -1660,12 +1694,13 @@ function Composer({
             onSelectionChange={event => {
               selection.current = event.nativeEvent.selection
             }}
-            placeholder={`Message ${title}`}
+            placeholder={sendDisabledReason ?? `Message ${title}`}
             placeholderTextColor={theme.faint}
             selectionColor={theme.accent}
             style={[
               styles.input,
               { color: theme.text, maxHeight: Math.min(140, Math.round(height / 3)) },
+              onAttach && !speaking && styles.inputAfterLead,
               speaking && styles.behind
             ]}
             submitBehavior="newline"
@@ -1800,6 +1835,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 11
   },
+  inputAfterLead: { paddingLeft: 8 },
   inputWell: { alignItems: 'flex-end', flex: 1, flexDirection: 'row', minHeight: 48 },
   message: { width: '100%' },
   messageError: {
@@ -1877,5 +1913,6 @@ const styles = StyleSheet.create({
   visualText: { flex: 1, gap: 2 },
   waiting: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 14 },
   waitingText: { flexShrink: 1 },
-  wellButton: { marginBottom: 6, marginRight: 6 }
+  wellButton: { marginBottom: 6, marginRight: 6 },
+  wellLead: { marginBottom: 6, marginLeft: 6 }
 })

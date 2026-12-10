@@ -56,7 +56,7 @@ describe('NoticeDock', () => {
   it('puts a failure in front of quieter notices, and lists them all on request', () => {
     render(<NoticeDock notices={[tools, waitingNotice('Scout'), stopped()]} />)
 
-    // One card in front; the others wait behind it.
+    // One card shows; the others wait behind "2 more".
     expect(screen.getAllByTestId('notice')).toHaveLength(1)
     expect(screen.getByTestId('notice')).toHaveTextContent('English stopped')
 

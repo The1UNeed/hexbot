@@ -3,6 +3,7 @@ import QRCode from 'qrcode'
 import { useEffect, useRef, useState } from 'react'
 
 import { isSubscription, ProviderPanel, supportsApiKey } from '../../components/provider-panel'
+import { ServerForm } from '../../components/server-form'
 import { Button } from '../../components/ui/button'
 import { Chip } from '../../components/ui/chip'
 import { Input } from '../../components/ui/input'
@@ -35,6 +36,7 @@ import { cn } from '../../lib/cn'
 import { connectStatusMessage } from '../../lib/connect-status'
 import { connectBaseUrl } from '../../lib/connect-url'
 import { pairWithDaemon, targetOrigin } from '../../lib/connection'
+import { SERVER_DESCRIPTION, SERVER_PROVIDER, SERVER_TITLE, serverSubtitle } from '../../lib/servers'
 import { primeSounds } from '../../lib/sounds'
 import type { DaemonInfo, ModelOption, PairingCode, Provider } from '../../lib/types'
 import { daemonBehind } from '../../lib/version-skew'
@@ -554,8 +556,13 @@ export function ProvidersSettings(): React.JSX.Element {
 
   const needle = query.trim().toLowerCase()
 
+  // The server row also answers to the servers it names, such as Ollama.
   const visible = providers.filter(
-    provider => !needle || `${provider.label} ${provider.id}`.toLowerCase().includes(needle)
+    provider =>
+      !needle ||
+      `${provider.label} ${provider.id} ${provider.id === SERVER_PROVIDER ? SERVER_DESCRIPTION : ''}`
+        .toLowerCase()
+        .includes(needle)
   )
 
   // A row moves to Connected as soon as it connects. Its open editor, typed key,
@@ -567,11 +574,33 @@ export function ProvidersSettings(): React.JSX.Element {
   const updateRow = (id: string, patch: Partial<ProviderRowState>) =>
     setRows(current => ({ ...current, [id]: { ...(current[id] ?? idleRow), ...patch } }))
 
-  const connected = visible.filter(provider => provider.configured === true)
-  const rest = visible.filter(provider => provider.configured !== true)
+  // Adding a server never connects the row that offers it, so it stays on
+  // top of the providers still to add.
+  const adds = (provider: Provider) => provider.id === SERVER_PROVIDER
+  const connected = visible.filter(provider => provider.configured === true && !adds(provider))
+
+  const rest = [
+    ...visible.filter(adds),
+    ...visible.filter(provider => provider.configured !== true && !adds(provider))
+  ]
 
   const row = (provider: Provider) =>
-    isSubscription(provider) ? (
+    adds(provider) ? (
+      <AddServerRow
+        key={provider.id}
+        open={rowState(provider.id).open}
+        refresh={refresh}
+        setOpen={open => updateRow(provider.id, { open })}
+      />
+    ) : provider.server ? (
+      <ServerRow
+        key={provider.id}
+        open={rowState(provider.id).open}
+        provider={provider}
+        refresh={refresh}
+        setOpen={open => updateRow(provider.id, { open })}
+      />
+    ) : isSubscription(provider) ? (
       <SubscriptionRow
         clearKey={clearKey}
         key={provider.id}
@@ -714,6 +743,81 @@ function SubscriptionRow({
         </Button>
       ) : (
         <ProviderPanel onConfigured={refresh} provider={provider} />
+      )}
+    </ExpandableRow>
+  )
+}
+
+/** The row that adds an OpenAI-compatible server, such as Ollama on this network. */
+function AddServerRow({
+  open,
+  refresh,
+  setOpen
+}: {
+  open: boolean
+  refresh: () => Promise<void>
+  setOpen: (open: boolean) => void
+}) {
+  return (
+    <ExpandableRow
+      control={
+        open ? null : (
+          <Button onClick={() => setOpen(true)} size="sm">
+            Add
+          </Button>
+        )
+      }
+      description={SERVER_DESCRIPTION}
+      expanded={open}
+      onToggle={() => setOpen(!open)}
+      title={SERVER_TITLE}
+    >
+      <ServerForm
+        onSaved={async () => {
+          setOpen(false)
+          await refresh()
+        }}
+      />
+    </ExpandableRow>
+  )
+}
+
+/** A server the user added: its address, and the form to change or remove it. */
+function ServerRow({
+  open,
+  provider,
+  refresh,
+  setOpen
+}: {
+  open: boolean
+  provider: Provider
+  refresh: () => Promise<void>
+  setOpen: (open: boolean) => void
+}) {
+  const refreshSettings = useSettings(state => state.refresh)
+
+  return (
+    <ExpandableRow
+      control={<Chip tone="success">Connected</Chip>}
+      description={serverSubtitle(provider)}
+      expanded={open}
+      onToggle={() => setOpen(!open)}
+      title={provider.label}
+    >
+      {provider.server?.editable ? (
+        <ServerForm
+          onRemoved={async () => {
+            await refresh()
+            // The daemon drops a default or fallback model that ran on it.
+            await refreshSettings()
+          }}
+          onSaved={refresh}
+          server={provider}
+        />
+      ) : (
+        <p className="text-[length:var(--text-secondary)] text-muted">
+          Set in the daemon&apos;s config.yaml. Change it there, then refresh this page.
+        </p>
       )}
     </ExpandableRow>
   )
@@ -1043,7 +1147,7 @@ export function NetworkSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Pair devices with this daemon over your local network.">
+      <Heading description="Pair phones and computers with this daemon over your local network.">
         Network
       </Heading>
       {reconnecting ? (
@@ -1116,9 +1220,9 @@ export function NetworkSettings(): React.JSX.Element {
           footer={
             network?.lan_enabled
               ? undefined
-              : 'Turn on network access above to create a link for another device.'
+              : 'Turn on network access above to create a link for another client.'
           }
-          title="Paired devices"
+          title="Paired clients"
         >
           {devices.map(device => (
             <Row
@@ -1157,7 +1261,7 @@ export function NetworkSettings(): React.JSX.Element {
           ) : null}
         </Group>
         {code && network?.lan_enabled && !reconnecting ? (
-          <Group title="Pair another device">
+          <Group title="Pair another client">
             <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-4">
               <div>
                 <p className="font-mono text-[28px] tracking-[0.2em]">{code.code}</p>

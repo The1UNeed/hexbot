@@ -59,7 +59,7 @@ HEXBOT_WEB_DIST="$PWD/apps/web/dist" \
 
 Run this in a terminal to receive a one-time browser sign-in link. For another browser, use the same data directory when running `hexbot pair`. A different home creates codes for a different daemon.
 
-For persistent use, choose a dedicated data directory and use it consistently for the daemon and CLI. Keep Node and the Pi runtime available. Copying the Rust binary alone does not install Pi, the web bundle, or bundled skills. See the [native daemon guide](https://github.com/The1UNeed/hexbot/blob/main/backend/hexbot-core/README.md) for runtime paths and packaging details.
+For persistent use, choose a dedicated data directory and use it consistently for the daemon and CLI. Keep Node and the Pi runtime available. Copying the Rust binary alone does not install Pi, the web bundle, or bundled skills. See the [native daemon guide](https://github.com/The1UNeed/hexbot/blob/main/AGENTS.md) for runtime paths and packaging details.
 
 A daemon built from source needs its own optional tool dependencies. Install Python for code execution, Poppler for PDF page rendering, and a browser or computer-use driver when enabling those tools. Linux needs bubblewrap for sandboxed commands and scheduled scripts; follow [Install](/docs/install/#linux). Windows daemons remain unsupported because Windows has no tool sandbox yet: Auto and Manual refuse local shell commands, Python code, and file tools, and local Computer Use (this computer and the bots' computer) and Vault fills are refused on Windows daemons in every mode (see [Approvals](/docs/approvals/)). Bypass runs commands in Git Bash from Git for Windows.
 
@@ -72,7 +72,7 @@ pnpm site:dev
 pnpm connect:dev
 ```
 
-The website runs on port 4321 and Connect on port 3000. Developing the website does not require a daemon. Connect requires its own service configuration, described in [apps/connect/README.md](https://github.com/The1UNeed/hexbot/blob/main/apps/connect/README.md).
+The website runs on port 4321 and Connect on port 3000. Developing the website does not require a daemon. Connect requires its own service configuration, described in [Self-host Connect](/docs/connect/#self-host-connect).
 
 ## Read conversation history
 
@@ -92,7 +92,7 @@ conversation replaced during chat adoption also returns full history when sent
 with the new chat's ID. The old ID still returns `4002`; resolve the bot's chat
 with `hexbot.sections.create {bot}` before opening it. Cursors survive daemon
 restarts, but clients must treat their format as private. Older daemons omit
-both cursor fields and return full history. See the [API guide](https://github.com/The1UNeed/hexbot/blob/main/docs/api.md)
+both cursor fields and return full history. See the wire types in `apps/web/src/lib/types.ts`
 for the full contract, including pending questions and approvals on open.
 
 ## Check changes
@@ -105,4 +105,4 @@ cargo test --locked --manifest-path backend/hexbot-core/Cargo.toml
 pnpm --filter ./apps/web run typecheck
 ```
 
-Read [AGENTS.md](https://github.com/The1UNeed/hexbot/blob/main/AGENTS.md) before contributing, and [docs/testing.md](https://github.com/The1UNeed/hexbot/blob/main/docs/testing.md) for the complete test commands. The [API guide](https://github.com/The1UNeed/hexbot/blob/main/docs/api.md) documents the daemon's WebSocket contract.
+Read [AGENTS.md](https://github.com/The1UNeed/hexbot/blob/main/AGENTS.md) before contributing, and its Verify section for the complete test commands. The [API guide](https://github.com/The1UNeed/hexbot/blob/main/DESIGN.md) documents the daemon's WebSocket contract.

@@ -76,7 +76,7 @@ test('a native tool names its Pi call, so a card it shows names the call too', a
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
-  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
+  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
     const denial = await nested(tool, input);
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
@@ -365,6 +365,9 @@ test('each new turn restores primary and uses live fallback without changing pro
   const f=fixture(t);
   f.settings.fallback={provider:'test',model:'fallback'};
   assert.deepEqual(await f.handlers.before_agent_start({},f.ctx),{systemPrompt:'Frozen prompt'});
+  // The same model carries on first; a second failure goes to the fallback.
+  await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
+  assert.equal(f.ctx.model.id,'primary');
   await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
   assert.equal(f.ctx.model.id,'fallback');
   await f.handlers.before_agent_start({},f.ctx);
@@ -372,7 +375,46 @@ test('each new turn restores primary and uses live fallback without changing pro
   f.settings.fallback={provider:'test',model:'replacement'};
   await f.handlers.before_agent_start({},f.ctx);
   await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
+  await f.handlers.agent_before_settle({outcome:'error'},f.ctx);
   assert.equal(f.ctx.model.id,'replacement');
+});
+test('a run whose model request fails carries on once with the same model, then settles', async t => {
+  const f=fixture(t);
+  const fail = errorMessage => f.handlers.turn_end({message:{stopReason:'error',errorMessage}},f.ctx);
+  await f.handlers.before_agent_start({},f.ctx);
+  // A 400 after a dropped connection, as Biology hit: carry on, hidden, with the cache kept.
+  await fail('{"detail":"Bad Request"}');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  assert.equal(f.ctx.model.id,'primary');
+  assert.deepEqual(f.sent.map(m=>[m.customType,m.display]),[['hexbot_fallback',false]]);
+  // Failing again with no fallback model, the run settles with its error.
+  await fail('{"detail":"Bad Request"}');
+  assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined);
+  assert.equal(f.sent.length,1);
+  // Stopped, completed and limited runs never carry on.
+  await f.handlers.before_agent_start({},f.ctx);
+  assert.equal(await f.handlers.agent_before_settle({outcome:'aborted'},f.ctx),undefined);
+  assert.equal(await f.handlers.agent_before_settle({outcome:'completed'},f.ctx),undefined);
+  // Each run gets its own try.
+  await fail('fetch failed');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  // A used-up plan fails the same way again, so it goes straight to the fallback, or settles.
+  await f.handlers.before_agent_start({},f.ctx);
+  await fail('Codex error: The usage limit has been reached');
+  assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined);
+  f.settings.fallback={provider:'test',model:'fallback'};
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
+  assert.equal(f.ctx.model.id,'fallback');
+  f.settings.fallback=undefined;
+  for (const error of ['FreeUsageLimitError: free usage is used up','No openai-codex credentials are available. Sign in again.','Provider request interrupted']) {
+    await f.handlers.before_agent_start({},f.ctx);
+    await fail(error);
+    assert.equal(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),undefined,error);
+  }
+  // A dropped stream is transient, though its words say interrupted.
+  await f.handlers.before_agent_start({},f.ctx);
+  await fail('Stream was interrupted');
+  assert.deepEqual(await f.handlers.agent_before_settle({outcome:'error'},f.ctx),{continue:true});
 });
 test('fast mode asks each provider its own way, from the next run, and is billed at its price', async t => {
   const f = fixture(t, 'manual', [], {provider:'anthropic'});
@@ -811,6 +853,7 @@ test('Auto asks before full access, with the bot reason, and before writes outsi
   // After the primary model fails, the reviewer uses the fallback Pi switched to.
   f.settings.fallback = {provider:'test', model:'fallback'};
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
+  await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   assert.equal((await f.gate('write', {path:'/usr/local/hexbot-other.txt'}))?.block, true);
   assert.deepEqual(f.choices[6].model, {provider:'test', model:'fallback'});
 });
@@ -905,7 +948,7 @@ test('a change card names the tool and what it was given, cut short', async () =
   assert.equal(accountChange('hexbot_spreadsheets', {action:'append', id:'s1', rows:Array.from({length:9}, (_, i) => [i])}),
     'Spreadsheets: append · id: s1, rows: [[0],[1],[2],[3],[4],[5],"… 3 more"]');
   assert.ok(accountChange('hexbot_presentations', {action:'add', slides:Array.from({length:6}, () => ({title:'t'.repeat(200), body:'b'.repeat(200)}))}).length <= 601);
-  assert.deepEqual(Object.keys(ACCOUNT_READS).sort(), ['hexbot_calendar', 'hexbot_documents', 'hexbot_drive', 'hexbot_presentations', 'hexbot_spreadsheets', 'hexbot_tasks']);
+  assert.deepEqual(Object.keys(ACCOUNT_READS).sort(), ['hexbot_apple_notes', 'hexbot_calendar', 'hexbot_contacts', 'hexbot_documents', 'hexbot_drive', 'hexbot_presentations', 'hexbot_spreadsheets', 'hexbot_tasks']);
 });
 
 test('Auto reviews every step outside the sandbox, whatever was allowed before', async t => {

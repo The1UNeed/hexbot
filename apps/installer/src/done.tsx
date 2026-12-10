@@ -113,7 +113,7 @@ export function AppDone({
 
 const COMMANDS: [string, string][] = [
   ['hexbot status', 'Check the daemon'],
-  ['hexbot pair', 'Pair another device'],
+  ['hexbot pair', 'Pair another client'],
   ['hexbot connect', 'Set up Hex Connect'],
   ['hexbot service logs', 'Read the daemon logs']
 ]

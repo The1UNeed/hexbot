@@ -15,15 +15,20 @@ export const EXPO_RECEIPTS_URL = "https://exp.host/--/api/v2/push/getReceipts";
 export const RECEIPTS_MAX = 300;
 
 /**
- * Wakes the owner's phones about a bot's heartbeat message or an unread reply. The words are Connect's own: a
+ * Wakes the owner's phones about a bot's heartbeat message or an unread reply, or silently sets the number on
+ * the app's icon. The words are Connect's own: a
  * daemon chooses only which section to open, which saved daemon (by the
  * phone's device id) to open it on, and the unread count on the app's icon, so it can neither put chat on Connect nor
  * send its own text through Connect's Expo account. Returns the tokens Expo no
  * longer knows, for the daemon to forget, and how many others failed.
  */
-export async function sendBotPush(input: { targets: PushTarget[]; section: string; badge?: number }, send: typeof fetch = fetch): Promise<PushResult> {
+export async function sendBotPush(input: { targets: PushTarget[]; section?: string; badge?: number }, send: typeof fetch = fetch): Promise<PushResult> {
   // `badge` is the owner's unread count for the app's icon: a number, not words.
-  const messages = input.targets.map(target => ({ to: target.token, title: "Hexbot", body: "One of your bots has a message for you.", data: { section: input.section, device: target.device }, sound: "default", priority: "high", channelId: "checkins", ...(input.badge !== undefined && { badge: input.badge }) }));
+  // Without a section the push is silent: no words, no sound, only the number on the icon,
+  // for when what is unread changed while the app was closed (read elsewhere, a room message).
+  const messages = input.targets.map(target => input.section === undefined
+    ? { to: target.token, badge: input.badge ?? 0 }
+    : { to: target.token, title: "Hexbot", body: "One of your bots has a message for you.", data: { section: input.section, device: target.device }, sound: "default", priority: "high", channelId: "checkins", ...(input.badge !== undefined && { badge: input.badge }) });
   const response = await send(EXPO_PUSH_URL, { method: "POST", headers: expoHeaders(), body: JSON.stringify(messages), signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`Expo push failed with ${response.status}`);
   const reply = await response.json() as { data?: { status?: string; id?: string; details?: { error?: string } }[] };

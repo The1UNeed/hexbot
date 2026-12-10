@@ -70,7 +70,7 @@ export function computerAccess(
 }
 
 /**
- * The computers to show in Settings, Computers: only a list this connection
+ * The computers to show in Settings, Environments: only a list this connection
  * read, since grants may have changed while the phone was away.
  */
 export function currentComputers(listed: ComputersListed, computers: Computer[] | null) {

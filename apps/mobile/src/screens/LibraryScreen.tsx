@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import { ScrollView, StyleSheet } from 'react-native'
 
-import { BotFace, Group, Row, Screen, SoftEdges, Text, TopFade, useTheme } from '../ui'
+import { BotFace, Group, IconChip, Row, Screen, SoftEdges, Text, TopFade, useTheme } from '../ui'
 import type { BotSummary } from './types'
 
 export interface LibraryScreenProps {
@@ -67,7 +67,7 @@ export function LibraryScreen({
               {onOpenJobs ? (
                 <Row
                   chevron
-                  leading={<Ionicons color={theme.text} name="alarm-outline" size={22} />}
+                  leading={<IconChip name="alarm-outline" />}
                   onPress={onOpenJobs}
                   testID="library-jobs"
                   title="Scheduled jobs"
@@ -76,7 +76,7 @@ export function LibraryScreen({
               {onOpenRooms ? (
                 <Row
                   chevron
-                  leading={<Ionicons color={theme.text} name="people-outline" size={22} />}
+                  leading={<IconChip name="people-outline" />}
                   meta={archivedRooms ? `${archivedRooms} archived` : null}
                   onPress={onOpenRooms}
                   testID="library-rooms"

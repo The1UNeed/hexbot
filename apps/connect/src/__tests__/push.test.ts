@@ -44,6 +44,19 @@ describe("bot push", () => {
     fetchMock.mockRestore();
   });
 
+  it("sets only the number on the icon when no section is named: no words, no sound, no data", async () => {
+    const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
+    await sendBotPush({ targets: [{ token: phone, device: "d1" }], badge: 5 }, send as typeof fetch);
+    const [, init] = send.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual([{ to: phone, badge: 5 }]);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ data: [{ status: "ok" }] })));
+    const id = store.daemons[0].id;
+    expect((await call(id, { targets: [{ token: phone, device: "d1" }], badge: 0 })).status).toBe(200);
+    // Neither a section nor a number: nothing to push.
+    expect((await call(id, { targets: [{ token: phone, device: "d1" }] })).status).toBe(400);
+    fetchMock.mockRestore();
+  });
+
   it("refuses another daemon's id, an unknown token, and anything but Expo tokens", async () => {
     const id = store.daemons[0].id;
     const ok = { targets: [{ token: phone, device: "d1" }], section: "s1" };

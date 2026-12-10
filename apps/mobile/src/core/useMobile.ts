@@ -13,6 +13,7 @@ import {
 } from './storage'
 import { pair } from './transport'
 import { presentNotice, registerPush } from './push'
+import { answerPhone, loadShares, offerPhone, setShare, type PhoneShares } from './phone'
 import { noticeFor, noticeShown, setOnScreen, settleFrom, settled } from './notices'
 import { parsePairing, normalizeOrigin } from './links'
 import {
@@ -89,7 +90,7 @@ import type {
 } from './types'
 import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
-import { voiceInstalled, type VoiceStatus } from '../../../web/src/lib/voice'
+import { voiceInstalled, voiceOn, type VoiceStatus } from '../../../web/src/lib/voice'
 export type { ChatRoute }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** A room opens at its latest events and pages back this many at a time. */
@@ -189,10 +190,16 @@ export function useMobile() {
   /** Counts changes to Voice, so its open page reads it again. */
   const [voiceChanges, setVoiceChanges] = useState(0)
   /**
-   * Voice is installed on this daemon: the microphone beside Send and
-   * Settings, Voice show only then. Null until this connection says.
+   * Voice on this daemon: Settings, Voice shows once it is installed, the
+   * microphone beside Send once it is also turned on. Null until this
+   * connection says.
    */
-  const [voiceOn, setVoiceOn] = useState<boolean | null>(null)
+  const [voice, setVoice] = useState<null | { installed: boolean; on: boolean }>(null)
+  const showVoice = useCallback(
+    (status: null | VoiceStatus) =>
+      setVoice({ installed: voiceInstalled(status), on: voiceOn(status) }),
+    []
+  )
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
@@ -260,6 +267,19 @@ export function useMobile() {
    */
   const shown = useRef(new Map<string, { patch: object; settled?: number; token: object }>())
   const mounted = useRef(true)
+  // What this phone shares with bots (phone.ts): offered on every connection.
+  const [phoneShares, setPhoneShares] = useState<PhoneShares>({ calendar: false, location: false })
+  const phoneSharesRef = useRef(phoneShares)
+  phoneSharesRef.current = phoneShares
+  const phoneLoaded = useRef<Promise<PhoneShares> | null>(null)
+  if (!phoneLoaded.current) phoneLoaded.current = loadShares()
+  // Settings shows what was saved before any daemon answers, offline too.
+  useEffect(() => {
+    const loading = phoneLoaded.current
+    void loading?.then(shares => {
+      if (phoneLoaded.current === loading) setPhoneShares(shares)
+    })
+  }, [])
   /**
    * Files uploaded here for a message that was not sent, by session: their
    * ids, or `all` on a daemon from before `attachments.remove`.
@@ -361,6 +381,30 @@ export function useMobile() {
       throw new Error('The selected daemon changed. Retry on this daemon.')
     return value as never
   }, [])
+  // Offers what this phone shares on the connection up now; a daemon from
+  // before phones refuses, and the phone simply shares nothing there.
+  const offerSharesRef = useRef(async () => {})
+  offerSharesRef.current = async () => {
+    const shares = await (phoneLoaded.current ?? loadShares())
+    setPhoneShares(shares)
+    if (!shares.calendar && !shares.location) return
+    await offerPhone(rpc, shares).catch(() => undefined)
+  }
+  const setPhoneShare = useCallback(
+    async (what: keyof PhoneShares, on: boolean) => {
+      // From what was saved, even before it reached the screen, and after
+      // any change still being made, so two quick ones both count.
+      const before = phoneLoaded.current ?? loadShares()
+      const change = before.then(saved => setShare(what, on, saved))
+      phoneLoaded.current = change.catch(() => before)
+      const next = await change
+      phoneSharesRef.current = next
+      setPhoneShares(next)
+      if (session.current?.client.connectionState === 'open')
+        await offerPhone(rpc, next).catch(() => undefined)
+    },
+    [rpc]
+  )
   // Forgotten when the lists reload or the daemon changes, so new keys and models show.
   const [models] = useState(() => modelLists(provider => providerModels(rpc, provider)))
   // Each clear hands out a new reader, so a model line already on screen loads again.
@@ -1049,6 +1093,18 @@ export function useMobile() {
         threadLookupCapture.current.events.push(event)
       const target = routeRef.current
       const p = (event.payload ?? {}) as Record<string, unknown>
+      // Work for what this phone shares: answered on this connection.
+      if (event.type === 'hexbot.computers.request') {
+        // The answer goes only to the daemon that asked: never to one chosen
+        // while the phone was finding its place.
+        const asked = session.current
+        const reply: typeof rpc = (method, params, timeoutMs, options) =>
+          session.current === asked
+            ? rpc(method, params, timeoutMs, options)
+            : Promise.reject(new Error('The selected daemon changed.'))
+        if (p.kind === 'phone') void answerPhone(reply, p, phoneSharesRef.current).catch(() => undefined)
+        return
+      }
       // A message for a conversation not on screen pops up now, while the app is
       // open; not again when a room that loaded meanwhile replays what it held.
       if (!replayingRoom.current && AppState.currentState === 'active' && settled()) {
@@ -1456,6 +1512,7 @@ export function useMobile() {
               void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)
             }
             void registerPush(rpc, daemon.deviceId).catch(() => undefined)
+            void offerSharesRef.current()
           } catch (error) {
             if (current()) setError(errorText(error))
             throw error
@@ -1468,8 +1525,12 @@ export function useMobile() {
           if (session.current !== next || !mounted.current) return
           linkChanged(link)
           // A new socket: the daemon let go of the old one's media links, so an
-          // open player asks for new ones. Nothing else is read again.
-          if (link === 'up') setConnects(count => count + 1)
+          // open player asks for new ones. Nothing else is read again. What
+          // this phone shares went with the old socket, so it is offered again.
+          if (link === 'up') {
+            setConnects(count => count + 1)
+            void offerSharesRef.current()
+          }
         }
       )
       session.current = next
@@ -2100,22 +2161,25 @@ export function useMobile() {
   // Voice. Another daemon starts
   // unknown, so its microphone never shows on this one's word.
   const activeId = active?.id
-  useEffect(() => setVoiceOn(null), [activeId])
+  useEffect(() => setVoice(null), [activeId])
   useEffect(() => {
     const current = session.current
     if (!current || !voiceChanges) return
     void rpc<VoiceStatus>('hexbot.voice.status').then(
       status => {
-        if (session.current === current) setVoiceOn(voiceInstalled(status))
+        if (session.current === current) showVoice(status)
       },
       // A daemon from before Voice.
       () => {
-        if (session.current === current) setVoiceOn(false)
+        if (session.current === current) showVoice(null)
       }
     )
-  }, [rpc, voiceChanges])
+  }, [rpc, showVoice, voiceChanges])
 
   return {
+    /** What this phone shares with bots, and turning one on or off. */
+    phoneShares,
+    setPhoneShare,
     saved,
     active,
     connection,
@@ -2168,9 +2232,11 @@ export function useMobile() {
     vaultChanges,
     voiceChanges,
     /** Voice is installed on this daemon; null until it says. */
-    voiceOn,
+    voiceInstalled: voice?.installed ?? null,
+    /** Voice is installed and turned on, so the microphone shows; null until it says. */
+    voiceOn: voice?.on ?? null,
     /** What a Voice change answered with, so the microphone follows at once. */
-    voiceShown: (status: VoiceStatus) => setVoiceOn(voiceInstalled(status)),
+    voiceShown: showVoice,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
     /** What the latest read of the computers said on this connection. */

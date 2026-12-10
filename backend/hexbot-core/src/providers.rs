@@ -6,6 +6,8 @@ use crate::{Error, Result, common};
 
 #[path = "provider_recovery.rs"]
 mod recovery;
+#[path = "provider_servers.rs"]
+mod servers;
 use base64::Engine;
 pub use recovery::{
     attach, check_recovery, check_recovery_at, detach, note_provider_recovered,
@@ -168,6 +170,9 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 fn credentials_lock() -> &'static Mutex<()> {
     common::credentials_lock()
 }
+/// What Pi holds as a server's key. The daemon replaces it with the real one
+/// on each request; a keyless server ignores it.
+const SERVER_KEY_PLACEHOLDER: &str = "hexbot-server";
 /// Assumed for a model whose window neither the models.dev cache, `model_overrides`,
 /// nor `model.context_length` gives. Small enough that a local server does not
 /// truncate the prompt unnoticed; compaction scales to it below.
@@ -598,7 +603,8 @@ pub fn clear_key(home: &Path, provider: &str) -> Result<Value> {
 }
 fn custom_profiles(cfg: &Value) -> Vec<Value> {
     let mut rows = Vec::new();
-    let mut add = |name: &str, entry: &Value| {
+    // `saved` marks the `custom_providers` entries Settings can change.
+    let mut add = |name: &str, entry: &Value, saved: bool| {
         let base = entry["base_url"]
             .as_str()
             .or_else(|| entry["api"].as_str())
@@ -627,8 +633,10 @@ fn custom_profiles(cfg: &Value) -> Vec<Value> {
         }
         rows.push(json!({
             "name": slug,
-            "display_name": name,
+            "display_name": entry["display_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(name),
             "base_url": base,
+            "context_length": entry["context_length"].as_u64().filter(|&n| n > 0),
+            "saved": saved,
             "api_key": entry["api_key"],
             "env_vars": entry["key_env"]
                 .as_str()
@@ -642,12 +650,12 @@ fn custom_profiles(cfg: &Value) -> Vec<Value> {
     };
     if let Some(providers) = cfg["providers"].as_object() {
         for (name, entry) in providers {
-            add(name, entry);
+            add(name, entry, false);
         }
     }
     if let Some(providers) = cfg["custom_providers"].as_array() {
         for entry in providers {
-            add(string(entry, "name"), entry);
+            add(string(entry, "name"), entry, true);
         }
     }
     rows
@@ -684,7 +692,21 @@ pub fn list_providers(home: &Path) -> Result<Value> {
         })
         .collect::<Result<Vec<Value>>>()?;
     for p in custom_profiles(&common::read_config(home)?) {
-        rows.push(json!({"id":p["name"],"label":p["display_name"],"configured":true,"auth_type":"api_key","key_supported":!p["env_vars"].as_array().unwrap().is_empty(),"models_source":"live"}));
+        let has_key = custom_key(home, &p)?.is_some();
+        rows.push(json!({
+            "id": p["name"],
+            "label": p["display_name"],
+            "configured": true,
+            "auth_type": "api_key",
+            "key_supported": false,
+            "models_source": "live",
+            "server": {
+                "base_url": p["base_url"],
+                "has_key": has_key,
+                "context_length": p["context_length"],
+                "editable": p["saved"],
+            }
+        }));
     }
     rows.sort_by_key(|p| {
         (
@@ -815,6 +837,14 @@ fn metadata(cache: &Value, cfg: &Value, provider: &str, model: &str) -> Value {
     } else {
         None
     };
+    // A server's own window, from Settings, applies to every model on it.
+    if let Some(window) = custom_profiles(cfg)
+        .iter()
+        .find(|p| p["name"] == provider || format!("custom:{}", string(p, "name")) == provider)
+        .and_then(|p| p["context_length"].as_u64())
+    {
+        data["limit"]["context"] = json!(window);
+    }
     for patch in defaults.into_iter().chain(patch) {
         if let Some(context) = patch["context_window"].as_u64() {
             data["limit"]["context"] = json!(context)
@@ -882,6 +912,12 @@ async fn limited_json(response: reqwest::Response) -> Result<Value> {
 
 /// Reasoning levels providers report in their live lists, by provider and model.
 const LIVE_LEVELS: &str = "live_model_levels.json";
+/// What each OpenAI-compatible server's model list said, one entry per server
+/// with the address that said it: `{slug: {base_url, models: {id: {input,
+/// levels}}}}`. Codex's levels stay in LIVE_LEVELS.
+const SERVER_FACTS: &str = "server_models.json";
+/// The model inputs Pi's models.json accepts.
+const PI_INPUTS: &[&str] = &["text", "image"];
 /// Models a provider's live list offers a Fast tier for, by provider.
 const LIVE_FAST: &str = "live_model_fast.json";
 /// Codex hides models from clients older than this. Hexbot drives every listed
@@ -943,7 +979,21 @@ async fn live_models(home: &Path, p: &Value) -> Result<(Vec<String>, Value)> {
     if slug == "anthropic" {
         req = req.header("anthropic-version", "2023-06-01");
     }
-    if let Some(k) = custom_key(home, p)? {
+    // A server from Settings sends its key only to the address it was saved
+    // for, read with that address under the lock that saving holds.
+    let key = if p["saved"] == true {
+        servers::key_for_address(home, None, slug, Some(base))?.and_then(|(_, key)| key)
+    } else if let Some(inline) = (canonical_provider(string(&cfg["model"], "provider")) == slug)
+        .then(|| cfg["model"]["api_key"].as_str())
+        .flatten()
+        .filter(|key| !key.is_empty())
+    {
+        // The selected provider's own key, as its requests send it.
+        Some(inline.to_owned())
+    } else {
+        custom_key(home, p)?
+    };
+    if let Some(k) = &key {
         req = match slug {
             "anthropic" => req.header("x-api-key", k),
             "gemini" => req.header("x-goog-api-key", k),
@@ -962,6 +1012,30 @@ async fn live_models(home: &Path, p: &Value) -> Result<(Vec<String>, Value)> {
         }
     }
     let data = provider_json(req).await?;
+    // A server's list also says what its models take; a model it has just
+    // loaded gets its thinking levels checked once.
+    if p["saved"] == true || slug == "custom" {
+        let saved = read_json(&home.join(SERVER_FACTS)).unwrap_or_else(|_| json!({}));
+        let facts = servers::learn(base, key.as_deref(), &data, learned(&saved, slug, base)).await;
+        // Kept only while the server is still saved at this address, under
+        // the lock that saving and removing it hold.
+        let _lock = credentials_lock()
+            .lock()
+            .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
+        let cfg = common::read_config(home)?;
+        let current = if slug == "custom" {
+            (canonical_provider(string(&cfg["model"], "provider")) == slug)
+                .then(|| string(&cfg["model"], "base_url").to_owned())
+        } else {
+            custom_profiles(&cfg)
+                .into_iter()
+                .find(|server| string(server, "name") == slug)
+                .map(|server| string(&server, "base_url").to_owned())
+        };
+        if current.is_some_and(|current| current.trim_end_matches('/') == base) {
+            servers::remember(home, slug, facts)?;
+        }
+    }
     let mut models = data["data"]
         .as_array()
         .or_else(|| data["models"].as_array())
@@ -1052,6 +1126,66 @@ fn fast_in(saved: &Value, provider: &str, model: &str) -> bool {
 pub fn supports_fast(home: &Path, provider: &str, model: &str) -> bool {
     let saved = read_json(&home.join(LIVE_FAST)).unwrap_or_else(|_| json!({}));
     fast_in(&saved, provider, model)
+}
+/// Give a Pi model the thinking levels its provider reported: Pi steps an
+/// unsupported level to the nearest supported one. A server is told `none`
+/// when thinking is off, since many think unless asked not to.
+fn take_levels(model: &mut Value, levels: &[String], server: bool) {
+    model["reasoning"] = json!(levels.iter().any(|level| level != "off"));
+    model["thinkingLevelMap"] = crate::pi::THINKING_LEVELS
+        .iter()
+        .filter_map(|&level| {
+            let supported = levels.iter().any(|l| l == level);
+            match (level, supported) {
+                (_, false) => Some((level.to_owned(), Value::Null)),
+                ("off", true) if server => Some((level.to_owned(), json!("none"))),
+                ("xhigh" | "max", true) => Some((level.to_owned(), json!(level))),
+                _ => None,
+            }
+        })
+        .collect();
+}
+/// What the server `slug` said about its models, if it said it at `base`: a
+/// server moved to another address answers for itself again.
+fn learned<'a>(facts: &'a Value, slug: &str, base: &str) -> &'a Value {
+    static NOTHING: Value = Value::Null;
+    let entry = &facts[slug];
+    if entry["base_url"].as_str() == Some(base.trim_end_matches('/')) {
+        &entry["models"]
+    } else {
+        &NOTHING
+    }
+}
+/// Each server's thinking levels by model, for the address it is set to now.
+fn server_levels(facts: &Value, cfg: &Value) -> Value {
+    let mut levels = json!({});
+    let mut servers = custom_profiles(cfg)
+        .iter()
+        .map(|server| {
+            (
+                string(server, "name").to_owned(),
+                string(server, "base_url").to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if canonical_provider(string(&cfg["model"], "provider")) == "custom" {
+        servers.push((
+            "custom".into(),
+            string(&cfg["model"], "base_url").to_owned(),
+        ));
+    }
+    for (slug, base) in servers {
+        for (id, model) in learned(facts, &slug, &base)
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            if model["levels"].is_array() {
+                levels[&slug][id] = model["levels"].clone();
+            }
+        }
+    }
+    levels
 }
 fn strings(value: &Value) -> Option<Vec<String>> {
     value.as_array().map(|items| {
@@ -1214,6 +1348,10 @@ pub async fn list_models(home: &Path, p: &Value) -> Result<Value> {
     let cache = read_json(&home.join("models_dev_cache.json")).unwrap_or_else(|_| json!({}));
     let saved_levels = read_json(&home.join(LIVE_LEVELS)).unwrap_or_else(|_| json!({}));
     let cfg = common::read_config(home)?;
+    let server_levels = server_levels(
+        &read_json(&home.join(SERVER_FACTS)).unwrap_or_else(|_| json!({})),
+        &cfg,
+    );
     let mut all = vec![];
     let mut live = false;
     let mut errors = vec![];
@@ -1242,7 +1380,10 @@ pub async fn list_models(home: &Path, p: &Value) -> Result<Value> {
         if ids.is_empty() {
             ids = catalog_models(provider)
         }
-        let levels = if row["levels"].is_object() {
+        // A server's levels come only from what it said at its current address.
+        let levels = if row["is_user_defined"] == true || provider == "custom" {
+            &server_levels[provider]
+        } else if row["levels"].is_object() {
             &row["levels"]
         } else {
             &saved_levels[provider]
@@ -1266,6 +1407,7 @@ pub async fn list_models(home: &Path, p: &Value) -> Result<Value> {
             }
             let levels = match listed.get(&provider) {
                 Some((ids, _)) if !ids.iter().any(|id| id == string(m, "id")) => return None,
+                _ if provider == "custom" => &server_levels[&provider],
                 Some((_, levels)) => levels,
                 None => &saved_levels[&provider],
             };
@@ -1469,6 +1611,7 @@ fn prepare_pi_config_locked(
     let pi_catalog = pi_catalog();
     let cache = read_json(&home.join("models_dev_cache.json")).unwrap_or_else(|_| json!({}));
     let live_levels = read_json(&home.join(LIVE_LEVELS)).unwrap_or_else(|_| json!({}));
+    let server_facts = read_json(&home.join(SERVER_FACTS)).unwrap_or_else(|_| json!({}));
     for p in profiles() {
         let slug = string(p, "name");
         let pi = pi_provider(slug);
@@ -1546,6 +1689,7 @@ fn prepare_pi_config_locked(
                     "input": meta["modalities"]["input"]
                         .as_array()
                         .cloned()
+                        .or_else(|| learned(&server_facts, slug, base)[&id]["input"].as_array().cloned())
                         .unwrap_or_else(|| vec![json!("text")]),
                     "cost": {
                         "input": meta["cost"]["input"].as_f64().unwrap_or(0.0),
@@ -1557,19 +1701,14 @@ fn prepare_pi_config_locked(
                     "maxTokens": meta["limit"]["output"].as_u64().filter(|&n| n > 0).unwrap_or(8192)
                 });
                 // A model newer than the pinned Pi takes the levels its provider reported.
-                if let Some(levels) = strings(&live_levels[slug][&id]) {
-                    model["reasoning"] = json!(levels.iter().any(|level| level != "off"));
-                    model["thinkingLevelMap"] = crate::pi::THINKING_LEVELS
-                        .iter()
-                        .filter_map(|&level| {
-                            let supported = levels.iter().any(|l| l == level);
-                            match (level, supported) {
-                                (_, false) => Some((level.to_owned(), Value::Null)),
-                                ("xhigh" | "max", true) => Some((level.to_owned(), json!(level))),
-                                _ => None,
-                            }
-                        })
-                        .collect();
+                // The single endpoint's levels hold only for the address they came from,
+                // and never over a `supports_reasoning: false` override.
+                if let Some(levels) = strings(&live_levels[slug][&id]).or_else(|| {
+                    (meta["reasoning"] != false)
+                        .then(|| strings(&learned(&server_facts, slug, base)[&id]["levels"]))
+                        .flatten()
+                }) {
+                    take_levels(&mut model, &levels, slug == "custom");
                 }
                 model
             })
@@ -1631,12 +1770,13 @@ fn prepare_pi_config_locked(
         {
             ids.push(json!(id));
         }
+        let said = learned(&server_facts, slug, string(&custom, "base_url"));
         let models = ids
             .into_iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .map(|id| {
                 let meta = metadata(&cache, &cfg, slug, &id);
-                json!({
+                let mut model = json!({
                     "id": id,
                     "name": id,
                     "contextWindow": meta["limit"]["context"].as_u64().filter(|&n| n > 0).unwrap_or(DEFAULT_CONTEXT_WINDOW),
@@ -1645,8 +1785,16 @@ fn prepare_pi_config_locked(
                     "input": meta["modalities"]["input"]
                         .as_array()
                         .cloned()
+                        .or_else(|| said[&id]["input"].as_array().cloned())
                         .unwrap_or_else(|| vec![json!("text")])
-                })
+                });
+                // What the server said it supports, unless model_overrides says otherwise.
+                if meta["reasoning"] != false
+                    && let Some(levels) = strings(&said[&id]["levels"])
+                {
+                    take_levels(&mut model, &levels, true);
+                }
+                model
             })
             .collect::<Vec<_>>();
         let api = match string(&custom, "api_mode") {
@@ -1660,6 +1808,17 @@ fn prepare_pi_config_locked(
             .flatten()
             .or(custom_key(home, &custom)?);
         for id in [slug.to_owned(), format!("custom:{slug}")] {
+            if custom["saved"] == true {
+                // A server from Settings gets its key from the daemon on each
+                // request, for the address it was saved for (`server_auth`):
+                // a running Pi keeps its address but rereads auth.json. Pi
+                // needs some key to send anything, even to a keyless server.
+                providers[&id] = json!({"baseUrl":custom["base_url"],"api":api,"models":models,"apiKey":SERVER_KEY_PLACEHOLDER});
+                if let Some(auth) = auth.as_object_mut() {
+                    auth.remove(&id);
+                }
+                continue;
+            }
             providers[&id] = json!({"baseUrl":custom["base_url"],"api":api,"models":models,"authHeader":key.is_some()});
             if let Some(key) = &key {
                 auth[&id] = json!({"type":"api_key","key":key})
@@ -1687,6 +1846,22 @@ fn prepare_pi_config_locked(
                 .flatten()
             {
                 model["contextWindow"] = json!(window);
+            }
+        }
+    }
+    // Pi rejects the whole file, and with it every provider in it, when one
+    // model lists an input it does not know, such as models.dev's video or pdf.
+    for model in models["providers"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|providers| providers.values_mut())
+        .filter_map(|entry| entry.get_mut("models").and_then(Value::as_array_mut))
+        .flatten()
+    {
+        if let Some(input) = model.get_mut("input").and_then(Value::as_array_mut) {
+            input.retain(|kind| PI_INPUTS.iter().any(|known| kind == known));
+            if input.is_empty() {
+                input.push(json!("text"));
             }
         }
     }
@@ -2055,6 +2230,9 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
             | "hexbot.providers.login_start"
             | "hexbot.providers.login_poll"
             | "hexbot.providers.login_cancel"
+            | "hexbot.providers.server_test"
+            | "hexbot.providers.server_save"
+            | "hexbot.providers.server_remove"
             | "hexbot.models.list"
             | "model.options"
             | "model.save_key"
@@ -2090,6 +2268,9 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                     )
                     .await
                 }
+                "hexbot.providers.server_test" => servers::test(home, p).await,
+                "hexbot.providers.server_save" => servers::save(home, p).await,
+                "hexbot.providers.server_remove" => servers::remove(home, caller, p),
                 "hexbot.models.list" => list_models(home, p).await,
                 "model.options" => model_options(home, p).await,
                 "model.save_key" => {
@@ -2553,6 +2734,67 @@ pub async fn xai_credentials_from(home: &Path, bot: &str, source: Option<&str>) 
 
 /// Apply Hermes provider wire rules to the outgoing copy. Stored conversation messages
 /// and the system-prompt/tool prefix remain unchanged.
+/// The bot's servers from Settings, by every name Pi may give them. The
+/// extension sends their requests through the daemon, which adds the key
+/// for the address the key was saved for, and adapts Ollama's requests.
+pub fn server_ids(home: &Path, bot: &str) -> Result<Vec<String>> {
+    common::identifier(bot)?;
+    let mut cfg = common::read_config(home)?;
+    let profile_cfg = common::read_config(&home.join("profiles").join(bot))?;
+    for key in ["providers", "custom_providers"] {
+        if profile_cfg.get(key).is_some() {
+            cfg[key] = profile_cfg[key].clone();
+        }
+    }
+    Ok(custom_profiles(&cfg)
+        .iter()
+        .filter(|p| p["saved"] == true)
+        .flat_map(|p| {
+            let name = string(p, "name");
+            [name.to_owned(), format!("custom:{name}")]
+        })
+        .collect())
+}
+/// Headers for a request to one of the bot's servers from Settings at
+/// `base_url`, or None when `provider` is not one.
+pub fn server_auth(
+    home: &Path,
+    bot: &str,
+    provider: &str,
+    base_url: Option<&str>,
+) -> Result<Option<Value>> {
+    common::identifier(bot)?;
+    servers::headers(home, &home.join("profiles").join(bot), provider, base_url)
+}
+/// Reasoning on a local or self-hosted OpenAI-compatible server, from the
+/// bot's own level: `none` turns it off, and Ollama also needs `think: false`.
+/// Ollama takes low, medium and high only. Another server keeps the level Pi
+/// chose from the levels it reported; with none known it gets the bot's level
+/// as it is, since llama.cpp refuses one its chat template lacks.
+fn local_reasoning(
+    object: &mut serde_json::Map<String, Value>,
+    base: &str,
+    off: bool,
+    level: Option<&str>,
+) {
+    let ollama = servers::is_ollama(base);
+    if off {
+        object.insert("reasoning_effort".into(), json!("none"));
+        if ollama {
+            object.insert("think".into(), json!(false));
+        }
+        return;
+    }
+    let Some(level) = level else { return };
+    let effort = match level {
+        "xhigh" | "max" | "ultra" if ollama => "high",
+        "minimal" if ollama => "low",
+        _ if object.contains_key("reasoning_effort") => return,
+        "ultra" => "max",
+        other => other,
+    };
+    object.insert("reasoning_effort".into(), json!(effort));
+}
 pub fn adapt_request(home: &Path, bot: &str, session: &str, p: &Value) -> Result<Value> {
     common::identifier(bot)?;
     let provider = canonical_provider(string(p, "provider"));
@@ -2578,6 +2820,7 @@ pub fn adapt_request(home: &Path, bot: &str, session: &str, p: &Value) -> Result
     let off = effort
         .as_deref()
         .is_some_and(|s| matches!(s, "off" | "none" | "false"));
+    let level = effort.as_deref();
     let effort = effort.as_deref().map(|s| match s {
         "xhigh" | "ultra" => "max",
         "minimal" => "low",
@@ -2708,23 +2951,28 @@ pub fn adapt_request(home: &Path, bot: &str, session: &str, p: &Value) -> Result
             if let Some(context) = custom_context_window(&provider, &root, &profile_cfg) {
                 object.entry("options").or_insert_with(|| json!({}))["num_ctx"] = json!(context);
             }
-            if off {
-                object.insert("reasoning_effort".into(), json!("none"));
-                if url::Url::parse(base).ok().is_some_and(|u| {
-                    u.port() == Some(11434)
-                        || u.host_str().is_some_and(|h| {
-                            h == "ollama.com"
-                                || h.ends_with(".ollama.com")
-                                || h.split('.').any(|p| p == "ollama")
-                        })
-                }) {
-                    object.insert("think".into(), json!(false));
+            local_reasoning(object, base, off, level);
+        }
+        _ => {
+            // A server from Settings, Providers. Only Ollama gets its own
+            // fields; another server keeps the request Pi built, since some
+            // reject fields a model does not support. Ollama's OpenAI API
+            // ignores `num_ctx`, so the window only sizes the context here.
+            let mut cfg = root.clone();
+            for key in ["providers", "custom_providers"] {
+                if profile_cfg.get(key).is_some() {
+                    cfg[key] = profile_cfg[key].clone();
                 }
-            } else if let Some(effort) = effort {
-                object.insert("reasoning_effort".into(), json!(effort));
+            }
+            if let Some(server) = custom_profiles(&cfg).into_iter().find(|p| {
+                p["name"] == provider || format!("custom:{}", string(p, "name")) == provider
+            }) {
+                let base = string(&server, "base_url");
+                if servers::is_ollama(base) {
+                    local_reasoning(object, base, off, level);
+                }
             }
         }
-        _ => {}
     }
     Ok(payload)
 }
@@ -3072,6 +3320,117 @@ mod migration_tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_single_endpoints_key_never_lists_another_providers_models() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                axum::Json(json!({"data": [{"id": auth}]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(".env"), format!("LM_BASE_URL={base}\n")).unwrap();
+        common::write_config(
+            home.path(),
+            &json!({"model":{"provider":"custom","base_url":base,"api_key":"inline-secret","default":"m"}}),
+        )
+        .unwrap();
+        let (other, _) = live_models(home.path(), profile("lmstudio").unwrap())
+            .await
+            .unwrap();
+        assert!(
+            !other.iter().any(|id| id.contains("inline-secret")),
+            "{other:?}"
+        );
+        let (own, _) = live_models(home.path(), profile("custom").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(own, ["Bearer inline-secret"]);
+        server.abort();
+    }
+
+    #[test]
+    fn local_servers_get_a_reasoning_level_they_accept() {
+        let llama = "http://127.0.0.1:8080/v1";
+        let ollama = "http://127.0.0.1:11434/v1";
+        for (base, off, level, pi_chose, expected) in [
+            // llama.cpp refuses max where the chat template offers xhigh.
+            (
+                llama,
+                false,
+                Some("xhigh"),
+                None,
+                json!({"reasoning_effort":"xhigh"}),
+            ),
+            (
+                llama,
+                false,
+                Some("minimal"),
+                None,
+                json!({"reasoning_effort":"minimal"}),
+            ),
+            // Pi chose from the levels the server reported.
+            (
+                llama,
+                false,
+                Some("medium"),
+                Some("high"),
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                llama,
+                true,
+                Some("off"),
+                None,
+                json!({"reasoning_effort":"none"}),
+            ),
+            (llama, false, None, None, json!({})),
+            (
+                ollama,
+                false,
+                Some("xhigh"),
+                None,
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                ollama,
+                false,
+                Some("max"),
+                Some("max"),
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                ollama,
+                false,
+                Some("minimal"),
+                None,
+                json!({"reasoning_effort":"low"}),
+            ),
+            (
+                ollama,
+                true,
+                Some("off"),
+                None,
+                json!({"reasoning_effort":"none","think":false}),
+            ),
+        ] {
+            let mut payload = json!({});
+            if let Some(chosen) = pi_chose {
+                payload["reasoning_effort"] = json!(chosen);
+            }
+            local_reasoning(payload.as_object_mut().unwrap(), base, off, level);
+            assert_eq!(payload, expected, "{base} {level:?}");
+        }
+    }
+
     #[test]
     fn retained_provider_models_keep_their_compaction_overrides() {
         let home = tempfile::tempdir().unwrap();
@@ -3155,6 +3514,43 @@ mod migration_tests {
             settings["compaction"]["modelOverrides"][&key],
             json!({"reserveTokens":8192,"keepRecentTokens":8192})
         );
+    }
+
+    #[test]
+    fn the_single_endpoint_keeps_a_reasoning_override_over_learned_levels() {
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        write_json(
+            &home.path().join(SERVER_FACTS),
+            &json!({"custom":{"base_url":"http://box.test/v1",
+                "models":{"qwen":{"levels":["off","low","high"]}}}}),
+        )
+        .unwrap();
+        let dir = home.path().join("profiles/owl/pi");
+        for (overrides, reasoning) in [
+            (json!({}), true),
+            (
+                json!({"custom":{"qwen":{"supports_reasoning":false}}}),
+                false,
+            ),
+        ] {
+            common::write_config(
+                home.path(),
+                &json!({"model":{"provider":"custom","base_url":"http://box.test/v1","default":"qwen"},
+                    "model_overrides":overrides}),
+            )
+            .unwrap();
+            prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
+            let models = read_json(&dir.join("models.json")).unwrap();
+            let model = models["providers"]["custom"]["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == "qwen")
+                .unwrap();
+            assert_eq!(model["reasoning"], reasoning);
+            assert_eq!(model["thinkingLevelMap"].is_object(), reasoning);
+        }
     }
 
     #[test]

@@ -536,7 +536,7 @@ mod tests {
 
     /// Writes one of each file Hexbot makes or changes into the folder
     /// `HEXBOT_OFFICE_SAMPLES` names, to open in Word, Excel and PowerPoint
-    /// (`docs/testing.md`, "Office files").
+    /// (`AGENTS.md, "Verify"`, "Office files").
     #[test]
     #[ignore = "writes files for a person to open in Office"]
     fn writes_sample_files_for_opening_in_office() {

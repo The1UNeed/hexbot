@@ -1,4 +1,4 @@
-"""Release signatures for native update manifests (docs/release.md, "Update signing").
+"""Release signatures for native update manifests (AGENTS.md, "Releases").
 
 The handoff has no dependencies, so this is the RFC 8032 reference Ed25519
 verifier. It runs once per transition, on a manifest of a few hundred bytes.

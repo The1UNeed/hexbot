@@ -7,7 +7,7 @@
  * too, each with its own pose and motion, and moving from one mood to the
  * next plays a small transition: a blink, a jump, a slump or a jolt awake.
  * Written for Hexbot, with no third-party code or data
- * (docs/face-provenance.md).
+ * (NOTICE).
  *
  * `restFrame` is the still pose React draws; `FaceMotion` moves the same
  * elements from there. One frame loop serves every moving face and stops when

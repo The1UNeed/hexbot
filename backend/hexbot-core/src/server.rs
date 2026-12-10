@@ -913,7 +913,7 @@ impl App {
             self.changed(owner, method, p, &result);
         }
         // Creating a bot gives it computers, and a tools change can give or
-        // take them: Settings, Computers reads again (bot delete emits inside
+        // take them: Settings, Environments reads again (bot delete emits inside
         // its daemon-owned cleanup task).
         if matches!(method, "hexbot.bots.create" | "hexbot.bots.create_primary")
             || method == "hexbot.bots.update" && p.get("tools").is_some()
@@ -1013,6 +1013,8 @@ impl App {
             method,
             "hexbot.providers.set_key"
                 | "hexbot.providers.clear_key"
+                | "hexbot.providers.server_save"
+                | "hexbot.providers.server_remove"
                 | "model.save_key"
                 | "model.disconnect"
         ) || (method == "hexbot.providers.login_poll" && result["status"] == "done")
@@ -2300,6 +2302,7 @@ async fn connection(
 ) {
     use futures_util::StreamExt;
     let _counted = crate::diagnostics::get().socket();
+    let _phone = crate::dreaming::heartbeat::PhoneApp::open(&app.home, &owner, &device_id);
     let (mut events, started) = app.events.subscribe_at();
     let mut stop = app.stop.subscribe();
     if *stop.borrow() {
@@ -3036,7 +3039,7 @@ const LOGIN_PAGE: &str = r###"<!doctype html>
 <label>Device name<input name="username" autocomplete="username" placeholder="My laptop" required></label>
 <label>Pairing code<input class="code" name="password" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required></label>
 <div class="form-error" role="alert" hidden></div><button class="provider-btn" type="submit">Sign in with a pairing code</button>
-<p class="hint">Get a code in the Hexbot app under Settings, Network, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
+<p class="hint">Get a code in the Hexbot app under Settings, Clients, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
   </div>
 </main>
 <script>

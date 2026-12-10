@@ -1,6 +1,6 @@
 /**
  * Every computer bots can use and the bots on each (`machines.rs`). Loaded
- * when Settings, Computers or onboarding shows it; `hexbot.computers.changed`
+ * when Settings, Environments or onboarding shows it; `hexbot.computers.changed`
  * keeps it current as computers come online, go away, or change bots.
  */
 
@@ -52,7 +52,10 @@ export interface ComputersState {
   /** Refresh only when something already showed the list. */
   refreshLoaded: () => Promise<void>
   removeApp: (computer: string, bot: string, app: string) => Promise<void>
-  set: (computer: 'host' | 'vm', change: { desktop?: boolean; on?: boolean }) => Promise<void>
+  set: (
+    computer: 'host' | 'vm',
+    change: { desktop?: boolean; mac_apps?: string[]; on?: boolean }
+  ) => Promise<void>
 }
 
 export const useComputers = create<ComputersState>((set, get) => {

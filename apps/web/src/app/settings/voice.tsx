@@ -14,6 +14,7 @@ import { Input } from '../../components/ui/input'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { voiceAdd, voiceClear, voiceSetup, voiceTest, voiceUnload } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
 import {
   VOICE_KINDS,
   voiceAddressNote,
@@ -71,14 +72,24 @@ function InUse({ status }: { status: VoiceStatus }) {
   }
 
   const turnOff = async () => {
+    const here = sameConnection()
+
     const yes = await confirm({
       detail: 'This removes its keys and server. Downloaded models stay.',
       title: 'Turn off Voice?'
     })
 
-    if (yes) {
-      await voiceClear().then(put, cause => setResult({ ok: false, text: errorText(cause) }))
+    if (!yes) {
+      return
     }
+
+    if (!here()) {
+      setResult({ ok: false, text: DAEMON_CHANGED })
+
+      return
+    }
+
+    await voiceClear().then(put, cause => setResult({ ok: false, text: errorText(cause) }))
   }
 
   return (

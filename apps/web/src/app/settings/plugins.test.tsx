@@ -633,6 +633,38 @@ describe('Settings, Plugins', () => {
     expect(screen.queryByText('Google Calendar')).toBeNull()
   })
 
+  it('keeps a connector on your devices on its shelf, saying what it does, until a bot has it', async () => {
+    const calendar = (bots: string[]): PluginsList['connectors'][number] => ({
+      ...search,
+      bots,
+      description: 'See and change events in Calendar on your Mac.',
+      enabled_bots: bots,
+      group: 'devices',
+      icon: 'glyph:calendar',
+      id: 'apple_calendar',
+      kind: 'connector',
+      name: 'Apple Calendar',
+      ready: true,
+      state_text: 'Ready'
+    })
+
+    vi.mocked(pluginsList).mockResolvedValue(list({ connectors: [calendar([])] }))
+    const { unmount } = render(<PluginsSettings />)
+    const shelf = within(await screen.findByRole('region', { name: 'On your devices' }))
+    const card = within(shelf.getByTestId('plugin-connector:apple_calendar'))
+    expect(card.getByText('See and change events in Calendar on your Mac.')).toBeInTheDocument()
+    expect(card.queryByText('Ready')).toBeNull()
+    unmount()
+    // Once a bot has it, it is connected like any other, with its bots.
+    vi.mocked(pluginsList).mockResolvedValue(list({ connectors: [calendar(['owl'])] }))
+    usePlugins.getState().reset()
+    render(<PluginsSettings />)
+    const connected = within(await screen.findByRole('region', { name: 'Connected' }))
+    const owned = within(connected.getByTestId('plugin-connector:apple_calendar'))
+    expect(owned.getByText('Ready')).toBeInTheDocument()
+    expect(owned.getByText('Owl')).toBeInTheDocument()
+  })
+
   it('connects a connector, and others of its account, in one sign-in for the bots chosen', async () => {
     vi.mocked(pluginsSetBots).mockClear()
     vi.mocked(pluginsList).mockResolvedValue(

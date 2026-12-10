@@ -355,4 +355,42 @@ describe('settled cards', () => {
       )
     ).toBeNull()
   })
+
+  it('brings back a Messages card, sent or closed', () => {
+    const args = { action: 'draft', chat: 'iMessage;-;+6421000000', text: 'Running late' }
+
+    const sent = settledCard({
+      args,
+      name: 'hexbot_messages',
+      result: JSON.stringify({ chat: args.chat, sent: true, text: 'Running 10 minutes late', to: 'Ana' }),
+      status: 'ok'
+    })
+
+    expect(sent).toMatchObject({
+      decision: 'once',
+      form: { body: 'Running 10 minutes late', chat: args.chat, service: 'messages', service_name: 'Messages', to: ['Ana'] },
+      outcome: { mail_action: 'send' }
+    })
+
+    const closed = settledCard({
+      args,
+      name: 'hexbot_messages',
+      result: { error: 'The user closed the message without sending it. Ask what they would like to change, or leave it.' },
+      status: 'error'
+    })
+
+    expect(closed).toMatchObject({ decision: 'deny', form: { body: 'Running late', service: 'messages' } })
+    // Reading conversations shows no card.
+    expect(settledCard({ args: { action: 'chats' }, name: 'hexbot_messages', result: '{}', status: 'ok' })).toBeNull()
+
+    // Mail on a Mac comes back as Apple Mail.
+    const mac = settledCard({
+      args: { account: 'mac', action: 'draft', body: 'Friday?', subject: 'Lunch', to: ['ana@example.com'] },
+      name: 'hexbot_mail',
+      result: JSON.stringify({ account: 'mac', body: 'Friday?', saved_to_drafts: true, subject: 'Lunch', to: ['ana@example.com'] }),
+      status: 'ok'
+    })
+
+    expect(mac).toMatchObject({ form: { service: 'mac', service_name: 'Apple Mail' }, outcome: { mail_action: 'save' } })
+  })
 })

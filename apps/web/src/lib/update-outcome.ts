@@ -1,6 +1,6 @@
 /**
  * What happened to a daemon update, read by its id from
- * `hexbot.update.status` (docs/channels.md, "Trial and rollback").
+ * `hexbot.update.status` (DESIGN.md, "Channels").
  */
 import type { DaemonUpdateOutcome } from './types'
 

@@ -75,7 +75,7 @@ export function ToolsTab({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
 
   return (
     <div>
-      <Heading description="What this bot can do here and with your other bots. The computers it works on are in Settings, Computers; Computer Use is a plugin, in Settings, Plugins.">
+      <Heading description="What this bot can do here and with your other bots. The computers it works on are in Settings, Environments; Computer Use is a plugin, in Settings, Plugins.">
         Tools
       </Heading>
       <div className="space-y-8">

@@ -54,6 +54,7 @@ async function offerNow(): Promise<void> {
   try {
     await computersAttach({
       desktop: current.desktop,
+      mac_apps: current.macApps ?? [],
       name: current.name,
       os: current.os,
       terminal: current.terminal

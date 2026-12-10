@@ -52,8 +52,9 @@ fn every_tool_matches_the_catalog_and_its_own_schema() {
         for read in tool.reads {
             assert!(actions.iter().any(|a| a == read), "{} {read}", tool.name);
         }
+        // Contacts only reads: bots never change the user's address book.
         assert!(
-            actions.len() > tool.reads.len(),
+            actions.len() > tool.reads.len() || tool.name == "hexbot_contacts",
             "{} has no change",
             tool.name
         );

@@ -1,6 +1,6 @@
 /**
  * This desktop app as one of the apps connected to the daemon, for Update
- * everything (docs/channels.md, "Updating everything at once"). It reports
+ * everything (DESIGN.md, "Channels"). It reports
  * its version and its updater on its own connection, and carries the
  * daemon's requests to the main process, which prepares and installs
  * (apps/desktop/src/main/updater.ts). Like computer-endpoint.ts, this module

@@ -5,7 +5,7 @@
 
 /*
  * Hexbot design tokens. Every colour, radius, shadow and motion value the UI
- * uses lives here (docs/ui-design.md). Components reference the Tailwind
+ * uses lives here (DESIGN.md, "Design language"). Components reference the Tailwind
  * theme names below, never raw hex.
  */
 
@@ -19,7 +19,8 @@
   --hex-text: #141414;
   --hex-muted-text: #767676;
   --hex-border: #e3e3e3;
-  --hex-accent: #4f46e5;
+  /* Neutral: unread dots, links and focus use the text colour (DESIGN.md, "Look"). */
+  --hex-accent: #141414;
   --hex-accent-fg: #ffffff;
   --hex-danger: #d92d20;
   --hex-info: #2f7cf6;
@@ -113,7 +114,7 @@
     --hex-text: #f4f4f4;
     --hex-muted-text: #8e8e8e;
     --hex-border: #2a2a2a;
-    --hex-accent: #8b85ff;
+    --hex-accent: #f4f4f4;
     --hex-accent-fg: #0e0e0e;
     --hex-danger: #f4645b;
     --hex-info: #4c9aff;
@@ -156,7 +157,7 @@
   --hex-text: #141414;
   --hex-muted-text: #767676;
   --hex-border: #e3e3e3;
-  --hex-accent: #4f46e5;
+  --hex-accent: #141414;
   --hex-accent-fg: #ffffff;
   --hex-danger: #d92d20;
   --hex-info: #2f7cf6;
@@ -201,7 +202,7 @@
   --hex-text: #f4f4f4;
   --hex-muted-text: #8e8e8e;
   --hex-border: #2a2a2a;
-  --hex-accent: #8b85ff;
+  --hex-accent: #f4f4f4;
   --hex-accent-fg: #0e0e0e;
   --hex-danger: #f4645b;
   --hex-info: #4c9aff;

@@ -7,8 +7,8 @@
 //! picked in it, pinned and checksum-verified like the models.
 //!
 //! One worker runs at a time, and talks to the daemon over its standard input
-//! and output. vLLM is a server, so it listens on 127.0.0.1 with a key made
-//! for that run. How long a worker lives is the user's choice: until the
+//! and output. vLLM is a server, so it listens on a Unix socket in a folder
+//! only this user can open, never a port, with a key made for that run. How long a worker lives is the user's choice: until the
 //! recording is done, until it has been unused for some minutes, or always.
 use super::{Request, failed, send};
 use crate::{Error, Result, common, events::EventHub};
@@ -68,6 +68,9 @@ pub(super) struct Runtime {
     /// A graphics card it needs.
     #[serde(default)]
     pub(super) gpu: Option<String>,
+    /// The oldest macOS its pinned build runs on, as "13.3".
+    #[serde(default)]
+    pub(super) macos: Option<String>,
     pub(super) targets: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -154,26 +157,53 @@ fn engine_build(engine: &str) -> Result<(&'static EngineRelease, &'static Engine
 fn nvidia() -> bool {
     Path::new("/proc/driver/nvidia/version").exists()
 }
-/// A Blackwell card or newer (compute capability 10), which NVFP4 needs.
-fn blackwell() -> bool {
-    static FOUND: OnceLock<bool> = OnceLock::new();
+/// The highest compute capability among the NVIDIA cards, as (7, 5), or
+/// nothing when `nvidia-smi` can't say.
+fn compute_capability() -> Option<(u32, u32)> {
+    static FOUND: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     *FOUND.get_or_init(|| {
-        nvidia()
-            && std::process::Command::new("nvidia-smi")
-                .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .is_some_and(|out| {
-                    String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .filter_map(|line| line.trim().split('.').next()?.parse::<u32>().ok())
-                        .any(|major| major >= 10)
-                })
+        if !nvidia() {
+            return None;
+        }
+        let out = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| version(line.trim()))
+            .max()
     })
 }
+/// "13.3" as (13, 3); a missing minor part is 0.
+pub(super) fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().map_or(Some(0), |minor| minor.parse().ok())?;
+    Some((major, minor))
+}
+/// The macOS this daemon runs on, as (13, 3).
+#[cfg(target_os = "macos")]
+fn macos() -> Option<(u32, u32)> {
+    static FOUND: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let bytes = crate::diagnostics::sysctl_bytes("kern.osproductversion")?;
+        version(String::from_utf8_lossy(&bytes).trim_end_matches('\0'))
+    })
+}
+#[cfg(not(target_os = "macos"))]
+fn macos() -> Option<(u32, u32)> {
+    None
+}
+/// A Blackwell card or newer (compute capability 10), which NVFP4 needs.
+fn blackwell() -> bool {
+    compute_capability().is_some_and(|cap| cap >= (10, 0))
+}
+/// The oldest card vLLM runs on: compute capability 7.5, Turing.
+const VLLM_COMPUTE: (u32, u32) = (7, 5);
 /// Why a runtime can't run here, or nothing when it can.
 pub(super) fn unavailable(runtime: &Runtime) -> Option<&'static str> {
     if !runtime.targets.contains(&crate::setup::target()) {
@@ -183,8 +213,23 @@ pub(super) fn unavailable(runtime: &Runtime) -> Option<&'static str> {
             _ => "Doesn't run on this kind of computer.",
         });
     }
-    if runtime.gpu.as_deref() == Some("nvidia") && !nvidia() {
-        return Some("Needs an NVIDIA graphics card and its driver.");
+    if let (Some(needed), Some(here)) = (runtime.macos.as_deref(), macos())
+        && version(needed).is_some_and(|needed| here < needed)
+    {
+        return Some(match needed {
+            "13.3" => "Needs macOS 13.3 or later.",
+            "13.0" => "Needs macOS 13 or later.",
+            _ => "Needs a newer macOS.",
+        });
+    }
+    if runtime.gpu.as_deref() == Some("nvidia") {
+        if !nvidia() {
+            return Some("Needs an NVIDIA graphics card and its driver.");
+        }
+        // A card nvidia-smi can't describe is given the benefit of the doubt.
+        if compute_capability().is_some_and(|cap| cap < VLLM_COMPUTE) {
+            return Some("Needs a newer NVIDIA graphics card: Turing (RTX 20 series) or later.");
+        }
     }
     None
 }
@@ -220,7 +265,7 @@ fn engine_dir(home: &Path, engine: &str) -> Result<PathBuf> {
         .join(engine)
         .join(&release.version))
 }
-fn python_dir(home: &Path, runtime: &str) -> PathBuf {
+pub(super) fn python_dir(home: &Path, runtime: &str) -> PathBuf {
     root(home).join("runtimes").join(runtime)
 }
 pub(super) fn model_dir(home: &Path, runtime: &str, id: &str) -> PathBuf {
@@ -241,7 +286,7 @@ fn library(home: &Path, engine: &str, kind: &str) -> Result<PathBuf> {
         _ => dir.join("lib/libwhisper.so"),
     })
 }
-fn python_requirements(runtime: &Runtime) -> &'static str {
+pub(super) fn python_requirements(runtime: &Runtime) -> &'static str {
     match runtime.python.as_deref() {
         Some("voice-mlx.requirements.txt") => {
             include_str!("../assets/voice-mlx.requirements.txt")
@@ -261,6 +306,9 @@ pub(super) fn migrate(home: &Path) {
     if old.is_dir() {
         let _ = fs::remove_dir_all(old);
     }
+    // It also wrote each recording to `voice/audio` for its engine, and an
+    // interrupted one stayed there. The worker reads recordings from a pipe.
+    let _ = fs::remove_dir_all(root(home).join("audio"));
     for id in ["parakeet", "whisper"] {
         let from = root(home).join("models").join(id);
         let to = model_dir(home, "onnx", id);
@@ -780,8 +828,13 @@ pub(super) fn install(home: &Path, id: &str, runtime: &str) -> Result<()> {
                 match result {
                     Ok(()) => {
                         map.remove(&owned);
-                        // The model chosen and kept always loads now.
-                        preload(&owned);
+                        // The model chosen and kept always loads now. Any
+                        // other download leaves memory as the user left it.
+                        if super::chosen_model(&owned).as_ref()
+                            == Some(&(runtime.clone(), name.clone()))
+                        {
+                            preload(&owned);
+                        }
                     }
                     Err(error) => {
                         if let Some(d) = map.get_mut(&owned) {
@@ -915,19 +968,35 @@ struct Worker {
     io: Io,
     /// Changes with every use, so an idle timer knows it is still idle.
     generation: u64,
+    /// When it last answered, or loaded, which an idle wait counts from.
+    used: tokio::time::Instant,
+    /// vLLM's process group, kept from the start: once vLLM itself has
+    /// exited and been reaped, its engine processes still hold the card.
+    group: Option<i32>,
 }
 impl Worker {
+    fn new(key: String, child: tokio::process::Child, io: Io, generation: u64) -> Self {
+        Self {
+            key,
+            child,
+            io,
+            generation,
+            used: tokio::time::Instant::now(),
+            group: None,
+        }
+    }
     /// Ends the worker. vLLM runs in a process group of its own, with the
     /// engine processes that hold the graphics card's memory, and they all go.
     fn kill(&mut self) {
         #[cfg(unix)]
-        if matches!(self.io, Io::Server { .. })
-            && let Some(pid) = self.child.id()
-        {
+        if let Some(group) = self.group {
+            // SAFETY: a signal to the group this worker started.
             unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
+                libc::kill(-group, libc::SIGKILL);
             }
         }
+        #[cfg(not(unix))]
+        let _ = self.group;
         let _ = self.child.start_kill();
     }
 }
@@ -946,6 +1015,10 @@ enum Io {
     Server {
         url: url::Url,
         key: String,
+        /// vLLM's socket, in a folder only this user can open, which goes
+        /// with the worker.
+        socket: PathBuf,
+        _folder: tempfile::TempDir,
     },
 }
 /// Local runs, and changes to the files they use, one at a time, with the
@@ -1025,6 +1098,9 @@ fn spec(home: &Path, runtime: &Runtime, id: &str) -> Result<Value> {
         "files": files,
         "threads": threads,
         "gpu": true,
+        // The Neural Engine is whisper.cpp with Core ML, which would fall
+        // back to the graphics chip without saying so; this makes it say.
+        "coreml": runtime.id == "neural_engine",
     }))
 }
 
@@ -1117,34 +1193,29 @@ async fn start(home: &Path, runtime: &str, id: &str, generation: u64) -> Result<
                 .to_owned(),
         ));
     }
-    Ok(Worker {
-        key: key(runtime, id),
+    Ok(Worker::new(
+        key(runtime, id),
         child,
-        io: Io::Lines { stdin, stdout },
+        Io::Lines { stdin, stdout },
         generation,
-    })
+    ))
 }
 
-/// vLLM: a server on 127.0.0.1, with a key made for this run, that serves
-/// only the downloaded model.
+/// vLLM: a server on a Unix socket in a folder only this user can open,
+/// never a port, with a key made for this run, that serves only the
+/// downloaded model.
 async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64) -> Result<Worker> {
     let dir = python_dir(home, &runtime.id);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    // The system's temporary folder keeps the path within a socket's limit.
+    let folder = tempfile::Builder::new().prefix("hexbot-vllm-").tempdir()?;
+    let socket = folder.path().join("vllm.sock");
     let secret = format!("hexbot-{}", common::id());
     let mut command = tokio::process::Command::new(dir.join("env/bin/python"));
     command
         .args(["-m", "vllm.entrypoints.openai.api_server", "--model"])
         .arg(model_dir(home, &runtime.id, id))
-        .args([
-            "--served-model-name",
-            "voice",
-            "--host",
-            "127.0.0.1",
-            "--port",
-        ])
-        .arg(port.to_string())
+        .args(["--served-model-name", "voice", "--uds"])
+        .arg(&socket)
         .args(["--gpu-memory-utilization", "0.5", "--disable-log-requests"])
         .env("VLLM_API_KEY", &secret)
         .env("HOME", dir.join("home"))
@@ -1161,22 +1232,22 @@ async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64)
     let child = command
         .spawn()
         .map_err(|_| failed("vLLM could not start."))?;
+    let group = child.id().map(|pid| pid as i32);
     // Dropped on any failure below, which stops what vLLM started.
-    let mut worker = Worker {
-        key: key(&runtime.id, id),
+    let mut worker = Worker::new(
+        key(&runtime.id, id),
         child,
-        io: Io::Server {
-            url: url::Url::parse(&format!("http://127.0.0.1:{port}/v1/audio/transcriptions"))
+        Io::Server {
+            url: url::Url::parse("http://localhost/v1/audio/transcriptions")
                 .expect("a local address"),
             key: secret.clone(),
+            socket: socket.clone(),
+            _folder: folder,
         },
         generation,
-    };
-    // Ready once it answers with this run's key, as vLLM serves nothing
-    // without it. The port is free when chosen, but a program on this
-    // computer could take it before vLLM does.
-    let models = format!("http://127.0.0.1:{port}/v1/models");
-    let http = crate::http::direct_client(5).map_err(|e| failed(e.to_string()))?;
+    );
+    worker.group = group;
+    let http = crate::http::socket_client(&socket, 5).map_err(|e| failed(e.to_string()))?;
     let deadline = tokio::time::Instant::now() + LOAD_WAIT;
     loop {
         if let Ok(Some(_)) = worker.child.try_wait() {
@@ -1185,12 +1256,13 @@ async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64)
             ));
         }
         if http
-            .get(&models)
+            .get("http://localhost/v1/models")
             .bearer_auth(&secret)
             .send()
             .await
             .is_ok_and(|r| r.status().is_success())
         {
+            worker.used = tokio::time::Instant::now();
             return Ok(worker);
         }
         if tokio::time::Instant::now() > deadline {
@@ -1232,13 +1304,16 @@ async fn ask(worker: &mut Worker, piece: &[i16]) -> Result<String> {
                 )),
             }
         }
-        Io::Server { url, key } => {
+        Io::Server {
+            url, key, socket, ..
+        } => {
             send(
                 Request {
                     name: "vLLM".into(),
                     url: url.clone(),
                     auth: Some(("authorization", format!("Bearer {key}"))),
                     fields: vec![("model".into(), "voice".into())],
+                    socket: Some(socket.clone()),
                 },
                 piece,
             )
@@ -1293,6 +1368,7 @@ pub(super) async fn transcribe(
         for piece in pieces {
             out.push(ask(&mut worker, piece).await?);
         }
+        worker.used = tokio::time::Instant::now();
         workers.insert(home.to_owned(), worker);
         Ok(out)
     }
@@ -1308,19 +1384,19 @@ pub(super) async fn transcribe(
         Unload::AfterUse => {
             stop_worker(&mut workers, home);
         }
-        Unload::Idle(_) => idle_timer(home, generation),
+        Unload::Idle(_) => idle_timer(home, generation, tokio::time::Instant::now()),
         Unload::Never => {}
     }
     Ok(out)
 }
 
 /// Unloads the worker once it has gone unused for as long as the user
-/// chose, as they choose it now: a longer wait chosen since counts, and
-/// Always or After each use ends this timer.
-fn idle_timer(home: &Path, generation: u64) {
+/// chose, counted from `since`, its last use, as they choose it now: a
+/// longer or shorter wait chosen since counts, and Always or After each use
+/// ends this timer.
+fn idle_timer(home: &Path, generation: u64, since: tokio::time::Instant) {
     let home = home.to_owned();
     tokio::spawn(async move {
-        let since = tokio::time::Instant::now();
         loop {
             let Unload::Idle(minutes) = unload(&home) else {
                 return;
@@ -1379,7 +1455,7 @@ pub(super) async fn settle(home: &Path) {
         let mut workers = pool().lock().await;
         let wanted = super::chosen_model(home).map(|(runtime, id)| key(&runtime, &id));
         if let Some(worker) = workers.get(home) {
-            let generation = worker.generation;
+            let (generation, used) = (worker.generation, worker.used);
             if Some(&worker.key) != wanted.as_ref() {
                 stop_worker(&mut workers, home);
             } else {
@@ -1387,7 +1463,7 @@ pub(super) async fn settle(home: &Path) {
                     Unload::AfterUse => {
                         stop_worker(&mut workers, home);
                     }
-                    Unload::Idle(_) => idle_timer(home, generation),
+                    Unload::Idle(_) => idle_timer(home, generation, used),
                     Unload::Never => {}
                 }
             }

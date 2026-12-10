@@ -17,7 +17,7 @@
 //!
 //! People in a Discord channel are not the owner. A Discord room is locked to
 //! Manual, its sessions get only `TOOLS`, notes are the only memory they can
-//! write, and their prompt leaves out About you (`SECURITY.md`).
+//! write, and their prompt leaves out About you (`DESIGN.md, "Security and privacy"`).
 use crate::{Error, Result, common::*, db, events::EventHub, rooms::RoomEngine};
 use futures_util::{SinkExt, StreamExt};
 use rusqlite::{OptionalExtension, params};

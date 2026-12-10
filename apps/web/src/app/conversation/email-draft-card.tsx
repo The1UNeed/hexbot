@@ -9,6 +9,7 @@ import {
   draftAnswerError,
   draftIcon,
   forgetUnsentDraft,
+  messageTitle,
   unsentDrafts as unsent
 } from '../../lib/draft-card'
 import type { ApprovalRequest, EmailDraft, EmailDraftForm } from '../../lib/types'
@@ -23,6 +24,10 @@ import { CardStatus } from './connect-card'
  * refusal shows here and keeps the edits. Enter never sends: only Send, or
  * Cmd or Ctrl+Enter. Discard tells the bot nothing went out, and the user
  * can ask it for another draft in the chat.
+ *
+ * Messages on a Mac uses the same card for a message: who it goes to is the
+ * conversation the bot chose, which the card shows but can't change, with
+ * no subject or copies and nothing to save.
  */
 export function EmailDraftCard({
   approval,
@@ -56,10 +61,15 @@ export function EmailDraftCard({
     cc: splitAddresses(cc),
     reply_to: form.reply_to ?? null,
     subject: subject.trim(),
-    to: splitAddresses(to)
+    // A message goes to the conversation on its card, sent back as it came.
+    to: form.service === 'messages' ? form.to : splitAddresses(to)
   }
 
-  const nobody = draft.to.length + draft.cc.length + draft.bcc.length === 0
+  const message = form.service === 'messages'
+
+  const nobody = message
+    ? !body.trim()
+    : draft.to.length + draft.cc.length + draft.bcc.length === 0
 
   const answer = async (action: 'deny' | 'save' | 'send') => {
     setBusy(action)
@@ -115,7 +125,7 @@ export function EmailDraftCard({
         <div className="flex items-center gap-2">
           {icon}
           <span className="min-w-0 flex-1 truncate font-medium">
-            {went.subject || 'No subject'}
+            {message ? messageTitle(went.to.length ? went.to : form.to) : went.subject || 'No subject'}
           </span>
           <CardStatus done={decided !== 'deny'}>
             {decided === 'deny'
@@ -125,7 +135,7 @@ export function EmailDraftCard({
                 : 'Sent'}
           </CardStatus>
         </div>
-        {went.to.length ? (
+        {went.to.length && !message ? (
           <p className="mt-0.5 truncate text-[length:var(--text-secondary)] text-muted">
             To {went.to.join(', ')}
           </p>
@@ -144,11 +154,17 @@ export function EmailDraftCard({
   // so Enter in a field never sends a half-written email.
   return (
     <div
-      aria-label={`Email draft${form.to.length ? ` to ${form.to.join(', ')}` : ''}`}
+      aria-label={`${message ? 'Message draft' : 'Email draft'}${form.to.length ? ` to ${form.to.join(', ')}` : ''}`}
       className="hex-bubble min-w-0 max-w-[min(100%,36rem)] flex-1 overflow-hidden rounded-[18px] border border-border bg-background"
       onKeyDown={shortcut}
       role="group"
     >
+      {message ? (
+        <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
+          <span className="w-8 shrink-0 text-[length:var(--text-secondary)] text-muted">To</span>
+          <span className="min-w-0 flex-1 truncate">{form.to.join(', ')}</span>
+        </div>
+      ) : (
       <Line id={`${id}-to`} label="To" onChange={keep('to', setTo)} value={to}>
         {copies ? null : (
           <button
@@ -160,24 +176,27 @@ export function EmailDraftCard({
           </button>
         )}
       </Line>
-      {copies ? (
+      )}
+      {copies && !message ? (
         <>
           <Line id={`${id}-cc`} label="Cc" onChange={keep('cc', setCc)} value={cc} />
           <Line id={`${id}-bcc`} label="Bcc" onChange={keep('bcc', setBcc)} value={bcc} />
         </>
       ) : null}
-      <input
-        aria-label="Subject"
-        className={cn(BARE, 'border-b border-border px-3.5 py-2.5 font-medium')}
-        onChange={event => keep('subject', setSubject)(event.target.value)}
-        placeholder="Subject"
-        value={subject}
-      />
+      {message ? null : (
+        <input
+          aria-label="Subject"
+          className={cn(BARE, 'border-b border-border px-3.5 py-2.5 font-medium')}
+          onChange={event => keep('subject', setSubject)(event.target.value)}
+          placeholder="Subject"
+          value={subject}
+        />
+      )}
       <textarea
         aria-label="Message"
-        className={cn(BARE, 'block min-h-32 resize-none px-3.5 py-2.5 leading-relaxed')}
+        className={cn(BARE, 'block resize-none px-3.5 py-2.5 leading-relaxed', message ? 'min-h-20' : 'min-h-32')}
         onChange={event => keep('body', setBody)(event.target.value)}
-        rows={Math.min(16, Math.max(5, body.split('\n').length + 1))}
+        rows={Math.min(16, Math.max(message ? 3 : 5, body.split('\n').length + 1))}
         value={body}
       />
       {error ? (
@@ -200,16 +219,18 @@ export function EmailDraftCard({
         >
           Discard
         </Button>
-        <Button
-          busy={busy === 'save'}
-          disabled={busy !== null}
-          onClick={() => void answer('save')}
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          Save draft
-        </Button>
+        {message ? null : (
+          <Button
+            busy={busy === 'save'}
+            disabled={busy !== null}
+            onClick={() => void answer('save')}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            Save draft
+          </Button>
+        )}
         <Button
           aria-keyshortcuts="Meta+Enter Control+Enter"
           busy={busy === 'send'}

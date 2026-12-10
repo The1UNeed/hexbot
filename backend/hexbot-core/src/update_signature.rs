@@ -1,4 +1,4 @@
-//! Release signatures for update manifests (docs/release.md, "Update signing").
+//! Release signatures for update manifests (AGENTS.md, "Releases").
 //! A manifest pins each package's SHA-256; its Ed25519 signature proves that the
 //! release workflow published it, not just whoever controls the update origin or
 //! its TLS. The daemon's native updater and the installer engine share this file.

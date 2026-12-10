@@ -45,9 +45,15 @@ export const CONNECTOR_SHELVES: { description?: string; id: string; title: strin
   },
   {
     description:
-      "Computer Use sees and uses the screens of each bot's computers, set in Settings, Computers.",
+      "Computer Use sees and uses the screens of each bot's computers, set in Settings, Environments.",
     id: 'computer',
-    title: 'Computers'
+    title: 'Environments'
+  },
+  {
+    description:
+      "Your phone and your Macs, while Hexbot is open on them. Each shares only what you turn on there: a phone under This phone in the mobile app's Settings, a Mac under Mac apps in Settings, Environments.",
+    id: 'devices',
+    title: 'On your devices'
   },
   { id: 'search', title: 'Search and browsing' },
   { id: 'work', title: 'Notes and work' },
@@ -65,6 +71,15 @@ export function shelfOf(plugin: Plugin): string {
 /** Set up, working or not: anything past "not set up" is the user's to look after. */
 export function isConnected(plugin: Plugin): boolean {
   return plugin.state !== 'not_set_up'
+}
+
+/**
+ * Whether a connector waits on its shelf rather than among the connected:
+ * one not set up, or one on your devices that no bot has yet, which needs no
+ * setup but isn't connected to anything until a bot gets it.
+ */
+export function onShelf(plugin: Plugin): boolean {
+  return !isConnected(plugin) || (plugin.category === 'devices' && !plugin.bots.length)
 }
 
 /**

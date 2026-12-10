@@ -14,6 +14,7 @@ import { confirm } from '../../components/ui/confirm'
 import { ConnectorIcon } from '../../components/ui/connector-icon'
 import { voiceAdd, voiceUninstall } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
 import { voiceInstalled, type VoiceStatus, voiceSummary } from '../../lib/voice'
 import { useConnection } from '../../stores/connection'
 import { useVoiceSettings } from '../../stores/voice'
@@ -66,15 +67,25 @@ export function VoicePluginCard({ className, query }: { className?: string; quer
   }
 
   const uninstall = async () => {
+    const here = sameConnection()
+
     const yes = await confirm({
       detail:
         "The microphone button goes, with Voice's keys, its choices, and every runtime and model it downloaded.",
       title: 'Uninstall Voice?'
     })
 
-    if (yes) {
-      run(voiceUninstall)
+    if (!yes) {
+      return
     }
+
+    if (!here()) {
+      setError(DAEMON_CHANGED)
+
+      return
+    }
+
+    run(voiceUninstall)
   }
 
   return (

@@ -44,6 +44,14 @@ pub const VM: &str = "vm";
 pub const HOST: &str = "host";
 pub const TERMINAL: &str = "terminal";
 pub const DESKTOP: &str = "desktop";
+/// Work for a Mac app, or a Mac's location, on a user's Mac (`apple.rs`).
+pub const MAC: &str = "mac";
+/// Work for what a phone shares (`phone.rs`). A phone is never a computer:
+/// it offers only what it shares, and no bot works on it.
+pub const PHONE: &str = "phone";
+/// What a phone shares, in an endpoint's `shares`: its calendar, its place.
+pub const PHONE_CALENDAR: &str = "phone_calendar";
+pub const PHONE_LOCATION: &str = "phone_location";
 /// A request that ends what bots started on a user's computer.
 const RELEASE: &str = "release";
 const DEVICE: &str = "device:";
@@ -698,6 +706,9 @@ struct Endpoint {
     os: String,
     terminal: bool,
     desktop: bool,
+    /// What else the app shares with bots: the Mac apps a user's Mac allows
+    /// (`apple::APPS`), or a phone's calendar (`PHONE_CALENDAR`).
+    shares: Vec<String>,
     sender: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 type Pending = tokio::sync::oneshot::Sender<Result<Value>>;
@@ -1016,21 +1027,45 @@ pub fn attach(
     if device_row(home, owner, device)?.is_none() {
         return Err(Error::new(
             4302,
-            "This is the daemon's own computer. Set it up under This computer in Settings, Computers.",
+            "This is the daemon's own computer. Set it up under This computer in Settings, Environments.",
         ));
     }
     let terminal = p[TERMINAL] == true;
     let desktop = p[DESKTOP] == true;
-    let key = (home.to_owned(), device.to_owned());
-    let computer = device_computer(device);
     let os = p["os"]
         .as_str()
         .map(|os| os.chars().take(40).collect::<String>())
         .unwrap_or_default();
+    // Mac apps sit on Let bots work here, as Computer Use here does, and only
+    // a Mac offers them; a phone offers its calendar and place, nothing else.
+    let mut shares: Vec<String> = if terminal && crate::apple::is_mac_os(&os) {
+        p["mac_apps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|app| crate::apple::app(app).is_some())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        vec![]
+    };
+    shares.sort();
+    shares.dedup();
+    if !terminal && !desktop {
+        for share in [PHONE_CALENDAR, PHONE_LOCATION] {
+            if p[share] == true {
+                shares.push(share.to_owned());
+            }
+        }
+    }
+    let offered = terminal || desktop || !shares.is_empty();
+    let key = (home.to_owned(), device.to_owned());
+    let computer = device_computer(device);
     let mut replaced = None;
     {
         let mut registry = lock();
-        if !terminal && !desktop {
+        if !offered {
             if registry
                 .endpoints
                 .get(&key)
@@ -1069,6 +1104,7 @@ pub fn attach(
                     os: os.clone(),
                     terminal,
                     desktop,
+                    shares,
                     sender,
                 },
             );
@@ -1105,7 +1141,7 @@ pub fn attach(
         });
     }
     changed(home, owner);
-    Ok(json!({"computer":computer,"attached":terminal || desktop}))
+    Ok(json!({"computer":computer,"attached":offered}))
 }
 /// The connection closed: its computer goes offline and its waiting work fails.
 pub fn detach(home: &Path, device: &str, connection: u64) {
@@ -1319,6 +1355,70 @@ fn online(home: &Path, device: &str) -> Option<(bool, bool, String, String)> {
         .get(&(home.to_owned(), device.to_owned()))
         .map(|e| (e.terminal, e.desktop, e.name.clone(), e.os.clone()))
 }
+/// What `device`'s app shares with bots now: Mac apps, or a phone's calendar.
+pub fn shared(home: &Path, device: &str) -> Vec<String> {
+    lock()
+        .endpoints
+        .get(&(home.to_owned(), device.to_owned()))
+        .map(|e| e.shares.clone())
+        .unwrap_or_default()
+}
+/// The owner's devices online now that share `share` (a Mac app's id, or
+/// `PHONE_CALENDAR`), as their ids and names, in the order they paired.
+pub fn sharing(home: &Path, owner: &str, share: &str) -> Result<Vec<(String, String)>> {
+    let online: HashSet<String> = lock()
+        .endpoints
+        .iter()
+        .filter(|((h, _), e)| h == home && e.owner == owner && e.shares.iter().any(|s| s == share))
+        .map(|((_, device), _)| device.clone())
+        .collect();
+    if online.is_empty() {
+        return Ok(vec![]);
+    }
+    let conn = db::open(home)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(name,'A device') FROM devices WHERE owner_id=? AND revoked_at IS NULL AND platform<>'local' ORDER BY created_at",
+    )?;
+    let rows = stmt
+        .query_map([owner], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(id, _)| online.contains(id))
+        .collect())
+}
+/// Sends work for a Mac app (`MAC`) or a phone's calendar (`PHONE`) to the
+/// owner's `device` and waits for its answer. The app checks again that it
+/// shares what is asked before it runs anything.
+pub async fn share_call(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    device: &str,
+    kind: &'static str,
+    payload: Value,
+    wait: Duration,
+) -> Result<Value> {
+    debug_assert!(kind == MAC || kind == PHONE);
+    device_call_checked(
+        home,
+        owner,
+        Some(bot),
+        None,
+        device,
+        kind,
+        payload,
+        wait,
+        None,
+        false,
+        None::<fn() -> Result<()>>,
+        None::<fn() -> Result<()>>,
+        None,
+    )
+    .await
+}
 /// Sends one request to a user's computer and waits for its answer.
 async fn device_call(
     home: &Path,
@@ -1428,14 +1528,15 @@ where
         }
         let label = match device_row(home, owner, device)? {
             Some(label) => label,
-            None if kind == TERMINAL || kind == DESKTOP => {
+            None if matches!(kind, TERMINAL | DESKTOP | MAC | PHONE) => {
                 // Require an active, non-revoked device row before enqueuing
-                // terminal or desktop work even if grant cleanup failed or the
-                // WebSocket endpoint has not rechecked its token yet.
+                // any work, a Mac app's or a phone's included, even if grant
+                // cleanup failed or the WebSocket endpoint has not rechecked
+                // its token yet.
                 detach_device(home, device);
                 return Err(Error::new(
                     4302,
-                    "That computer is no longer paired. Pair it again in Settings, Computers.",
+                    "That computer is no longer paired. Pair it again in Settings, Environments.",
                 ));
             }
             None => "That computer".into(),
@@ -1474,8 +1575,36 @@ where
         let allowed = match kind {
             TERMINAL => endpoint.terminal,
             DESKTOP => endpoint.desktop,
+            MAC => payload["app"]
+                .as_str()
+                .is_some_and(|app| endpoint.shares.iter().any(|s| s == app)),
+            PHONE => crate::phone::share_of(payload["app"].as_str().unwrap_or(""))
+                .is_some_and(|share| endpoint.shares.iter().any(|s| s == share)),
             _ => true,
         };
+        if !allowed && kind == MAC {
+            let app = crate::apple::app(payload["app"].as_str().unwrap_or(""))
+                .map_or("that app", |a| a.name);
+            return Err(Error::new(
+                4302,
+                format!(
+                    "{label} doesn't share {app} with bots. The user turns it on under Mac apps in Hexbot's Settings, Environments on that Mac."
+                ),
+            ));
+        }
+        if !allowed && kind == PHONE {
+            let what = if payload["app"] == "location" {
+                "its location"
+            } else {
+                "its calendar"
+            };
+            return Err(Error::new(
+                4302,
+                format!(
+                    "{label} doesn't share {what} with bots. The user turns it on in Hexbot's settings on that phone."
+                ),
+            ));
+        }
         if !allowed {
             return Err(Error::new(
                 4302,
@@ -1884,9 +2013,9 @@ fn command_result(mut output: String, code: i32, timed_out: bool, seconds: u64) 
 }
 fn not_granted(computer: &str, what: &str) -> Error {
     let where_ = if what == DESKTOP {
-        "Settings, Computers (the computer) and Settings, Plugins (Computer Use)"
+        "Settings, Environments (the computer) and Settings, Plugins (Computer Use)"
     } else {
-        "Settings, Computers"
+        "Settings, Environments"
     };
     Error::new(
         4302,
@@ -1934,7 +2063,7 @@ fn local_direct(id: &str) -> bool {
 fn host_not_set_up() -> Error {
     Error::new(
         4302,
-        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Computers.",
+        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Environments.",
     )
 }
 /// Sets this computer up so Cua can use its desktop: a direct connection on
@@ -3515,6 +3644,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             "note": if !local_desktop { Some("Computer Use on the bots' computer and Vault fills are unavailable when Hexbot runs on Windows.") } else { None },
         },
         "apps": {},
+        "mac_apps": null,
     })];
     let host_desktop = local_desktop && host_desktop_on(home)?;
     let host_screen = cfg!(target_os = "macos")
@@ -3542,6 +3672,8 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
                 else { None },
         },
         "apps": apps(HOST),
+        // The Mac apps this computer shares with bots (apple.rs).
+        "mac_apps": crate::apple::host_entry(home)?,
     }));
     let devices = {
         let conn = db::open(home)?;
@@ -3555,7 +3687,8 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
     };
     for (device, name) in devices {
         let computer = device_computer(&device);
-        let live = online(home, &device);
+        // A phone that shares its calendar is online but no computer.
+        let live = online(home, &device).filter(|(t, d, ..)| *t || *d);
         // Granted: a bot working on it, or an app allowed there
         // (its saved OS alone doesn't keep it listed).
         let granted = config.as_ref().is_some_and(|c| {
@@ -3589,6 +3722,13 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
                 "bots": if desktop { bots_for(&computer, DESKTOP)? } else { vec![] },
             },
             "apps": apps(&computer),
+            // What its app shares with bots while it is online; a Mac
+            // decides that itself, so other apps only show it.
+            "mac_apps": live.as_ref().filter(|l| crate::apple::is_mac_os(&l.3)).map(|_| json!({
+                "available": true,
+                "on": shared(home, &device),
+                "here": false,
+            })),
         }));
     }
     Ok(json!({"computers": out}))
@@ -3777,8 +3917,8 @@ fn switch_now(home: &Path) -> u64 {
         .get(home)
         .unwrap_or(&0)
 }
-/// `hexbot.computers.set`: the bots' computer on or off, and this computer's
-/// desktop on (set up first) or off.
+/// `hexbot.computers.set`: the bots' computer on or off, this computer's
+/// desktop on (set up first) or off, or the Mac apps it shares.
 async fn set_computer(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     let computer = common::required(p, "computer")?;
     migrate(home)?;
@@ -3799,6 +3939,11 @@ async fn set_computer(home: &Path, owner: &str, p: &Value) -> Result<Value> {
                 // Nothing keeps the computer running for no one.
                 let _ = crate::computers::call(home, "hexbot.computer.stop", &json!({})).await;
             }
+        }
+        // The Mac apps this computer shares: no setup, and taking one away
+        // applies to the next call.
+        HOST if p.get("mac_apps").is_some() => {
+            crate::apple::set_host_apps(home, &p["mac_apps"])?;
         }
         HOST => {
             let on = p["desktop"] == true;

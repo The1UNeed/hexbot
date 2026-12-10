@@ -79,6 +79,7 @@
    "label": "whisper.cpp",
    "engine": "whisper_cpp",
    "description": "The engine from llama.cpp's makers. Uses the graphics chip on a Mac, and the processor on Linux.",
+   "macos": "13.3",
    "targets": [
     "darwin-arm64",
     "darwin-x64",
@@ -91,6 +92,7 @@
    "label": "Neural Engine",
    "engine": "whisper_cpp",
    "description": "The Mac's NPU, through Core ML. Uses the least power. The first run after a download prepares the model for this Mac.",
+   "macos": "13.3",
    "targets": [
     "darwin-arm64"
    ]
@@ -100,6 +102,7 @@
    "label": "MLX",
    "python": "voice-mlx.requirements.txt",
    "description": "Apple's machine learning framework, on the Mac's graphics chip. Installs its own Python packages, about 500 MB.",
+   "macos": "13.0",
    "targets": [
     "darwin-arm64"
    ]

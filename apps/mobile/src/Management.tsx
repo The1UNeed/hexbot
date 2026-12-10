@@ -1,4 +1,6 @@
+import { USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
+import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
 import {
@@ -55,18 +57,34 @@ import {
   canGive,
   CONNECTOR_SHELVES,
   discordBotText,
-  isConnected,
   isDiscord,
+  onShelf,
   pluginRows,
   shelfOf,
   shownBots,
   withWaiting
 } from '../../web/src/lib/plugin-rows'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
+import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
+import {
+  modelsSummary,
+  SERVER_ADDRESS_HINT,
+  SERVER_DESCRIPTION,
+  SERVER_PROVIDER,
+  SERVER_TITLE,
+  SERVER_WINDOW_HINT,
+  serverDraft,
+  type ServerDraft,
+  serverDraftProblem,
+  serverSaveParams,
+  serverSubtitle,
+  serverTestParams
+} from '../../web/src/lib/servers'
 import { skillContent } from '../../web/src/lib/skill-file'
 import type {
   DaemonUpdateOutcome,
   IdentityField,
+  Provider,
   VaultItemType,
   VaultRevealed
 } from '../../web/src/lib/types'
@@ -93,12 +111,14 @@ export type Panel = {
   kind:
     | 'about'
     | 'activity'
+    | 'approvals'
     | 'bot'
     | 'bot-create'
     | 'computer'
     | 'connect'
     | 'connector'
     | 'connectors'
+    | 'daemon-memory'
     | 'devices'
     | 'discord'
     | 'dreams'
@@ -119,8 +139,10 @@ export type Panel = {
     | 'vault-item'
     | 'plugin'
     | 'plugins'
+    | 'privacy'
     | 'provider'
     | 'providers'
+    | 'server'
     | 'room'
     | 'room-create'
     | 'rooms'
@@ -368,9 +390,9 @@ function ComputerUse({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
   )
 }
 /**
- * Settings, Computers, as on the web: every computer bots can use
- * (`machines.rs`) and the bots that work on each one. This
- * phone can't be one of them; a desktop app offers its own computer.
+ * Settings, Environments, as on the web: every computer bots can use
+ * (`machines.rs`) and the bots that work on each one. This phone's own
+ * shares sit above it, in the "This phone" group.
  */
 function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
   // What an action here failed with; how reading the list went is in
@@ -555,20 +577,47 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
               value={!!host.desktop.on}
             />
           </Group>
+          {host.mac_apps?.available ? (
+            <Group
+              title={`Mac apps on ${host.name}`}
+              footer="Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time."
+            >
+              {MAC_APPS.map(app => (
+                <SwitchRow
+                  disabled={offline}
+                  key={app.id}
+                  onValueChange={next =>
+                    call('hexbot.computers.set', {
+                      computer: 'host',
+                      mac_apps: withMacApp(host.mac_apps?.on ?? [], app.id, next)
+                    })
+                  }
+                  subtitle={app.description}
+                  testID={`computers-host-mac-${app.id}`}
+                  title={app.name}
+                  value={(host.mac_apps?.on ?? []).includes(app.id)}
+                />
+              ))}
+            </Group>
+          ) : null}
           {bots(host)}
           {apps(host)}
         </>
       ) : null}
       <Group
         title="Your computers"
-        footer="Online while Hexbot is open there. A computer is added when you let bots use it in Hexbot on that computer; this phone can't be one."
+        footer="Online while Hexbot is open there. A computer is added when you let bots use it in Hexbot on that computer."
       >
         {devices.length ? (
           devices.map(d => (
             <Row
               key={d.id}
               meta={d.online ? 'Online' : 'Offline'}
-              subtitle={d.os || undefined}
+              subtitle={
+                d.mac_apps?.on.length
+                  ? `${d.os ? `${d.os}. ` : ''}Shares ${macAppNames(d.mac_apps.on)} with bots.`
+                  : d.os || undefined
+              }
               testID={`computers-device-${d.id}`}
               title={d.name}
               trailing={
@@ -611,7 +660,9 @@ export function Management({
   onSaved,
   onOpenRoom,
   frame,
-  active = true
+  active = true,
+  phoneShares,
+  phoneUsage
 }: {
   panel: Panel | null
   onClose: () => void
@@ -622,6 +673,14 @@ export function Management({
   mobile: ReturnType<typeof useMobile>
   onSaved?: () => void
   onOpenRoom?: (room: Room) => void
+  /** What this phone shares with bots; leave out where it can't share. */
+  phoneShares?: {
+    calendar: boolean
+    location: boolean
+    onChange: (what: 'calendar' | 'location', on: boolean) => void
+  }
+  /** This phone's own anonymous usage data switch; leave out where it can't send. */
+  phoneUsage?: { available: boolean; on: boolean; setOn: (on: boolean) => void }
   /**
    * Draws the page in place of a front card: on iOS the page is pushed on
    * the system's navigation stack, which puts its title and action in the bar.
@@ -723,6 +782,9 @@ export function Management({
     let detail: RowData = {}
     switch (kind) {
       case 'settings':
+      case 'approvals':
+      case 'daemon-memory':
+      case 'privacy':
         fields = Object.fromEntries(
           Object.entries(mobile.settings ?? {})
             .filter(
@@ -811,10 +873,21 @@ export function Management({
       case 'provider':
         fields = { key: '' }
         break
+      case 'server': {
+        // A saved server's own values, or an empty form to add one.
+        const draft = serverDraft(panel?.data as unknown as Provider | undefined)
+        fields = { name: draft.name, base_url: draft.address, key: '', window: draft.window }
+        break
+      }
       case 'network': {
-        const result = await rpc('hexbot.network.get')
+        // Clients: local connections, pairing, and every client paired to the daemon.
+        const [result, { devices }] = await Promise.all([
+          rpc('hexbot.network.get'),
+          rpc<{ devices: Device[] }>('hexbot.devices.list')
+        ])
         fields = { lan_enabled: result.lan_enabled === true }
         detail = result
+        data = devices as unknown as RowData[]
         break
       }
       case 'devices':
@@ -1286,11 +1359,8 @@ export function Management({
       </Group>
     )
   }
-  let save: (() => Promise<unknown>) | undefined
-  let content: React.ReactNode
-  switch (kind) {
-    case 'settings':
-      save = () =>
+  /** Saves the daemon's settings that this page's fields hold. */
+  const saveDaemonSettings = () =>
         rpc('hexbot.settings.set', {
           patch: {
             approval_mode: values.approval_mode,
@@ -1323,6 +1393,56 @@ export function Management({
               : {})
           }
         })
+
+  /** Every client paired to the daemon, each with Revoke. */
+  const clientsGroup = () => (
+        <Group title="Paired clients">
+          {rows.map(d => (
+            <Row
+              key={str(d.id)}
+              leading={
+                <View
+                  style={[
+                    styles.dot,
+                    { backgroundColor: d.current ? theme.success : theme.hairline }
+                  ]}
+                />
+              }
+              title={str(d.name)}
+              subtitle={`${d.current ? 'This device' : str(d.platform)} · Last seen ${formatAgo(
+                typeof d.last_seen_at === 'number'
+                  ? d.last_seen_at * (d.last_seen_at < 10_000_000_000 ? 1000 : 1)
+                  : null
+              )}`}
+              testID={`device-${d.id}`}
+              trailing={
+                <Button
+                  disabled={busy || mobile.connection !== 'connected'}
+                  label="Revoke"
+                  onPress={() =>
+                    confirm(
+                      'Revoke device',
+                      d.current
+                        ? 'This phone will disconnect and need pairing again.'
+                        : 'This device will need pairing again.',
+                      () => void run(() => rpc('hexbot.devices.revoke', { id: d.id }))
+                    )
+                  }
+                  size="small"
+                  testID={`device-revoke-${d.id}`}
+                  variant="destructive"
+                />
+              }
+            />
+          ))}
+        </Group>
+  )
+
+  let save: (() => Promise<unknown>) | undefined
+  let content: React.ReactNode
+  switch (kind) {
+    case 'settings':
+      save = saveDaemonSettings
       content = (
         <>
           {mobile.info?.approvals === 'sandbox' && mobile.info.sandbox === null ? (
@@ -1389,8 +1509,135 @@ export function Management({
         </>
       )
       break
+    case 'approvals':
+      save = saveDaemonSettings
+      content = (
+        <>
+          {mobile.info?.approvals === 'sandbox' && mobile.info.sandbox === null ? (
+            <Banner
+              message={
+                mobile.info.platform === 'windows'
+                  ? "The Windows sandbox is unavailable, so Auto and Manual refuse local commands, code runs, and file tools, including approved full access; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills do not run in any mode. Bypass has no sandbox or credential protection."
+                  : 'No OS sandbox is available, so Manual and Auto ask before every shell command and code run on this computer. Install bubblewrap on the computer running the daemon, then restart the daemon to restore isolation.'
+              }
+              testID="settings-sandbox-notice"
+            />
+          ) : null}
+          {chooseMode('approval_mode', false)}
+          <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
+            {field('default_model', 'Default for new bots')}
+            {field('fallback_model', 'Fallback when a provider fails')}
+            {mobile.settings && 'review_model' in mobile.settings
+              ? field(
+                  'review_model',
+                  'Review model for Auto',
+                  false,
+                  "Reviews each step outside the sandbox. Empty uses each bot's own model."
+                )
+              : null}
+          </Group>
+          {field('workspace_dir', 'Workspace on the daemon')}
+          <Group title="Budgets" footer="Leave a budget empty for no limit.">
+            {field('bot_daily_token_budget', 'Daily tokens for each bot')}
+            {field('room_bot_turns_per_human_turn', 'Bot replies per room message')}
+            {field('room_budget_tokens_per_human_turn', 'Tokens per room message')}
+          </Group>
+        </>
+      )
+      break
+    case 'daemon-memory':
+      save = saveDaemonSettings
+      content = (
+        <>
+          <Group title="You">{row('About you', 'about', 'Every bot you own reads this.')}</Group>
+          {typeof mobile.settings?.soul_char_limit === 'number' ? (
+            <Group
+              title="Limits"
+              footer="The most characters a bot's soul and memory can hold, from 500 to 20,000. Both sit in every message a bot sends, so longer ones cost more. A bot can have its own."
+            >
+              {field('soul_char_limit', 'Soul')}
+              {field('memory_char_limit', 'Memory')}
+            </Group>
+          ) : null}
+          <Group
+            title="Dreaming"
+            footer="Each night, bots fold the day's conversations into their memory."
+          >
+            {toggle('dream_enabled', 'Dreaming')}
+            {field('dream_time', 'Dream time', false, '24-hour time on the daemon, such as 03:00')}
+          </Group>
+          {typeof mobile.settings?.heartbeat_enabled === 'boolean' ? (
+            <Group
+              title="Heartbeat"
+              footer="Every 30 minutes, day and night, each bot works through its checklist and writes in its chat only when something needs you."
+            >
+              {toggle('heartbeat_enabled', 'Heartbeat')}
+            </Group>
+          ) : null}
+        </>
+      )
+      break
+    case 'privacy':
+      save = typeof mobile.settings?.usage_data === 'boolean' ? saveDaemonSettings : undefined
+      content = (
+        <>
+          {phoneUsage?.available ? (
+            <Group
+              footer="Once a day: that the app was opened, its version, and whether this is a phone or a tablet. Never what you write, names, or your location."
+              title="This phone"
+            >
+              <SwitchRow
+                onValueChange={phoneUsage.setOn}
+                testID="settings-usage-data"
+                title="Share anonymous usage data"
+                value={phoneUsage.on}
+              />
+            </Group>
+          ) : null}
+          {typeof mobile.settings?.usage_data === 'boolean' ? (
+            <Group
+              title="The daemon"
+              footer="Counts of bots, rooms, chats, and messages, and error codes. Never what anyone writes."
+            >
+              {toggle('usage_data', 'Share anonymous usage data')}
+            </Group>
+          ) : null}
+          <Group>
+            <Row
+              chevron
+              onPress={() => void WebBrowser.openBrowserAsync(USAGE_DOCS_URL)}
+              testID="settings-usage-docs"
+              title="Every event we collect"
+            />
+          </Group>
+        </>
+      )
+      break
     case 'computer':
-      content = <Computers mobile={mobile} />
+      content = (
+        <>
+          {phoneShares ? (
+            <Group
+              footer="This phone becomes one of your environments: bots you give Phone calendar or Location in Plugins reach them while Hexbot is open here. Where it is is read only when a bot asks."
+              title="This phone"
+            >
+              <SwitchRow
+                onValueChange={on => phoneShares.onChange('calendar', on)}
+                testID="settings-phone-calendar"
+                title="Share its calendar with bots"
+                value={phoneShares.calendar}
+              />
+              <SwitchRow
+                onValueChange={on => phoneShares.onChange('location', on)}
+                testID="settings-phone-location"
+                title="Share where it is with bots"
+                value={phoneShares.location}
+              />
+            </Group>
+          ) : null}
+          <Computers mobile={mobile} />
+        </>
+      )
       break
     case 'bot-create':
     case 'bot':
@@ -1677,7 +1924,7 @@ export function Management({
       const available = bot?.available_tools as string[] | undefined
       content = (
         <Group
-          footer={`What ${bot?.display_name ?? 'this bot'} can do. Which computers it uses is in Settings, Computers. Tools the daemon isn't set up for don't appear. Changes apply from the next message.`}
+          footer={`What ${bot?.display_name ?? 'this bot'} can do. Which computers it uses is in Settings, Environments. Tools the daemon isn't set up for don't appear. Changes apply from the next message.`}
         >
           {TOOLS.filter(tool => !available || available.includes(tool.key)).map(tool => (
             <SwitchRow
@@ -1880,19 +2127,33 @@ export function Management({
       break
     }
     case 'providers': {
+      // The server row adds OpenAI-compatible servers; each saved one opens
+      // its own form.
+      const adds = (p: RowData) => p.id === SERVER_PROVIDER
       const provider = (p: RowData) => (
         <Row
           key={str(p.id)}
           title={str(p.label)}
-          subtitle={p.configured ? 'Connected' : 'Not connected'}
+          subtitle={
+            adds(p)
+              ? SERVER_DESCRIPTION
+              : p.server
+                ? serverSubtitle(p as unknown as Provider)
+                : p.configured
+                  ? 'Connected'
+                  : 'Not connected'
+          }
           testID={`provider-${p.id}`}
           chevron
-          onPress={() => navigate('provider', p)}
+          onPress={() =>
+            adds(p) ? navigate('server') : navigate(p.server ? 'server' : 'provider', p)
+          }
         />
       )
-      // Connected ones first, under their own label, as on the desktop.
-      const connected = rows.filter(p => p.configured === true)
-      const rest = rows.filter(p => p.configured !== true)
+      // Connected ones first, under their own label, as on the desktop, and
+      // the server row on top of the rest: adding a server never connects it.
+      const connected = rows.filter(p => p.configured === true && !adds(p))
+      const rest = [...rows.filter(adds), ...rows.filter(p => p.configured !== true && !adds(p))]
       content = (
         <>
           {connected.length ? <Group title="Connected">{connected.map(provider)}</Group> : null}
@@ -1948,6 +2209,82 @@ export function Management({
       )
       break
     }
+    case 'server': {
+      const saved = panel?.data as unknown as Provider | undefined
+      const id = saved?.id
+      const draft: ServerDraft = {
+        address: str(values.base_url),
+        forgetKey: false,
+        key: str(values.key),
+        name: str(values.name),
+        window: str(values.window)
+      }
+      const problem = serverDraftProblem(draft)
+      if (saved && !saved.server?.editable) {
+        content = (
+          <Text>Set in the daemon&apos;s config.yaml. Change it there, then refresh.</Text>
+        )
+        break
+      }
+      if (!problem) {
+        save = async () => {
+          const result = await rpc('hexbot.providers.server_save', serverSaveParams(draft, id))
+          setNotice(`Saved. ${modelsSummary((result.models as string[]) ?? [])}`)
+        }
+      }
+      content = (
+        <>
+          <Group>
+            {field('name', 'Name', false, undefined, false, 40)}
+            {field('base_url', 'Address', false, SERVER_ADDRESS_HINT)}
+            {field(
+              'key',
+              'API key',
+              false,
+              saved?.server?.has_key ? 'Saved. Type to replace.' : 'Optional.',
+              true
+            )}
+            {field('window', 'Context window', false, SERVER_WINDOW_HINT)}
+          </Group>
+          <Group footer={problem ?? undefined}>
+            {action(
+              'Test',
+              async () => {
+                const found = await rpc('hexbot.providers.server_test', serverTestParams(draft, id))
+                // The daemon may have found the API under /v1.
+                set('base_url', str(found.base_url))
+                setNotice(`Found ${modelsSummary((found.models as string[]) ?? [])}`)
+              },
+              false,
+              '',
+              !draft.address.trim()
+            )}
+            {saved?.server?.has_key
+              ? action('Forget key', async () => {
+                  await rpc(
+                    'hexbot.providers.server_save',
+                    serverSaveParams({ ...draft, forgetKey: true, key: '' }, id)
+                  )
+                  // The panel holds the server as it was opened, so go back.
+                  ;(onBack ?? onClose)()
+                })
+              : null}
+            {saved
+              ? action(
+                  'Remove server',
+                  async () => {
+                    await rpc('hexbot.providers.server_remove', { id })
+                    ;(onBack ?? onClose)()
+                  },
+                  true,
+                  'Bots on it stop answering until you choose another model for them.'
+                )
+              : null}
+          </Group>
+        </>
+      )
+      break
+    }
     case 'network':
       content = (
         <>
@@ -1961,7 +2298,7 @@ export function Management({
                 confirm(
                   value ? 'Allow local connections' : 'Turn off local connections',
                   value
-                    ? 'Paired devices can connect over LAN and Tailscale.'
+                    ? 'Paired clients can connect over LAN and Tailscale.'
                     : 'Local clients will disconnect. Use Hex Connect to return from this phone.',
                   () => void run(() => rpc('hexbot.network.set', { lan_enabled: value }))
                 )
@@ -1972,7 +2309,7 @@ export function Management({
             footer={
               values.lan_enabled === true
                 ? undefined
-                : 'Turn on local connections to pair another device.'
+                : 'Turn on local connections to pair another client.'
             }
           >
             {((extra.addresses as string[]) ?? []).map((a, i) => (
@@ -1989,52 +2326,12 @@ export function Management({
               values.lan_enabled !== true
             )}
           </Group>
+          {clientsGroup()}
         </>
       )
       break
     case 'devices':
-      content = (
-        <Group>
-          {rows.map(d => (
-            <Row
-              key={str(d.id)}
-              leading={
-                <View
-                  style={[
-                    styles.dot,
-                    { backgroundColor: d.current ? theme.success : theme.hairline }
-                  ]}
-                />
-              }
-              title={str(d.name)}
-              subtitle={`${d.current ? 'This device' : str(d.platform)} · Last seen ${formatAgo(
-                typeof d.last_seen_at === 'number'
-                  ? d.last_seen_at * (d.last_seen_at < 10_000_000_000 ? 1000 : 1)
-                  : null
-              )}`}
-              testID={`device-${d.id}`}
-              trailing={
-                <Button
-                  disabled={busy || mobile.connection !== 'connected'}
-                  label="Revoke"
-                  onPress={() =>
-                    confirm(
-                      'Revoke device',
-                      d.current
-                        ? 'This phone will disconnect and need pairing again.'
-                        : 'This device will need pairing again.',
-                      () => void run(() => rpc('hexbot.devices.revoke', { id: d.id }))
-                    )
-                  }
-                  size="small"
-                  testID={`device-revoke-${d.id}`}
-                  variant="destructive"
-                />
-              }
-            />
-          ))}
-        </Group>
-      )
+      content = clientsGroup()
       break
     case 'notifications': {
       const offline = busy || mobile.connection !== 'connected'
@@ -2526,7 +2823,7 @@ export function Management({
       // Connectors as on the web: what is connected first, then what each
       // account, and each kind of service, still offers.
       const connectors = plugins.filter(p => p.kind === 'connector' && p.category !== 'mcp')
-      const connected = connectors.filter(isConnected)
+      const connected = connectors.filter(p => !onShelf(p))
       const offer = (p: Plugin) => (
         <Row
           key={keyOf(p)}
@@ -2559,7 +2856,7 @@ export function Management({
             </Group>
           ) : null}
           {CONNECTOR_SHELVES.map(shelf => {
-            const waiting = connectors.filter(p => !isConnected(p) && shelfOf(p) === shelf.id)
+            const waiting = connectors.filter(p => onShelf(p) && shelfOf(p) === shelf.id)
             return waiting.length ? (
               <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
                 {waiting.map(offer)}
@@ -2850,7 +3147,11 @@ export function Management({
             </Group>
           ) : null}
           <Group>
-            {p.kind === 'connector' && p.connector && !isDiscord(p)
+            {/* A connector on your devices has nothing to set up here. */}
+            {p.kind === 'connector' &&
+            p.connector &&
+            !isDiscord(p) &&
+            (p.connector.account || p.connector.fields.length || p.connector.providers?.length)
               ? row(
                   // A Google or Microsoft connector signs in; others take keys.
                   p.connector.account
@@ -3910,7 +4211,10 @@ export function Management({
   }
   const titles: Record<string, string> = {
     settings: 'Daemon settings',
-    computer: 'Computers',
+    approvals: 'Approvals',
+    'daemon-memory': 'Memory',
+    privacy: 'Privacy',
+    computer: 'Environments',
     'bot-create': 'New bot',
     bot: bot ? `Edit ${bot.display_name}` : 'Edit bot',
     memory: 'Memory',
@@ -3924,8 +4228,9 @@ export function Management({
     room: room?.name ?? 'Room',
     providers: 'Providers',
     provider: str(panel?.data?.label),
-    network: 'Network',
-    devices: 'Paired devices',
+    server: str(panel?.data?.label) || SERVER_TITLE,
+    network: 'Clients',
+    devices: 'Clients',
     notifications: 'Notifications',
     usage: 'Usage',
     connectors: 'Connectors',
@@ -3958,11 +4263,11 @@ export function Management({
       'Speak your messages instead of typing them. Press the microphone beside Send, then edit the words before you send them.',
     about: 'About you goes to every bot you own. Each bot keeps its own memory in its profile.',
     activity: 'Messages your bots sent each other.',
-    computer: "Where your bots can work. Choose which bots use each computer's terminal and desktop.",
+    computer: 'Where your bots work. Choose which bots use each environment.',
     connect:
       'Reach this daemon from outside your network. Chat traffic never passes through Connect.',
     devices: 'Phones, browsers and computers that can use this daemon.',
-    network: 'Pair devices with this daemon over your local network.',
+    network: 'Pair phones and computers with this daemon over your local network.',
     vault:
       'Logins, keys and details your bots use for you. The vault tool never returns a secret to a bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots). Everything is kept in a KeePass vault on this daemon.',
     plugins:
@@ -3973,6 +4278,7 @@ export function Management({
       'Features still being tried. Each is off until you switch it on, applies to this phone only, and may change or go.',
     providers:
       'The model providers your bots can use. Usage is billed by them; Hexbot includes no credits.',
+    server: `${SERVER_DESCRIPTION}. Saving asks it for its models first.`,
     settings:
       'Choose when Hexbot asks before a bot acts, and set the defaults, budgets and daily work of every bot.',
     updates: 'Version and release status for this daemon.',

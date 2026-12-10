@@ -1,6 +1,6 @@
 /**
  * Update everything: the daemon and every Hexbot app connected to it, in one
- * run (docs/channels.md, "Updating everything at once"). T3 Code's
+ * run (DESIGN.md, "Channels"). T3 Code's
  * updateEverything.logic.ts, turned around: there one client updates many
  * servers, here one daemon has many apps. The client you click in plans and
  * drives the run; the daemon passes requests on to the other apps. Pure, so

@@ -1,6 +1,6 @@
 /**
  * Typed wrappers for every daemon method the client calls: the `hexbot.*`
- * surface and chat contract from docs/api.md.
+ * surface and chat contract from DESIGN.md, "Architecture".
  * Everything goes through the active RPC client, so
  * a call before the connection is up rejects with `NotConnectedError`.
  */
@@ -147,7 +147,7 @@ export function daemonInfo(): Promise<DaemonInfo> {
   return rpcCall<DaemonInfo>('hexbot.info')
 }
 
-/** Ask the daemon to update itself to `version` (docs/api.md, "Updates"). */
+/** Ask the daemon to update itself to `version` (DESIGN.md, "Architecture"). */
 export function updateRequest(version: string): Promise<{
   accepted: boolean
   method: 'desktop' | 'service'
@@ -161,7 +161,7 @@ export function updateStatus(): Promise<DaemonUpdateStatus> {
   return rpcCall<DaemonUpdateStatus>('hexbot.update.status')
 }
 
-// Update everything (docs/api.md, "Updates").
+// Update everything (DESIGN.md, "Architecture").
 
 /** The newest build on a track, and whether this daemon would take it. */
 export const updateCheck = (track?: 'nightly' | 'stable') =>
@@ -340,10 +340,14 @@ export function voiceTest(): Promise<{ ok: true }> {
   return rpcCall<{ ok: true }>('hexbot.voice.test', {}, undefined, VOICE_TIMEOUT_MS)
 }
 
-/** Turns Voice off and removes its keys. Downloaded models stay. */
+/**
+ * Turns Voice off and removes its keys. Downloaded models stay. Like
+ * deleting a model and Uninstall, it goes to the connection there is now or
+ * fails: it never waits for one, which could be another daemon's.
+ */
 export function voiceClear(): Promise<VoiceStatus> {
   // Waits for a recording, or a model loading, to finish first.
-  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, undefined, VOICE_TIMEOUT_MS)
+  return rpcCall<VoiceStatus>('hexbot.voice.clear', {}, 0, VOICE_TIMEOUT_MS)
 }
 
 /** Starts downloading a local model for a runtime, or tries one that failed again. */
@@ -356,7 +360,7 @@ export function voiceRemove(model: string, runtime?: string): Promise<VoiceStatu
   return rpcCall<VoiceStatus>(
     'hexbot.voice.remove',
     runtime ? { model, runtime } : { model },
-    undefined,
+    0,
     VOICE_TIMEOUT_MS
   )
 }
@@ -383,7 +387,7 @@ export function voiceAdd(): Promise<VoiceStatus> {
 
 /** Uninstalls Voice: its keys, choices, runtimes and models go. */
 export function voiceUninstall(): Promise<VoiceStatus> {
-  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, undefined, VOICE_TIMEOUT_MS)
+  return rpcCall<VoiceStatus>('hexbot.voice.uninstall', {}, 0, VOICE_TIMEOUT_MS)
 }
 
 // ---------------------------------------------------------------------------
@@ -794,7 +798,7 @@ export const computersGrant = (
 /** The bots' computer in use or not; this computer's desktop shared (set up first) or not. */
 export const computersSet = (
   computer: 'host' | 'vm',
-  change: { desktop?: boolean; on?: boolean }
+  change: { desktop?: boolean; mac_apps?: string[]; on?: boolean }
 ) => rpcCall<{ computers: Computer[] }>('hexbot.computers.set', { computer, ...change })
 /** Setup's choice for every bot made from now on: this computer's terminal and desktop. */
 export const computersDefaults = (defaults: { computer_use?: boolean; host_terminal?: boolean }) =>
@@ -808,6 +812,8 @@ export const computersForget = (computer: string) =>
 /** This app offers its own computer, or withdraws it with neither. */
 export const computersAttach = (offer: {
   desktop: boolean
+  /** The Mac apps a Mac shares with bots, on Let bots work here. */
+  mac_apps?: string[]
   name: string
   os: string
   terminal: boolean
@@ -1163,6 +1169,39 @@ export function providersClearKey(
   return rpcCall<{ configured: boolean; provider: string }>('hexbot.providers.clear_key', {
     provider
   })
+}
+
+/**
+ * Ask an OpenAI-compatible server for its models. `id` names a saved server,
+ * whose key is used when the address keeps its origin.
+ */
+export function providersServerTest(params: {
+  api_key?: string
+  base_url: string
+  id?: string
+}): Promise<{ base_url: string; models: string[] }> {
+  return rpcCall<{ base_url: string; models: string[] }>('hexbot.providers.server_test', params)
+}
+
+/**
+ * Add an OpenAI-compatible server, or change the one `id` names. An omitted
+ * `api_key` keeps the saved key; an empty one removes it.
+ */
+export function providersServerSave(params: {
+  api_key?: string
+  base_url: string
+  context_length?: null | number
+  id?: string
+  name: string
+}): Promise<{ base_url: string; models: string[]; provider: string }> {
+  return rpcCall<{ base_url: string; models: string[]; provider: string }>(
+    'hexbot.providers.server_save',
+    params
+  )
+}
+
+export function providersServerRemove(id: string): Promise<{ provider: string }> {
+  return rpcCall<{ provider: string }>('hexbot.providers.server_remove', { id })
 }
 
 export function providersLoginStart(provider: string): Promise<ProviderLogin> {

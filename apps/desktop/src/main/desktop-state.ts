@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { hexbotHome } from './backend/paths'
 
-// The update track the app follows (docs/channels.md). Stable installs default
+// The update track the app follows (DESIGN.md, "Channels"). Stable installs default
 // to stable, nightly installs to nightly; the user can switch in Settings.
 export type UpdateChannel = 'stable' | 'nightly'
 /** An update this app was about to install for Update everything (updater.ts). */

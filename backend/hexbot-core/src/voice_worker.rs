@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_char, c_float, c_int, c_void},
     io::{BufRead, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// The C layouts below are those of the pinned engines in `voice.json`
@@ -144,10 +146,16 @@ impl Engine {
         let library = spec["library"].as_str().ok_or("missing engine library")?;
         let threads = spec["threads"].as_i64().unwrap_or(2).clamp(1, 16) as c_int;
         let gpu = spec["gpu"].as_bool().unwrap_or(true);
+        if matches!(spec["engine"].as_str(), Some("whisper" | "parakeet")) {
+            load_backends(Path::new(library))?;
+        }
         let library = Library::open(library)?;
         match spec["engine"].as_str() {
             Some("sherpa") => Sherpa::load(library, spec, threads).map(Self::Sherpa),
-            Some("whisper") => Whisper::load(library, spec, threads, gpu).map(Self::Whisper),
+            Some("whisper") => {
+                let coreml = spec["coreml"].as_bool().unwrap_or(false);
+                Whisper::load(library, spec, threads, gpu, coreml).map(Self::Whisper)
+            }
             Some("parakeet") => Parakeet::load(library, spec, threads, gpu).map(Self::Parakeet),
             _ => Err("unknown voice engine".into()),
         }
@@ -162,6 +170,34 @@ impl Engine {
             Self::Parakeet(engine) => engine.transcribe(samples),
         }
     }
+}
+
+/// whisper.cpp's Linux builds keep the processor's code in libraries of its
+/// own beside `libggml.so`, which ggml finds only when asked to look, as
+/// whisper.cpp's own programs do. Without them it has no device and aborts.
+/// The Mac framework has everything built in and no `libggml.so`.
+fn load_backends(library: &Path) -> Result<(), String> {
+    let Some(dir) = library.parent() else {
+        return Ok(());
+    };
+    let ggml = dir.join("libggml.so");
+    if !ggml.is_file() {
+        return Ok(());
+    }
+    let ggml = Library::open(&ggml.to_string_lossy())?;
+    let folder = CString::new(dir.to_string_lossy().as_bytes()).map_err(|_| "bad library path")?;
+    // SAFETY: the C signatures of these symbols in ggml-backend.h; the
+    // handle stays open for the life of the process.
+    unsafe {
+        let load: unsafe extern "C" fn(*const c_char) =
+            ggml.get("ggml_backend_load_all_from_path")?;
+        load(folder.as_ptr());
+        let count: unsafe extern "C" fn() -> usize = ggml.get("ggml_backend_dev_count")?;
+        if count() == 0 {
+            return Err("The voice engine found nothing on this computer to run on.".into());
+        }
+    }
+    Ok(())
 }
 
 fn text(ptr: *const c_char) -> String {
@@ -430,6 +466,21 @@ type Log = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
 type LogSet = unsafe extern "C" fn(Option<Log>, *mut c_void);
 unsafe extern "C" fn quiet(_: c_int, _: *const c_char, _: *mut c_void) {}
 
+/// whisper.cpp says "Core ML model loaded" in its log once the Neural
+/// Engine's model is in, and otherwise carries on without it. The log is
+/// read for that line alone; the rest stays unprinted.
+static COREML_LOADED: AtomicBool = AtomicBool::new(false);
+unsafe extern "C" fn watch_coreml(_: c_int, text: *const c_char, _: *mut c_void) {
+    if !text.is_null()
+        // SAFETY: whisper.cpp logs NUL-terminated strings.
+        && unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .contains("Core ML model loaded")
+    {
+        COREML_LOADED.store(true, Ordering::SeqCst);
+    }
+}
+
 type WhisperContextDefaults = unsafe extern "C" fn() -> WhisperContextParams;
 type WhisperInit = unsafe extern "C" fn(*const c_char, WhisperContextParams) -> *mut c_void;
 type WhisperFullDefaults = unsafe extern "C" fn(c_int) -> WhisperFullParams;
@@ -447,12 +498,21 @@ struct Whisper {
     segment: SegmentText,
 }
 impl Whisper {
-    fn load(library: Library, spec: &Value, threads: c_int, gpu: bool) -> Result<Self, String> {
+    fn load(
+        library: Library,
+        spec: &Value,
+        threads: c_int,
+        gpu: bool,
+        coreml: bool,
+    ) -> Result<Self, String> {
         let model = path(spec, "model")?;
         // SAFETY: each type is the C signature of its symbol in whisper.h.
         unsafe {
             let log: LogSet = library.get("whisper_log_set")?;
-            log(Some(quiet), std::ptr::null_mut());
+            log(
+                Some(if coreml { watch_coreml } else { quiet }),
+                std::ptr::null_mut(),
+            );
             let defaults: WhisperContextDefaults = library.get("whisper_context_default_params")?;
             let mut context_params = defaults();
             context_params.use_gpu = gpu;
@@ -461,6 +521,13 @@ impl Whisper {
             let context = init(model.as_ptr(), context_params);
             if context.is_null() {
                 return Err("The model could not be loaded.".into());
+            }
+            log(Some(quiet), std::ptr::null_mut());
+            if coreml && !COREML_LOADED.load(Ordering::SeqCst) {
+                return Err(
+                    "The Neural Engine could not load this model. Delete it and download it again."
+                        .into(),
+                );
             }
             let defaults: WhisperFullDefaults = library.get("whisper_full_default_params")?;
             // Greedy decoding, the way the other engines decode.

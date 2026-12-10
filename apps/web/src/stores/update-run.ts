@@ -1,5 +1,5 @@
 /**
- * Update everything from this client (docs/channels.md, "Updating everything
+ * Update everything from this client (DESIGN.md, "Channels", "Updating everything
  * at once"): the fleet as the daemon sees it, the plan, and the run this
  * client drives. T3 Code's useUpdateEverything.ts. The run is saved before
  * this app relaunches into its own update; the relaunched app follows what

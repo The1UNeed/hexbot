@@ -3,10 +3,10 @@
  *
  * Wire shapes (`Bot`, `Section`, `DaemonInfo`, `Settings`, `Provider`,
  * `ModelOption`, `Device`, `NetworkInfo`) keep the daemon's snake_case field
- * names from docs/api.md so they can be used straight off the RPC result.
+ * names from DESIGN.md, "Architecture" so they can be used straight off the RPC result.
  * Client-side view models (`Message`, `ToolCall`, `Attachment`,
  * `ApprovalRequest`) use camelCase as described in
- * docs/client-architecture.md.
+ * DESIGN.md, "Architecture".
  */
 
 /** `always`: Always allow on Auto-reviewed cards and per-app desktop cards. */
@@ -84,6 +84,8 @@ export interface EmailDraftForm {
   bcc: string[]
   body: string
   cc: string[]
+  /** With Messages: the conversation it goes to, which the card can't change. */
+  chat?: string
   /** The signed-in address it goes out from. */
   from: string
   kind: 'email_draft'
@@ -119,7 +121,8 @@ export type AccountProvider = 'google' | 'microsoft'
  * The account a draft goes out from; the draft card names its mail by it.
  * `imap` is IMAP mail: any other mailbox, set up with an app password.
  */
-export type MailService = 'imap' | AccountProvider
+/** `mac`: Mail on a Mac; `messages`: Messages on a Mac, a message rather than an email. */
+export type MailService = 'imap' | 'mac' | 'messages' | AccountProvider
 
 /** A sign-in to Google or Microsoft from Settings, Plugins. */
 export interface AccountSignIn {
@@ -423,7 +426,7 @@ export interface Bot {
   memory_cap?: number
 }
 
-/** The bots' computer, one Cua sandbox per daemon (docs/api.md, "Computer"). */
+/** The bots' computer, one Cua sandbox per daemon (DESIGN.md, "Architecture"). */
 /** `repairing`: the daemon brings back a computer lost with its container engine. */
 export type ComputerState =
   | 'absent'
@@ -484,15 +487,27 @@ export interface Computer {
   online: boolean
   os: string
   terminal: ComputerCapability
+  /** The Mac apps a Mac shares with bots; null on any other computer.
+   * `here`: set from any app (this computer); otherwise only on that Mac. */
+  mac_apps?: MacApps | null
+}
+
+export interface MacApps {
+  available: boolean
+  here: boolean
+  on: string[]
 }
 
 /** Work the daemon sends this app's own computer (`hexbot.computers.request`). */
 export interface ComputerRequest {
+  /** With kind `mac`: the Mac app and its action. */
+  action?: string
+  app?: string
   args?: Record<string, unknown>
   command?: string
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
-  kind: 'desktop' | 'terminal'
+  kind: 'desktop' | 'mac' | 'terminal'
   request_id: string
   timeout?: number
   tool?: string
@@ -560,7 +575,7 @@ export type BotUpdatePatch = Partial<Omit<BotCreateInput, 'avatar' | 'name'>> & 
   memory_char_limit?: null | number
 }
 
-export type ConnectorGroup = 'computer' | 'mcp' | 'search' | 'social_home' | 'work'
+export type ConnectorGroup = 'computer' | 'devices' | 'mcp' | 'search' | 'social_home' | 'work'
 
 export type ConnectorState = 'error' | 'not_set_up' | 'ready'
 
@@ -809,7 +824,7 @@ export interface DaemonInfo {
   version: string
 }
 
-/** The last service update's result, by its id (docs/channels.md, "Trial and rollback"). */
+/** The last service update's result, by its id (DESIGN.md, "Channels"). */
 export interface DaemonUpdateOutcome {
   at: string
   from: string
@@ -819,7 +834,7 @@ export interface DaemonUpdateOutcome {
   to: string
 }
 
-/** `hexbot.update.status` (docs/api.md, "Updates"). */
+/** `hexbot.update.status` (DESIGN.md, "Architecture"). */
 export interface DaemonUpdateStatus {
   at: null | string
   capability: 'desktop' | 'service' | null
@@ -992,6 +1007,18 @@ export interface Provider {
   key_supported?: boolean
   label: string
   models_source: string
+  /** Set on an OpenAI-compatible server the user added. */
+  server?: ProviderServer
+}
+
+/** An OpenAI-compatible server: its address, never its key. */
+export interface ProviderServer {
+  base_url: string
+  /** Tokens; null when the daemon assumes its default. */
+  context_length: null | number
+  /** False for a server written into the daemon's config.yaml by hand. */
+  editable: boolean
+  has_key: boolean
 }
 
 export interface Section {
@@ -1052,7 +1079,7 @@ export interface Settings {
   dream_time: string
   /** Every bot's heartbeat. Absent on daemons from before the heartbeat. */
   heartbeat_enabled?: boolean
-  /** Anonymous usage data from this daemon (docs/usage-data.md). Absent on older daemons. */
+  /** Anonymous usage data from this daemon (DESIGN.md, "Security and privacy"). Absent on older daemons. */
   usage_data?: boolean
   /** Default soul and memory limits in characters for bots without their own. Absent on older daemons. */
   soul_char_limit?: number

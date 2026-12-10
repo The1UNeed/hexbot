@@ -1,6 +1,6 @@
-import { type Ref, useEffect, useId, useRef } from 'react'
+import { forwardRef, type Ref, useEffect, useId, useRef } from 'react'
 import { AccessibilityInfo, Animated, Easing, Image, StyleSheet, View } from 'react-native'
-import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Stop } from 'react-native-svg'
+import Svg, { Circle, Defs, Ellipse, type EllipseProps, G, LinearGradient, Path, Stop } from 'react-native-svg'
 
 import {
   ballTransform,
@@ -245,7 +245,18 @@ function ComputerFace({ size, style }: { size: number; style: FaceStyle }) {
   )
 }
 
-const AnimatedEllipse = Animated.createAnimatedComponent(Ellipse)
+/**
+ * Animated marks its views `collapsable={false}`; on the web the SVG
+ * element would get it as a DOM attribute, which React warns about.
+ */
+const Band = forwardRef<Ellipse, EllipseProps & { collapsable?: boolean }>(function Band(
+  { collapsable: _collapsable, ...props },
+  ref
+) {
+  return <Ellipse ref={ref} {...props} />
+})
+
+const AnimatedEllipse = Animated.createAnimatedComponent(Band)
 
 /** An ellipse's perimeter (Ramanujan), since react-native-svg has no pathLength. */
 const perimeter = (rx: number, ry: number) =>

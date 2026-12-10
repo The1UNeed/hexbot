@@ -43,7 +43,7 @@ const hexbot = Object.freeze({
   // This computer as one of the user's computers (src/main/computer.ts).
   computer: Object.freeze({
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
-    allow: (change: { desktop?: boolean; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
+    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
     setupDesktop: () => ipcRenderer.invoke('hexbot:computer:setup-desktop'),
     run: (request: unknown) => ipcRenderer.invoke('hexbot:computer:run', request),
     release: () => ipcRenderer.invoke('hexbot:computer:release'),
@@ -92,6 +92,8 @@ const hexbot = Object.freeze({
     init?: { method?: string; headers?: Record<string, string>; body?: string }
   ) => ipcRenderer.invoke('hexbot:http-fetch', url, init ?? {}),
   notify: (options: unknown) => ipcRenderer.invoke('hexbot:notify', options),
+  // The number on the app's icon (src/main/badge.ts).
+  setBadge: (count: number, overlay?: string) => ipcRenderer.invoke('hexbot:badge', count, overlay),
   openNotificationSettings: () => ipcRenderer.invoke('hexbot:notifications:settings'),
   openExternal: (url: string) => ipcRenderer.invoke('hexbot:open-external', url),
   pickFiles: () => ipcRenderer.invoke('hexbot:pick-files'),

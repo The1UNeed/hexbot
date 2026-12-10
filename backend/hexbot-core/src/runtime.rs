@@ -33,6 +33,8 @@ mod connector_tool;
 mod delegation;
 #[path = "runtime_identity.rs"]
 mod identity;
+#[path = "runtime_location.rs"]
+mod location_tool;
 #[path = "runtime_mail.rs"]
 mod mail_tool;
 #[path = "runtime_plugins.rs"]
@@ -848,6 +850,10 @@ const SECTION_CAPACITY: usize = 16;
 /// What a message says when it has files and no words, as the apps send it
 /// (`attachmentPrompt` in apps/web/src/lib/media.ts); change both together.
 const FILES_PROMPT: &str = "Please review the attached files.";
+/// The hidden note that carries on a reply the daemon cut off when it stopped.
+const RESUME_PROMPT: &str = "Hexbot restarted while you were working on your last reply, so it stopped partway. Carry on from where you were. Don't repeat what you already said, and before you do a step again, check whether it already happened.";
+/// Added to a message sent again after a restart when its files were lost.
+const LOST_FILES: &str = "\n\n(Hexbot restarted before this message reached you, and the files sent with it were lost. Ask for them again if you need them.)";
 
 pub struct Runtime {
     pub(crate) admission: Arc<crate::admission::Admission>,
@@ -1728,6 +1734,9 @@ impl Runtime {
         let mut options = options;
         options["cwd"] = json!(cwd);
         options["home"] = json!(self.home);
+        // Servers from Settings, as they are now: a chat that switches to a
+        // server added after it started still sends that server its key.
+        options["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
         common::atomic_write(&dir.join("config.json"), options.to_string().as_bytes())?;
         for (name, bytes) in [
             (
@@ -2164,6 +2173,12 @@ impl Runtime {
         if account_tool::here(own && restricted.is_none(), overrides) {
             if mail_tool::offered(&self.home, bot)? {
                 tools.push(mail_tool::descriptor());
+            }
+            if mail_tool::messages_offered(&self.home, bot)? {
+                tools.push(mail_tool::messages_descriptor());
+            }
+            if location_tool::offered(&self.home, bot)? {
+                tools.push(location_tool::descriptor());
             }
             tools.extend(workspace_tool::descriptors(&self.home, bot)?);
         }
@@ -3113,6 +3128,60 @@ impl Runtime {
             .map_err(|error| Error::new(5201, error.to_string()))?
     }
 
+    /// Carries on the chat replies the daemon cut off when it last stopped,
+    /// such as for an update (`resume.rs`). Each chat gets a hidden note, or
+    /// the user's message Pi never took, and runs on without waiting; one the
+    /// user wrote in first keeps their message.
+    pub fn resume_chats(self: &Arc<Self>) -> Result<()> {
+        // Opened before anything is taken; one chat failing skips only it.
+        let conn = db::open(&self.home)?;
+        for chat in crate::resume::take(&self.home, crate::resume::CHAT)? {
+            let open = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sections s JOIN bots b ON b.name=s.bot AND b.owner_id=s.owner_id JOIN users u ON u.id=s.owner_id WHERE s.id=? AND s.bot=? AND s.owner_id=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND u.disabled_at IS NULL)",
+                params![chat.target, chat.bot, chat.owner],
+                |r| r.get::<_, bool>(0),
+            );
+            match open {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("Could not carry on {}'s reply: {error}", chat.bot);
+                    continue;
+                }
+            }
+            let this = self.clone();
+            tokio::spawn(async move {
+                let text = chat.extra.as_deref().unwrap_or(RESUME_PROMPT);
+                if let Err(error) = this
+                    .resume_chat(&chat.owner, &chat.bot, &chat.target, text)
+                    .await
+                {
+                    eprintln!("Could not carry on {}'s reply: {}", chat.bot, error.message);
+                }
+            });
+        }
+        Ok(())
+    }
+    /// Hidden: the chat already shows the message `text` stands for.
+    async fn resume_chat(&self, owner: &str, bot: &str, stored: &str, text: &str) -> Result<()> {
+        common::bot_owner(&self.home, owner, bot)?;
+        let (s, landing) = self.open_to_land(owner, bot, stored).await?;
+        // Never the files waiting in the user's composer.
+        self.submit_admitted(
+            &s,
+            text,
+            true,
+            false,
+            None,
+            Some(&[]),
+            landing.into_admission(),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
     /// Callers share the live ID with room viewers before running, so a section
     /// moves to its bot's new model here rather than mid-turn.
     pub async fn ensure_hidden(&self, owner: &str, bot: &str, stored: &str) -> Result<String> {
@@ -3322,7 +3391,7 @@ impl Runtime {
             // A draft card going out takes no other answer, Discard included,
             // until the mailbox has answered.
             if mail.is_none()
-                && request["approval_payload"]["form"]["kind"] == "email_draft"
+                && mail_tool::is_draft(&request["approval_payload"]["form"])
                 && mail_tool::is_sending(&s.id, id)
             {
                 return Err(Error::new(4204, "This email is already on its way."));
@@ -3350,8 +3419,7 @@ impl Runtime {
                 // The plugin card: the keys typed go to the waiting tool only.
                 let form = &request["approval_payload"]["form"];
                 json!({"value": plugin_tool::answer(form, p)?.to_string()})
-            } else if request["approval_payload"]["form"]["kind"] == "email_draft"
-                && choice != "deny"
+            } else if mail_tool::is_draft(&request["approval_payload"]["form"]) && choice != "deny"
             {
                 // The draft card, already sent or saved by `mail_deliver`:
                 // every client shows what went out and where.
@@ -4108,11 +4176,56 @@ impl Runtime {
             }
         }
         crate::computers::notify_stop(&self.home);
+        let mut cut_off = vec![];
         for s in &sessions {
             let _gate = s.event_gate.lock().unwrap();
             let mut state = s.state.lock().unwrap();
+            // A reply still being written, not one the user stopped or a
+            // `/compact`, carries on at the next start (`resume_chats`).
+            if state.busy
+                && !state.compacting
+                && !state.interrupted
+                && !state.superseded
+                && state.stops == 0
+                && s.peer_bot.is_none()
+            {
+                // A message shown as sent while Pi summarised first never
+                // reached Pi: it is sent again instead of the note.
+                let unsent = state
+                    .inputs
+                    .iter()
+                    .find(|input| {
+                        input
+                            .answered
+                            .as_ref()
+                            .is_some_and(|answered| answered.load(Ordering::Acquire))
+                    })
+                    .map(|input| {
+                        let mut text = input.command["message"].as_str().unwrap_or("").to_owned();
+                        if !input.command["images"].as_array().is_none_or(Vec::is_empty) {
+                            text.push_str(LOST_FILES);
+                        }
+                        text
+                    });
+                cut_off.push((s.clone(), unsent));
+            }
             state.closed = true;
             s.run_ended.send_modify(|v| *v += 1);
+        }
+        for (s, unsent) in &cut_off {
+            if let Err(error) = crate::resume::record(
+                &self.home,
+                crate::resume::CHAT,
+                &s.owner,
+                &s.bot,
+                &s.stored,
+                unsent.as_deref(),
+            ) {
+                eprintln!(
+                    "Could not keep {}'s reply to carry on: {}",
+                    s.bot, error.message
+                );
+            }
         }
         // Stop every section at once: a service manager gives the whole daemon
         // a few seconds, not a few seconds per section. Keep `dispatch_gate`
@@ -5472,9 +5585,11 @@ impl Runtime {
                 "--extension".into(),
                 extension.to_string_lossy().into_owned(),
             ]);
+            let mut provider = saved.clone();
+            provider["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
             options
                 .env
-                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), saved.to_string());
+                .insert("HEXBOT_ONE_SHOT_PROVIDER".into(), provider.to_string());
             let (provider, model) = (
                 saved["provider"].as_str(),
                 saved["model"].as_str().filter(|s| !s.is_empty()),
@@ -5541,7 +5656,12 @@ impl Runtime {
                                     crate::providers::adapt_request(&self.home, bot, parent.map_or(&call_id, |s| &s.stored), args)
                                 }
                                 Some("hexbot_provider_auth") => {
-                                    crate::providers::request_auth(&self.home, bot, args["provider"].as_str().unwrap_or("")).await
+                                    let provider = args["provider"].as_str().unwrap_or("");
+                                    match crate::providers::server_auth(&self.home, bot, provider, args["base_url"].as_str()) {
+                                        Ok(Some(headers)) => Ok(headers),
+                                        Ok(None) => crate::providers::request_auth(&self.home, bot, provider).await,
+                                        Err(error) => Err(error),
+                                    }
                                 }
                                 _ => Err(Error::new(4302, "One-shot calls cannot use tools")),
                             }
@@ -6558,12 +6678,16 @@ impl Runtime {
                 crate::providers::adapt_request(&self.home, &s.bot, &s.stored, args)
             }
             "hexbot_provider_auth" => {
-                crate::providers::request_auth(
+                let provider = args["provider"].as_str().unwrap_or("");
+                match crate::providers::server_auth(
                     &self.home,
                     &s.bot,
-                    args["provider"].as_str().unwrap_or(""),
-                )
-                .await
+                    provider,
+                    args["base_url"].as_str(),
+                )? {
+                    Some(headers) => Ok(headers),
+                    None => crate::providers::request_auth(&self.home, &s.bot, provider).await,
+                }
             }
             "hexbot_mcp_servers" => {
                 let raw: String = store::open(&self.home)?.query_row(
@@ -6724,6 +6848,8 @@ impl Runtime {
             vault_tool::LEASE => self.vault_lease(s, args).await,
             vault_tool::RELEASE => self.vault_release(s, args),
             mail_tool::NAME => self.mail_tool(s, args).await,
+            mail_tool::MESSAGES => self.messages_tool(s, args).await,
+            location_tool::NAME => self.location_tool(s, args).await,
             name if workspace_tool::tool(name).is_some() => {
                 self.workspace_tool(s, name, args).await
             }
@@ -9111,7 +9237,7 @@ fn tool_context(name: &str, args: &Value) -> String {
         "hexbot_react" => "emoji",
         "hexbot_bots" | "hexbot_rooms" | "hexbot_jobs" | "hexbot_settings" | "hexbot_heartbeat"
         | "hexbot_plugins" | "hexbot_vault" | "hexbot_passwords" | "hexbot_mail"
-        | "computer_use" | "hexbot_discord" => "action",
+        | "computer_use" | "hexbot_discord" | "hexbot_messages" | "hexbot_location" => "action",
         // The action, as the app words the step: "Reading a document".
         name if workspace_tool::tool(name).is_some() => "action",
         "hexbot_notify" => "message",
@@ -9683,6 +9809,35 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         let workspace = json!(fs::canonicalize(home.workspace()).unwrap());
         assert_eq!(config["cwd"], workspace);
         assert_eq!(runtime.session_settings(&s).unwrap()["cwd"], workspace);
+    }
+    /// A chat stored before a server was added still sends that server its key.
+    #[tokio::test]
+    async fn reopened_sections_know_servers_added_after_they_started() {
+        let (home, runtime, _) = setup();
+        store::open(home.path())
+            .unwrap()
+            .execute(
+                "INSERT INTO native_sessions(stored_id,owner,bot,prompt,options) VALUES('first','alice','owl','frozen',?)",
+                [json!({"tools": [], "enabledToolsets": [], "servers": []}).to_string()],
+            )
+            .unwrap();
+        common::update_config(home.path(), |cfg| {
+            cfg["custom_providers"] =
+                json!([{"name":"box","base_url":"http://127.0.0.1:1/v1","models":["m"]}]);
+            Ok(())
+        })
+        .unwrap();
+        runtime.open_session("alice", "owl", "first").await.unwrap();
+        let config: Value = serde_json::from_str(
+            &fs::read_to_string(
+                store::session_dir(home.path(), "first")
+                    .unwrap()
+                    .join("config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["servers"], json!(["box", "custom:box"]));
     }
     /// Fast mode follows the bot's switch, on a model that offers it, where someone waits.
     #[tokio::test]

@@ -1,4 +1,4 @@
-// Anonymous usage data from the apps (docs/usage-data.md). The daemon sends
+// Anonymous usage data from the apps (DESIGN.md, "Security and privacy"). The daemon sends
 // its own from backend/hexbot-core/src/usage.rs in the same shape. Callers
 // decide whether the user said yes; this module only builds and posts events.
 //

@@ -539,13 +539,15 @@ async fn daemon_request(
 /// Asks Hex Connect to wake the owner's phones about a heartbeat message or an
 /// unread reply. `targets` are
 /// `{token, device}`; the push carries only the section and the device id to
-/// open it from, never the message: chat stays off Connect. Returns the tokens
-/// the push service no longer knows, for the caller to forget, and the receipt
-/// ids (`{id, token}`) to ask about once the phones' services have answered.
+/// open it from, never the message: chat stays off Connect. Without a
+/// section it is silent and only sets the number on the app's icon. Returns
+/// the tokens the push service no longer knows, for the caller to forget, and
+/// the receipt ids (`{id, token}`) to ask about once the phones' services have
+/// answered.
 pub async fn push(
     home: &Path,
     targets: &[Value],
-    section: &str,
+    section: Option<&str>,
     badge: i64,
 ) -> Result<(Vec<String>, Vec<Value>)> {
     let Some(config) = ConnectConfig::load(home)?
@@ -559,7 +561,12 @@ pub async fn push(
         Method::POST,
         &format!("/api/daemons/{}/push", config.daemon_id),
         // The count of unread messages for the icon: a number, never a name or words.
-        Some(json!({"targets":targets,"section":section,"badge":badge.clamp(0, 9999)})),
+        Some(match section {
+            Some(section) => {
+                json!({"targets":targets,"section":section,"badge":badge.clamp(0, 9999)})
+            }
+            None => json!({"targets":targets,"badge":badge.clamp(0, 9999)}),
+        }),
     )
     .await?;
     let gone = reply["gone"]
@@ -3139,7 +3146,7 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                 }
                 "hexbot.update.status" => update_status(home).await,
                 // The fleet's track: the daemon moves when the new track has a
-                // newer build, and every app moves with it (docs/channels.md).
+                // newer build, and every app moves with it (DESIGN.md, "Channels").
                 "hexbot.update.set_track" => {
                     let track = match p.get("track").and_then(Value::as_str) {
                         Some(track @ ("stable" | "nightly")) => track,

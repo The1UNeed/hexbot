@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as Api from '../../lib/api'
+import type { HexbotRpcClient } from '../../lib/rpc'
+import { setActiveRpc } from '../../lib/rpc'
 import type { VoiceStatus } from '../../lib/voice'
 import { useConnection } from '../../stores/connection'
 import { useVoicePlugin, useVoiceSettings } from '../../stores/voice'
@@ -52,7 +54,7 @@ const card = () => within(screen.getByTestId('plugin-voice'))
 beforeEach(() => {
   vi.resetAllMocks()
   useVoiceSettings.setState({ error: null, loaded: false, status: null })
-  useVoicePlugin.setState({ installed: null })
+  useVoicePlugin.setState({ installed: null, on: null })
 })
 
 afterEach(cleanup)
@@ -69,8 +71,9 @@ it('installs Voice for the user, with no bots to choose', async () => {
   expect(
     await card().findByText('Installed. Choose where your words become text.')
   ).toBeInTheDocument()
-  // The microphone and Settings, Voice follow at once.
+  // Settings, Voice follows at once; the microphone waits until Voice is on.
   expect(useVoicePlugin.getState().installed).toBe(true)
+  expect(useVoicePlugin.getState().on).toBe(false)
 
   fireEvent.click(card().getByRole('button', { name: 'Settings' }))
   expect(mocks.navigate).toHaveBeenCalledWith({ params: { tab: 'voice' }, to: '/settings/$tab' })
@@ -92,6 +95,24 @@ it('uninstalls only once the user agrees', async () => {
 
   expect(await card().findByRole('button', { name: 'Install' })).toBeInTheDocument()
   expect(useVoicePlugin.getState().installed).toBe(false)
+})
+
+it("never uninstalls from a daemon switched to while the question was open", async () => {
+  setActiveRpc({ name: 'first daemon' } as unknown as HexbotRpcClient)
+  mocks.status.mockResolvedValue(INSTALLED)
+  render(<VoicePluginCard query="" />)
+  await screen.findByTestId('plugin-voice')
+
+  let agree: (yes: boolean) => void = () => {}
+  mocks.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => (agree = resolve)))
+  fireEvent.click(card().getByRole('button', { name: 'Uninstall' }))
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1))
+  setActiveRpc({ name: 'second daemon' } as unknown as HexbotRpcClient)
+  agree(true)
+
+  expect(await card().findByText(/The daemon changed while this was open/)).toBeInTheDocument()
+  expect(mocks.uninstall).not.toHaveBeenCalled()
+  setActiveRpc(null)
 })
 
 it('shows up in a search for what it does, and not for anything else', async () => {

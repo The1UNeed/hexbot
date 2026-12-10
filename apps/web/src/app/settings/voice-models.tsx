@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { voiceConfigure, voiceInstall, voiceRemove, voiceSetup } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
 import {
   voiceBuild,
   type VoiceModel,
@@ -20,8 +21,8 @@ const note = 'text-[length:var(--text-secondary)] text-muted'
 
 /**
  * A choice with room for its own control beside it. The browser's own radio
- * sits under the mark, so the keyboard and screen readers work as they do
- * everywhere.
+ * sits in its row, under the mark, so the keyboard and screen readers work as
+ * they do everywhere.
  */
 export function VoiceRadio({
   checked,
@@ -47,7 +48,8 @@ export function VoiceRadio({
     <div className="flex min-h-[60px] items-center gap-3 pr-4">
       <label
         className={cn(
-          'flex min-w-0 flex-1 items-center gap-3 self-stretch py-3 pl-4',
+          // Relative, so the hidden radio scrolls with its row.
+          'relative flex min-w-0 flex-1 items-center gap-3 self-stretch py-3 pl-4',
           disabled ? 'cursor-default' : 'cursor-pointer'
         )}
       >
@@ -181,6 +183,8 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
   }
 
   const remove = async (model: VoiceModel) => {
+    const here = sameConnection()
+
     const yes = await confirm({
       detail: inUse(model)
         ? 'Voice stops working until you download it again or use something else.'
@@ -188,9 +192,17 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
       title: `Delete ${model.label}?`
     })
 
-    if (yes) {
-      run(model, voiceRemove(model.id, sent))
+    if (!yes) {
+      return
     }
+
+    if (!here()) {
+      setError(DAEMON_CHANGED)
+
+      return
+    }
+
+    run(model, voiceRemove(model.id, sent))
   }
 
   return (

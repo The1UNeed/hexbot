@@ -31,6 +31,13 @@ fn spec(id: &str) -> Result<Value> {
         .find(|s| s["id"] == id)
         .ok_or_else(|| Error::new(4213, format!("unknown connector: {id}")))
 }
+/// A catalog connector's name, as Settings, Plugins shows it.
+pub(crate) fn name(id: &str) -> String {
+    spec(id)
+        .ok()
+        .and_then(|s| s["name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| id.to_owned())
+}
 fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
@@ -268,6 +275,11 @@ fn set_up_for(home: &Path, bot: Option<&str>, spec: &Value) -> Result<bool> {
     // Computer Use needs no key: it reaches whichever of a bot's computers
     // has its screen shared (machines.rs), and says so on each call.
     if spec["id"] == crate::machines::COMPUTER_USE {
+        return Ok(true);
+    }
+    // Neither does a Mac app or a phone's: each device shares it or not, and
+    // a call says when none does (apple.rs, phone.rs).
+    if spec["group"] == "devices" {
         return Ok(true);
     }
     // A Google or Microsoft connector is set up once the user signs in to
@@ -879,6 +891,13 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
         {
             state_text = crate::mail::bare(&address).to_owned();
         }
+        // A CalDAV calendar shows who it signs in as.
+        if state == "ready"
+            && id == crate::caldav::ID
+            && let Some(user) = value(home, bot, "CALDAV_USERNAME")?
+        {
+            state_text = user.trim().to_owned();
+        }
         if state == "ready"
             && let Some(p) = &provider
         {
@@ -1121,6 +1140,46 @@ fn without_values(message: &str, entry: &Value, env: &BTreeMap<String, String>) 
         text.replace(secret.as_str(), "…")
     })
 }
+/// A Mac app's or a phone's connector has no key to test: say which of the
+/// user's devices share it now, without saving it, so a phone that is closed
+/// never marks it broken.
+fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
+    let mut names = vec![];
+    if let Some(app) = crate::apple::by_connector(id) {
+        names.extend(
+            crate::apple::macs(home, owner, app)?
+                .into_iter()
+                .map(|(_, n)| n),
+        );
+    }
+    let phone_app = match id {
+        "phone_calendar" => Some("calendar"),
+        "location" => Some("location"),
+        _ => None,
+    };
+    if let Some(app) = phone_app {
+        names.extend(
+            crate::phone::phones(home, owner, app)?
+                .into_iter()
+                .map(|(_, n)| {
+                    if n.trim().is_empty() {
+                        "your phone".into()
+                    } else {
+                        n
+                    }
+                }),
+        );
+    }
+    Ok(if names.is_empty() {
+        json!({
+            "ok": false,
+            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Environments; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
+        })
+    } else {
+        json!({"ok": true, "message": format!("Shared now by {}.", names.join(", "))})
+    })
+}
+
 async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
     if let Some(server) = id.strip_prefix("mcp:") {
         let root = read_config(home)?["mcp_servers"].clone();
@@ -1194,9 +1253,9 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         let host = crate::machines::host_desktop_on(home)?;
         // What to do about the bots' computer: set it up, then turn it on.
         let vm_note = match (on, cua) {
-            (false, true) => "The bots' computer is off; turn it on in Settings, Computers.",
+            (false, true) => "The bots' computer is off; turn it on in Settings, Environments.",
             (false, false) => {
-                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Computers."
+                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Environments."
             }
             _ => "The bots' computer needs Cua (uv tool install cua) and Docker here.",
         };
@@ -1209,7 +1268,7 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
                 json!({"ok":true,"message":format!("This computer's screen is shared. {vm_note}")})
             }
             (false, false) => {
-                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Computers; your own computers share theirs from Hexbot there.")})
+                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Environments; your own computers share theirs from Hexbot there.")})
             }
         });
     }
@@ -1251,6 +1310,12 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
     }
     if !missing.is_empty() {
         return Ok(json!({"ok":false,"message":format!("Missing {}.",missing.join(", "))}));
+    }
+    // A CalDAV calendar finds the user's calendars (caldav.rs).
+    if id == crate::caldav::ID {
+        let result = crate::caldav::probe(home, bot).await;
+        save_test(home, id, &result, true)?;
+        return Ok(result);
     }
     // IMAP mail signs in to its two servers (imap.rs).
     if id == crate::imap::ID {
@@ -1586,6 +1651,9 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
     let bot_only = p["bot_only"] == true;
     match method {
         "hexbot.connectors.list" => list(home, bot),
+        "hexbot.connectors.test" if spec(id).is_ok_and(|s| s["group"] == "devices") => {
+            devices_probe(home, caller, required(p, "id")?)
+        }
         "hexbot.connectors.test" => probe(home, required(p, "id")?, bot).await,
         "hexbot.connectors.set_for_bot" => {
             let bot = required(p, "bot")?;
@@ -1697,8 +1765,15 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
                 let selection = strings(&provider["selection"]);
                 write_all(home, &selection[0], &selection[1], json!(selection[2]))?;
             }
-            let result = probe(home, id, bot).await?;
-            if result["ok"] == true {
+            // A device's connector has nothing to save: it goes to the bot,
+            // and its test says which devices share it now.
+            let device = s["group"] == "devices";
+            let result = if device {
+                devices_probe(home, caller, id)?
+            } else {
+                probe(home, id, bot).await?
+            };
+            if device || result["ok"] == true {
                 db::open(home)?.execute("UPDATE bot_incidents SET resolved_at=? WHERE connector=? AND resolved_at IS NULL",rusqlite::params![now(),id])?;
                 if let Some(bot) = bot
                     && p["enable_for_bot"] != false

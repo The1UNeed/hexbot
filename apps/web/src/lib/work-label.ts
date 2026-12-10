@@ -112,8 +112,9 @@ const FIXED: Record<string, WorkLabel> = {
 }
 
 /**
- * The user's calendar, tasks, files, documents, spreadsheets and
- * presentations, by tool and action. The daemon sends the action as the
+ * The user's calendar, tasks, files, documents, spreadsheets,
+ * presentations, and their Mac's notes, contacts and messages, and where
+ * they are, by tool and action. The daemon sends the action as the
  * call's summary. The first pair is for an action this app doesn't know.
  */
 const WORKSPACE: Record<string, Record<string, [live: string, done: string]>> = {
@@ -155,6 +156,28 @@ const WORKSPACE: Record<string, Record<string, [live: string, done: string]>> = 
     read: ['Reading a spreadsheet', 'Read a spreadsheet'],
     search: ['Searching spreadsheets', 'Searched spreadsheets'],
     write: ['Writing to a spreadsheet', 'Wrote to a spreadsheet']
+  },
+  hexbot_apple_notes: {
+    '': ['Using Notes', 'Used Notes'],
+    append: ['Adding to a note', 'Added to a note'],
+    create: ['Writing a note', 'Wrote a note'],
+    read: ['Reading a note', 'Read a note'],
+    search: ['Searching notes', 'Searched notes']
+  },
+  hexbot_contacts: {
+    '': ['Checking contacts', 'Checked contacts'],
+    read: ['Reading a contact', 'Read a contact'],
+    search: ['Searching contacts', 'Searched contacts']
+  },
+  hexbot_location: {
+    '': ['Finding where you are', 'Found where you are']
+  },
+  hexbot_messages: {
+    '': ['Checking messages', 'Checked messages'],
+    chats: ['Checking messages', 'Checked messages'],
+    draft: ['Drafting a message', 'Drafted a message'],
+    read: ['Reading messages', 'Read messages'],
+    search: ['Searching messages', 'Searched messages']
   },
   hexbot_tasks: {
     '': ['Using your tasks', 'Used your tasks'],
@@ -373,9 +396,9 @@ const READING = new Set(['read_file', 'skill_view', 'vision_analyze', 'web_extra
 
 const WRITING = new Set(['hexbot_show_html', 'patch', 'skill_manage', 'todo_list', 'write_file'])
 
-const WORKSPACE_READS = new Set(['calendars', 'download', 'list', 'lists', 'read'])
+const WORKSPACE_READS = new Set(['calendars', 'chats', 'download', 'list', 'lists', 'read', 'where'])
 
-const WORKSPACE_WRITES = new Set(['add', 'append', 'create', 'replace', 'update', 'upload', 'write'])
+const WORKSPACE_WRITES = new Set(['add', 'append', 'create', 'draft', 'replace', 'update', 'upload', 'write'])
 
 const LISTENING = new Set(['clarify', 'delegate_task', 'message_bot'])
 

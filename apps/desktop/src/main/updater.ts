@@ -256,7 +256,7 @@ export async function runRemoteUpdate(
   }
 }
 
-// Update everything (docs/channels.md): another client asks this app,
+// Update everything (DESIGN.md, "Channels"): another client asks this app,
 // through the daemon, to prepare an update, then to install it. T3 Code's
 // DesktopRemoteUpdates.ts. The renderer relays requests and reports.
 

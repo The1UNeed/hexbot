@@ -1,4 +1,4 @@
-import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentRef, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Modal,
@@ -28,7 +28,9 @@ import {
   type MenuFrame,
   type MenuItem,
   ModalSheet,
+  Pane,
   PersonFace,
+  radius,
   RoomFace,
   Screen,
   SoftEdges,
@@ -139,6 +141,23 @@ export const conversationLine = (
   return { color: live?.color, text: text?.replace(/\s+/g, ' ') ?? null }
 }
 
+/** The list's frame: a pane on a phone, the bare column in the iPad split. */
+function Body({
+  children,
+  keyboard,
+  paned
+}: {
+  children: ReactNode
+  keyboard: boolean
+  paned: boolean
+}) {
+  return paned ? (
+    <Pane keyboard={keyboard}>{children}</Pane>
+  ) : (
+    <View style={styles.fill}>{children}</View>
+  )
+}
+
 const matches = (query: string, c: ConversationSummary) => {
   const needle = query.trim().toLowerCase()
 
@@ -175,9 +194,15 @@ export function HomeScreen(props: HomeScreenProps) {
   const canCreate = !!(props.onNewBot || props.onNewRoom)
   const [measuredTop, onTop] = useFloatHeight()
   const [measuredDock, onDock] = useFloatHeight()
-  // Before the bars are measured, keep the list clear of the status bar.
-  const topHeight = measuredTop || insets.top
-  const dockHeight = measuredDock || 52 + Math.max(insets.bottom, 10)
+  // On a phone the list is a pane on the canvas, as the desktop's chat pane;
+  // the pane keeps clear of the status bar and home indicator itself. In the
+  // iPad split the system's column holds it instead.
+  const paned = !system
+  const top = paned ? 4 : insets.top
+  const bottom = paned || keyboard ? 10 : Math.max(insets.bottom, 10)
+  // Before the bars are measured, keep the list clear of them.
+  const topHeight = measuredTop || top
+  const dockHeight = measuredDock || 52 + bottom
   const list = useRef<FlatList<ConversationSummary>>(null)
   // The reason a row's action failed sits atop the list: bring it into view.
   const showError = !!props.error && daemon?.state === 'connected'
@@ -186,8 +211,13 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [showError, props.error])
 
   return (
-    <Screen avoidKeyboard edges={['left', 'right']} testID="home-screen">
-      <View style={styles.fill}>
+    <Screen
+      avoidKeyboard
+      background={paned ? 'canvas' : 'background'}
+      edges={paned ? [] : ['left', 'right']}
+      testID="home-screen"
+    >
+      <Body keyboard={keyboard} paned={paned}>
         <SoftEdges>
           <FlatList
             ListEmptyComponent={<Empty {...props} query={query} />}
@@ -265,6 +295,19 @@ export function HomeScreen(props: HomeScreenProps) {
                 )}
               </>
             }
+            ListFooterComponent={
+              // Bots, jobs and archived rooms are one tap from the end of the list, searching or not.
+              props.onOpenLibrary ? (
+                <View style={styles.banner}>
+                  <Button
+                    label="Bots, scheduled jobs and all rooms"
+                    onPress={props.onOpenLibrary}
+                    testID="home-library"
+                    variant="secondary"
+                  />
+                </View>
+              ) : undefined
+            }
             contentContainerStyle={[
               styles.list,
               { paddingBottom: dockHeight + FLOAT_GAP, paddingTop: topHeight + FLOAT_GAP }
@@ -304,7 +347,7 @@ export function HomeScreen(props: HomeScreenProps) {
         <View
           onLayout={onTop}
           pointerEvents="box-none"
-          style={[styles.float, styles.floatTop, { paddingTop: insets.top }]}
+          style={[styles.float, styles.floatTop, { paddingTop: top }]}
         >
           {system ? null : (
             <View style={styles.header}>
@@ -314,18 +357,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   <DaemonSwitch daemon={daemon} onPress={props.onSwitchDaemon} />
                 ) : null}
               </View>
-              {canCreate ? (
-                <IconButton
-                  accessibilityLabel="New bot or room"
-                  icon="add"
-                  iconSize={26}
-                  onPress={() => setCreating(true)}
-                  testID="home-new"
-                  variant="glass"
-                />
-              ) : (
-                <View style={styles.headerSpacer} />
-              )}
+              <View style={styles.headerSpacer} />
             </View>
           )}
         </View>
@@ -335,17 +367,17 @@ export function HomeScreen(props: HomeScreenProps) {
           style={[
             styles.float,
             styles.dock,
-            { paddingBottom: keyboard ? 8 : Math.max(insets.bottom, 10) }
+            { paddingBottom: bottom }
           ]}
         >
-          {props.onOpenLibrary ? (
+          {canCreate ? (
             <IconButton
-              accessibilityLabel="Bots and jobs"
-              icon="grid-outline"
-              iconSize={22}
-              onPress={props.onOpenLibrary}
+              accessibilityLabel="New bot or room"
+              icon="add"
+              iconSize={26}
+              onPress={() => setCreating(true)}
               size={52}
-              testID="home-library"
+              testID="home-new"
               variant="glass"
             />
           ) : null}
@@ -378,16 +410,17 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
           </Glass>
         </View>
-      </View>
+      </Body>
 
-      {system ? null : (
+      {canCreate ? (
         <NewMenu
+          bottom={dockHeight + 8}
           onClose={() => setCreating(false)}
           onNewBot={props.onNewBot}
           onNewRoom={props.onNewRoom}
           visible={creating}
         />
-      )}
+      ) : null}
       <RowMenu
         onClose={() => setMenu(null)}
         onMarkRead={props.onMarkRead}
@@ -673,18 +706,20 @@ function RenameSheet({
 
 /** What + makes, as a small menu under the button. */
 function NewMenu({
+  bottom,
   onClose,
   onNewBot,
   onNewRoom,
   visible
 }: {
   visible: boolean
+  /** How far above the screen's bottom edge it opens: just over the dock. */
+  bottom: number
   onClose: () => void
   onNewBot?: () => void
   onNewRoom?: () => void
 }) {
   const theme = useTheme()
-  const insets = useSafeAreaInsets()
   const items = [
     onNewBot ? { icon: 'happy-outline', key: 'bot', label: 'New bot', run: onNewBot } : null,
     onNewRoom ? { icon: 'people-outline', key: 'room', label: 'New room', run: onNewRoom } : null
@@ -710,7 +745,7 @@ function NewMenu({
           {
             backgroundColor: theme.surface,
             borderColor: theme.chromeBorder,
-            top: insets.top + HIT + 14
+            bottom
           }
         ]}
         testID="home-new-menu"
@@ -1096,8 +1131,8 @@ const styles = StyleSheet.create({
     elevation: 16,
     minWidth: 220,
     overflow: 'hidden',
+    left: 16,
     position: 'absolute',
-    right: 16,
     shadowColor: '#000',
     shadowOffset: { height: 10, width: 0 },
     shadowOpacity: 0.18,
@@ -1127,12 +1162,16 @@ const styles = StyleSheet.create({
     minHeight: HIT + 4,
     paddingHorizontal: 16
   },
+  // A rounded tile inset from the edge, as a row in the desktop's list.
   row: {
     alignItems: 'center',
+    borderCurve: 'continuous',
+    borderRadius: radius.tile,
     flexDirection: 'row',
     gap: 14,
+    marginHorizontal: 8,
     minHeight: 76,
-    paddingHorizontal: 16,
+    paddingHorizontal: 10,
     paddingVertical: 10
   },
   rowBody: { flex: 1, gap: 3, minWidth: 0 },

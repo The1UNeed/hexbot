@@ -29,7 +29,7 @@ vi.mock('../ui', async () => {
   const view = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children)
   return {
-    Text: view, Screen: view, Glass: view, IconButton: () => null,
+    Text: view, Screen: view, Glass: view, IconButton: () => null, Pane: view, radius: {},
     EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, PersonFace: () => null, RoomFace: () => null,
     ContextMenu: () => null, Field: () => null, ModalSheet: () => null,

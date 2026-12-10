@@ -433,8 +433,9 @@ async fn send_push(home: &Path, message: &str) -> Result<Vec<Value>> {
     let (targets, badge) = targets;
     let tickets = wake(
         home,
+        row["owner_id"].as_str().unwrap_or(""),
         &targets,
-        row["section_id"].as_str().unwrap_or(""),
+        Some(row["section_id"].as_str().unwrap_or("")),
         badge,
     )
     .await?;
@@ -477,11 +478,18 @@ fn unread_total(conn: &rusqlite::Connection, owner: &str) -> Result<i64> {
     Ok(total)
 }
 
-/// Pushes to these phones to open `section`, with `badge` on the app's icon,
-/// forgets tokens Expo no longer knows, and returns the tickets to ask about
+/// Pushes to `owner`'s phones `targets` to open `section`, with `badge` on
+/// the app's icon; with no section, silently, only to set that number.
+/// Forgets tokens Expo no longer knows, and returns the tickets to ask about
 /// later. Connect takes 20 targets a request. Without Connect set up, it is
 /// Ok with nothing sent.
-async fn wake(home: &Path, targets: &[Value], section: &str, badge: i64) -> Result<Vec<Value>> {
+async fn wake(
+    home: &Path,
+    owner: &str,
+    targets: &[Value],
+    section: Option<&str>,
+    badge: i64,
+) -> Result<Vec<Value>> {
     let mut gone = vec![];
     let mut tickets = vec![];
     for batch in targets.chunks(20) {
@@ -490,7 +498,203 @@ async fn wake(home: &Path, targets: &[Value], section: &str, badge: i64) -> Resu
         tickets.extend(sent);
     }
     forget_tokens(home, &gone)?;
+    // Connect answers even when Expo refused a phone: only a number every
+    // phone took counts as sent. Otherwise the phones now show different
+    // numbers, and the next change sends them all the right one.
+    if !targets.is_empty() {
+        let key = (home.to_owned(), owner.to_owned());
+        let mut sent = badges_sent().lock().unwrap();
+        if tickets.len() == targets.len() {
+            sent.insert(key, badge);
+        } else {
+            sent.remove(&key);
+        }
+    }
     Ok(tickets)
+}
+
+/// While the app is closed, a phone's icon changes only with a push. Every
+/// change to what is unread reaches the apps as one of these events, so each
+/// one may move the number: a reply, a room message, a heartbeat message, a
+/// chat or room read on another device, archived or deleted.
+fn moves_badge(kind: &str) -> bool {
+    matches!(
+        kind,
+        "hexbot.sections.changed"
+            | "hexbot.rooms.changed"
+            | "hexbot.rooms.event"
+            | "hexbot.bots.changed"
+            | "hexbot.heartbeat.message"
+    )
+}
+
+/// How long changes gather before the icon's number is sent: after a reply's
+/// own push (REPLY_PUSH_DELAY), which carries the number, and seldom enough
+/// to leave Connect's ten pushes a minute to the pushes you read.
+const BADGE_DELAY: Duration = Duration::from_secs(20);
+
+/// The number each owner's phones were last sent, by daemon home and owner.
+fn badges_sent() -> &'static Mutex<HashMap<(PathBuf, String), i64>> {
+    static SENT: OnceLock<Mutex<HashMap<(PathBuf, String), i64>>> = OnceLock::new();
+    SENT.get_or_init(Default::default)
+}
+
+/// A phone's app sets the number on its own icon while it is open
+/// (apps/mobile, `setAppBadge`), so what was last pushed no longer says what
+/// the icon shows. Kept from a connection's start to its end: an iPhone's
+/// connection forgets that number then, and the next change sends the owner's
+/// phones theirs. Asked at both ends, since a phone may register on the way.
+pub(crate) struct PhoneApp {
+    home: PathBuf,
+    owner: String,
+    device: String,
+}
+impl PhoneApp {
+    pub(crate) fn open(home: &Path, owner: &str, device: &str) -> Self {
+        let phone = Self {
+            home: home.to_owned(),
+            owner: owner.to_owned(),
+            device: device.to_owned(),
+        };
+        phone.forget();
+        phone
+    }
+    fn forget(&self) {
+        let ios = db::open(&self.home)
+            .and_then(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT 1 FROM devices WHERE id=? AND owner_id=? AND push_platform='ios'",
+                        [&self.device, &self.owner],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some())
+            })
+            .unwrap_or(false);
+        if ios {
+            badges_sent()
+                .lock()
+                .unwrap()
+                .remove(&(self.home.clone(), self.owner.clone()));
+        }
+    }
+}
+impl Drop for PhoneApp {
+    fn drop(&mut self) {
+        self.forget();
+    }
+}
+
+/// The owner's iPhones and iPads: iOS shows a number on the icon from a push
+/// alone. Android has no number on an icon to set; its launchers count the
+/// notifications the other pushes leave.
+fn badge_phones(conn: &rusqlite::Connection, owner: &str) -> Result<Vec<Value>> {
+    Ok(common::rows(
+        conn,
+        "SELECT id,push_token FROM devices WHERE owner_id=? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_platform='ios'",
+        &[&owner],
+    )?
+    .into_iter()
+    .filter_map(|r| Some(json!({"token":r["push_token"].as_str()?,"device":r["id"].as_str()?})))
+    .collect())
+}
+
+/// The phones to send `owner`'s icon number to, and that number, unless they
+/// were last sent the same one.
+fn badge_due(home: &Path, owner: &str) -> Result<Option<(Vec<Value>, i64)>> {
+    let conn = db::open(home)?;
+    let targets = badge_phones(&conn, owner)?;
+    if targets.is_empty() {
+        return Ok(None);
+    }
+    let badge = unread_total(&conn, owner)?.clamp(0, 9999);
+    let sent = badges_sent()
+        .lock()
+        .unwrap()
+        .get(&(home.to_owned(), owner.to_owned()))
+        .copied();
+    Ok((sent != Some(badge)).then_some((targets, badge)))
+}
+
+async fn send_badge(home: &Path, owner: &str) -> Result<()> {
+    let Some((targets, badge)) = badge_due(home, owner)? else {
+        return Ok(());
+    };
+    let tickets = wake(home, owner, &targets, None, badge).await?;
+    forget_removed_apps(home, tickets).await
+}
+
+/// Owners with a phone to send the icon's number to, for when the daemon
+/// cannot tell whose events it missed.
+fn badge_owners(home: &Path) -> Result<Vec<String>> {
+    Ok(common::rows(
+        &db::open(home)?,
+        "SELECT DISTINCT owner_id FROM devices WHERE revoked_at IS NULL AND push_token IS NOT NULL AND push_platform='ios'",
+        &[],
+    )?
+    .into_iter()
+    .filter_map(|r| r["owner_id"].as_str().map(str::to_owned))
+    .collect())
+}
+
+/// Keeps the number on the owner's phones' icons in step with what is unread
+/// while the app is closed there: BADGE_DELAY after the first of a run of
+/// changes, each owner whose number moved gets one silent push with it.
+pub(crate) fn watch_badges(
+    home: PathBuf,
+    events: &EventHub,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let mut received = events.subscribe();
+    tokio::spawn(async move {
+        // A restart forgets what was sent and what was about to be: each
+        // phone gets the number once soon after the daemon starts.
+        let mut owners = badge_owners(&home)
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<std::collections::BTreeSet<String>>();
+        let mut due = (!owners.is_empty()).then(|| tokio::time::Instant::now() + BADGE_DELAY);
+        loop {
+            let wait = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                event = received.recv() => {
+                    match event {
+                        Ok(event) => {
+                            if !moves_badge(event.frame["params"]["type"].as_str().unwrap_or("")) {
+                                continue;
+                            }
+                            owners.insert(event.owner);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            owners.extend(badge_owners(&home).unwrap_or_default());
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                    due.get_or_insert_with(|| tokio::time::Instant::now() + BADGE_DELAY);
+                }
+                _ = wait => {
+                    due = None;
+                    let home = home.clone();
+                    let owners = std::mem::take(&mut owners);
+                    // Off the loop: a slow Connect must not make it miss events.
+                    tokio::spawn(async move {
+                        for owner in owners {
+                            if let Err(error) = send_badge(&home, &owner).await {
+                                eprintln!("Icon number push: {}", error.message);
+                            }
+                        }
+                    });
+                }
+                _ = wait_stop(&mut stop) => break,
+            }
+        }
+    })
 }
 
 /// A reply in a bot's chat wakes the owner's phones if nobody has read it
@@ -522,14 +726,18 @@ pub(crate) fn push_reply_later(home: &Path, section: &str, done_at: f64) {
         }
         let (home, section) = key;
         let result = async {
-            let (targets, badge) = {
+            let (owner, targets, badge) = {
                 let conn = db::open(&home)?;
                 match unread_reply(&conn, &section, done_at)? {
-                    Some(owner) => (phones(&conn, &owner)?, unread_total(&conn, &owner)?),
+                    Some(owner) => {
+                        let targets = phones(&conn, &owner)?;
+                        let badge = unread_total(&conn, &owner)?;
+                        (owner, targets, badge)
+                    }
                     None => return Ok(()),
                 }
             };
-            let tickets = wake(&home, &targets, &section, badge).await?;
+            let tickets = wake(&home, &owner, &targets, Some(&section), badge).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -655,14 +863,18 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
         }
         let home = key.0;
         let result = async {
-            let (targets, badge) = {
+            let (owner, targets, badge) = {
                 let conn = db::open(&home)?;
                 match card_owner(&conn, &section)? {
-                    Some(owner) => (phones(&conn, &owner)?, unread_total(&conn, &owner)?),
+                    Some(owner) => {
+                        let targets = phones(&conn, &owner)?;
+                        let badge = unread_total(&conn, &owner)?;
+                        (owner, targets, badge)
+                    }
                     None => return Ok(()),
                 }
             };
-            let tickets = wake(&home, &targets, &section, badge).await?;
+            let tickets = wake(&home, &owner, &targets, Some(&section), badge).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -912,6 +1124,44 @@ impl Dreaming {
         Ok(())
     }
 
+    /// At start, after `recover`: the heartbeats the daemon cut off when it
+    /// last stopped run again, as the kind they were.
+    /// One that already told the user does not: one message per heartbeat.
+    pub(super) fn resume_heartbeats(self: &Arc<Self>) -> Result<()> {
+        let conn = db::open(&self.home)?;
+        for run in resume::take(&self.home, resume::HEARTBEAT)? {
+            let messaged = conn
+                .query_row(
+                    "SELECT message_id IS NOT NULL FROM heartbeats WHERE id=?",
+                    [run.extra.as_deref().unwrap_or("")],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional();
+            match messaged {
+                Ok(Some(true)) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("{}'s heartbeat cannot run again: {error}", run.bot);
+                    continue;
+                }
+            }
+            let kind = if run.target == "manual" {
+                "manual"
+            } else {
+                "scheduled"
+            };
+            if let Err(error) = common::bot_owner(&self.home, &run.owner, &run.bot)
+                .and_then(|_| self.launch_heartbeat(&run.owner, &run.bot, kind, common::now()))
+            {
+                eprintln!(
+                    "{}'s heartbeat cannot run again: {}",
+                    run.bot, error.message
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Starts a heartbeat dated `at`, the tick's time, which the next one counts from.
     fn launch_heartbeat(
         self: &Arc<Self>,
@@ -971,6 +1221,11 @@ impl Dreaming {
             tokio::select! {
                 result = self.runtime.run_hidden_job(owner, bot, &stored, &prompt, &options) => result,
                 _ = wait_stop(&mut stop) => {
+                    // Runs again at the next start (`resume_heartbeats`).
+                    // Written down first: stopping the run may outlast the stop.
+                    if let Err(error) = resume::record(&self.home, resume::HEARTBEAT, owner, bot, kind, Some(id)) {
+                        eprintln!("{bot}'s heartbeat cannot run again: {}", error.message);
+                    }
                     let _ = self.runtime.interrupt_stored(owner, &stored).await;
                     let _ = self.runtime.close_stored(owner, &stored).await;
                     Err(Error::new(5240, "Daemon stopped before the heartbeat finished"))
@@ -1404,6 +1659,90 @@ mod tests {
             .unwrap();
         assert_eq!(counted, 3);
         assert_eq!(unread_total(&conn, "alice").unwrap(), 5);
+    }
+
+    #[test]
+    fn the_icon_number_goes_to_iphones_only_when_it_moved() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users(id,display_name,role,created_at) VALUES('alice','Alice','admin',0),('bob','Bob','admin',0);
+             INSERT INTO bots(name,owner_id) VALUES ('owl','alice');
+             INSERT INTO sections(id,bot,owner_id,unread_count,done_at) VALUES ('chat','owl','alice',2,1);
+             INSERT INTO devices(id,owner_id,name,token_hash,created_at,push_token,push_platform) VALUES
+               ('iphone','alice','iPhone','h1',0,'ExpoPushToken[a]','ios'),
+               ('pixel','alice','Pixel','h2',0,'ExpoPushToken[b]','android'),
+               ('old','alice','Old','h3',0,'ExpoPushToken[c]','ios'),
+               ('bobs','bob','iPad','h4',0,NULL,NULL);
+             UPDATE devices SET revoked_at=1 WHERE id='old';",
+        )
+        .unwrap();
+        // Android has no number on an icon to set; a revoked phone gets nothing.
+        let (targets, badge) = badge_due(home.path(), "alice").unwrap().unwrap();
+        assert_eq!(
+            targets,
+            vec![json!({"token":"ExpoPushToken[a]","device":"iphone"})]
+        );
+        assert_eq!(badge, 2);
+        assert_eq!(badge_owners(home.path()).unwrap(), vec!["alice".to_owned()]);
+        // Without a phone that takes pushes there is nothing to send.
+        assert!(badge_due(home.path(), "bob").unwrap().is_none());
+        // Once sent, the same number is not sent again; a read changes it.
+        badges_sent()
+            .lock()
+            .unwrap()
+            .insert((home.path().to_owned(), "alice".to_owned()), 2);
+        assert!(badge_due(home.path(), "alice").unwrap().is_none());
+        conn.execute("UPDATE sections SET unread_count=0,done_at=NULL", [])
+            .unwrap();
+        assert_eq!(badge_due(home.path(), "alice").unwrap().unwrap().1, 0);
+        badges_sent()
+            .lock()
+            .unwrap()
+            .insert((home.path().to_owned(), "alice".to_owned()), 0);
+        // Another device's connection leaves it; the iPhone's app sets its own
+        // number while open, so its connection forgets it, at both ends.
+        drop(PhoneApp::open(home.path(), "alice", "pixel"));
+        assert!(badge_due(home.path(), "alice").unwrap().is_none());
+        let open = PhoneApp::open(home.path(), "alice", "iphone");
+        assert_eq!(badge_due(home.path(), "alice").unwrap().unwrap().1, 0);
+        badges_sent()
+            .lock()
+            .unwrap()
+            .insert((home.path().to_owned(), "alice".to_owned()), 0);
+        drop(open);
+        assert_eq!(badge_due(home.path(), "alice").unwrap().unwrap().1, 0);
+        // A phone that registers during its first connection counts at its end.
+        badges_sent()
+            .lock()
+            .unwrap()
+            .insert((home.path().to_owned(), "alice".to_owned()), 0);
+        let first = PhoneApp::open(home.path(), "alice", "pixel");
+        conn.execute(
+            "UPDATE devices SET push_platform='ios' WHERE id='pixel'",
+            [],
+        )
+        .unwrap();
+        assert!(badge_due(home.path(), "alice").unwrap().is_none());
+        drop(first);
+        assert_eq!(badge_due(home.path(), "alice").unwrap().unwrap().1, 0);
+    }
+
+    #[test]
+    fn what_is_unread_moves_with_these_events() {
+        for kind in [
+            "hexbot.sections.changed",
+            "hexbot.rooms.changed",
+            "hexbot.rooms.event",
+            "hexbot.bots.changed",
+            "hexbot.heartbeat.message",
+        ] {
+            assert!(moves_badge(kind), "{kind}");
+        }
+        for kind in ["message.delta", "hexbot.settings.changed", "status.update"] {
+            assert!(!moves_badge(kind), "{kind}");
+        }
     }
 
     #[test]

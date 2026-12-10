@@ -80,4 +80,16 @@ The Connect service is Apache-2.0 software in `apps/connect`. Running your own i
 
 Point a daemon at your instance with the `HEXBOT_CONNECT_URL` environment variable before running `hexbot connect` and `hexbot serve`. Point the app at it by setting `hexbot.connect.url` in the web bundle's local storage, or `VITE_HEXBOT_CONNECT_URL` when building the bundle. Self-hosting the daemon alone does not require any of these services.
 
-See [apps/connect/README.md](https://github.com/The1UNeed/hexbot/blob/main/apps/connect/README.md) in the repository for the deployment checklist.
+To deploy it, create a Neon Postgres database, a Clerk application, and a Cloudflare zone of its own (never the zone your daemons' users browse), then set these variables from `apps/connect/.env.example`:
+
+| Variable | Source |
+| --- | --- |
+| `CONNECT_BASE_URL` | your instance's address |
+| `CONNECT_DOMAIN` | the tunnel zone, a registrable domain of its own |
+| `DATABASE_URL` | Postgres connection string |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Clerk production instance |
+| `CF_API_TOKEN` | Cloudflare token with Tunnel: Edit and DNS: Edit on the tunnel zone only |
+| `CF_ACCOUNT_ID`, `CF_ZONE_ID` | the tunnel zone |
+| `CONNECT_SIGNING_KEY_JWK` | one line from `node scripts/make-signing-key.mjs` in `apps/connect` |
+
+Run `pnpm --filter ./apps/connect run migrate` against the database before the first deploy and after schema changes, then confirm `/api/health` returns `ready: true`. Never set `DEV_USER_ID` in production. Locally, `pnpm connect:dev` runs with an in-memory store, fake tunnels and a development sign-in.

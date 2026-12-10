@@ -6,7 +6,7 @@ import { Platform } from 'react-native'
 import { version } from '../../../desktop/package.json'
 
 /**
- * Anonymous usage data from the phone (docs/usage-data.md). Off until the
+ * Anonymous usage data from the phone (DESIGN.md, "Security and privacy"). Off until the
  * user turns it on, on first run or in Settings. A random install id, no
  * person profile, no location; never chat text, names, or daemon addresses.
  * The PostHog key comes from the EAS build profile, so dev builds send nothing.

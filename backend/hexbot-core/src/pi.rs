@@ -285,8 +285,8 @@ impl PiProcess {
                 "working_dir and agent_dir must be absolute",
             ));
         }
-        // Diagnostics can contain credentials or model inputs. Discard them at
-        // the OS boundary rather than retaining or returning them with errors.
+        // Diagnostics can contain credentials or model inputs, so only Pi's
+        // complaints about the bot's model setup are kept (`setup_problems`).
         #[cfg(windows)]
         if options
             .executable
@@ -327,13 +327,26 @@ impl PiProcess {
             .env("PI_CODING_AGENT_DIR", &options.agent_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| PiError::Io("spawn"))?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or(PiError::Io("stdin"))?;
         let stdout = child.stdout.take().ok_or(PiError::Io("stdout"))?;
+        let stderr = child.stderr.take().ok_or(PiError::Io("stderr"))?;
+        // A bot's Pi works in `profiles/<bot>/pi`.
+        let bot = options
+            .agent_dir
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        tokio::spawn(async move {
+            for line in setup_problems(stderr).await {
+                eprintln!("Bot {bot} could not use its model: {line}");
+            }
+        });
         let (requests, request_rx) = mpsc::channel(options.request_capacity);
         let (event_tx, receiver) = mpsc::channel(options.event_capacity);
         let (stop, stop_rx) = watch::channel(None);
@@ -712,6 +725,59 @@ impl PiProcess {
     }
 }
 
+/// Pi's complaints about the bot's model setup, the only part of its stderr
+/// worth keeping, as fixed text: stderr can carry keys or prompts, so nothing
+/// Pi wrote is passed on.
+fn setup_problem(line: &str) -> Option<&'static str> {
+    [
+        ("Error: Unknown provider", "Pi does not know its provider"),
+        ("Error: Unknown model", "Pi does not know its model"),
+        ("Invalid models.json schema", "Pi refused its models.json"),
+    ]
+    .into_iter()
+    .find_map(|(start, problem)| line.starts_with(start).then_some(problem))
+}
+/// Longest line read, and most problems kept, from one Pi.
+const SETUP_LINE_BYTES: usize = 300;
+const SETUP_LINES: usize = 20;
+
+/// Read Pi's stderr to its end, so Pi never blocks on a full pipe, and return
+/// its model setup problems. Every other line is dropped unread.
+async fn setup_problems(mut stderr: impl tokio::io::AsyncRead + Unpin) -> Vec<String> {
+    let mut kept = vec![];
+    let mut line = Vec::with_capacity(SETUP_LINE_BYTES);
+    let mut long = false;
+    let mut chunk = [0u8; 4096];
+    let finish = |line: &mut Vec<u8>, long: &mut bool, kept: &mut Vec<String>| {
+        let text = String::from_utf8_lossy(line);
+        if !*long
+            && kept.len() < SETUP_LINES
+            && let Some(problem) = setup_problem(text.trim_end_matches('\r'))
+        {
+            kept.push(problem.to_owned());
+        }
+        line.clear();
+        *long = false;
+    };
+    loop {
+        let read = match stderr.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        for &byte in &chunk[..read] {
+            if byte == b'\n' {
+                finish(&mut line, &mut long, &mut kept);
+            } else if line.len() < SETUP_LINE_BYTES {
+                line.push(byte);
+            } else {
+                long = true;
+            }
+        }
+    }
+    finish(&mut line, &mut long, &mut kept);
+    kept
+}
+
 async fn terminal(done: &mut watch::Receiver<Option<PiError>>) -> PiError {
     loop {
         if let Some(error) = done.borrow().clone() {
@@ -929,6 +995,22 @@ fn record(bytes: &[u8], pending: &mut HashMap<String, Pending>) -> Result<Option
 mod environment_policy_tests {
     use super::*;
     use crate::credentials::inherited_environment;
+    #[tokio::test]
+    async fn only_model_setup_problems_leave_pis_stderr() {
+        let stderr = format!(
+            "Warning: errors loading models.json:\nInvalid models.json schema:\n  - providers.alibaba.models.0.input.2: must be equal to one of the allowed values\n  - providers.x.apiKey: must be string sk-secret\n  - providers.bad key: secret value\nAuthorization: Bearer sk-secret\nError: Unknown provider \"sk-secret\".\r\n  - providers.{}: long\n\nError: Unknown model",
+            "x".repeat(400)
+        );
+        assert_eq!(
+            setup_problems(stderr.as_bytes()).await,
+            [
+                "Pi refused its models.json",
+                "Pi does not know its provider",
+                "Pi does not know its model",
+            ]
+        );
+    }
+
     #[test]
     fn cloud_credentials_pass_only_to_their_provider() {
         for name in [

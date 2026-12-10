@@ -97,7 +97,7 @@ const computers = (
 
 const owl = { display_name: 'Owl', name: 'owl' } as Bot
 
-describe('Settings, Computers', () => {
+describe('Settings, Environments', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useComputer.setState({ error: null, status: null })
@@ -342,5 +342,37 @@ describe('Settings, Computers', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'OK' })[0]!)
     await waitFor(() => expect(screen.queryByText(macbook)).toBeNull())
     expect(screen.getByText(studio)).toBeInTheDocument()
+  })
+
+  it("shares this Mac's apps from any app, and says what a paired Mac shares", async () => {
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers({
+        device: { mac_apps: { available: true, here: false, on: ['mail', 'notes'] } },
+        host: { mac_apps: { available: true, here: true, on: ['calendar'] } }
+      })
+    })
+    render(<ComputerSettings />)
+    expect(await screen.findByText('Mac apps on studio')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Share Calendar on studio with bots' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+    fireEvent.click(screen.getByRole('switch', { name: 'Share Mail on studio with bots' }))
+    await waitFor(() =>
+      expect(computersSet).toHaveBeenCalledWith('host', { mac_apps: ['calendar', 'mail'] })
+    )
+    fireEvent.click(screen.getByRole('switch', { name: 'Share Calendar on studio with bots' }))
+    await waitFor(() => expect(computersSet).toHaveBeenLastCalledWith('host', { mac_apps: [] }))
+    // A paired Mac's apps are set only on that Mac.
+    expect(
+      screen.getByText('Shares Notes and Mail with bots. Change it in Hexbot on that Mac.')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /on MacBook with bots/ })).toBeNull()
+  })
+
+  it('shows no Mac apps for a daemon off a Mac', async () => {
+    render(<ComputerSettings />)
+    expect(await screen.findByText('studio')).toBeInTheDocument()
+    expect(screen.queryByText(/Mac apps on/)).toBeNull()
   })
 })

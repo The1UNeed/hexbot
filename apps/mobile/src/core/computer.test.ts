@@ -77,7 +77,7 @@ describe('computerAccess', () => {
 describe('currentComputers', () => {
   const held = [{ id: 'vm' }] as Computer[]
 
-  it("shows Settings, Computers only a list this connection read", () => {
+  it("shows Settings, Environments only a list this connection read", () => {
     expect(currentComputers('listed', held)).toBe(held)
     // After a reconnect, or when this connection's read failed, the list held
     // from before may name grants changed meanwhile.

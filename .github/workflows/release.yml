@@ -1,5 +1,5 @@
 # Stable and nightly releases from one workflow, modelled on T3 Code's
-# release.yml (docs/channels.md, docs/release.md).
+# release.yml (DESIGN.md, "Channels", AGENTS.md, "Releases").
 #
 #   stable   push a v<version> tag that matches apps/desktop/package.json, or
 #            dispatch by hand on main with channel `stable`; the run then
@@ -17,7 +17,7 @@
 # with every package. Signing and notarization
 # happen when the Apple secrets are present and are skipped otherwise.
 #
-# Secrets (docs/release.md, "One-time setup"):
+# Secrets (AGENTS.md, "Releases"):
 #   HEXBOT_UPDATE_SIGNING_KEY                               required, Ed25519 PEM
 #   HEXBOT_UPDATE_SIGNING_KEY_NEXT                          optional, rotation key
 # Channel and service secrets:
@@ -201,7 +201,7 @@ jobs:
       HEXBOT_GOOGLE_CLIENT_ID: ${{ vars.HEXBOT_GOOGLE_CLIENT_ID }}
       HEXBOT_GOOGLE_CLIENT_SECRET: ${{ secrets.HEXBOT_GOOGLE_CLIENT_SECRET }}
       # The web client Google returns to Hex Connect with, for a browser or
-      # phone on another computer (docs/connect.md, "Google sign-in return").
+      # phone on another computer (DESIGN.md, "Architecture").
       HEXBOT_GOOGLE_WEB_CLIENT_ID: ${{ vars.HEXBOT_GOOGLE_WEB_CLIENT_ID }}
       HEXBOT_GOOGLE_WEB_CLIENT_SECRET: ${{ secrets.HEXBOT_GOOGLE_WEB_CLIENT_SECRET }}
       HEXBOT_MICROSOFT_CLIENT_ID: ${{ vars.HEXBOT_MICROSOFT_CLIENT_ID }}
@@ -250,7 +250,7 @@ jobs:
             exit 0
           fi
           # electron-builder wants APPLE_API_KEY as a path to the .p8 file,
-          # while the secret holds its contents (docs/release.md).
+          # while the secret holds its contents (AGENTS.md, "Releases").
           key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
           printf '%s' "$APPLE_API_KEY" > "$key_path"
           {
@@ -569,7 +569,7 @@ jobs:
             --cache-control 'no-cache' --content-type 'application/json'
           aws s3 cp "dist/updates/install/$CHANNEL.txt" "s3://$R2_BUCKET/install/$CHANNEL.txt" --no-progress \
             --cache-control 'no-cache' --content-type 'text/plain'
-      # hexbot.app lists recent nightlies from this file (docs/channels.md).
+      # hexbot.app lists recent nightlies from this file (DESIGN.md, "Channels").
       - name: Update the nightly index
         if: env.HAS_R2 == 'true' && env.CHANNEL == 'nightly'
         env:
@@ -645,7 +645,7 @@ jobs:
             title="Hexbot Nightly $VERSION (${GITHUB_SHA::7})"
             {
               printf 'Commit: %s\n\n' "$GITHUB_SHA"
-              printf 'Automated build of main. May break; back up ~/.hexbot before opening it (docs/channels.md).\n'
+              printf 'Automated build of main. May break; back up ~/.hexbot before opening it (DESIGN.md, "Channels").\n'
               if [ -n "$PREVIOUS_TAG" ]; then
                 printf '\nChanges: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$PREVIOUS_TAG" "$TAG"
               fi
@@ -723,5 +723,5 @@ jobs:
           fi
           git commit -m "release: point downloads and casks at $VERSION"
           git push origin HEAD:main
-      # The push above makes Vercel build hexbot.app from main (docs/deploy.md),
+      # The push above makes Vercel build hexbot.app from main (AGENTS.md, "Releases"),
       # so unlike a nightly this job does not call SITE_DEPLOY_HOOK_URL.

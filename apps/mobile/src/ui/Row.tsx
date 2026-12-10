@@ -7,10 +7,11 @@ import {
   type ReactNode,
   useContext
 } from 'react'
-import { Pressable, StyleSheet, Switch, View } from 'react-native'
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native'
 
+import { withAlpha } from './Badge'
 import { Text, type TextTone } from './Text'
-import { HIT, radius, useTheme } from './theme'
+import { HIT, radius, type TypeVariant, useTheme } from './theme'
 
 /**
  * A settings page: rows, groups and fields take the desktop app's look, with
@@ -68,6 +69,7 @@ export function Row({
 }: RowProps) {
   const theme = useTheme()
   const page = useContext(PageLook)
+  const inGroup = useContext(InGroup)
   const label = accessibilityLabel ?? [title, subtitle, meta].filter(Boolean).join(', ')
   const interactive = !!(onPress || onLongPress)
 
@@ -84,7 +86,11 @@ export function Row({
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
-        { backgroundColor: pressed ? theme.pressed : 'transparent', opacity: disabled ? 0.45 : 1 }
+        !inGroup && styles.tile,
+        {
+          backgroundColor: pressed ? theme.pressed : selected && !inGroup ? theme.fill : 'transparent',
+          opacity: disabled ? 0.45 : 1
+        }
       ]}
       testID={testID}
     >
@@ -99,7 +105,7 @@ export function Row({
               page && interactive && !chevron && expanded === undefined && { color: theme.accent },
               destructive && { color: theme.danger }
             ]}
-            variant={subtitle && !page ? 'headline' : 'body'}
+            variant={titleVariant(inGroup, !!subtitle && !page)}
           >
             {title}
           </Text>
@@ -113,7 +119,7 @@ export function Row({
           <Text
             numberOfLines={page ? Math.max(subtitleLines, 2) : subtitleLines}
             tone={subtitleTone}
-            variant={page ? 'footnote' : 'callout'}
+            variant={page || inGroup ? 'footnote' : 'callout'}
           >
             {subtitle}
           </Text>
@@ -186,7 +192,9 @@ export function Group({
           <InGroup.Provider value={inset}>
             {rows.map((row, index) => (
               <Fragment key={row.key ?? index}>
-                {index > 0 ? (
+                {/* Tiles in a flush list stand apart, as on the desktop; rows
+                    in a card get a hairline between them. */}
+                {index > 0 && inset ? (
                   <View
                     style={{
                       backgroundColor: theme.hairline,
@@ -231,6 +239,7 @@ export function SwitchRow({
   value
 }: SwitchRowProps) {
   const theme = useTheme()
+  const inGroup = useContext(InGroup)
 
   return (
     <Pressable
@@ -239,12 +248,12 @@ export function SwitchRow({
       accessibilityState={{ checked: value, disabled: !!disabled }}
       disabled={disabled}
       onPress={() => onValueChange(!value)}
-      style={[styles.row, { opacity: disabled ? 0.45 : 1 }]}
+      style={[styles.row, !inGroup && styles.tile, { opacity: disabled ? 0.45 : 1 }]}
       testID={`${testID}-row`}
     >
       {leading ? <View style={styles.leading}>{leading}</View> : null}
       <View style={styles.body}>
-        <Text variant="body">{title}</Text>
+        <Text variant={titleVariant(inGroup, false)}>{title}</Text>
         {subtitle ? (
           <Text tone="muted" variant="footnote">
             {subtitle}
@@ -253,11 +262,15 @@ export function SwitchRow({
       </View>
       <Switch
         disabled={disabled}
-        ios_backgroundColor={theme.fill}
+        // As the desktop's switch: ink when on, a faint ink track when off,
+        // and a thumb in the page colour.
+        ios_backgroundColor={withAlpha(theme.text, 0.16)}
         onValueChange={onValueChange}
         testID={testID}
-        thumbColor="#ffffff"
-        trackColor={{ false: theme.hairline, true: theme.success }}
+        thumbColor={theme.background}
+        // react-native-web colours the on thumb separately (teal by default).
+        {...(Platform.OS === 'web' ? { activeThumbColor: theme.background } : null)}
+        trackColor={{ false: withAlpha(theme.text, 0.16), true: theme.ink }}
         value={value}
       />
     </Pressable>
@@ -283,6 +296,7 @@ export function ChoiceRow({
   disabled?: boolean
 }) {
   const theme = useTheme()
+  const inGroup = useContext(InGroup)
 
   return (
     <Pressable
@@ -293,13 +307,14 @@ export function ChoiceRow({
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
+        !inGroup && styles.tile,
         { backgroundColor: pressed ? theme.pressed : 'transparent', opacity: disabled ? 0.45 : 1 }
       ]}
       testID={testID}
     >
       {leading ? <View style={styles.leading}>{leading}</View> : null}
       <View style={styles.body}>
-        <Text variant="body">{title}</Text>
+        <Text variant={titleVariant(inGroup, false)}>{title}</Text>
         {subtitle ? (
           <Text tone="muted" variant="footnote">
             {subtitle}
@@ -314,6 +329,12 @@ export function ChoiceRow({
       </View>
     </Pressable>
   )
+}
+
+/** A row title: 15pt in a group's card, as the desktop's rows; 17pt on its own. */
+function titleVariant(inGroup: boolean, strong: boolean): TypeVariant {
+  if (inGroup) return strong ? 'subhead' : 'callout'
+  return strong ? 'headline' : 'body'
 }
 
 const styles = StyleSheet.create({
@@ -335,13 +356,24 @@ const styles = StyleSheet.create({
   pagePanel: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   pageTitle: { fontWeight: '500' },
   panel: { borderRadius: radius.card, overflow: 'hidden' },
+  // Inside a group's card, rows are as compact as the desktop's: one touch
+  // target tall, with 15pt titles.
   row: {
     alignItems: 'center',
     flexDirection: 'row',
     gap: 12,
-    minHeight: HIT + 8,
+    minHeight: HIT,
     paddingHorizontal: 16,
-    paddingVertical: 10
+    paddingVertical: 8
+  },
+  // On its own, a row is a rounded tile inset from the edge, as in the
+  // desktop's lists.
+  tile: {
+    borderCurve: 'continuous',
+    borderRadius: radius.tile,
+    marginHorizontal: 8,
+    minHeight: HIT + 8,
+    paddingHorizontal: 10
   },
   title: { flexShrink: 1 },
   titleLine: {

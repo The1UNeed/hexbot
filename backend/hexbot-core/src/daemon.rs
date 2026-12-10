@@ -407,8 +407,8 @@ async fn serve(
         if first {
             // Migrations, startup and the port are done, and nothing has run
             // yet that a rollback couldn't undo: keep the new build. Room
-            // recovery, Discord, the scheduler and Connect start after this,
-            // so a trial never runs a job or answers a room twice.
+            // recovery, replies carried on, Discord, the scheduler and Connect
+            // start after this, so a trial never runs a job or answers twice.
             if let Some(trial) = trial {
                 trial.commit()?;
                 hexbot_core::vault::allow_move(&home);
@@ -417,6 +417,11 @@ async fn serve(
             let phase = Instant::now();
             app.rooms.reconcile().await?;
             diagnostics.launch_phase("Recover room turns", phase);
+            // Replies the last stop cut off carry on; the scheduler below does
+            // the same for jobs, dreams and heartbeats (`resume.rs`).
+            if let Err(error) = app.runtime.resume_chats() {
+                eprintln!("Carrying on replies: {}", error.message);
+            }
             let phase = Instant::now();
             app.discord.start().await?;
             diagnostics.launch_phase("Connect bots to Discord", phase);

@@ -1,4 +1,4 @@
-// Nightly builds are never committed to the repository (docs/channels.md), so
+// Nightly builds are never committed to the repository (DESIGN.md, "Channels"), so
 // the download page reads the nightly electron-updater feed on the update
 // server while the site builds and links the files that feed names. The
 // release workflow asks Vercel to rebuild the site after every nightly.

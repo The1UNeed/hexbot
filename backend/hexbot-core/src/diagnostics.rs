@@ -1392,7 +1392,7 @@ fn disk(home: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl_bytes(name: &str) -> Option<Vec<u8>> {
+pub(crate) fn sysctl_bytes(name: &str) -> Option<Vec<u8>> {
     let name = std::ffi::CString::new(name).ok()?;
     let mut size = 0usize;
     // SAFETY: a null buffer asks sysctl for the size only.

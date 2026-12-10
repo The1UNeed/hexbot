@@ -46,6 +46,30 @@ export function chatShown(
   return opening ? opening === bot : Boolean(params.section) && params.bot === bot
 }
 
+/** The live store's sections, then the bot's recent ones it does not have yet. */
+export const availableSections = (bot: Bot, sections: Section[]): Section[] => [
+  ...sections,
+  ...bot.sections_recent.filter(recent => !sections.some(section => section.id === recent.id))
+]
+
+/**
+ * Threads with other bots, Check-ins and archived sections do not count:
+ * opening the bot never clears them. The mobile app and the daemon's phone
+ * pushes count the same chats.
+ */
+const unreadChats = (sections: Section[]) =>
+  sections.filter(
+    section => section.done_at && !section.archived_at && !section.purpose && !section.peer_bot
+  )
+
+/** A daemon from before the count marks a chat unread without one: that is one message. */
+const unreadMessages = (unread: Section[]) =>
+  unread.reduce((total, section) => total + (section.unread_count || 1), 0)
+
+/** Messages in `bot`'s chat you have not seen, on screen or not. */
+export const botUnreadCount = (bot: Bot, sections: Section[]): number =>
+  unreadMessages(unreadChats(availableSections(bot, sections)))
+
 /**
  * A bot's state for its row and its profile. `active` is whether its chat is
  * the one on screen or opening (`chatShown`); `emotion` what it feels right now.
@@ -59,17 +83,11 @@ export function botRowState(
   emotion: FaceEmotion | undefined
 ): BotRowState {
   // Prefer the live sections store; the bot row's recent list can lag behind.
-  const available = [
-    ...sections,
-    ...bot.sections_recent.filter(recent => !sections.some(section => section.id === recent.id))
-  ]
+  const available = availableSections(bot, sections)
 
   const status = botStatusWithLive(bot, available, live)
 
-  // Check-ins and archived sections do not count: opening the bot never clears them.
-  const unread = available.filter(
-    section => section.done_at && !section.archived_at && !section.purpose
-  )
+  const unread = unreadChats(available)
 
   const dot = status === 'idle' && !active && unread.length ? 'done' : status
 
@@ -81,10 +99,7 @@ export function botRowState(
         available.map(section => moods[section.id]).find(Boolean)
     )
 
-  // A daemon from before the count marks a chat unread without one: that is one message.
-  const unreadCount = active
-    ? 0
-    : unread.reduce((total, section) => total + (section.unread_count || 1), 0)
+  const unreadCount = active ? 0 : unreadMessages(unread)
 
   return { available, dot, mood, status, unread, unreadCount }
 }

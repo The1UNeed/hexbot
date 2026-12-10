@@ -549,7 +549,7 @@ async fn bot_changes_refresh_open_computer_lists() {
     let fixture = Fixture::new(false).await;
     let mut admin = fixture.socket(&fixture.token).await;
     // Creating a bot gives it computers, a tools change can move them, and
-    // deleting it takes them: each tells open Settings, Computers to read again.
+    // deleting it takes them: each tells open Settings, Environments to read again.
     for (id, method, params) in [
         (
             "create",
