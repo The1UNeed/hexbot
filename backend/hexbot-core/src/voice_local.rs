@@ -187,7 +187,7 @@ pub(super) fn version(text: &str) -> Option<(u32, u32)> {
 }
 /// The macOS this daemon runs on, as (13, 3).
 #[cfg(target_os = "macos")]
-fn macos() -> Option<(u32, u32)> {
+pub(super) fn macos() -> Option<(u32, u32)> {
     static FOUND: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     *FOUND.get_or_init(|| {
         let bytes = crate::diagnostics::sysctl_bytes("kern.osproductversion")?;
@@ -195,7 +195,7 @@ fn macos() -> Option<(u32, u32)> {
     })
 }
 #[cfg(not(target_os = "macos"))]
-fn macos() -> Option<(u32, u32)> {
+pub(super) fn macos() -> Option<(u32, u32)> {
     None
 }
 /// A Blackwell card or newer (compute capability 10), which NVFP4 needs.
@@ -226,9 +226,20 @@ pub(super) fn unavailable(runtime: &Runtime) -> Option<&'static str> {
         if !nvidia() {
             return Some("Needs an NVIDIA graphics card and its driver.");
         }
-        // A card nvidia-smi can't describe is given the benefit of the doubt.
-        if compute_capability().is_some_and(|cap| cap < VLLM_COMPUTE) {
-            return Some("Needs a newer NVIDIA graphics card: Turing (RTX 20 series) or later.");
+        // A card nvidia-smi can't describe might be too old: vLLM's
+        // download is gigabytes, so it is offered only on one known to run it.
+        match compute_capability() {
+            None => {
+                return Some(
+                    "Needs nvidia-smi, from the NVIDIA driver, to check the graphics card.",
+                );
+            }
+            Some(cap) if cap < VLLM_COMPUTE => {
+                return Some(
+                    "Needs a newer NVIDIA graphics card: Turing (RTX 20 series) or later.",
+                );
+            }
+            Some(_) => {}
         }
     }
     None

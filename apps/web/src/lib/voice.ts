@@ -130,14 +130,21 @@ const ONNX: VoiceRuntime = {
   reason: null
 }
 
+/** Said when the daemon changed while a confirmation was open. */
+export const DAEMON_CHANGED = "You're now connected to another daemon, so nothing was done."
+
 /**
  * The runtimes the daemon's computer can use, in the order it lists them,
- * and any it can no longer use that still holds downloads, so they can be
- * deleted.
+ * and any it can no longer use that still holds a downloaded model, so it
+ * can be deleted. Engine files alone don't count: whisper.cpp and the
+ * Neural Engine share theirs.
  */
 export function voiceRuntimes(status: VoiceStatus): VoiceRuntime[] {
   return status.runtimes
-    ? status.runtimes.filter(runtime => runtime.available || runtime.installed)
+    ? status.runtimes.filter(
+        runtime =>
+          runtime.available || status.models.some(model => voiceBuild(model, runtime.id)?.installed)
+      )
     : [ONNX]
 }
 

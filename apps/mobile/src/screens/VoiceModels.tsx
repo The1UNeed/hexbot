@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import {
+  DAEMON_CHANGED,
   voiceBuild,
   voiceDeleteText,
   type VoiceModel,
@@ -21,11 +22,14 @@ export function VoiceModels({
   change,
   connected,
   runtime,
+  sameSession,
   status
 }: {
   change: VoiceChange
   connected: boolean
   runtime: string
+  /** Whether the daemon is still the one selected when a question opened. */
+  sameSession: () => () => boolean
   status: VoiceStatus
 }) {
   const [busy, setBusy] = useState<string | null>(null)
@@ -123,13 +127,14 @@ export function VoiceModels({
               destructive
               disabled={busy !== null || !connected}
               key={model.id}
-              onPress={() =>
+              onPress={() => {
+                const here = sameSession()
                 confirm(
                   `Delete ${model.label}`,
                   voiceDeleteText(model, runtime, inUse(model)),
-                  () => remove(model)
+                  () => (here() ? remove(model) : setError(DAEMON_CHANGED))
                 )
-              }
+              }}
               testID={`voice-model-delete-${model.id}`}
               title={`Delete ${model.label}`}
             />

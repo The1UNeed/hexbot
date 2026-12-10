@@ -5,8 +5,9 @@ import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { voiceConfigure, voiceInstall, voiceRemove, voiceSetup } from '../../lib/api'
 import { cn } from '../../lib/cn'
-import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
+import { sameConnection } from '../../lib/rpc'
 import {
+  DAEMON_CHANGED,
   voiceBuild,
   voiceDeleteText,
   type VoiceModel,

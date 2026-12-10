@@ -14,8 +14,9 @@ import { Input } from '../../components/ui/input'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { voiceAdd, voiceClear, voiceSetup, voiceTest, voiceUnload } from '../../lib/api'
 import { cn } from '../../lib/cn'
-import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
+import { sameConnection } from '../../lib/rpc'
 import {
+  DAEMON_CHANGED,
   VOICE_KINDS,
   voiceAddressNote,
   type VoiceField,

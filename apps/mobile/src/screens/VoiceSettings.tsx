@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
 
 import {
+  DAEMON_CHANGED,
   VOICE_KINDS,
   VOICE_TIMEOUT_MS,
   voiceAddressNote,
@@ -278,7 +279,8 @@ export function VoiceSettings({
   changes,
   connected,
   onShown,
-  rpc
+  rpc,
+  sameSession
 }: {
   /** Counts `hexbot.voice.changed`: Voice changed here or on another device. */
   changes: number
@@ -286,6 +288,8 @@ export function VoiceSettings({
   /** What a change answered with, so the microphone follows at once. */
   onShown?: (status: VoiceStatus) => void
   rpc: Rpc
+  /** Whether the daemon is still the one selected when a question opened. */
+  sameSession: () => () => boolean
 }) {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -435,16 +439,19 @@ export function VoiceSettings({
           <Row
             destructive
             disabled={!connected}
-            onPress={() =>
+            onPress={() => {
+              const here = sameSession()
               confirm(
                 'Turn off',
                 'This removes its keys and server. Downloaded models stay.',
                 () =>
-                  void change('hexbot.voice.clear').then(
-                    failed => failed && setResult({ ok: false, text: failed })
-                  )
+                  here()
+                    ? void change('hexbot.voice.clear').then(
+                        failed => failed && setResult({ ok: false, text: failed })
+                      )
+                    : setResult({ ok: false, text: DAEMON_CHANGED })
               )
-            }
+            }}
             subtitle={!status.ready && result ? result.text : undefined}
             subtitleTone="danger"
             testID="voice-turn-off"
@@ -468,7 +475,13 @@ export function VoiceSettings({
         {kind === 'local' ? (
           <>
             {status.supported ? <Runtimes onPick={setRuntime} runtime={shown} status={status} /> : null}
-            <VoiceModels change={change} connected={connected} runtime={shown} status={status} />
+            <VoiceModels
+              change={change}
+              connected={connected}
+              runtime={shown}
+              sameSession={sameSession}
+              status={status}
+            />
           </>
         ) : null}
         {kind === 'server' ? (

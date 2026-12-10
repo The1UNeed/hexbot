@@ -2842,6 +2842,7 @@ export function Management({
           onOpen={() => navigate('voice')}
           onShown={mobile.voiceShown}
           rpc={rpc}
+          sameSession={mobile.sameSession}
         />
       )
       const list = (
@@ -2908,6 +2909,7 @@ export function Management({
           connected={mobile.connection === 'connected'}
           onShown={mobile.voiceShown}
           rpc={rpc}
+          sameSession={mobile.sameSession}
         />
       )
       break

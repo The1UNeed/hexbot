@@ -174,7 +174,7 @@ it('says why Voice is not ready', () => {
   expect(voiceTime(67)).toBe('1:07')
 })
 
-it('offers the runtimes this computer runs, and any it no longer runs that holds downloads', () => {
+it('offers the runtimes this computer runs, and any it no longer runs that holds a model', () => {
   const runtime = (id: string, available: boolean, installed: boolean): VoiceRuntime => ({
     available,
     description: '',
@@ -187,14 +187,29 @@ it('offers the runtimes this computer runs, and any it no longer runs that holds
   const runtimes = [
     runtime('onnx', true, true),
     runtime('whisper_cpp', false, true),
+    // Shares whisper.cpp's engine, so it reads as installed with no model of its own.
+    runtime('neural_engine', false, true),
     runtime('mlx', false, false)
   ]
 
-  // whisper.cpp stays so its models can be deleted; MLX, never downloaded, is not offered.
-  expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual([
+  const build = (runtime: string) => ({
+    download: 0,
+    installed: true,
+    reason: 'Needs macOS 13.3 or later.',
+    runtime,
+    size: 1
+  })
+
+  const models = [{ ...status.models[0]!, builds: [build('whisper_cpp')] }]
+
+  // whisper.cpp stays so its model can be deleted; the Neural Engine, with
+  // engine files alone, and MLX, never downloaded, are not offered.
+  expect(voiceRuntimes({ ...status, models, runtimes }).map(item => item.id)).toEqual([
     'onnx',
     'whisper_cpp'
   ])
+  // With nothing downloaded in it, whisper.cpp goes too.
+  expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual(['onnx'])
 })
 
 it('shows the microphone only while Voice is installed and turned on', () => {

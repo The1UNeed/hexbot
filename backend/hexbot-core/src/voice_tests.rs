@@ -1002,10 +1002,16 @@ async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
     assert_eq!(ids, ["onnx", "whisper_cpp", "neural_engine", "mlx", "vllm"]);
     let available =
         |id: &str| runtimes.iter().find(|r| r["id"] == id).unwrap()["available"] == true;
-    assert!(available("onnx") && available("whisper_cpp"));
+    // On a Mac, each runtime has its own oldest macOS.
+    let since = |needed: (u32, u32)| local::macos().is_none_or(|here| here >= needed);
+    assert!(available("onnx"));
+    assert_eq!(available("whisper_cpp"), since((13, 3)));
     let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    assert_eq!(available("mlx"), apple);
-    assert_eq!(available("neural_engine"), apple);
+    assert_eq!(available("mlx"), apple && since((13, 5)));
+    assert_eq!(available("neural_engine"), apple && since((13, 3)));
+    if cfg!(target_os = "macos") {
+        assert!(local::macos().is_some(), "this Mac's version can be read");
+    }
     if !available("vllm") {
         let vllm = runtimes.iter().find(|r| r["id"] == "vllm").unwrap();
         assert!(vllm["reason"].as_str().unwrap().contains("NVIDIA"));
