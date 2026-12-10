@@ -213,6 +213,17 @@ it('offers the runtimes this computer runs, and any it no longer runs that holds
   expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual(['onnx'])
   expect(voiceRuntimeShown({ ...status, models, runtimes }, 'whisper_cpp')).toBe('whisper_cpp')
   expect(voiceRuntimeShown({ ...status, runtimes }, 'whisper_cpp')).toBe('onnx')
+  // In use but gone, it falls to the one suggested for this computer.
+  const suggested = [...runtimes, runtime('vllm', true, false)]
+  expect(
+    voiceRuntimeShown({
+      ...status,
+      local: true,
+      recommended: 'vllm',
+      runtime: 'whisper_cpp',
+      runtimes: suggested
+    })
+  ).toBe('vllm')
 })
 
 it('shows the microphone only while Voice is installed and turned on', () => {

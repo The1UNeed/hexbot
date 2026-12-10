@@ -172,6 +172,10 @@ fn compute_capability() -> Option<(u32, u32)> {
     let mut failed = FAILED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Another caller may have found it while this one waited.
+    if let Some(found) = FOUND.get() {
+        return Some(*found);
+    }
     if failed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)) {
         return None;
     }
