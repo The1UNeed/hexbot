@@ -129,7 +129,7 @@ export function sameConnection(): () => boolean {
 }
 
 /** Said when the daemon changed while a confirmation was open. */
-export const DAEMON_CHANGED = 'The daemon changed while this was open. Nothing was changed.'
+export const DAEMON_CHANGED = "You're now connected to another daemon, so nothing was done."
 
 /** How long a call waits for a connection before failing. */
 export const CONNECT_WAIT_MS = 15_000

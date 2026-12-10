@@ -110,7 +110,7 @@ it("never uninstalls from a daemon switched to while the question was open", asy
   setActiveRpc({ name: 'second daemon' } as unknown as HexbotRpcClient)
   agree(true)
 
-  expect(await card().findByText(/The daemon changed while this was open/)).toBeInTheDocument()
+  expect(await card().findByText(/now connected to another daemon, so nothing was done/)).toBeInTheDocument()
   expect(mocks.uninstall).not.toHaveBeenCalled()
   setActiveRpc(null)
 })

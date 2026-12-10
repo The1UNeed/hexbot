@@ -524,10 +524,7 @@ impl Whisper {
             }
             log(Some(quiet), std::ptr::null_mut());
             if coreml && !COREML_LOADED.load(Ordering::SeqCst) {
-                return Err(
-                    "The Neural Engine could not load this model. Delete it and download it again."
-                        .into(),
-                );
+                return Err("The Neural Engine could not load this model.".into());
             }
             let defaults: WhisperFullDefaults = library.get("whisper_full_default_params")?;
             // Greedy decoding, the way the other engines decode.
