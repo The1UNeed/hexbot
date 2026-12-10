@@ -1161,13 +1161,25 @@ fn server_levels(facts: &Value, cfg: &Value) -> Value {
     let mut levels = json!({});
     let mut servers = custom_profiles(cfg)
         .iter()
-        .map(|server| (string(server, "name").to_owned(), string(server, "base_url").to_owned()))
+        .map(|server| {
+            (
+                string(server, "name").to_owned(),
+                string(server, "base_url").to_owned(),
+            )
+        })
         .collect::<Vec<_>>();
     if canonical_provider(string(&cfg["model"], "provider")) == "custom" {
-        servers.push(("custom".into(), string(&cfg["model"], "base_url").to_owned()));
+        servers.push((
+            "custom".into(),
+            string(&cfg["model"], "base_url").to_owned(),
+        ));
     }
     for (slug, base) in servers {
-        for (id, model) in learned(facts, &slug, &base).as_object().into_iter().flatten() {
+        for (id, model) in learned(facts, &slug, &base)
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
             if model["levels"].is_array() {
                 levels[&slug][id] = model["levels"].clone();
             }
@@ -3328,9 +3340,16 @@ mod migration_tests {
             &json!({"model":{"provider":"custom","base_url":base,"api_key":"inline-secret","default":"m"}}),
         )
         .unwrap();
-        let (other, _) = live_models(home.path(), profile("lmstudio").unwrap()).await.unwrap();
-        assert!(!other.iter().any(|id| id.contains("inline-secret")), "{other:?}");
-        let (own, _) = live_models(home.path(), profile("custom").unwrap()).await.unwrap();
+        let (other, _) = live_models(home.path(), profile("lmstudio").unwrap())
+            .await
+            .unwrap();
+        assert!(
+            !other.iter().any(|id| id.contains("inline-secret")),
+            "{other:?}"
+        );
+        let (own, _) = live_models(home.path(), profile("custom").unwrap())
+            .await
+            .unwrap();
         assert_eq!(own, ["Bearer inline-secret"]);
         server.abort();
     }
@@ -3341,16 +3360,64 @@ mod migration_tests {
         let ollama = "http://127.0.0.1:11434/v1";
         for (base, off, level, pi_chose, expected) in [
             // llama.cpp refuses max where the chat template offers xhigh.
-            (llama, false, Some("xhigh"), None, json!({"reasoning_effort":"xhigh"})),
-            (llama, false, Some("minimal"), None, json!({"reasoning_effort":"minimal"})),
+            (
+                llama,
+                false,
+                Some("xhigh"),
+                None,
+                json!({"reasoning_effort":"xhigh"}),
+            ),
+            (
+                llama,
+                false,
+                Some("minimal"),
+                None,
+                json!({"reasoning_effort":"minimal"}),
+            ),
             // Pi chose from the levels the server reported.
-            (llama, false, Some("medium"), Some("high"), json!({"reasoning_effort":"high"})),
-            (llama, true, Some("off"), None, json!({"reasoning_effort":"none"})),
+            (
+                llama,
+                false,
+                Some("medium"),
+                Some("high"),
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                llama,
+                true,
+                Some("off"),
+                None,
+                json!({"reasoning_effort":"none"}),
+            ),
             (llama, false, None, None, json!({})),
-            (ollama, false, Some("xhigh"), None, json!({"reasoning_effort":"high"})),
-            (ollama, false, Some("max"), Some("max"), json!({"reasoning_effort":"high"})),
-            (ollama, false, Some("minimal"), None, json!({"reasoning_effort":"low"})),
-            (ollama, true, Some("off"), None, json!({"reasoning_effort":"none","think":false})),
+            (
+                ollama,
+                false,
+                Some("xhigh"),
+                None,
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                ollama,
+                false,
+                Some("max"),
+                Some("max"),
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                ollama,
+                false,
+                Some("minimal"),
+                None,
+                json!({"reasoning_effort":"low"}),
+            ),
+            (
+                ollama,
+                true,
+                Some("off"),
+                None,
+                json!({"reasoning_effort":"none","think":false}),
+            ),
         ] {
             let mut payload = json!({});
             if let Some(chosen) = pi_chose {

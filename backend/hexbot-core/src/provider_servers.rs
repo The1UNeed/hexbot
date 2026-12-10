@@ -6,9 +6,9 @@
 //! daemon's `.env` under a name of its own, never in the config, and a saved
 //! key is only ever sent to the address it was saved for.
 use super::{
-    NATIVE, SERVER_FACTS, canonical_provider, client, credentials_lock, custom_key, custom_profiles, edit_env,
-    env_paths, pi_catalog, profiles, provider_json, read_json, recovery, refresh_pi_mirrors,
-    string, write_json,
+    NATIVE, SERVER_FACTS, canonical_provider, client, credentials_lock, custom_key,
+    custom_profiles, edit_env, env_paths, pi_catalog, profiles, provider_json, read_json, recovery,
+    refresh_pi_mirrors, string, write_json,
 };
 use crate::{Error, Result, common};
 use serde_json::{Value, json};
@@ -243,13 +243,15 @@ async fn thinking_levels(base: &str, key: Option<&str>, model: &str) -> Option<V
     let client = client().ok()?;
     let mut levels = vec![];
     for &level in crate::pi::THINKING_LEVELS {
-        let mut req = client.post(format!("{base}/chat/completions")).json(&json!({
-            "model": model,
-            "messages": [{"role": "user", "content": "Hi"}],
-            "max_tokens": 1,
-            "stream": false,
-            "reasoning_effort": if level == "off" { "none" } else { level },
-        }));
+        let mut req = client
+            .post(format!("{base}/chat/completions"))
+            .json(&json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "Hi"}],
+                "max_tokens": 1,
+                "stream": false,
+                "reasoning_effort": if level == "off" { "none" } else { level },
+            }));
         if let Some(key) = key {
             req = req.bearer_auth(key);
         }
@@ -712,18 +714,28 @@ mod tests {
                 axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
                     let effort = body["reasoning_effort"].as_str().unwrap_or("");
                     if ["none", "low", "high", "xhigh"].contains(&effort) {
-                        (axum::http::StatusCode::OK, axum::Json(json!({"choices": []})))
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({"choices": []})),
+                        )
                     } else {
-                        (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({"error": {}})))
+                        (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(json!({"error": {}})),
+                        )
                     }
                 }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let home = tempfile::tempdir().unwrap();
         crate::db::migrate(home.path()).unwrap();
-        save(home.path(), &json!({"name": "Box", "base_url": base})).await.unwrap();
+        save(home.path(), &json!({"name": "Box", "base_url": base}))
+            .await
+            .unwrap();
         let picker_levels = |home: std::path::PathBuf| async move {
-            let listed = super::super::list_models(&home, &json!({"provider": "box"})).await.unwrap();
+            let listed = super::super::list_models(&home, &json!({"provider": "box"}))
+                .await
+                .unwrap();
             listed["all"]
                 .as_array()
                 .unwrap()
@@ -740,8 +752,11 @@ mod tests {
 
         let profile = home.path().join("profiles/owl");
         std::fs::create_dir_all(&profile).unwrap();
-        common::write_config(&profile, &json!({"model": {"provider": "box", "default": "qwen"}}))
-            .unwrap();
+        common::write_config(
+            &profile,
+            &json!({"model": {"provider": "box", "default": "qwen"}}),
+        )
+        .unwrap();
         // A provider kept from an earlier write lists an input Pi does not know.
         let dir = profile.join("pi");
         std::fs::create_dir_all(&dir).unwrap();
@@ -759,7 +774,10 @@ mod tests {
             model["thinkingLevelMap"],
             json!({"off": "none", "minimal": null, "medium": null, "xhigh": "xhigh", "max": null})
         );
-        assert_eq!(models["providers"]["old"]["models"][0]["input"], json!(["text", "image"]));
+        assert_eq!(
+            models["providers"]["old"]["models"][0]["input"],
+            json!(["text", "image"])
+        );
 
         // Moved by hand to another address, it answers for itself again.
         common::update_config(home.path(), |cfg| {
