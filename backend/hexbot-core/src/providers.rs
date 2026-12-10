@@ -1701,10 +1701,13 @@ fn prepare_pi_config_locked(
                     "maxTokens": meta["limit"]["output"].as_u64().filter(|&n| n > 0).unwrap_or(8192)
                 });
                 // A model newer than the pinned Pi takes the levels its provider reported.
-                // The single endpoint's levels hold only for the address they came from.
-                if let Some(levels) = strings(&live_levels[slug][&id])
-                    .or_else(|| strings(&learned(&server_facts, slug, base)[&id]["levels"]))
-                {
+                // The single endpoint's levels hold only for the address they came from,
+                // and never over a `supports_reasoning: false` override.
+                if let Some(levels) = strings(&live_levels[slug][&id]).or_else(|| {
+                    (meta["reasoning"] != false)
+                        .then(|| strings(&learned(&server_facts, slug, base)[&id]["levels"]))
+                        .flatten()
+                }) {
                     take_levels(&mut model, &levels, slug == "custom");
                 }
                 model
@@ -3511,6 +3514,43 @@ mod migration_tests {
             settings["compaction"]["modelOverrides"][&key],
             json!({"reserveTokens":8192,"keepRecentTokens":8192})
         );
+    }
+
+    #[test]
+    fn the_single_endpoint_keeps_a_reasoning_override_over_learned_levels() {
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        write_json(
+            &home.path().join(SERVER_FACTS),
+            &json!({"custom":{"base_url":"http://box.test/v1",
+                "models":{"qwen":{"levels":["off","low","high"]}}}}),
+        )
+        .unwrap();
+        let dir = home.path().join("profiles/owl/pi");
+        for (overrides, reasoning) in [
+            (json!({}), true),
+            (
+                json!({"custom":{"qwen":{"supports_reasoning":false}}}),
+                false,
+            ),
+        ] {
+            common::write_config(
+                home.path(),
+                &json!({"model":{"provider":"custom","base_url":"http://box.test/v1","default":"qwen"},
+                    "model_overrides":overrides}),
+            )
+            .unwrap();
+            prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
+            let models = read_json(&dir.join("models.json")).unwrap();
+            let model = models["providers"]["custom"]["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == "qwen")
+                .unwrap();
+            assert_eq!(model["reasoning"], reasoning);
+            assert_eq!(model["thinkingLevelMap"].is_object(), reasoning);
+        }
     }
 
     #[test]

@@ -165,6 +165,9 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Va
     Err(Error::new(error.code, message))
 }
 
+/// How long `learn` may spend asking a server's models for their levels.
+const LEARN_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What a server says about its models, for Pi and the model picker: per
 /// model, the inputs it takes (`input`) and the thinking levels it accepts
 /// (`levels`), with the address that said it.
@@ -179,6 +182,9 @@ pub(super) struct Facts {
 /// which thinking levels each loaded model accepts. Levels already in `known`
 /// (what this address said before) are kept rather than asked again.
 pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known: &Value) -> Facts {
+    // Saving and the model picker wait for this, so asking stops in time for
+    // them; a model left unasked is asked again when the picker next sees it.
+    let deadline = tokio::time::Instant::now() + LEARN_BUDGET;
     let mut facts = Facts {
         base: base.trim_end_matches('/').to_owned(),
         ..Facts::default()
@@ -223,7 +229,9 @@ pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known:
             });
         let levels = match &known[&id]["levels"] {
             Value::Array(levels) => Some(Value::Array(levels.clone())),
-            _ if llama => thinking_levels(base, key, &id).await.map(Value::from),
+            _ if llama => thinking_levels(base, key, &id, deadline)
+                .await
+                .map(Value::from),
             _ => None,
         };
         if let Some(levels) = levels {
@@ -238,8 +246,14 @@ pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known:
 
 /// The thinking levels a llama.cpp model accepts. llama.cpp refuses a
 /// `reasoning_effort` its chat template does not offer, so each level is
-/// asked for once, one token long. None when the server stops answering.
-async fn thinking_levels(base: &str, key: Option<&str>, model: &str) -> Option<Vec<String>> {
+/// asked for once, one token long. None when the server stops answering or
+/// `deadline` passes.
+async fn thinking_levels(
+    base: &str,
+    key: Option<&str>,
+    model: &str,
+    deadline: tokio::time::Instant,
+) -> Option<Vec<String>> {
     let client = client().ok()?;
     let mut levels = vec![];
     for &level in crate::pi::THINKING_LEVELS {
@@ -255,7 +269,11 @@ async fn thinking_levels(base: &str, key: Option<&str>, model: &str) -> Option<V
         if let Some(key) = key {
             req = req.bearer_auth(key);
         }
-        let status = req.send().await.ok()?.status();
+        let status = tokio::time::timeout_at(deadline, req.send())
+            .await
+            .ok()?
+            .ok()?
+            .status();
         if status.is_success() {
             levels.push(level.to_owned());
         } else if !matches!(status.as_u16(), 400 | 500) {
