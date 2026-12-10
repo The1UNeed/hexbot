@@ -1232,6 +1232,10 @@ async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64)
         .arg(&socket)
         .args(["--gpu-memory-utilization", "0.5", "--disable-log-requests"])
         .env("VLLM_API_KEY", &secret)
+        // vLLM's engine talks to its server over sockets of its own, which
+        // would otherwise be in the shared temporary folder without a key.
+        .env("VLLM_RPC_BASE_PATH", folder.path())
+        .env("TMPDIR", folder.path())
         .env("HOME", dir.join("home"))
         .env("HF_HUB_OFFLINE", "1")
         .env("VLLM_NO_USAGE_STATS", "1")

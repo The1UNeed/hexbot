@@ -70,7 +70,7 @@ export function VoiceModels({
 
           return build.installed ? (
             <ChoiceRow
-              disabled={busy !== null || !connected}
+              disabled={busy !== null || !connected || Boolean(build.reason)}
               key={model.id}
               onPress={() => !inUse(model) && choose(model)}
               selected={inUse(model)}

@@ -233,14 +233,14 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
                     <span
                       className={cn(
                         'block tabular-nums',
-                        (download?.error || (build.reason && !build.installed)) && 'text-danger'
+                        (download?.error || build.reason) && 'text-danger'
                       )}
                     >
                       {voiceModelText(model, status, runtime)}
                     </span>
                   </>
                 }
-                disabled={!build.installed || busy !== null}
+                disabled={!build.installed || Boolean(build.reason) || busy !== null}
                 mark={build.installed || inUse(model)}
                 name="voice-model"
                 onSelect={() => run(model, voiceSetup(model.id, {}, sent))}

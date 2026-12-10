@@ -479,11 +479,19 @@ async fn choose(home: &Path, provider: Option<&str>, runtime: Option<&str>) -> R
     local::settle(home).await;
     Ok(())
 }
-/// The local model in use, as `(runtime, model)`.
+/// The local model in use, as `(runtime, model)`, both from one reading of
+/// the settings, so a change between them never pairs one choice's model
+/// with another's runtime.
 pub(super) fn chosen_model(home: &Path) -> Option<(String, String)> {
-    let provider = chosen(home).ok()??;
-    is_model(&provider).then_some(())?;
-    Some((chosen_runtime(home).ok()?, provider))
+    let voice = voice_config(home).ok()?;
+    let provider = voice["provider"]
+        .as_str()
+        .filter(|provider| known(provider) && is_model(provider))?;
+    let runtime = voice["runtime"]
+        .as_str()
+        .filter(|runtime| local::runtime(runtime).is_ok())
+        .unwrap_or("onnx");
+    Some((runtime.to_owned(), provider.to_owned()))
 }
 /// Whether `provider` can transcribe now.
 fn provider_ready(home: &Path, provider: &str) -> bool {

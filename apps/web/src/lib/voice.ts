@@ -545,7 +545,10 @@ export function voiceModelText(model: VoiceModel, status: VoiceStatus, runtime =
   }
 
   if (build.installed) {
-    return `Downloaded, ${voiceSize(build.size)}`
+    // Downloaded before an update found this computer can't run it.
+    return build.reason
+      ? `Downloaded, ${voiceSize(build.size)}. ${build.reason}`
+      : `Downloaded, ${voiceSize(build.size)}`
   }
 
   if (build.reason) {

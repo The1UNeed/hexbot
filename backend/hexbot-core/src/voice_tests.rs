@@ -1079,11 +1079,11 @@ fn runtime_requirements_compare_as_versions() {
 }
 
 /// Stands in for vLLM: a Python server on the Unix socket `--uds` names,
-/// which answers only with the run's key. With `die` it starts an engine
-/// process in its group that holds `engine.fifo` open, then exits before it
-/// is ready, as vLLM does when the graphics card is short of memory.
+/// which answers only with the run's key. With `engine`, it starts an engine
+/// process in its group that holds a connection to that socket open, then
+/// exits before it is ready, as vLLM does when the card is short of memory.
 #[cfg(unix)]
-fn fake_vllm(home: &Path, die: bool) {
+fn fake_vllm(home: &Path, engine: Option<&Path>) {
     let build = local::build("whisper", "vllm").unwrap();
     let dir = local::model_dir(home, "vllm", "whisper");
     fs::create_dir_all(&dir).unwrap();
@@ -1110,10 +1110,15 @@ fn fake_vllm(home: &Path, die: bool) {
 args = sys.argv[1:]
 assert "--host" not in args and "--port" not in args, args
 uds = args[args.index("--uds") + 1]
-if {die}:
-    fifo = open("engine.fifo", "w")
-    subprocess.Popen(["sleep", "60"], stdout=fifo)
-    fifo.close()
+# The engine's own sockets go in the same private folder.
+assert os.environ["VLLM_RPC_BASE_PATH"] == os.path.dirname(uds), os.environ["VLLM_RPC_BASE_PATH"]
+engine = {engine}
+if engine:
+    import socket
+    held = socket.socket(socket.AF_UNIX)
+    held.connect(engine)
+    subprocess.Popen(["sleep", "60"], stdout=held.fileno())
+    held.close()
     sys.exit(1)
 key = "Bearer " + os.environ["VLLM_API_KEY"]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1140,7 +1145,10 @@ class Server(socketserver.UnixStreamServer):
         return request, ("socket", 0)
 Server(uds, Handler).serve_forever()
 "#,
-            die = if die { "True" } else { "False" }
+            engine = engine.map_or("None".to_owned(), |path| format!(
+                "{:?}",
+                path.display().to_string()
+            ))
         ),
     )
     .unwrap();
@@ -1162,7 +1170,7 @@ Server(uds, Handler).serve_forever()
 async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
     let home = fixture();
     let h = home.path();
-    fake_vllm(h, false);
+    fake_vllm(h, None);
     let out = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
         .await
         .unwrap();
@@ -1176,22 +1184,23 @@ async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
 #[cfg(unix)]
 #[tokio::test]
 async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
+    use tokio::io::AsyncReadExt;
     let home = fixture();
     let h = home.path();
-    fake_vllm(h, true);
-    // The engine holds the write end of this pipe; reading it ends only
-    // once the engine has gone, killed with vLLM's group.
-    let fifo = local::python_dir(h, "vllm").join("home/engine.fifo");
-    let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-    // SAFETY: mkfifo with a valid C string.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let ended = tokio::task::spawn_blocking(move || {
-        use std::io::Read;
+    // The engine holds a connection to this socket; it ends only once the
+    // engine has gone, killed with vLLM's group. A short folder keeps the
+    // path within a socket's limit.
+    let short = tempfile::Builder::new()
+        .prefix("hx")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = short.path().join("engine.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    fake_vllm(h, Some(&path));
+    let ended = tokio::spawn(async move {
+        let (mut held, _) = listener.accept().await.unwrap();
         let mut out = vec![];
-        fs::File::open(&fifo)
-            .unwrap()
-            .read_to_end(&mut out)
-            .unwrap();
+        held.read_to_end(&mut out).await.unwrap();
     });
     let error = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
         .await
