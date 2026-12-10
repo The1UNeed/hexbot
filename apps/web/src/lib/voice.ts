@@ -130,9 +130,15 @@ const ONNX: VoiceRuntime = {
   reason: null
 }
 
-/** The runtimes the daemon's computer can use, in the order it lists them. */
+/**
+ * The runtimes the daemon's computer can use, in the order it lists them,
+ * and any it can no longer use that still holds downloads, so they can be
+ * deleted.
+ */
 export function voiceRuntimes(status: VoiceStatus): VoiceRuntime[] {
-  return status.runtimes ? status.runtimes.filter(runtime => runtime.available) : [ONNX]
+  return status.runtimes
+    ? status.runtimes.filter(runtime => runtime.available || runtime.installed)
+    : [ONNX]
 }
 
 /** A model's build for a runtime. Daemons from before runtimes had ONNX alone. */

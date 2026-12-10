@@ -1035,6 +1035,18 @@ async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
         .await
         .is_err()
     );
+    // A runtime this computer can't run is never chosen, even with its
+    // model already downloaded.
+    if !available("vllm") {
+        let error = rpc(
+            h,
+            "hexbot.voice.setup",
+            json!({"provider":"whisper","runtime":"vllm"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("NVIDIA"), "{}", error.message);
+    }
     let error = rpc(
         h,
         "hexbot.voice.install",
@@ -1068,8 +1080,8 @@ fn runtime_requirements_compare_as_versions() {
 
 /// Stands in for vLLM: a Python server on the Unix socket `--uds` names,
 /// which answers only with the run's key. With `die` it starts an engine
-/// process in its group, then exits before it is ready, as vLLM does when
-/// the graphics card is short of memory.
+/// process in its group that holds `engine.fifo` open, then exits before it
+/// is ready, as vLLM does when the graphics card is short of memory.
 #[cfg(unix)]
 fn fake_vllm(home: &Path, die: bool) {
     let build = local::build("whisper", "vllm").unwrap();
@@ -1099,8 +1111,9 @@ args = sys.argv[1:]
 assert "--host" not in args and "--port" not in args, args
 uds = args[args.index("--uds") + 1]
 if {die}:
-    engine = subprocess.Popen(["sleep", "300"])
-    open("engine.pid", "w").write(str(engine.pid))
+    fifo = open("engine.fifo", "w")
+    subprocess.Popen(["sleep", "60"], stdout=fifo)
+    fifo.close()
     sys.exit(1)
 key = "Bearer " + os.environ["VLLM_API_KEY"]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1166,6 +1179,20 @@ async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
     let home = fixture();
     let h = home.path();
     fake_vllm(h, true);
+    // The engine holds the write end of this pipe; reading it ends only
+    // once the engine has gone, killed with vLLM's group.
+    let fifo = local::python_dir(h, "vllm").join("home/engine.fifo");
+    let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: mkfifo with a valid C string.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let ended = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut out = vec![];
+        fs::File::open(&fifo)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+    });
     let error = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
         .await
         .unwrap_err();
@@ -1174,23 +1201,8 @@ async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
         "{}",
         error.message
     );
-    let pid: i32 = fs::read_to_string(local::python_dir(h, "vllm").join("home/engine.pid"))
-        .unwrap()
-        .trim()
-        .parse()
+    tokio::time::timeout(std::time::Duration::from_secs(30), ended)
+        .await
+        .expect("the engine process outlived vLLM")
         .unwrap();
-    // The engine was killed with the group; it is gone once its parent,
-    // which exited, has had it reaped by init.
-    let mut alive = true;
-    for _ in 0..100 {
-        // SAFETY: signal 0 only asks whether the process exists.
-        alive = unsafe { libc::kill(pid, 0) } == 0
-            && !fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|stat| stat.contains(") Z "));
-        if !alive {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(!alive, "the engine process {pid} outlived vLLM");
 }

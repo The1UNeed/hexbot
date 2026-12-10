@@ -11,6 +11,8 @@ import {
   voiceKind,
   voiceLevel,
   voiceOn,
+  type VoiceRuntime,
+  voiceRuntimes,
   type VoiceStatus,
   voiceSummary,
   voiceTime,
@@ -125,6 +127,29 @@ it('says why Voice is not ready', () => {
   )
   expect(voiceBlocked({ ...status, provider: 'openai' })).toContain('Finish setting up')
   expect(voiceTime(67)).toBe('1:07')
+})
+
+it('offers the runtimes this computer runs, and any it no longer runs that holds downloads', () => {
+  const runtime = (id: string, available: boolean, installed: boolean): VoiceRuntime => ({
+    available,
+    description: '',
+    id,
+    installed,
+    label: id,
+    reason: available ? null : 'Needs macOS 13.3 or later.'
+  })
+
+  const runtimes = [
+    runtime('onnx', true, true),
+    runtime('whisper_cpp', false, true),
+    runtime('mlx', false, false)
+  ]
+
+  // whisper.cpp stays so its models can be deleted; MLX, never downloaded, is not offered.
+  expect(voiceRuntimes({ ...status, runtimes }).map(item => item.id)).toEqual([
+    'onnx',
+    'whisper_cpp'
+  ])
 })
 
 it('shows the microphone only while Voice is installed and turned on', () => {

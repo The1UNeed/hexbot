@@ -675,7 +675,7 @@ async fn setup(home: &Path, p: &Value) -> Result<()> {
     }
     if is_model(provider) {
         let runtime = runtime_param(p)?;
-        local::build(provider, &runtime)?;
+        local::runs_here(provider, &runtime)?;
         if !local::ready(home, &runtime, provider) {
             if chosen(home)?.is_some_and(|now| provider_ready(home, &now)) {
                 return Err(not_ready(home, provider, &runtime));

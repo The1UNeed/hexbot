@@ -759,19 +759,26 @@ async fn checksum(path: &Path) -> Option<String> {
         .flatten()
 }
 
+/// Refuses a model in a runtime this computer can't run, such as one
+/// downloaded before an update said so.
+pub(super) fn runs_here(id: &str, runtime: &str) -> Result<()> {
+    let model = model(id)?;
+    let rt = self::runtime(runtime)?;
+    build(id, runtime)?;
+    match model_unavailable(model, rt) {
+        Some(why) => Err(Error::new(
+            4209,
+            format!("{} in {}: {why}", model.label, rt.label),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Starts downloading a model for a runtime, with the runtime when it is
 /// missing. One runs at a time; asking for the one already running changes
 /// nothing.
 pub(super) fn install(home: &Path, id: &str, runtime: &str) -> Result<()> {
-    let model = model(id)?;
-    let rt = self::runtime(runtime)?;
-    build(id, runtime)?;
-    if let Some(why) = model_unavailable(model, rt) {
-        return Err(Error::new(
-            4209,
-            format!("{} in {}: {why}", model.label, rt.label),
-        ));
-    }
+    runs_here(id, runtime)?;
     if ready(home, runtime, id) {
         return Ok(());
     }
@@ -830,11 +837,7 @@ pub(super) fn install(home: &Path, id: &str, runtime: &str) -> Result<()> {
                         map.remove(&owned);
                         // The model chosen and kept always loads now. Any
                         // other download leaves memory as the user left it.
-                        if super::chosen_model(&owned).as_ref()
-                            == Some(&(runtime.clone(), name.clone()))
-                        {
-                            preload(&owned);
-                        }
+                        preload_if(&owned, Some((runtime.clone(), name.clone())));
                     }
                     Err(error) => {
                         if let Some(d) = map.get_mut(&owned) {
@@ -988,8 +991,10 @@ impl Worker {
     /// Ends the worker. vLLM runs in a process group of its own, with the
     /// engine processes that hold the graphics card's memory, and they all go.
     fn kill(&mut self) {
+        // Signalled once: a group whose processes are all gone may later
+        // be another program's.
         #[cfg(unix)]
-        if let Some(group) = self.group {
+        if let Some(group) = self.group.take() {
             // SAFETY: a signal to the group this worker started.
             unsafe {
                 libc::kill(-group, libc::SIGKILL);
@@ -1207,7 +1212,16 @@ async fn start(home: &Path, runtime: &str, id: &str, generation: u64) -> Result<
 async fn start_server(home: &Path, runtime: &Runtime, id: &str, generation: u64) -> Result<Worker> {
     let dir = python_dir(home, &runtime.id);
     // The system's temporary folder keeps the path within a socket's limit.
-    let folder = tempfile::Builder::new().prefix("hexbot-vllm-").tempdir()?;
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("hexbot-vllm-");
+    // Made owner-only at once, whatever the daemon's umask: no other user
+    // may put a socket there before vLLM does.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        folder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let folder = folder.tempdir()?;
     let socket = folder.path().join("vllm.sock");
     let secret = format!("hexbot-{}", common::id());
     let mut command = tokio::process::Command::new(dir.join("env/bin/python"));
@@ -1408,9 +1422,17 @@ fn idle_timer(home: &Path, generation: u64, since: tokio::time::Instant) {
             tokio::time::sleep_until(until).await;
         }
         let mut workers = pool().lock().await;
-        if workers
-            .get(&home)
-            .is_some_and(|w| w.generation == generation)
+        // A longer wait may have been chosen while this took the pool.
+        let due = match unload(&home) {
+            Unload::Idle(minutes) => {
+                tokio::time::Instant::now() >= since + Duration::from_secs(minutes * 60)
+            }
+            _ => false,
+        };
+        if due
+            && workers
+                .get(&home)
+                .is_some_and(|w| w.generation == generation)
         {
             stop_worker(&mut workers, &home);
         }
@@ -1420,13 +1442,20 @@ fn idle_timer(home: &Path, generation: u64, since: tokio::time::Instant) {
 /// Loads the chosen model now, when the user keeps it in memory always. What
 /// is chosen is read once this holds the pool, so a choice made since wins.
 pub(super) fn preload(home: &Path) {
+    preload_if(home, None);
+}
+/// Preloads only when `only` is still the choice once this holds the pool,
+/// as for a download that finished: another model chosen since stays as
+/// the user left it.
+fn preload_if(home: &Path, only: Option<(String, String)>) {
     let home = home.to_owned();
     tokio::spawn(async move {
         let mut workers = pool().lock().await;
         let Some((runtime, id)) = super::chosen_model(&home) else {
             return;
         };
-        if unload(&home) != Unload::Never
+        if only.is_some_and(|only| only != (runtime.clone(), id.clone()))
+            || unload(&home) != Unload::Never
             || !ready(&home, &runtime, &id)
             || workers
                 .get(&home)
