@@ -8,6 +8,7 @@ import { useConnectors } from '../../stores/connectors'
 import { useMe } from '../../stores/me'
 
 import { ApprovalsTab } from './approvals'
+import { ConnectorSetupSheet } from './connector-setup'
 import { ConnectorsTab } from './connectors'
 import {
   deleteNotesQuestion,
@@ -714,7 +715,34 @@ describe('connectors page', () => {
     )
   })
 
-  it('closes the sheet once the test passes', async () => {
+  it('shows the passing test, and Enter then closes it', async () => {
+    const call = fakeRpc({
+      'hexbot.connectors.list': () => ({ connectors: [connector({})] }),
+      'hexbot.connectors.setup': () => ({
+        connector: connector({ state: 'ready', state_text: 'Connected' }),
+        test: { message: 'Connected.', ok: true }
+      })
+    })
+
+    render(<ConnectorsTab bot={bot} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up' }))
+    const token = await screen.findByLabelText('Integration token')
+    // A key it needs and does not have: nothing to test yet.
+    expect(screen.getByRole('button', { name: 'Connect and test' })).toBeDisabled()
+    fireEvent.change(token, { target: { value: 'ntn_secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    expect(await within(screen.getByRole('dialog')).findByText('Connected.')).toBeVisible()
+    expect(screen.getByText('Set up Notion')).toBeVisible()
+    // Enter is Done now, in any field (Done submits): nothing is saved twice.
+    expect(screen.getByRole('button', { name: 'Done' })).toHaveAttribute('type', 'submit')
+    fireEvent.submit(screen.getByLabelText('Integration token').closest('form')!)
+    await waitFor(() => expect(screen.queryByText('Set up Notion')).not.toBeInTheDocument())
+    expect(call.mock.calls.filter(([method]) => method === 'hexbot.connectors.setup')).toHaveLength(
+      1
+    )
+  })
+
+  it('closes on Done after a pass', async () => {
     fakeRpc({
       'hexbot.connectors.list': () => ({ connectors: [connector({})] }),
       'hexbot.connectors.setup': () => ({
@@ -728,7 +756,410 @@ describe('connectors page', () => {
       target: { value: 'ntn_secret' }
     })
     fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    expect(await within(screen.getByRole('dialog')).findByText('Connected.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(screen.queryByText('Set up Notion')).not.toBeInTheDocument())
+  })
+
+  it('sets up SearXNG with nothing typed, or with a URL of your own', async () => {
+    const search = connector({
+      fields: [
+        {
+          advanced: false,
+          help: 'Leave empty and Hexbot runs SearXNG for you.',
+          hint: null,
+          key: 'SEARXNG_URL',
+          label: 'Your own SearXNG URL (optional)',
+          optional: true,
+          provider: 'searxng',
+          secret: false,
+          set: false,
+          url: null
+        }
+      ],
+      group: 'search',
+      icon: 'glyph:search',
+      id: 'web_search',
+      name: 'Web search',
+      provider: 'searxng',
+      providers: [{ configured: false, id: 'searxng', label: 'SearXNG' }]
+    })
+
+    const call = fakeRpc({
+      'hexbot.connectors.list': () => ({ connectors: [search] }),
+      'hexbot.connectors.setup': () => ({
+        connector: search,
+        test: { message: 'SearXNG is running on this computer.', ok: true }
+      })
+    })
+
+    render(<ConnectorsTab bot={bot} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up' }))
+    // The URL is asked for up front, not under Show advanced.
+    expect(await screen.findByLabelText('Your own SearXNG URL (optional)')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('hexbot.connectors.setup', {
+        bot: 'scout',
+        bot_only: false,
+        enable_for_bot: true,
+        id: 'web_search',
+        provider: 'searxng',
+        values: {}
+      })
+    )
+    expect(await screen.findByText('SearXNG is running on this computer.')).toBeVisible()
+
+    // Typing a URL clears the result, so the new value is tested before Done.
+    fireEvent.change(screen.getByLabelText('Your own SearXNG URL (optional)'), {
+      target: { value: 'http://search.lan:8080' }
+    })
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        'hexbot.connectors.setup',
+        expect.objectContaining({ values: { SEARXNG_URL: 'http://search.lan:8080' } })
+      )
+    )
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeVisible()
+
+    // Keeping it for this bot alone is a different setup: test that one too.
+    fireEvent.click(screen.getByRole('switch', { name: 'Bot only' }))
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+  })
+
+  it('saves a new provider for every bot, and says so after the test', async () => {
+    const search = (provider: string, state: Connector['state']) =>
+      connector({
+        fields: [],
+        id: 'web_search',
+        name: 'Web search',
+        provider,
+        providers: [
+          { configured: true, id: 'tavily', label: 'Tavily' },
+          { configured: false, id: 'searxng', label: 'SearXNG' }
+        ],
+        state,
+        state_text: state
+      })
+
+    let current = search('tavily', 'error')
+
+    const call = fakeRpc({
+      'hexbot.connectors.list': () => ({ connectors: [current] }),
+      'hexbot.connectors.setup': () => {
+        current = search('searxng', 'ready')
+
+        return { connector: current, test: { message: 'Connected.', ok: true } }
+      }
+    })
+
+    render(<ConnectorsTab bot={bot} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Bot only' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Provider' }))
+    const searxng = await screen.findByRole('option', { name: 'SearXNG' })
+    fireEvent.mouseMove(searxng)
+    fireEvent.click(searxng)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        'hexbot.connectors.setup',
+        expect.objectContaining({ bot_only: false, provider: 'searxng' })
+      )
+    )
+    expect(await screen.findByText('Connected.')).toBeVisible()
+    // Now SearXNG is every bot's provider: the switch is back, and off.
+    expect(screen.getByRole('switch', { name: 'Bot only' })).not.toBeChecked()
+    expect(
+      screen.getByText('Stored once on this daemon. Every bot you turn it on for uses it.')
+    ).toBeVisible()
+  })
+
+  it('drops Bot only once a new provider is saved, even after an edit meanwhile', async () => {
+    const search = (provider: string) =>
+      connector({
+        fields: [
+          {
+            advanced: false,
+            help: '',
+            hint: null,
+            key: 'SEARXNG_URL',
+            label: 'Your own SearXNG URL (optional)',
+            optional: true,
+            provider: 'searxng',
+            secret: false,
+            set: false,
+            url: null
+          }
+        ],
+        id: 'web_search',
+        name: 'Web search',
+        provider,
+        providers: [
+          { configured: true, id: 'tavily', label: 'Tavily' },
+          { configured: false, id: 'searxng', label: 'SearXNG' }
+        ],
+        state: 'error',
+        state_text: 'error'
+      })
+
+    let current = search('tavily')
+    let answer: () => void = () => undefined
+
+    fakeRpc({
+      'hexbot.connectors.list': () => ({ connectors: [current] }),
+      'hexbot.connectors.setup': () =>
+        new Promise(resolve => {
+          answer = () => {
+            current = search('searxng')
+            resolve({ connector: current, test: { message: 'Connected.', ok: true } })
+          }
+        })
+    })
+
+    render(<ConnectorsTab bot={bot} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Bot only' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Provider' }))
+    const searxng = await screen.findByRole('option', { name: /^SearXNG/ })
+    fireEvent.mouseMove(searxng)
+    fireEvent.click(searxng)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    fireEvent.change(await screen.findByLabelText('Your own SearXNG URL (optional)'), {
+      target: { value: 'http://search.lan:8080' }
+    })
+    answer()
+    expect(await screen.findByRole('switch', { name: 'Bot only' })).not.toBeChecked()
+  })
+
+  it('keeps Bot only when the provider changes and changes back', async () => {
+    const search = connector({
+      fields: [],
+      id: 'web_search',
+      name: 'Web search',
+      provider: 'tavily',
+      providers: [
+        { configured: true, id: 'tavily', label: 'Tavily' },
+        { configured: false, id: 'searxng', label: 'SearXNG' }
+      ],
+      state: 'error',
+      state_text: 'error'
+    })
+
+    const call = fakeRpc({
+      'hexbot.connectors.list': () => ({ connectors: [search] }),
+      'hexbot.connectors.setup': () => ({
+        connector: search,
+        test: { message: 'Connected.', ok: true }
+      })
+    })
+
+    const pick = async (name: RegExp) => {
+      fireEvent.click(screen.getByRole('combobox', { name: 'Provider' }))
+      const option = await screen.findByRole('option', { name })
+      fireEvent.mouseMove(option)
+      fireEvent.click(option)
+    }
+
+    render(<ConnectorsTab bot={bot} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Bot only' }))
+    await pick(/^SearXNG/)
+    await pick(/^Tavily/)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        'hexbot.connectors.setup',
+        expect.objectContaining({ bot_only: true, provider: 'tavily' })
+      )
+    )
+  })
+
+  it('keeps what SearXNG said until Done, and never for an edit made while it tested', async () => {
+    const search = connector({
+      fields: [
+        {
+          advanced: false,
+          help: '',
+          hint: null,
+          key: 'SEARXNG_URL',
+          label: 'Your own SearXNG URL (optional)',
+          optional: true,
+          provider: 'searxng',
+          secret: false,
+          set: false,
+          url: null
+        }
+      ],
+      id: 'web_search',
+      name: 'Web search',
+      provider: 'searxng',
+      providers: [{ configured: false, id: 'searxng', label: 'SearXNG' }],
+      state: 'ready',
+      state_text: 'Ready · SearXNG'
+    })
+
+    const starting =
+      'SearXNG is still starting. Until it runs, bots search with Tavily and Wikipedia.'
+
+    let answer: (value: unknown) => void = () => undefined
+
+    const call = fakeRpc({
+      'hexbot.connectors.setup': () =>
+        new Promise(resolve => {
+          answer = resolve
+        })
+    })
+
+    const onClose = vi.fn()
+    // As Settings, Plugins opens it: no bot.
+    render(<ConnectorSetupSheet connector={search} onClose={onClose} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect and test' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('hexbot.connectors.setup', {
+        id: 'web_search',
+        provider: 'searxng',
+        values: {}
+      })
+    )
+
+    // A URL typed while the first test runs: its answer is not this URL's.
+    fireEvent.change(screen.getByLabelText('Your own SearXNG URL (optional)'), {
+      target: { value: 'http://search.lan:8080' }
+    })
+    answer({ connector: search, test: { message: starting, ok: true } })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Connect and test' })).toBeEnabled()
+    )
+    expect(screen.queryByText(starting)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+
+    // Cleared again, the next answer stays until Done.
+    fireEvent.change(screen.getByLabelText('Your own SearXNG URL (optional)'), {
+      target: { value: '' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect and test' }))
+    await waitFor(() => expect(call).toHaveBeenCalledTimes(2))
+    answer({ connector: search, test: { message: starting, ok: true } })
+    expect(await screen.findByText(starting)).toBeVisible()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('tests a saved key again, and keeps the form after a failed test', async () => {
+    const saved = connector({
+      fields: [
+        {
+          advanced: false,
+          help: 'Create an internal integration.',
+          hint: 'ntn_…',
+          key: 'NOTION_API_KEY',
+          label: 'Integration token',
+          secret: true,
+          set: true,
+          url: null
+        }
+      ],
+      state: 'error',
+      state_text: 'Failed'
+    })
+
+    fakeRpc({
+      'hexbot.connectors.setup': () => ({
+        connector: saved,
+        test: { message: 'Notion says the token is invalid.', ok: false }
+      })
+    })
+
+    const onClose = vi.fn()
+    render(<ConnectorSetupSheet connector={saved} onClose={onClose} />)
+    // Saved already: it can be tested with nothing typed.
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect and test' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Notion says the token is invalid.')
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Connect and test' })).toBeEnabled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pass when the provider it tested is picked again', async () => {
+    const search = connector({
+      fields: [],
+      id: 'web_search',
+      name: 'Web search',
+      provider: 'searxng',
+      providers: [
+        { configured: false, id: 'searxng', label: 'SearXNG' },
+        { configured: false, id: 'wikipedia', label: 'Wikipedia' }
+      ],
+      state: 'ready',
+      state_text: 'Ready · SearXNG'
+    })
+
+    fakeRpc({
+      'hexbot.connectors.setup': () => ({
+        connector: search,
+        test: { message: 'SearXNG is running on this computer.', ok: true }
+      })
+    })
+
+    render(<ConnectorSetupSheet connector={search} onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect and test' }))
+    expect(await screen.findByText('SearXNG is running on this computer.')).toBeVisible()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Provider' }))
+    const same = await screen.findByRole('option', { name: /^SearXNG/ })
+    fireEvent.mouseMove(same)
+    fireEvent.click(same)
+    expect(screen.getByText('SearXNG is running on this computer.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeVisible()
+  })
+
+  it('drops an error from a test that an edit made since has outdated', async () => {
+    const search = connector({
+      fields: [
+        {
+          advanced: false,
+          help: '',
+          hint: null,
+          key: 'SEARXNG_URL',
+          label: 'Your own SearXNG URL (optional)',
+          optional: true,
+          provider: 'searxng',
+          secret: false,
+          set: false,
+          url: null
+        }
+      ],
+      id: 'web_search',
+      name: 'Web search',
+      provider: 'searxng',
+      providers: [{ configured: false, id: 'searxng', label: 'SearXNG' }],
+      state: 'ready',
+      state_text: 'Ready · SearXNG'
+    })
+
+    let fail: () => void = () => undefined
+
+    fakeRpc({
+      'hexbot.connectors.setup': () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('Request timed out'))
+        })
+    })
+
+    render(<ConnectorSetupSheet connector={search} onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect and test' }))
+    fireEvent.change(screen.getByLabelText('Your own SearXNG URL (optional)'), {
+      target: { value: 'http://search.lan:8080' }
+    })
+    fail()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Connect and test' })).toBeEnabled()
+    )
+    expect(screen.queryByText('Request timed out')).not.toBeInTheDocument()
   })
 })
 

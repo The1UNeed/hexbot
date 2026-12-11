@@ -238,6 +238,10 @@ async fn catalog_shapes_and_errors_match_clients() {
             ["searxng", "tavily", "marginalia"].contains(&field["provider"].as_str().unwrap());
         assert_eq!(field["optional"] == true, free, "{field}");
     }
+    // A SearXNG URL of your own is asked for when SearXNG is picked, not
+    // under Show advanced.
+    let searxng = fields.iter().find(|f| f["key"] == "SEARXNG_URL").unwrap();
+    assert_eq!(searxng["advanced"], false);
     for row in rows {
         assert_eq!(row["scope"], "daemon");
         assert!(row["enabled_for_bot"].is_boolean());

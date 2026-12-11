@@ -722,6 +722,10 @@ export function Management({
     ? (mobile.rooms.find(r => r.id === panel.room!.id) ?? panel.room)
     : undefined
   const kind = panel?.kind ?? ''
+  // A keyed connector shows what saving found beside its actions. A Google or
+  // Microsoft page keeps its sign-in notices at the top, by the code to copy.
+  const resultBelow =
+    kind === 'connector' && !(panel?.data as unknown as Connector | undefined)?.account
   // The bot's chosen model, for what it offers beyond its levels.
   const chosenModel = useCurrentModel(mobile.models, {
     provider: str(values.provider),
@@ -1260,7 +1264,14 @@ export function Management({
     }, 2000)
     return () => clearInterval(timer)
   }, [signingIn, extra.login_id])
-  const set = (key: string, value: string | boolean) => setValues(v => ({ ...v, [key]: value }))
+  const set = (key: string, value: string | boolean) => {
+    setValues(v => ({ ...v, [key]: value }))
+    // A connector's result was for what it tested: an edit clears it.
+    if (resultBelow) {
+      setNotice(null)
+      setError(null)
+    }
+  }
   const field = (
     key: string,
     label: string,
@@ -2614,7 +2625,7 @@ export function Management({
                     .join(' · ')}
                   testID={`connector-provider-${p.id}`}
                   selected={values.provider === p.id}
-                  onPress={() => set('provider', p.id)}
+                  onPress={() => values.provider !== p.id && set('provider', p.id)}
                 />
               ))}
             </Group>
@@ -2676,17 +2687,33 @@ export function Management({
                 : chosen?.sign_in
                   ? 'Use subscription'
                   : 'Save credentials',
-              () =>
-                rpc('hexbot.connectors.setup', {
-                  id: c.id,
-                  provider: values.provider || undefined,
-                  ...(bot ? { bot: bot.name } : {}),
-                  values: Object.fromEntries(
-                    c.fields
-                      .filter(f => values[f.key] !== undefined && values[f.key] !== '')
-                      .map(f => [f.key, values[f.key]])
-                  )
-                }),
+              async () => {
+                const sent = values
+                const { test } = await rpc<{ test?: { message?: string; ok?: boolean } }>(
+                  'hexbot.connectors.setup',
+                  {
+                    id: c.id,
+                    provider: values.provider || undefined,
+                    ...(bot ? { bot: bot.name } : {}),
+                    values: Object.fromEntries(
+                      c.fields
+                        .filter(f => values[f.key] !== undefined && values[f.key] !== '')
+                        .map(f => [f.key, values[f.key]])
+                    )
+                  }
+                )
+                // Saving tests too; say what the test found, as the web sheet does.
+                // An own OAuth client is only saved: its test waits for the sign-in.
+                // An edit made meanwhile was not tested, so this answer is not its.
+                if (account || latestValues.current !== sent) return
+                if (test?.ok === false) {
+                  // The values are saved even when the test fails.
+                  await mobile.refresh().catch(() => {})
+                  if (latestValues.current !== sent) return
+                  throw new Error(str(test.message) || 'The test failed.')
+                }
+                if (test?.message) setNotice(test.message)
+              },
               false,
               '',
               needsSignIn
@@ -2713,6 +2740,15 @@ export function Management({
                 )
               : null}
           </Group>
+          {/* What saving or testing found, next to the actions, not above the providers. */}
+          {error && resultBelow ? (
+            <Banner message={error} tone="danger" testID="management-error" />
+          ) : null}
+          {notice && resultBelow ? (
+            <Text selectable tone="muted" testID="management-notice">
+              {notice}
+            </Text>
+          ) : null}
         </>
       )
       break
@@ -4313,8 +4349,11 @@ export function Management({
             {descriptions[kind]}
           </Text>
         ) : null}
-        {error ? <Banner message={error} tone="danger" testID="management-error" /> : null}
-        {notice ? (
+        {/* A keyed connector shows its result beside its actions. */}
+        {error && !resultBelow ? (
+          <Banner message={error} tone="danger" testID="management-error" />
+        ) : null}
+        {notice && !resultBelow ? (
           <Text selectable tone="muted" testID="management-notice">
             {notice}
           </Text>
