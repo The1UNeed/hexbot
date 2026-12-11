@@ -180,13 +180,59 @@ fn strings(p: &Value, key: &str) -> Result<Vec<String>> {
     }
 }
 fn active_bots(room: &Value) -> Vec<String> {
+    members_of_kind(room, "bot")
+}
+fn members_of_kind(room: &Value, kind: &str) -> Vec<String> {
     room["members"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["member_kind"] == "bot" && m["left_at"].is_null())
+        .filter(|m| m["member_kind"] == kind && m["left_at"].is_null())
         .filter_map(|m| m["member_id"].as_str().map(str::to_string))
         .collect()
+}
+/// The handles that name a person here, lowercased: their member id, and
+/// their name when it is one word; a bot here keeps its own handle (`local`,
+/// the owner of a single-person install, is called by name, or `@user`).
+fn person_handles(room: &Value) -> Vec<String> {
+    let bots: Vec<String> = active_bots(room).iter().map(|b| b.to_lowercase()).collect();
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    room["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["member_kind"] == "human" && m["left_at"].is_null())
+        .flat_map(|m| {
+            let id = m["member_id"]
+                .as_str()
+                .map(str::to_lowercase)
+                .filter(|id| !bots.contains(id));
+            let name = m["display_name"]
+                .as_str()
+                .map(|n| n.trim().to_lowercase())
+                .filter(|n| !n.is_empty() && n.chars().all(word) && !bots.contains(n));
+            id.into_iter().chain(name)
+        })
+        .collect()
+}
+/// Whether lowercased `mentions` tag a person here: `@user` or a person's handle.
+fn tags_person(room: &Value, mentions: &HashSet<String>) -> bool {
+    mentions.contains("user")
+        || person_handles(room)
+            .iter()
+            .any(|person| mentions.contains(person))
+}
+/// Who a bot's question in this room is for, by the handle it names:
+/// `Some(true)` a person, `Some(false)` another bot here, `None` nobody here.
+pub fn question_for_person(room: &Value, bot: &str, handle: &str) -> Option<bool> {
+    let handle = handle.trim().trim_start_matches('@').to_lowercase();
+    if tags_person(room, &HashSet::from([handle.clone()])) {
+        return Some(true);
+    }
+    active_bots(room)
+        .iter()
+        .any(|b| b.to_lowercase() == handle && !b.eq_ignore_ascii_case(bot))
+        .then_some(false)
 }
 
 pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result<Value>> {
@@ -535,13 +581,54 @@ pub fn select_responders(
         && text
             .split(|c: char| !c.is_alphanumeric())
             .any(|s| matches!(s.to_lowercase().as_str(), "user" | "human" | "you"));
-    // A Discord room has many people and nobody waits on a bot there; a bot
-    // it mentions answers even when the message asks a question.
-    if event["kind"] == "message.bot"
-        && !room["discord"].is_object()
-        && (mentions.contains("user") || human_question)
-    {
-        return (vec![], true);
+    // A bot that tags a person waits for them. One that tags another bot is
+    // asking that bot, question or not; a question for nobody in particular
+    // is the person's. A Discord room has many people and nobody waits on a
+    // bot there; a bot it mentions answers even when the message asks a
+    // question.
+    if event["kind"] == "message.bot" && !room["discord"].is_object() {
+        match event["payload"]["to"].as_array() {
+            // A reply stored before bots could ask each other (no `to`) keeps
+            // the rule it was routed by, so a restart starts no new wait.
+            None => {
+                if mentions.contains("user") || human_question {
+                    return (vec![], true);
+                }
+            }
+            // Bots its clarify asked (`turn_questions`) answer, whoever it tags;
+            // gone from the room meanwhile, the message is read as said.
+            Some(asked)
+                if active_bots(room).iter().any(|bot| {
+                    asked
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|a| a.eq_ignore_ascii_case(bot))
+                        && event["actor_id"].as_str() != Some(bot.as_str())
+                }) =>
+            {
+                let selected = active_bots(room)
+                    .into_iter()
+                    .filter(|bot| {
+                        asked
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|a| a.eq_ignore_ascii_case(bot))
+                            && event["actor_id"].as_str() != Some(bot.as_str())
+                            && !already.contains(bot)
+                    })
+                    .collect();
+                return (selected, false);
+            }
+            Some(_) => {
+                let tags_bot = active_bots(room).iter().any(|bot| {
+                    event["actor_id"].as_str() != Some(bot.as_str())
+                        && mentions.contains(&bot.to_lowercase())
+                });
+                if tags_person(room, &mentions) || (human_question && !tags_bot) {
+                    return (vec![], true);
+                }
+            }
+        }
     }
     let mut active = active_bots(room);
     // In Discord a bot is addressed only by what was said once it was in the
@@ -557,9 +644,13 @@ pub fn select_responders(
             })
         });
     }
+    // A bot naming itself does not answer its own message.
+    let speaker = (event["kind"] == "message.bot")
+        .then(|| event["actor_id"].as_str())
+        .flatten();
     let mentioned: Vec<&String> = active
         .iter()
-        .filter(|b| mentions.contains(&b.to_lowercase()))
+        .filter(|b| mentions.contains(&b.to_lowercase()) && speaker != Some(b.as_str()))
         .collect();
     let mut selected: Vec<String> = mentioned
         .iter()
@@ -780,7 +871,7 @@ pub fn render_prompt(
         );
     }
     format!(
-        "Room: {}\nYou are @{bot}. Members: {members}{memory}\n\nTranscript since your last turn:\n{transcript}\n\nRoom rules:\n- Reply once. Say (pass) when you have nothing to add.\n- Add what the others have not said, and speak only for yourself.\n- Mention a member by @handle to bring them in.\n- Mention @user when you need the human, then wait.\n- Do not reveal private conversations.",
+        "Room: {}\nYou are @{bot}. Members: {members}{memory}\n\nTranscript since your last turn:\n{transcript}\n\nRoom rules:\n- Reply once. Say (pass) when you have nothing to add.\n- Add what the others have not said, and speak only for yourself.\n- Mention a member by @handle to bring them in.\n- Ask a bot by mentioning it; it answers without the human.\n- Mention @user, or a person's @handle, only when you need that person's answer, then wait.\n- Do not reveal private conversations.",
         room["name"].as_str().unwrap_or("")
     )
 }
@@ -1556,6 +1647,47 @@ impl RoomEngine {
         );
         Ok(event)
     }
+    /// The room waits on its owner for `bot`'s message `trigger`, unless they
+    /// spoke after it: checked and written at once, so an answer landing now
+    /// leaves no stale wait. Still unanswered a while, it wakes their phones.
+    fn wait_on_human(
+        &self,
+        owner: &str,
+        room: &str,
+        bot: Option<&str>,
+        trigger: i64,
+    ) -> Result<bool> {
+        get(&self.home, owner, room)?;
+        let mut conn = db::open(&self.home)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let answered: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM room_events WHERE room_id=? AND kind='message.user' AND seq>?)",
+            params![room, trigger],
+            |r| r.get(0),
+        )?;
+        if answered {
+            return Ok(false);
+        }
+        let event = append_with_conn(
+            &tx,
+            room,
+            "waiting.human",
+            "bot",
+            bot,
+            json!({"trigger_seq":trigger}),
+        )?;
+        tx.commit()?;
+        self.events.emit(
+            owner,
+            None,
+            "hexbot.rooms.event",
+            json!({"room_id":room,"event":event}),
+        );
+        if let Some(bot) = bot {
+            crate::dreaming::heartbeat::push_room_wait_later(&self.home, room, bot, trigger);
+        }
+        Ok(true)
+    }
     /// Processes durable triggers in sequence; only one worker owns a room.
     pub async fn drain(&self, owner: &str, room_id: &str) -> Result<()> {
         let mut after_seq = 0;
@@ -1591,18 +1723,16 @@ impl RoomEngine {
                     .flatten()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect();
+                // A message the room once waited on the human for stays the
+                // human's, even where the rules read it differently now.
+                if event["waited"] == 1 {
+                    after_seq = seq;
+                    continue;
+                }
                 let (selected, waiting) = select_responders(&room, &event, &done);
                 if waiting {
-                    let waited = event["waited"] == 1;
-                    if !waited {
-                        self.emit(
-                            owner,
-                            room_id,
-                            "waiting.human",
-                            "bot",
-                            event["actor_id"].as_str(),
-                            json!({"trigger_seq":seq}),
-                        )?;
+                    // The human has spoken since: an older message waits for nobody.
+                    if self.wait_on_human(owner, room_id, event["actor_id"].as_str(), seq)? {
                         return Ok(());
                     }
                 } else if !selected.is_empty() {
@@ -1937,6 +2067,8 @@ impl RoomEngine {
         // Sample `before_seq` after `ensure` reconciles any entries left behind
         // by a crashed previous process so recovered calls never bleed into this turn.
         let before_seq = turn_message_seq(&self.home, &stored);
+        let read_seq = before_seq.is_some();
+        let before_seq = before_seq.unwrap_or(0);
         let live = opened.as_ref().ok().cloned();
         if let Some(live) = &live {
             db::open(&self.home)?.execute(
@@ -2013,6 +2145,15 @@ impl RoomEngine {
                 if !asks.is_empty() {
                     payload["asks"] = json!(asks);
                 }
+                // Unsure where this turn began, it names nobody rather than
+                // an earlier turn's bots.
+                let asked = if read_seq {
+                    turn_questions(&self.home, &stored, before_seq)
+                } else {
+                    vec![]
+                };
+                // Always set, empty or not: it marks a reply routed by these rules.
+                payload["to"] = json!(asked);
                 self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
                 Ok(Some((bot.into(), answer.into())))
             }
@@ -2035,7 +2176,7 @@ impl RoomEngine {
     }
 }
 
-fn turn_message_seq(home: &Path, stored: &str) -> i64 {
+fn turn_message_seq(home: &Path, stored: &str) -> Option<i64> {
     crate::runtime_store::open(home)
         .and_then(|conn| {
             Ok(conn.query_row(
@@ -2044,7 +2185,7 @@ fn turn_message_seq(home: &Path, stored: &str) -> i64 {
                 |r| r.get(0),
             )?)
         })
-        .unwrap_or(0)
+        .ok()
 }
 
 /// Collect the teammates a bot asked during one room turn in first-call order:
@@ -2145,6 +2286,65 @@ fn turn_asks(home: &Path, stored: &str, turn: &str, before_seq: i64) -> Result<V
         }
     }
     Ok(asks)
+}
+
+/// The bots this turn's `clarify` calls asked (`clarify_route`, which only
+/// routes to a bot here), lowercased, in order: the reply is their question
+/// to answer, whoever else it tags.
+fn turn_questions(home: &Path, stored: &str, before_seq: i64) -> Vec<String> {
+    // A result answers the oldest open call with its id: some servers reuse
+    // ids such as call_0 across a turn's messages.
+    let mut calls: HashMap<String, std::collections::VecDeque<Value>> = HashMap::new();
+    let mut asked: Vec<String> = Vec::new();
+    let Ok(conn) = crate::runtime_store::open(home) else {
+        return asked;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq WHERE m.session_id=?1 AND m.seq>?2 AND (p.active IS NULL OR p.active=1) ORDER BY m.seq",
+    ) else {
+        return asked;
+    };
+    let Ok(rows) = stmt.query_map(params![stored, before_seq], |r| r.get::<_, String>(0)) else {
+        return asked;
+    };
+    for message in rows
+        .flatten()
+        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
+    {
+        match message["role"].as_str() {
+            Some("assistant") => {
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    if call["function"]["name"] == "clarify"
+                        && let Some(id) = call["id"].as_str()
+                    {
+                        let args = match &call["function"]["arguments"] {
+                            Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+                            other => other.clone(),
+                        };
+                        calls.entry(id.to_owned()).or_default().push_back(args);
+                    }
+                }
+            }
+            Some("tool") if message["name"] == "clarify" => {
+                let args = message["tool_call_id"]
+                    .as_str()
+                    .and_then(|id| calls.get_mut(id))
+                    .and_then(|open| open.pop_front())
+                    .unwrap_or(Value::Null);
+                let routed = message["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with(crate::runtime::ROUTED_QUESTION));
+                if routed && let Some(to) = args["to"].as_str() {
+                    let to = to.trim().trim_start_matches('@').to_lowercase();
+                    if !to.is_empty() && !asked.contains(&to) {
+                        asked.push(to);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    asked
 }
 
 fn usage(home: &Path, bot: &str, stored: Option<&str>, since: Option<f64>) -> (i64, i64, f64) {
@@ -2440,6 +2640,53 @@ mod approval_tests {
 #[cfg(test)]
 mod ask_tests {
     use super::*;
+
+    #[test]
+    fn turn_questions_names_the_bots_a_routed_clarify_asked_this_turn() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        let rt = crate::runtime_store::open(home.path()).unwrap();
+        let routed = format!("{} Ask it.", crate::runtime::ROUTED_QUESTION);
+        let rows = [
+            // An earlier turn's question, before before_seq.
+            json!({"role":"assistant","tool_calls":[{"id":"old","type":"function","function":{"name":"clarify","arguments":"{\"to\":\"cat\"}"}}]}),
+            json!({"role":"tool","name":"clarify","tool_call_id":"old","text":routed}),
+            json!({"role":"assistant","tool_calls":[
+                {"id":"a","type":"function","function":{"name":"clarify","arguments":"{\"to\":\"@Fox\",\"question\":\"When?\"}"}},
+                {"id":"b","type":"function","function":{"name":"clarify","arguments":"{\"to\":\"alice\",\"question\":\"Which?\"}"}}
+            ]}),
+            json!({"role":"tool","name":"clarify","tool_call_id":"a","text":routed}),
+            // A person answered this one on a card: not a bot's question.
+            json!({"role":"tool","name":"clarify","tool_call_id":"b","text":"Blue"}),
+        ];
+        for (seq, row) in rows.iter().enumerate() {
+            rt.execute(
+                "INSERT INTO native_messages(session_id,seq,message_json) VALUES('s',?1,?2)",
+                params![seq as i64 + 1, row.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(turn_questions(home.path(), "s", 2), vec!["fox".to_string()]);
+        // A server that reuses call_0 in every message still pairs each result with its call.
+        let reused = [
+            json!({"role":"assistant","tool_calls":[{"id":"call_0","type":"function","function":{"name":"clarify","arguments":"{\"to\":\"fox\"}"}}]}),
+            json!({"role":"tool","name":"clarify","tool_call_id":"call_0","text":"Blue"}),
+            json!({"role":"assistant","tool_calls":[{"id":"call_0","type":"function","function":{"name":"clarify","arguments":"{\"to\":\"cat\"}"}}]}),
+            json!({"role":"tool","name":"clarify","tool_call_id":"call_0","text":routed}),
+        ];
+        for (seq, row) in reused.iter().enumerate() {
+            rt.execute(
+                "INSERT INTO native_messages(session_id,seq,message_json) VALUES('r',?1,?2)",
+                params![seq as i64 + 1, row.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(turn_questions(home.path(), "r", 0), vec!["cat".to_string()]);
+        assert_eq!(
+            turn_questions(home.path(), "s", 0),
+            vec!["cat".to_string(), "fox".to_string()]
+        );
+    }
 
     #[test]
     fn turn_asks_keeps_pre_delivery_rejected_calls_in_order_without_fake_bot_messages() {

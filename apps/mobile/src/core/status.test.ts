@@ -41,8 +41,10 @@ describe('waitingStatus', () => {
     ).toEqual({ label: { object: 'notes.md', verb: 'Reading' }, mood: 'reading' })
     // A command is never quoted.
     expect(
-      waitingStatus({ ...emptyTurn(), tools: [tool({ action: 'rm -rf ./x', args: { command: 'rm -rf ./x' } })] })
-        .label
+      waitingStatus({
+        ...emptyTurn(),
+        tools: [tool({ action: 'rm -rf ./x', args: { command: 'rm -rf ./x' } })]
+      }).label
     ).toEqual({ object: 'a command', verb: 'Running' })
   })
 
@@ -53,5 +55,22 @@ describe('waitingStatus', () => {
       mood: 'listening'
     })
     expect(waitingStatus({ ...asking, checking: 'Checking this step' }).label.verb).toBe('Working…')
+    // A question names the bot it asks; one for the user names nobody.
+    const question = (args: Record<string, unknown>) =>
+      waitingStatus(
+        { ...emptyTurn(), tools: [tool({ action: 'Which?', args, name: 'clarify' })] },
+        () => 'Biology'
+      ).label
+    expect(question({ to: '@biology' })).toEqual({ object: 'Biology', verb: 'Asking' })
+    expect(question({})).toEqual({ object: 'you', verb: 'Asking' })
+    // The owner's handle (`local`) is no bot: the question asks you.
+    const forOwner = waitingStatus(
+      {
+        ...emptyTurn(),
+        tools: [tool({ action: 'Which?', args: { to: '@local' }, name: 'clarify' })]
+      },
+      handle => (handle === 'biology' ? 'Biology' : undefined)
+    )
+    expect(forOwner.label).toEqual({ object: 'you', verb: 'Asking' })
   })
 })

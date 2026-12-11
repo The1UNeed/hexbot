@@ -2547,14 +2547,15 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
     Some(result)
 }
 /// Hidden instructions Hexbot's Pi extension adds to a chat: the todo list
-/// after a compaction and the note that carries a run on after a model
-/// failure, with the same model or the fallback.
+/// after a compaction, the note that carries a run on after a model
+/// failure, with the same model or the fallback, and the note that tells an
+/// older bot-to-bot thread where its questions for the other bot go.
 /// Neither the user nor the bot said them.
 pub(crate) fn hexbot_instruction(kind: &Value, hidden: bool) -> bool {
     hidden
         && kind
             .as_str()
-            .is_some_and(|kind| matches!(kind, "hexbot_todo" | "hexbot_fallback"))
+            .is_some_and(|kind| matches!(kind, "hexbot_todo" | "hexbot_fallback" | "hexbot_peer"))
 }
 /// Pi log records the live runtime never journals: Pi's empty system/tool
 /// catalog updates and Hexbot's hidden instructions. Only recovery records

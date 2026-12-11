@@ -6,10 +6,13 @@ import { daemonIdPattern, PUSH_TARGETS_MAX, PUSHES_PER_MINUTE, pushTokenPattern,
 // Only ids and tokens: the notification's words are Connect's own (lib/push.ts).
 const schema = z.object({
   targets: z.array(z.object({ token: z.string().regex(pushTokenPattern), device: z.string().regex(daemonIdPattern) }).strict()).min(1).max(PUSH_TARGETS_MAX),
-  // Without a section, a silent push that only sets the number on the icon, so it needs one.
+  // A section or a room to open, never both. Without one, a silent push that only sets the number on the icon, so it needs one.
   section: z.string().regex(daemonIdPattern).optional(),
+  room: z.string().regex(daemonIdPattern).optional(),
   badge: z.number().int().min(0).max(9999).optional(),
-}).strict().refine(body => body.section !== undefined || body.badge !== undefined, { message: "A push without a section sets the icon's number" });
+}).strict()
+  .refine(body => body.section === undefined || body.room === undefined, { message: "A push opens a section or a room, not both" })
+  .refine(body => body.section !== undefined || body.room !== undefined || body.badge !== undefined, { message: "A push without a section or room sets the icon's number" });
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const daemon = await requireDaemon(request); if (daemon instanceof NextResponse) return daemon;
   const body = await parseJson(request, schema); if (body instanceof NextResponse) return body;

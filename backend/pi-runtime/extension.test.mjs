@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fileBridgeReply} from './fixtures/pi-files.mjs';
-import hexbot, {canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, mcpReadOnly, vaultIds, listed, hider, redactor, redactingOperations, HIDDEN} from './extension.ts';
+import hexbot, {peerNote, canonicalPath, credentialPath, protectedPath, shellEnvironment, sanitizeSearchResult, hostWriteTier, escapeMcpValues, fileRequestTitle, FILE_TRANSPORT_LIMIT, terminalComputer, mcpReadOnly, vaultIds, listed, hider, redactor, redactingOperations, HIDDEN} from './extension.ts';
 
 // Scans read the user's own Git configuration. These tests use none, so the
 // developer's ~/.gitconfig and system config cannot change their results.
@@ -73,6 +73,39 @@ test('a native tool names its Pi call, so a card it shows names the call too', a
   await f.tools.hexbot_mail.execute('call-42', {action:'draft'}, undefined, undefined, f.ctx);
   assert.deepEqual(f.requests.find(request => request.name === 'hexbot_mail'), {name:'hexbot_mail', args:{action:'draft'}, id:'call-42'});
 });
+test('a question for a bot asks the daemon and shows no card; one for a person shows the card', async t => {
+  const f = fixture(t, 'smart', [], {tools:[{name:'clarify', parameters:{type:'object', properties:{}}}]});
+  const titles = [];
+  f.ctx.ui.input = async (title) => {
+    titles.push(title);
+    if (title.startsWith('__HEXBOT_CLARIFY__')) return 'Blue';
+    const request = JSON.parse(title.slice('__HEXBOT_TOOL__'.length));
+    return JSON.stringify({result: request.args.to === 'alice' ? {person:true} : {to:'fox', text:'Not shown to the user. Ask @fox in your reply.'}});
+  };
+  const ask = async args => (await f.tools.clarify.execute('call-1', args, undefined, undefined, f.ctx)).content[0].text;
+  assert.equal(await ask({question:'Which colour?', to:'@fox'}), 'Not shown to the user. Ask @fox in your reply.');
+  assert.deepEqual(titles, ['__HEXBOT_TOOL__' + JSON.stringify({name:'clarify', args:{question:'Which colour?', to:'@fox'}, id:'call-1'})]);
+  for (const args of [{question:'Which colour?'}, {question:'Which colour?', to:'user'}, {question:'Which colour?', to:'alice'}]) {
+    titles.length = 0;
+    assert.equal(await ask(args), 'Blue');
+    assert.equal(titles.at(-1), '__HEXBOT_CLARIFY__' + JSON.stringify(args));
+    assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
+  }
+});
+test('a bot thread frozen before clarify took to is told once where its questions for the other bot go', () => {
+  const old = [{name:'clarify', parameters:{type:'object', properties:{question:{type:'string'}}}}];
+  const fresh = [{name:'clarify', parameters:{type:'object', properties:{to:{type:'string'}, question:{type:'string'}}}}];
+  // A chat or a thread with the current schema never reads its history.
+  const unread = () => { throw new Error('history read'); };
+  assert.match(peerNote('fox', old, () => []), /ask it in your reply/);
+  assert.match(peerNote('fox', old, () => []), /@fox/);
+  assert.equal(peerNote('fox', old, () => [{type:'custom_message', customType:'hexbot_peer'}]), null);
+  assert.equal(peerNote('fox', fresh, unread), null);
+  // A thread without clarify has no questions to place.
+  assert.equal(peerNote('fox', [], unread), null);
+  assert.equal(peerNote(null, old, unread), null);
+  assert.equal(peerNote('', old, unread), null);
+});
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
@@ -81,6 +114,10 @@ test('a card comes only from the bot\'s own call, never from code', async t => {
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
   }
+  // A question for a bot is the bot's own call too; its answer comes back in the chat.
+  const routed = await nested('clarify', {question: 'Which?', to: '@fox'});
+  assert.equal(routed?.block, true);
+  assert.match(routed.reason, /answer comes back in the chat/);
   // Reading stays open to code, and the bot's own call shows its card.
   assert.equal(await nested('hexbot_mail', {action: 'search'}), undefined);
   assert.equal(await nested('hexbot_plugins', {action: 'list'}), undefined);

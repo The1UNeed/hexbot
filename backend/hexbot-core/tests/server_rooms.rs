@@ -531,9 +531,12 @@ async fn the_owner_answers_room_approvals_and_questions_and_opening_the_room_res
     assert_eq!(asked.owner, "alice");
     let card = asked.frame["params"].clone();
     sent(&mut events);
+    // The card names its room, live and replayed, so its notification opens it.
+    assert_eq!(card["payload"]["room_id"], json!(room));
     let again = open(&mut events).await;
     assert_eq!(again.len(), 1);
     assert_eq!(again[0]["type"], "clarify.request");
+    assert_eq!(again[0]["payload"]["room_id"], json!(room));
     assert_eq!(
         again[0]["payload"]["questions"],
         card["payload"]["questions"]

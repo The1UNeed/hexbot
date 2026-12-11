@@ -8,6 +8,7 @@
 //! reaches the chat's context with the user's next message there. A checklist
 //! with nothing on it skips the run without calling the model.
 use super::*;
+use crate::services::Opens;
 
 /// The checklist, beside SOUL.md in the bot's profile.
 pub(crate) const FILE: &str = "HEARTBEAT.md";
@@ -435,7 +436,7 @@ async fn send_push(home: &Path, message: &str) -> Result<Vec<Value>> {
         home,
         row["owner_id"].as_str().unwrap_or(""),
         &targets,
-        Some(row["section_id"].as_str().unwrap_or("")),
+        Some(Opens::Section(row["section_id"].as_str().unwrap_or(""))),
         badge,
     )
     .await?;
@@ -487,13 +488,13 @@ async fn wake(
     home: &Path,
     owner: &str,
     targets: &[Value],
-    section: Option<&str>,
+    opens: Option<Opens<'_>>,
     badge: i64,
 ) -> Result<Vec<Value>> {
     let mut gone = vec![];
     let mut tickets = vec![];
     for batch in targets.chunks(20) {
-        let (lost, sent) = crate::services::push(home, batch, section, badge).await?;
+        let (lost, sent) = crate::services::push(home, batch, opens, badge).await?;
         gone.extend(lost);
         tickets.extend(sent);
     }
@@ -737,7 +738,14 @@ pub(crate) fn push_reply_later(home: &Path, section: &str, done_at: f64) {
                     None => return Ok(()),
                 }
             };
-            let tickets = wake(&home, &owner, &targets, Some(&section), badge).await?;
+            let tickets = wake(
+                &home,
+                &owner,
+                &targets,
+                Some(Opens::Section(&section)),
+                badge,
+            )
+            .await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -795,12 +803,74 @@ pub(crate) fn bot_chat(conn: &rusqlite::Connection, section: &str) -> Result<boo
     .is_empty())
 }
 
-/// The owner to wake about a card in `section`: its bot's chat, with Notify me on.
+/// The owner to wake about a card in `section`: its bot's chat, or a thread
+/// where another bot asked it (its question for the user waits there), with
+/// Notify me on.
 fn card_owner(conn: &rusqlite::Connection, section: &str) -> Result<Option<String>> {
     Ok(common::rows(
         conn,
-        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot WHERE s.id=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1",
+        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot WHERE s.id=? AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1",
         &[&section],
+    )?
+    .pop()
+    .and_then(|row| row["owner_id"].as_str().map(str::to_owned)))
+}
+
+/// The owner and room to wake about a card in a bot's room conversation
+/// (`stored`), with that bot's Notify me on; none for an archived room.
+fn room_card_owner(conn: &rusqlite::Connection, stored: &str) -> Result<Option<(String, String)>> {
+    Ok(common::rows(
+        conn,
+        "SELECT r.owner_id,r.id FROM room_sessions rs JOIN rooms r ON r.id=rs.room_id JOIN bots b ON b.name=rs.bot WHERE rs.stored_session_id=? AND r.archived_at IS NULL AND b.notify=1",
+        &[&stored],
+    )?
+    .pop()
+    .and_then(|row| Some((row["owner_id"].as_str()?.to_owned(), row["id"].as_str()?.to_owned()))))
+}
+
+/// A room started waiting on its owner for `bot`'s message `trigger`
+/// (`waiting.human`, rooms.rs). Still waiting after CARD_PUSH_DELAY, with
+/// nothing said since, it wakes the owner's phones to open the room, as a
+/// card does; `bot`'s Notify me switch silences it.
+pub(crate) fn push_room_wait_later(home: &Path, room: &str, bot: &str, trigger: i64) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let (home, room, bot) = (home.to_owned(), room.to_owned(), bot.to_owned());
+    handle.spawn(async move {
+        tokio::time::sleep(CARD_PUSH_DELAY).await;
+        let result = async {
+            let (owner, targets, badge) = {
+                let conn = db::open(&home)?;
+                let Some(owner) = room_wait_owner(&conn, &room, &bot, trigger)? else {
+                    return Ok(());
+                };
+                let targets = phones(&conn, &owner)?;
+                let badge = unread_total(&conn, &owner)?;
+                (owner, targets, badge)
+            };
+            let tickets = wake(&home, &owner, &targets, Some(Opens::Room(&room)), badge).await?;
+            forget_removed_apps(&home, tickets).await
+        };
+        if let Err(error) = result.await {
+            eprintln!("Room wait push: {}", error.message);
+        }
+    });
+}
+
+/// The owner a room still waits on for `trigger`: its latest event is that
+/// wait, nobody spoke after the bot asked (an answer can land just before the
+/// wait is written), the room is not archived, and `bot` has Notify me on.
+fn room_wait_owner(
+    conn: &rusqlite::Connection,
+    room: &str,
+    bot: &str,
+    trigger: i64,
+) -> Result<Option<String>> {
+    Ok(common::rows(
+        conn,
+        "SELECT r.owner_id FROM rooms r JOIN bots b ON b.name=?2 AND b.notify=1 JOIN room_events e ON e.room_id=r.id AND e.seq=(SELECT MAX(seq) FROM room_events WHERE room_id=r.id) WHERE r.id=?1 AND r.archived_at IS NULL AND e.kind='waiting.human' AND json_extract(e.payload_json,'$.trigger_seq')=?3 AND NOT EXISTS(SELECT 1 FROM room_events m WHERE m.room_id=r.id AND m.seq>?3 AND m.kind='message.user')",
+        &[&room, &bot, &trigger],
     )?
     .pop()
     .and_then(|row| row["owner_id"].as_str().map(str::to_owned)))
@@ -863,18 +933,25 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
         }
         let home = key.0;
         let result = async {
-            let (owner, targets, badge) = {
+            // A card in a room's conversation opens the room.
+            let (owner, room, targets, badge) = {
                 let conn = db::open(&home)?;
-                match card_owner(&conn, &section)? {
-                    Some(owner) => {
-                        let targets = phones(&conn, &owner)?;
-                        let badge = unread_total(&conn, &owner)?;
-                        (owner, targets, badge)
-                    }
-                    None => return Ok(()),
-                }
+                let (owner, room) = match card_owner(&conn, &section)? {
+                    Some(owner) => (owner, None),
+                    None => match room_card_owner(&conn, &section)? {
+                        Some((owner, room)) => (owner, Some(room)),
+                        None => return Ok(()),
+                    },
+                };
+                let targets = phones(&conn, &owner)?;
+                let badge = unread_total(&conn, &owner)?;
+                (owner, room, targets, badge)
             };
-            let tickets = wake(&home, &owner, &targets, Some(&section), badge).await?;
+            let opens = match &room {
+                Some(room) => Opens::Room(room),
+                None => Opens::Section(&section),
+            };
+            let tickets = wake(&home, &owner, &targets, Some(opens), badge).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -1503,7 +1580,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_and_replies_notify_only_from_a_bots_own_chat() {
+    fn replies_notify_from_a_bots_own_chat_and_cards_from_its_threads_too() {
         let home = tempfile::tempdir().unwrap();
         db::migrate(home.path()).unwrap();
         let conn = db::open(home.path()).unwrap();
@@ -1521,10 +1598,65 @@ mod tests {
         assert!(bot_chat(&conn, "quiet").unwrap());
         assert_eq!(card_owner(&conn, "chat").unwrap().as_deref(), Some("alice"));
         assert_eq!(card_owner(&conn, "quiet").unwrap(), None);
-        for section in ["thread", "checkins", "old", "missing"] {
+        // A question for the user from a bot another bot asked wakes them too.
+        assert!(!bot_chat(&conn, "thread").unwrap());
+        assert_eq!(
+            card_owner(&conn, "thread").unwrap().as_deref(),
+            Some("alice")
+        );
+        for section in ["checkins", "old", "missing"] {
             assert!(!bot_chat(&conn, section).unwrap(), "{section}");
             assert_eq!(card_owner(&conn, section).unwrap(), None, "{section}");
         }
+    }
+
+    #[test]
+    fn a_room_card_and_a_room_still_waiting_on_its_owner_open_the_room() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO bots(name,owner_id) VALUES ('owl','alice'),('fox','alice');
+             UPDATE bots SET notify=0 WHERE name='fox';
+             INSERT INTO rooms(id,name,owner_id) VALUES ('room','Plans','alice');
+             INSERT INTO rooms(id,name,owner_id,archived_at) VALUES ('old','Old','alice',6);
+             INSERT INTO room_sessions(room_id,bot,stored_session_id) VALUES
+              ('room','owl','s-owl'),('room','fox','s-fox'),('old','owl','s-old');
+             INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES
+              ('room',1,'message.user','human','alice','{}'),
+              ('room',2,'message.bot','bot','owl','{}'),
+              ('room',3,'waiting.human','bot','owl','{\"trigger_seq\":2}'),
+              ('old',1,'message.bot','bot','owl','{}'),
+              ('old',2,'waiting.human','bot','owl','{\"trigger_seq\":1}');",
+        )
+        .unwrap();
+        assert_eq!(
+            room_card_owner(&conn, "s-owl").unwrap(),
+            Some(("alice".into(), "room".into()))
+        );
+        // Notify me off, an archived room, or no room: no push.
+        for stored in ["s-fox", "s-old", "chat"] {
+            assert_eq!(room_card_owner(&conn, stored).unwrap(), None, "{stored}");
+        }
+        assert_eq!(
+            room_wait_owner(&conn, "room", "owl", 2).unwrap().as_deref(),
+            Some("alice")
+        );
+        assert_eq!(room_wait_owner(&conn, "room", "fox", 2).unwrap(), None);
+        assert_eq!(room_wait_owner(&conn, "room", "owl", 1).unwrap(), None);
+        assert_eq!(room_wait_owner(&conn, "old", "owl", 1).unwrap(), None);
+        // Anything said since, the room is no longer waiting: no push.
+        conn.execute_batch(
+            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',4,'message.user','human','alice','{}')",
+        )
+        .unwrap();
+        assert_eq!(room_wait_owner(&conn, "room", "owl", 2).unwrap(), None);
+        // An answer that landed just before the wait was written: no push either.
+        conn.execute_batch(
+            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',5,'waiting.human','bot','owl','{\"trigger_seq\":2}')",
+        )
+        .unwrap();
+        assert_eq!(room_wait_owner(&conn, "room", "owl", 2).unwrap(), None);
     }
 
     #[test]

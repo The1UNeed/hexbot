@@ -184,6 +184,8 @@ export interface ApprovalRequestPayload {
   form?: EmailDraftForm | PluginForm | SignInForm | VaultSecretForm
   reason?: string
   request_id?: string
+  /** Set for a card in a bot's conversation in a room: its notification opens the room. */
+  room_id?: string
   rule?: string
   title?: string
   tool?: string
@@ -2221,7 +2223,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       effects.notify({
         body:
           payload.title ?? payload.command ?? payload.reason ?? 'A bot is asking for permission.',
-        sectionId: transcript?.sectionId,
+        sectionId: payload.room_id ? `room:${payload.room_id}` : transcript?.sectionId,
         title:
           payload.form?.kind === 'sign_in'
             ? 'Sign-in needed'
@@ -2271,7 +2273,9 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
       effects.notify({
         body: questions[0]?.question ?? 'A bot has a question for you.',
-        sectionId: get().bySession[sessionId]?.sectionId,
+        sectionId: payload.room_id
+          ? `room:${payload.room_id}`
+          : get().bySession[sessionId]?.sectionId,
         title: 'Needs you'
       })
     },

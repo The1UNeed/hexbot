@@ -110,6 +110,22 @@ function fileOperations(ctx: any, callId: string, tool: string, target: string, 
   };
 }
 
+/**
+ * What a bot-to-bot thread frozen before `clarify` took `to` is told once,
+ * after the message, so the cached prefix stays: its questions for the bot
+ * that messaged it go in its reply, not on a card that notifies the user.
+ * Null where `peer` is no bot, the thread's `clarify` takes `to`, or `entries`
+ * (what the model still reads) already hold the note.
+ */
+export function peerNote(peer: unknown, tools: any[], entries: () => any[]): string | null {
+  if (typeof peer !== 'string' || !peer) return null;
+  const clarify = Array.isArray(tools) ? tools.find(tool => tool?.name === 'clarify') : undefined;
+  if (!clarify || clarify.parameters?.properties?.to) return null;
+  // Read only for an old bot thread: a chat's history is not walked on every turn.
+  if (entries().some(entry => entry?.type === 'custom_message' && entry.customType === 'hexbot_peer')) return null;
+  return `When you need something from @${peer}, the bot that messages you here, ask it in your reply and end your turn: it answers in this conversation. Use clarify only for what the user alone can answer, as it shows the user a card and notifies them.`;
+}
+
 /** A call that shows the user a card in the chat: a question, a draft, a sign-in or a plugin. */
 function showsCard(tool: string, input: any): boolean {
   const action = input?.action;
@@ -275,8 +291,10 @@ export default function hexbot(pi: any) {
   const gate = async (event: any, ctx: any) => {
     // A card the user answers in the chat comes from the bot's own call, never
     // from code: only its own call keeps the answered card in the chat's history.
+    // A question for a bot too: the room reads whom it asked from that call.
     if (event.parentToolCallId && showsCard(event.toolName, event.input)) {
-      return {block: true, reason: `Call ${event.toolName} yourself, not from code: the user answers it on a card in the chat.`};
+      const where = event.toolName === 'clarify' ? 'its answer comes back in the chat' : 'the user answers it on a card in the chat';
+      return {block: true, reason: `Call ${event.toolName} yourself, not from code: ${where}.`};
     }
     const allowed: AllowedCall = {mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input),
       ...(event.toolName === 'bash' ? {computer: computerOf(event.input)} : {})};
@@ -756,6 +774,10 @@ export default function hexbot(pi: any) {
         }
       } catch {}
     }
+    // What the model still reads: a note a summary folded away is told again.
+    const sessions = ctx.sessionManager;
+    const note = peerNote(live.peerBot, config.tools, () => sessions?.buildContextEntries?.() ?? sessions?.getEntries?.() ?? []);
+    if (note) return {systemPrompt: prompt, message: {customType: 'hexbot_peer', content: note, display: false}};
     return {systemPrompt: prompt};
   });
   pi.on('session_compact', async (_event: any, ctx: any) => {
@@ -825,6 +847,17 @@ export default function hexbot(pi: any) {
         if (signal?.aborted) throw new Error('Tool interrupted');
         if (tool.name === 'clarify') {
           if (!args.question && !args.questions?.length) throw new Error('A question is required');
+          // A question for a bot is never a card: the daemon says how to ask
+          // it. One for a person comes back as `person` and shows the card.
+          // Bare `user` is the person; `@user` may name a bot called user.
+          const to = typeof args.to === 'string' ? args.to.trim() : '';
+          if (to && to.toLowerCase() !== 'user') {
+            const reply = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({ name: tool.name, args, id }), undefined, { signal });
+            if (reply === undefined) throw new Error('Tool interrupted');
+            const result = JSON.parse(reply);
+            if (result.error) throw new Error(result.error);
+            if (result.result?.person !== true) return { content: [{ type: 'text', text: String(result.result?.text ?? '') }], details: result.result ?? {} };
+          }
           const answer = await ctx.ui.input('__HEXBOT_CLARIFY__' + JSON.stringify(args));
           return { content: [{ type: 'text', text: answer ?? 'The question was cancelled.' }], details: {} };
         }
