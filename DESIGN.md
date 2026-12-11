@@ -129,7 +129,11 @@ Three nouns, each with one page.
 - **Plugins** are what bots can use: connectors (a service such as Gmail,
   Notion or web search), MCP servers, and skills. The user connects a
   plugin once on the daemon, then chooses the bots that get it. Installing
-  or turning one on always asks the user, even in Bypass.
+  or turning one on always asks the user, even in Bypass. Setting up a
+  connector saves and tests it in one step, and needs only the fields it
+  cannot work without: SearXNG with no URL runs on the daemon's computer.
+  What the test found stays on screen until the user clicks Done; an edit
+  returns to the test.
 - **Environments** are where bots work: the bots' computer (a shared Cua
   Linux sandbox), this computer (the daemon's own), and any client the
   user turns into an environment. Each environment decides what it shares:
