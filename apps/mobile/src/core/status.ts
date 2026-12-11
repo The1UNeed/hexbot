@@ -1,5 +1,6 @@
 import {
   phaseLabel,
+  questionFor,
   stepLabel,
   stepMood,
   type StepMood,
@@ -23,7 +24,7 @@ export interface Waiting {
  */
 export function waitingStatus(
   turn: Pick<TurnState, 'checking' | 'interim' | 'tools'>,
-  nameOf: (handle: string) => string = handle => handle
+  nameOf: (handle: string) => string | undefined = handle => handle
 ): Waiting {
   const step = turn.checking ? undefined : turn.tools.findLast(tool => tool.status === 'running')
   if (!step) {
@@ -33,9 +34,15 @@ export function waitingStatus(
       : { label: phaseLabel('thinking'), mood: 'thinking' }
   }
   const label = stepLabel({ args: step.args, name: step.name, summary: step.action })
+  // A question names the bot it asks; one for a person (the owner, say) asks you.
+  const object =
+    step.name === 'message_bot' && label.object
+      ? (nameOf(label.object) ?? label.object)
+      : step.name === 'clarify'
+        ? questionFor(step.args) && nameOf(questionFor(step.args))
+        : undefined
   return {
-    label:
-      step.name === 'message_bot' && label.object ? { ...label, object: nameOf(label.object) } : label,
+    label: object ? { ...label, object } : label,
     mood: stepMood({ args: step.args, name: step.name, summary: step.action })
   }
 }

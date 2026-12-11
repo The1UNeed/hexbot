@@ -45,6 +45,8 @@ export interface ClarifyRequestPayload {
   question?: string
   questions?: { choices?: null | string[]; multi_select?: boolean; qid: string; question: string }[]
   request_id?: string
+  /** Set for a card in a bot's conversation in a room: its notification opens the room. */
+  room_id?: string
 }
 
 export interface ClarifyRequest {

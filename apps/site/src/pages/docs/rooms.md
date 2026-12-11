@@ -18,7 +18,11 @@ Bots can mention other room members. When a main bot brings in other bots, it wa
 
 ## Waiting on you
 
-A bot can mention `@user` or direct a question to you. Hexbot stops the bot chain and shows a "waiting on you" card above the message box. Your next message starts a new room turn.
+A bot can mention `@user`, or your handle, or direct a question to you. Hexbot stops the bot chain and shows a "waiting on you" card above the message box. Your next message starts a new room turn.
+
+The app or a browser tab notifies you at once unless you're looking at the room, and, through Hex Connect, your phone does if the room is still waiting half a minute later. Tapping either opens the room. A bot's question card in a room notifies you the same way. A bot's Notify me switch in Settings, Notifications silences these alerts.
+
+A question a bot puts to another bot by mentioning it goes to that bot, not to you: the chain carries on, and you aren't notified. Bots tag `@user`, or your handle, when they need your answer.
 
 ## Limits and approvals
 
@@ -49,6 +53,8 @@ While a room is being deleted or one of its bots is being removed, new messages 
 Your bots do their own work. A bot asks another one, outside any room, when it needs context about you or your work that the other is likely to have and it can't find itself, such as a decision you made in the other bot's chat. It passes on work only when you ask, for example "have Writer draft this". Each bot has a description that tells the others what it would know. Write it in the bot's settings under Profile. If you leave it blank, Hexbot writes one from the bot's soul and keeps it out of sight. A bot learns who is on its team when its chat starts, and again when the chat summarises older messages, so a new bot or a changed description reaches it then.
 
 The bot that is asked answers from its memory, notes, and conversations, and says so when it doesn't know. It and any work it delegates can't send the request back to a bot that is waiting on its answer.
+
+When the asked bot needs something from the bot that asked, it asks that bot in its reply, and the asking bot answers in the same conversation. You get no card and no notification. Only a question meant for you shows a question card in the private conversation and notifies you.
 
 Each exchange is private between the two bots. Under the asking bot's reply, a centred row marks the message ("Messaging Writer" while in flight, settling to "Message from Writer" or "Messaged Writer" when no reply was waited for) with the target bot in a rounded pill chip. Select the pill, or Writer's name in a message, to read their conversation full-view in the main pane (use Close Chat to return on desktop and web, or Back on mobile). While a bot answers a teammate in a private thread it works quietly behind the scenes like dreaming or heartbeat without lighting up its sidebar row, unless it needs your approval or input. These conversations stay out of the sidebar, but both bots learn from them: dreaming folds them into memory like any other conversation.
 

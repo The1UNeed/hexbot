@@ -876,11 +876,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
       act(() => mobile.activate(daemon))
       return
     }
-    // A room, from a notice shown while the app was open.
+    // A page or sheet over the conversation closes, even over the same one:
+    // the tap is to see it.
+    const closeOverConversation = () => {
+      setPanels([])
+      setBotPage(null)
+      setComputerOpen(false)
+      setAddDaemon(false)
+      setSwitcherOpen(false)
+      setConnectDaemons(null)
+      setSearchOpen(false)
+      setFilesOpen(false)
+      setFile(null)
+      setVisual(null)
+      setQuestion(null)
+    }
+    // A room, from a notice or a push.
     const r = tapped.room ? mobile.rooms.find(item => item.id === tapped.room) : undefined
     if (r) {
       openedTap.current = tapped.key
       clearTapped()
+      closeOverConversation()
       act(() => mobile.openRoom(r))
       return
     }
@@ -889,6 +905,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     if (!s || !b) return
     openedTap.current = tapped.key
     clearTapped()
+    closeOverConversation()
     act(() => mobile.openSection(b, s))
   }, [
     tapped?.key,
@@ -1875,7 +1892,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // What the bot does right now, from the step it runs: "Opening Taobao".
     waiting:
       mobile.chat.busy && !mobile.chat.streaming
-        ? waitingStatus(mobile.chat, handle => botByName(handle)?.display_name ?? handle)
+        ? waitingStatus(mobile.chat, handle => {
+            const bot = mobile.bots.find(b => b.name.toLowerCase() === handle.toLowerCase())
+            return bot ? bot.display_name || bot.name : undefined
+          })
         : undefined,
     onSend: send,
     comments: route?.kind === 'section' ? chatComments : undefined,

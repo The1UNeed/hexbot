@@ -353,6 +353,27 @@ describe('history projection', () => {
     expect(message?.clarifies).toBeUndefined()
   })
 
+  it('skips a question for a bot, which showed no card', () => {
+    const [message] = messagesFromHistory([
+      {
+        role: 'assistant',
+        text: 'Hi.',
+        tool_calls: [
+          { function: { arguments: '{"question":"Which?","to":"fox"}', name: 'clarify' }, id: 'c1', type: 'function' }
+        ]
+      },
+      {
+        name: 'clarify',
+        role: 'tool',
+        text: 'Not shown to the user. @fox messaged you, so it answers your questions.',
+        tool_call_id: 'c1',
+        tool_id: 'c1'
+      }
+    ] as Parameters<typeof messagesFromHistory>[0])
+
+    expect(message?.clarifies).toBeUndefined()
+  })
+
   it('numbers a batch whose ids are not text, as the daemon does', () => {
     const [message] = messagesFromHistory([
       {

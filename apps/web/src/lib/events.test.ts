@@ -2,6 +2,7 @@ import type { GatewayEvent } from '@hermes/shared'
 
 import { useBots } from '../stores/bots'
 import { useMe } from '../stores/me'
+import { useRooms } from '../stores/rooms'
 import { useSections } from '../stores/sections'
 import {
   emptyTranscript,
@@ -12,7 +13,7 @@ import {
 } from '../stores/transcripts'
 import fixtures from '../test/fixtures/streaming-turn.json'
 
-import { routeEvent } from './events'
+import { ROOM_WAIT_SETTLE_MS, routeEvent } from './events'
 import { OPEN_SECTION_EVENT } from './notify'
 import type { Bot, Section } from './types'
 
@@ -376,6 +377,144 @@ describe('event routing', () => {
       type: 'approval.request'
     } as unknown as GatewayEvent)
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('notifies when a room waits on you, with the words that asked, unless Notify me is off', async () => {
+    const notify = vi.fn()
+    setTranscriptEffects({ notify })
+    useBots.setState({
+      byName: {
+        fox: { display_name: 'Fox', name: 'fox', notify: false } as Bot,
+        owl: { display_name: 'Owl', name: 'owl' } as Bot
+      }
+    })
+    useRooms.setState({
+      byId: { plans: { id: 'plans', members: [], name: 'Plans' } as never },
+      eventsByRoom: {}
+    })
+
+    const event = (seq: number, kind: string, actor: string, payload: Record<string, unknown>) =>
+      routeEvent({
+        payload: {
+          event: {
+            actor_id: actor,
+            actor_kind: 'bot',
+            created_at: 1,
+            kind,
+            payload,
+            room_id: 'plans',
+            seq
+          },
+          room_id: 'plans'
+        },
+        type: 'hexbot.rooms.event'
+      } as unknown as GatewayEvent)
+
+    vi.useFakeTimers()
+    event(1, 'message.bot', 'owl', { text: '@user Friday or Saturday?' })
+    event(2, 'waiting.human', 'owl', { trigger_seq: 1 })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify).toHaveBeenCalledWith({
+      body: '@user Friday or Saturday?',
+      sectionId: 'room:plans',
+      title: 'Owl in Plans'
+    })
+    notify.mockClear()
+    // Answered from another client before the wait got here: no notification.
+    event(5, 'message.bot', 'owl', { text: '@user Lunch or dinner?' })
+    event(6, 'message.user', 'alice', { text: 'Dinner' })
+    event(7, 'waiting.human', 'owl', { trigger_seq: 5 })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify).not.toHaveBeenCalled()
+    // A reconnect replays the wait before the answer that followed it: no notification.
+    event(8, 'message.bot', 'owl', { text: '@user Tea or coffee?' })
+    event(9, 'waiting.human', 'owl', { trigger_seq: 8 })
+    event(10, 'message.user', 'alice', { text: 'Tea' })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify).not.toHaveBeenCalled()
+    // A bot whose Notify me is off: no notification, though nobody answered.
+    event(11, 'message.bot', 'fox', { text: '@user Which venue?' })
+    event(12, 'waiting.human', 'fox', { trigger_seq: 11 })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify).not.toHaveBeenCalled()
+    // A room deleted while the wait settled: no notification.
+    event(13, 'message.bot', 'owl', { text: '@user Still there?' })
+    event(14, 'waiting.human', 'owl', { trigger_seq: 13 })
+    const original = useRooms.getState().refreshOne
+    const refreshOne = vi.fn(async () => 'gone' as const)
+    useRooms.setState({ byId: {}, refreshOne } as never)
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(refreshOne).toHaveBeenCalledWith('plans'))
+    expect(notify).not.toHaveBeenCalled()
+    useRooms.setState({ refreshOne: original })
+  })
+
+  it('reads a room the list has not loaded before it notifies about its wait', async () => {
+    const notify = vi.fn()
+    setTranscriptEffects({ notify })
+    useBots.setState({ byName: { owl: { display_name: 'Owl', name: 'owl' } as Bot } })
+    const original = useRooms.getState().refreshOne
+
+    const refreshOne = vi.fn(async () => {
+      useRooms.setState({ byId: { plans: { id: 'plans', members: [], name: 'Plans' } as never } })
+
+      return 'present' as const
+    })
+
+    useRooms.setState({ byId: {}, eventsByRoom: {}, refreshOne } as never)
+    vi.useFakeTimers()
+    routeEvent({
+      payload: {
+        event: {
+          actor_id: 'owl',
+          actor_kind: 'bot',
+          created_at: 1,
+          kind: 'waiting.human',
+          payload: { trigger_seq: 1 },
+          room_id: 'plans',
+          seq: 2
+        },
+        room_id: 'plans'
+      },
+      type: 'hexbot.rooms.event'
+    } as unknown as GatewayEvent)
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    vi.useRealTimers()
+    await vi.waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ sectionId: 'room:plans', title: 'Owl in Plans' })
+      )
+    )
+    useRooms.setState({ refreshOne: original })
+  })
+
+  it('notifies about a card in a room conversation with the room, before the room turn loads', () => {
+    const notify = vi.fn()
+    setTranscriptEffects({ notify })
+    useBots.setState({ byName: { owl: { display_name: 'Owl', name: 'owl' } as Bot } })
+    useSections.setState({ byId: {}, liveSessionId: {} })
+    routeEvent({
+      payload: {
+        bot: 'owl',
+        question: 'Which day?',
+        request_id: 'rq',
+        room_id: 'plans',
+        section_id: 'stored-owl'
+      },
+      session_id: 'live-room-owl',
+      type: 'clarify.request'
+    } as unknown as GatewayEvent)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ body: 'Which day?', sectionId: 'room:plans' })
+    )
+    notify.mockClear()
+    routeEvent({
+      payload: { bot: 'owl', request_id: 'ra', room_id: 'plans', tool: 'terminal' },
+      session_id: 'live-room-owl',
+      type: 'approval.request'
+    } as unknown as GatewayEvent)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ sectionId: 'room:plans' }))
   })
 
   it("honours a private thread's bot, which no section list names", () => {

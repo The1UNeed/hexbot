@@ -84,7 +84,6 @@ const COMPUTER: Record<string, WorkLabel> = {
 
 /** Steps whose words never change. */
 const FIXED: Record<string, WorkLabel> = {
-  clarify: { object: 'you', verb: 'Asking' },
   codemode: { object: 'code', verb: 'Running' },
   cronjob_manage: { object: 'a scheduled job', verb: 'Setting up' },
   delegate_task: { object: 'a task', verb: 'Handing off' },
@@ -248,7 +247,10 @@ export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
         return label
       }
 
-      return { object: action === 'launch' ? capital(short(target)) : pageName(target), verb: 'Opening' }
+      return {
+        object: action === 'launch' ? capital(short(target)) : pageName(target),
+        verb: 'Opening'
+      }
     }
 
     case 'hexbot_mail': {
@@ -363,6 +365,10 @@ export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
       return text(args.action) === 'write'
         ? { object: 'its checklist', verb: 'Updating' }
         : { object: 'its checklist', verb: 'Reading' }
+
+    // A question for a bot names it where the bots are known (steps.ts, status.ts).
+    case 'clarify':
+      return { object: 'you', verb: 'Asking' }
     case 'message_bot': {
       const to = text(args.to) || context
 
@@ -372,6 +378,16 @@ export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
     default:
       return FIXED[step.name] ?? { object: humanize(step.name), verb: 'Using' }
   }
+}
+
+/**
+ * The handle a `clarify` call names in its `to`, other than `user`. Only a
+ * bot's is named on screen: a question for a person shows you its card.
+ */
+export function questionFor(args: unknown): string {
+  const handle = text(record(args).to).replace(/^@/, '')
+
+  return handle.toLowerCase() === 'user' ? '' : handle
 }
 
 /** What the bot does between steps. */
@@ -390,15 +406,39 @@ export const phaseLabel = (phase: WorkPhase): WorkLabel => PHASES[phase]
 export const labelText = (label: WorkLabel) =>
   label.object ? `${label.verb} ${label.object}` : label.verb
 
-const SEARCHING = new Set(['ls', 'search_files', 'session_search', 'skills_list', 'web_search', 'x_search'])
+const SEARCHING = new Set([
+  'ls',
+  'search_files',
+  'session_search',
+  'skills_list',
+  'web_search',
+  'x_search'
+])
 
 const READING = new Set(['read_file', 'skill_view', 'vision_analyze', 'web_extract'])
 
 const WRITING = new Set(['hexbot_show_html', 'patch', 'skill_manage', 'todo_list', 'write_file'])
 
-const WORKSPACE_READS = new Set(['calendars', 'chats', 'download', 'list', 'lists', 'read', 'where'])
+const WORKSPACE_READS = new Set([
+  'calendars',
+  'chats',
+  'download',
+  'list',
+  'lists',
+  'read',
+  'where'
+])
 
-const WORKSPACE_WRITES = new Set(['add', 'append', 'create', 'draft', 'replace', 'update', 'upload', 'write'])
+const WORKSPACE_WRITES = new Set([
+  'add',
+  'append',
+  'create',
+  'draft',
+  'replace',
+  'update',
+  'upload',
+  'write'
+])
 
 const LISTENING = new Set(['clarify', 'delegate_task', 'message_bot'])
 

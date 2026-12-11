@@ -123,6 +123,16 @@ function RootLayout() {
     // A notification click names the section it is about. Clicked as the app
     // starts, it waits for the sections list to name the bot.
     const openSection = (section: string) => {
+      // A room, or a bot's conversation in one (`room:<room>:…`, page-visible.ts).
+      const room = /^room:([^:]+)/.exec(section)?.[1]
+
+      if (room) {
+        useUi.getState().closeThread()
+        void navigate({ params: { room }, to: '/r/$room' })
+
+        return
+      }
+
       const inMainShell = () =>
         /^\/(?:b\/[^/]+\/s\/[^/]+|r\/[^/]+)$/.test(pathnameRef.current ?? '')
 

@@ -1192,6 +1192,12 @@ impl Runtime {
         if (kind.starts_with("approval.") || kind.starts_with("clarify.")) && payload.is_object() {
             payload["bot"] = json!(s.bot);
             payload["section_id"] = json!(s.stored);
+            // A card in a room's conversation names the room, which its notification opens.
+            if kind.ends_with(".request")
+                && let Ok(Some(room)) = crate::rooms::session_room_id(&self.home, &s.stored)
+            {
+                payload["room_id"] = json!(room);
+            }
             // Unanswered a while, a card wakes the owner's phones; replays push no second time.
             if let Some(request) = payload["request_id"].as_str() {
                 match kind {
@@ -5246,6 +5252,9 @@ impl Runtime {
                     .iter()
                     .any(|input| input.in_pi && !input.preflight && input.answered.is_some())
         );
+        // The bot that messages this one in a bot-to-bot thread, which answers
+        // its questions (`clarify_route`).
+        saved["peerBot"] = json!(s.peer_bot);
         saved["canAsk"] = json!(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?) OR EXISTS(SELECT 1 FROM room_sessions WHERE stored_session_id=?)",
             params![s.stored,s.stored], |r| r.get::<_,bool>(0)
@@ -6272,6 +6281,15 @@ impl Runtime {
             // Adoptions never get here: `answer_adoption` handles them.
             "hexbot_session_prompt" => self.refresh_prompt(s, common::required(args, "current")?),
             "delegate_task" => self.delegate(s, args).await,
+            // Only a question with `to` comes here; one for a person is a card.
+            "clarify" => clarify_route(
+                &self.home,
+                &s.owner,
+                &s.bot,
+                &s.stored,
+                s.peer_bot.as_deref(),
+                args,
+            ),
             "message_bot" => {
                 let target_hint = args["to"].as_str().unwrap_or("").to_owned();
                 let mut delivered_section: Option<String> = None;
@@ -8791,7 +8809,7 @@ fn base_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "message_bot",
-            "description": "Ask another of the user's bots, one to one, for context about the user or their work that it likely has and you can't find yourself. It is not a subagent: do your own work, and send it a task only when the user asks you to. Pick the bot from your Team list. The exchange is private between you two; the user can open it. With wait true (the default) you get the reply; with wait false you keep working and the reply arrives later.",
+            "description": "Ask another of the user's bots, one to one, for context about the user or their work that it likely has and you can't find yourself. It is not a subagent: do your own work, and send it a task only when the user asks you to. Pick the bot from your Team list. The exchange is private between you two; the user can open it. With wait true (the default) you get the reply; with wait false you keep working and the reply arrives later. When the reply is a question for you, answer it with message_bot to the same bot: your exchange continues where it left off.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -8874,10 +8892,11 @@ fn base_tools() -> Vec<Value> {
         }),
         json!({
             "name": "clarify",
-            "description": "Ask one question or a batch of questions and wait for the user to answer.",
+            "description": CLARIFY_DESCRIPTION,
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "to": { "type": "string", "description": "Who answers: user (the default), a person's @handle in a room, or the @handle of a bot: the one that messaged you, or a bot in this room" },
                     "question": { "type": "string" },
                     "choices": { "type": "array", "items": { "type": "string" } },
                     "multi_select": { "type": "boolean" },
@@ -8899,6 +8918,8 @@ fn base_tools() -> Vec<Value> {
         }),
     ]
 }
+
+const CLARIFY_DESCRIPTION: &str = "Ask one question or a batch of questions and wait for the answer. A question for the user shows them a card and notifies them, so ask them only what they alone can answer. When another bot messaged you, or you are in a room, set `to` to a bot's @handle to ask that bot instead: the user is not notified.";
 
 /// Largest visual the tool takes, in bytes of HTML.
 const SHOW_HTML_MAX: usize = 512 * 1024;
@@ -9284,6 +9305,68 @@ fn parse_validation_received_args(text: &str) -> Option<Value> {
         .into_iter::<Value>()
         .next()
         .and_then(std::result::Result::ok)
+}
+
+/// How a `clarify` reply routed to a bot starts. History tells it from a
+/// user's answer by it (`clarifyFromHistory` in apps/web/src/lib/api.ts).
+pub(crate) const ROUTED_QUESTION: &str = "Not shown to the user.";
+
+/// Where a `clarify` call with `to` goes. A person answers on a card, which
+/// notifies them (`{"person":true}`). A bot never sees a card: the asking bot
+/// in a bot-to-bot thread, or a bot in this room, reads the question in this
+/// bot's reply, so the user is not notified.
+fn clarify_route(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    stored: &str,
+    peer: Option<&str>,
+    args: &Value,
+) -> Result<Value> {
+    let raw = args["to"].as_str().unwrap_or("").trim();
+    let to = raw.trim_start_matches('@');
+    // `user` is the person, unless `@user` names the bot that asked here.
+    let names_peer = raw.starts_with('@') && peer.is_some_and(|p| p.eq_ignore_ascii_case(to));
+    if to.is_empty() || (to.eq_ignore_ascii_case("user") && !names_peer) {
+        return Ok(json!({"person":true}));
+    }
+    if to.eq_ignore_ascii_case(bot) {
+        return Err(Error::new(
+            4202,
+            "You can't ask yourself. Leave out `to` to ask the user.",
+        ));
+    }
+    if let Some(peer) = peer {
+        return if peer.eq_ignore_ascii_case(to) {
+            Ok(json!({"to":peer,"text":format!(
+                "{ROUTED_QUESTION} @{peer} messaged you, so it answers your questions: end your turn now with this question as your reply. Its answer comes back in this conversation."
+            )}))
+        } else {
+            Err(Error::new(
+                4202,
+                format!(
+                    "Only @{peer}, the bot that messaged you, or the user can answer a question here. Leave out `to` to ask the user."
+                ),
+            ))
+        };
+    }
+    if let Some(room) = crate::rooms::session_room_id(home, stored)? {
+        let room = crate::rooms::get(home, owner, &room)?;
+        return match crate::rooms::question_for_person(&room, bot, to) {
+            Some(true) => Ok(json!({"person":true})),
+            Some(false) => Ok(json!({"to":to,"text":format!(
+                "{ROUTED_QUESTION} End your turn now with this question in your reply, mentioning @{to}; it answers in the room."
+            )})),
+            None => Err(Error::new(
+                4202,
+                format!("Nobody named @{to} is in this room. Leave out `to` to ask the user."),
+            )),
+        };
+    }
+    Err(Error::new(
+        4202,
+        "Only the user answers questions here: leave out `to`. Ask another bot with message_bot.",
+    ))
 }
 
 /// Reports fields violating `message_bot`'s JSON schema (`to`, `text`, optional `wait`).
@@ -11416,6 +11499,77 @@ mod show_html_tests {
         ] {
             assert!(show_html(home.path(), "first", &bad).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod clarify_route_tests {
+    use super::*;
+
+    #[test]
+    fn a_question_for_a_bot_is_no_card_and_one_for_a_person_is() {
+        let home = common::TestHome::new();
+        db::migrate(home.path()).unwrap();
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO users(id,display_name,role,created_at) VALUES('alice','Alice','admin',0);INSERT INTO bots(name,owner_id) VALUES('owl','alice'),('fox','alice'),('cat','alice'),('user','alice');INSERT INTO sections(id,bot,owner_id,title) VALUES('chat','owl','alice','Chat');INSERT INTO sections(id,bot,owner_id,title,peer_bot) VALUES('from-user','owl','alice','From User','user');INSERT INTO sections(id,bot,owner_id,title,peer_bot) VALUES('thread','owl','alice','From Fox','fox');INSERT INTO rooms(id,name,owner_id) VALUES('r','R','alice');INSERT INTO room_members VALUES('r','human','alice','alice',0,NULL,0),('r','bot','owl','alice',0,NULL,0),('r','bot','fox','alice',0,NULL,0);INSERT INTO room_sessions(room_id,bot,stored_session_id) VALUES('r','owl','in-room')",
+            )
+            .unwrap();
+        let route = |stored: &str, to: &str| {
+            let peer = match stored {
+                "thread" => Some("fox"),
+                "from-user" => Some("user"),
+                _ => None,
+            };
+            clarify_route(
+                home.path(),
+                "alice",
+                "owl",
+                stored,
+                peer,
+                &json!({"to":to,"question":"Which?"}),
+            )
+        };
+        // The user, however it is spelled, answers on a card anywhere.
+        for stored in ["chat", "thread", "in-room"] {
+            for to in ["", "user", "@User"] {
+                assert_eq!(
+                    route(stored, to).unwrap(),
+                    json!({"person":true}),
+                    "{stored} {to}"
+                );
+            }
+        }
+        // In a bot-to-bot thread, the bot that asked answers in this bot's reply.
+        let asked = route("thread", "@fox").unwrap();
+        assert_eq!(asked["to"], "fox");
+        assert!(
+            asked["text"]
+                .as_str()
+                .unwrap()
+                .contains("Not shown to the user")
+        );
+        assert!(asked.get("person").is_none());
+        assert_eq!(route("thread", "cat").unwrap_err().code, 4202);
+        // In a room, any bot here is asked by mention; a person's handle is a card.
+        assert!(
+            route("in-room", "fox").unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("@fox")
+        );
+        assert_eq!(route("in-room", "alice").unwrap(), json!({"person":true}));
+        assert_eq!(route("in-room", "cat").unwrap_err().code, 4202);
+        // Nobody asks itself, and a bot's own chat has only the user to ask.
+        for stored in ["chat", "thread", "in-room"] {
+            assert_eq!(route(stored, "owl").unwrap_err().code, 4202, "{stored}");
+        }
+        assert_eq!(route("chat", "fox").unwrap_err().code, 4202);
+        // A bot named user is asked by @user where it asked; bare user is the person.
+        assert_eq!(route("from-user", "@user").unwrap()["to"], "user");
+        assert_eq!(route("from-user", "user").unwrap(), json!({"person":true}));
+        assert_eq!(route("thread", "@user").unwrap(), json!({"person":true}));
     }
 }
 

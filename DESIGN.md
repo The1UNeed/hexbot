@@ -179,9 +179,14 @@ the terminal is granted per environment.
 - **Bots talking to bots:** bots are not each other's subagents. A bot asks
   another only for context the other likely has, in a private one-to-one
   thread the user can open. It passes on work only when the user asks.
+  The asked bot puts a question for the asking bot in its reply
+  (`clarify` with `to` set to that bot): no card, no notification. Only
+  a question for the user is a card that notifies them.
 - **Rooms:** a group chat. An @-mentioned bot answers; an optional main bot
   answers when nobody is mentioned. Limits per human turn (eight bot turns,
-  token budgets) stop runaway rooms. A bot tagging a person waits.
+  token budgets) stop runaway rooms. A bot tagging a person (`@user` or
+  their handle) waits, and notifies the owner as a card does; a bot
+  tagging a bot asks that bot, question or not, and notifies nobody.
   `rooms.rs` decides who speaks.
 - **Discord rooms:** a bot joins Discord as its own app. People there are
   not the owner, so a Discord room stays Manual with no main bot, and its

@@ -1735,6 +1735,9 @@ export function clarifyQuestions(payload: ClarifyRequestPayload): ClarifyQuestio
   ]
 }
 
+/** How the daemon's reply to a `clarify` call for a bot starts: that call showed no card. */
+const ROUTED_QUESTION = 'Not shown to the user.'
+
 /**
  * A question the bot asked, rebuilt from its `clarify` call and the answer
  * the tool returned: one answer as text, a batch as a JSON object by id.
@@ -1757,6 +1760,12 @@ function clarifyFromHistory(
   }
 
   const result = typeof row.text === 'string' ? row.text : ''
+
+  // A question for a bot showed no card (`ROUTED_QUESTION` in runtime.rs).
+  if (result.startsWith(ROUTED_QUESTION)) {
+    return null
+  }
+
   let answers: Record<string, string> = {}
 
   // The private extension's reply when the question was cancelled.

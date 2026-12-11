@@ -14,7 +14,7 @@ import {
 import { pair } from './transport'
 import { presentNotice, registerPush } from './push'
 import { answerPhone, loadShares, offerPhone, setShare, type PhoneShares } from './phone'
-import { noticeFor, noticeShown, setOnScreen, settleFrom, settled } from './notices'
+import { noteSeen, noticeFor, setOnScreen, settleFrom, settled } from './notices'
 import { parsePairing, normalizeOrigin } from './links'
 import {
   answeredApproval,
@@ -1122,10 +1122,8 @@ export function useMobile() {
           rooms: roomsRef.current,
           open: onScreenId()
         })
-        if (notice) {
-          noticeShown(notice.section ?? notice.room ?? '')
-          void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
-        }
+        noteSeen(event, notice)
+        if (notice) void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
       }
       // A room's count goes up as its messages land past what its list counted.
       if (

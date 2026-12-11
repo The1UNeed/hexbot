@@ -165,6 +165,61 @@ function cardBot(payload: Record<string, unknown>, sectionId?: string | null): s
   return botOfSection(sectionId) ?? (typeof payload.bot === 'string' ? payload.bot : undefined)
 }
 
+/**
+ * A room started waiting on you: a bot tagged you, or asked the room
+ * something no other bot answers. The bot's Notify me switch silences it.
+ */
+function notifyRoomWait(roomId: string, event: RoomEvent): void {
+  if (event.kind !== 'waiting.human' || !event.actor_id || !botNotifies(event.actor_id)) {
+    return
+  }
+
+  // A reconnect replays what it missed: the answer can follow the wait.
+  const bot = event.actor_id
+
+  window.setTimeout(() => notifyStillWaiting(roomId, bot, event), ROOM_WAIT_SETTLE_MS)
+}
+
+/** How long a room's wait holds its notification while a replay catches up. */
+export const ROOM_WAIT_SETTLE_MS = 1_000
+
+function notifyStillWaiting(roomId: string, actor: string, event: RoomEvent, looked = false): void {
+  const rooms = useRooms.getState()
+  const room = rooms.byId[roomId]
+
+  // A room the list has not loaded yet is read once, then checked again.
+  if (!room && !looked) {
+    void rooms
+      .refreshOne(roomId)
+      .then(() => notifyStillWaiting(roomId, actor, event, true))
+      .catch(() => undefined)
+
+    return
+  }
+
+  // Deleted or archived meanwhile, or Notify me turned off: nothing to tell.
+  if (!room || room.archived_at || !botNotifies(actor)) {
+    return
+  }
+
+  const log = rooms.eventsByRoom[roomId] ?? []
+  const trigger = Number(event.payload.trigger_seq)
+
+  // Answered meanwhile, here or on another client.
+  if (log.some(item => item.kind === 'message.user' && item.seq > trigger)) {
+    return
+  }
+
+  const asked = log.find(item => item.seq === trigger)
+  const bot = useBots.getState().byName[actor]?.display_name ?? actor
+
+  transcriptNotify({
+    body: asked?.payload.text?.trim() || 'A bot needs your answer.',
+    sectionId: `room:${roomId}`,
+    title: `${bot} in ${room.name}`
+  })
+}
+
 /** The open transcript for an incident: the section's live session, else the id as sent. */
 function incidentSession(payload: Record<string, unknown>): null | string {
   const sections = useSections.getState()
@@ -381,6 +436,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
     case 'hexbot.rooms.event':
       if (typeof payload.room_id === 'string' && payload.event) {
         rooms.handleEvent(payload.room_id, payload.event as RoomEvent)
+        notifyRoomWait(payload.room_id, payload.event as RoomEvent)
       }
 
       return

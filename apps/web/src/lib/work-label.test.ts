@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { labelText, phaseLabel, stepLabel, stepMood } from './work-label'
+import { labelText, phaseLabel, questionFor, stepLabel, stepMood } from './work-label'
 
 const line = (name: string, args?: unknown, summary?: string) =>
   labelText(stepLabel({ args, name, summary }))
@@ -76,6 +76,12 @@ describe('stepLabel', () => {
     expect(line('memory', { action: 'note', text: 'x' })).toBe('Writing a note')
     expect(line('hexbot_soul', { action: 'write', text: 'x' })).toBe('Updating its soul')
     expect(line('message_bot', { to: 'biology', wait: false })).toBe('Messaging biology')
+  })
+
+  it('says a question asks you; the handle it names is read where bots are known', () => {
+    expect(line('clarify', { question: 'Which?' })).toBe('Asking you')
+    expect(questionFor({ question: 'Which?', to: 'user' })).toBe('')
+    expect(questionFor({ question: 'Which?', to: '@biology' })).toBe('biology')
   })
 })
 
