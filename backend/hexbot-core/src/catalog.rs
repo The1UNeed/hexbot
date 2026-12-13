@@ -3101,10 +3101,17 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                     )?;
                 }
                 _ => {
-                    tx.execute(
-                        "UPDATE sections SET done_at=NULL,unread_count=0 WHERE id=?",
-                        [id],
-                    )?;
+                    // A read may replay after a sleeping phone reconnects. Only
+                    // clear the finish it saw. Older clients omit the stamp.
+                    if tx.execute(
+                        "UPDATE sections SET done_at=NULL,unread_count=0 WHERE id=?1 AND (?2 OR done_at=?3)",
+                        params![id, p.get("done_at").is_none(), p["done_at"].as_f64()],
+                    )? > 0 {
+                        tx.execute(
+                            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=''",
+                            [id],
+                        )?;
+                    }
                 }
             }
             // None of these is a message: the bot keeps its place in the list.
@@ -3640,25 +3647,37 @@ mod parity_tests {
         assert!(section(home.path(), "alice", "first").unwrap()["title_by"].is_null());
         assert!(!adopt_section_title(home.path(), "first", "Overwrite user title").unwrap());
         // Unread messages show as a count until the chat is read on any app.
-        db::open(home.path())
-            .unwrap()
-            .execute(
-                "UPDATE sections SET done_at=1,unread_count=3 WHERE id='first'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(
-            section(home.path(), "alice", "first").unwrap()["unread_count"],
-            3
-        );
-        let read = call(
-            home.path(),
-            "alice",
-            "hexbot.sections.mark_read",
-            &json!({"id":"first"}),
+        let conn = db::open(home.path()).unwrap();
+        conn.execute(
+            "UPDATE sections SET done_at=1,unread_count=3 WHERE id='first'",
+            [],
         )
-        .unwrap()
         .unwrap();
+        assert!(crate::dreaming::heartbeat::queue_reply(&conn, "first", 1.).unwrap());
+        let pending = || {
+            !rows(
+                &conn,
+                "SELECT 1 FROM chat_pushes WHERE section_id='first'",
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        };
+        let mark = |done_at: f64| {
+            call(
+                home.path(),
+                "alice",
+                "hexbot.sections.mark_read",
+                &json!({"id":"first","done_at":done_at}),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // A read still in flight when the phone slept must leave a newer push intact.
+        assert_eq!(mark(0.5)["section"]["unread_count"], 3);
+        assert!(pending());
+        let read = mark(1.);
+        assert!(!pending());
         assert_eq!(read["section"]["unread_count"], 0);
         assert!(read["section"]["done_at"].is_null());
         assert_eq!(clean_title(&"x".repeat(100)).len(), 60);

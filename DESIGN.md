@@ -49,7 +49,9 @@ own comes later; until then, consistency beats novelty.
   on a grey canvas. Rows in a list are rounded tiles (radius 12) inset from
   the pane edge; selection and press fill the tile. Settings rows lead with
   a 28px icon chip. The composer is one glass pill holding the attach
-  button, the field and send. Switches are black when on, never tinted.
+  button, the field and send. On phones the whole chat pane ends above the
+  keyboard, so the field and Send stay in reach. Switches are black when on,
+  never tinted.
 - **Notices** sit in one card just above the composer, never as a toast
   over the screen. The card is flat: solid surface, hairline, no tint, no
   timestamp; only its icon carries the status colour. The title says what
@@ -220,7 +222,10 @@ Three nouns, each with one page.
   user sends. No approval mode lets a bot send email on its own.
 - **Reactions, tags, visuals, shared files:** a chat shows what bots say,
   not how they got there. Files a bot touches while working stay out of
-  the chat; it shares the ones the user asked for.
+  the chat; it shares the ones the user asked for. Chats and rooms show the
+  words as they arrive and keep one copy of the finished reply.
+  Pictures and visuals load separately and can be retried in place. The
+  history keeps references to photos you sent so they open on other clients.
 - **Visuals** run directly in the chat on every client. They fill the chat
   column and grow with the page up to 2,000 pixels, then scroll inside it.
   Expand opens a second view beside the chat or in a sheet on the phone.
@@ -244,10 +249,21 @@ Three nouns, each with one page.
 - **One socket, made for a bad link.** Every client speaks JSON-RPC over one
   WebSocket at `/api/ws`, extended by `hexbot.*` methods. A request carries
   a key and runs once however often it is sent. Events have a position, and
-  a new socket resumes from the last one seen. Large answers arrive in
-  compressed pieces. Losing the socket never blanks the page: the app keeps
-  what it shows, waits and carries on. The wire types in
+  a new socket resumes from the last one seen. A phone can do the same after
+  a brief sleep. The client tries for 30 seconds and gives the first new
+  send during a drop a fresh 30 seconds. Retrying an unconfirmed message
+  keeps its ID in both chats and rooms. A second draft stays separate
+  until the first send is confirmed or discarded.
+- **Send less.** On a remote link, clients can ask for compressed answers
+  and repeated pieces of a streamed reply can share the message's identity.
+  Uploads start small and grow with the link. Tool screenshots stay with
+  the bot unless it shares them. The wire types in
   `apps/web/src/lib/types.ts` are the protocol reference.
+- **Phone notifications.** The daemon saves a pending notification with
+  each successful chat reply, heartbeat message or job message. A reply
+  waits four seconds for someone to see it. Retries survive a restart, skip
+  phones the push service already accepted and expire after six hours.
+  A covered chat or a lost connection cannot silence an unseen reply.
 - **Auth:** a browser on the daemon's computer signs in with a one-time
   link; other clients pair with a one-time code or QR and get a long-lived,
   revocable device token. The daemon listens on localhost until the user

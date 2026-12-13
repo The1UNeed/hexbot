@@ -307,7 +307,7 @@ describe('one chat per bot', () => {
       // Closing the thread brings the covered chat into view and marks it read.
       act(() => useUi.getState().closeThread())
       await waitFor(() =>
-        expect(call).toHaveBeenCalledWith('hexbot.sections.mark_read', { id: 'chat' })
+        expect(call).toHaveBeenCalledWith('hexbot.sections.mark_read', { done_at: 99, id: 'chat' })
       )
       expect(sectionShown('chat')).toBe(true)
     } finally {

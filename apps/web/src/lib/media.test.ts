@@ -22,6 +22,23 @@ describe('splitAttached', () => {
     })
   })
 
+  it('merges kept photos with ordinary files once and ignores unrelated paths', () => {
+    const clip = kept('clip.mp4')
+    const photo = kept('photo.png')
+    const text = `Trip\n\nAttached files:\n${clip}\n${photo}`
+
+    const restored = splitAttached(text, [
+      photo,
+      '/other.png',
+      null,
+      kept('map.png'),
+      kept('notes.txt')
+    ])
+
+    expect(restored.text).toBe('Trip')
+    expect(restored.files.map(file => file.name)).toEqual(['clip.mp4', 'photo.png', 'map.png'])
+  })
+
   it('keeps words you wrote under the same heading', () => {
     const quoted = 'Summarize this email:\n\nAttached files:\nThe invoice will follow tomorrow.'
 

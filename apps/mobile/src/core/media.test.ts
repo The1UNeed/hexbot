@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 const files = vi.hoisted(() => ({
   download: vi.fn(),
+  exists: true,
   written: [] as { name: string; content: string; encoding?: string }[]
 }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
@@ -11,6 +12,7 @@ vi.mock('expo-file-system', () => ({
     create() {}
   },
   File: class {
+    exists = files.exists
     static downloadFileAsync = files.download
     uri: string
     constructor(
@@ -28,7 +30,21 @@ vi.mock('expo-file-system', () => ({
 import { fileCopy, mediaUri } from './media'
 
 beforeEach(() => {
+  files.exists = true
   files.written = []
+})
+
+it('replaces a cached copy purged while the phone was asleep', async () => {
+  const read = vi.fn(async () => ({
+    data_url: 'data:image/png;base64,AA==',
+    mime: 'image/png',
+    name: 'shot.png'
+  }))
+  const first = await mediaUri('d:/art/shot.png', read)
+  files.exists = false
+  const next = await mediaUri('d:/art/shot.png', read)
+  expect(next).not.toBe(first)
+  expect(read).toHaveBeenCalledTimes(2)
 })
 
 it('keeps one copy of a daemon file on the phone and plays from it', async () => {

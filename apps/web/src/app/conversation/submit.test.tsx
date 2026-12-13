@@ -163,7 +163,9 @@ it.each(['durable-id', 'replacement-id'])(
     reopenedId = id
     render(<ConversationColumn />)
     await send()
-    await waitFor(() => expect(accepted).toHaveLength(1))
+    // The mock records acceptance before its answer reaches the composer.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(''))
+    expect(accepted).toHaveLength(1)
     expect(submits).toBe(2)
     expect(opens).toBe(2)
     expect(accepted[0]).toMatchObject({ session_id: id, text: 'Read my plan' })
@@ -172,7 +174,6 @@ it.each(['durable-id', 'replacement-id'])(
     expect(
       useTranscripts.getState().bySession[id]?.messages.filter(message => message.role === 'user')
     ).toHaveLength(1)
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
   }
 )
 

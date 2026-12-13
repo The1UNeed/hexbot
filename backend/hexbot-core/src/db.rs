@@ -92,12 +92,17 @@ CREATE TABLE IF NOT EXISTS heartbeats(
  summary TEXT NOT NULL DEFAULT '', message_id TEXT);
 -- What a heartbeat posted in its bot's chat. offered_at: first handed to the
 -- chat's next turn; context_at: Pi took it into the chat's context (or the
--- second offer); push_due_at: when its phone push is next tried; NULL once
--- Connect took it, it had no one to go to, or it grew too old to send.
+-- second offer). Older daemons scheduled its phone push in push_due_at.
 CREATE TABLE IF NOT EXISTS heartbeat_messages(
  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, bot TEXT NOT NULL, section_id TEXT NOT NULL,
  heartbeat_id TEXT, text TEXT NOT NULL, created_at REAL NOT NULL, offered_at REAL, context_at REAL,
  push_due_at REAL);
+-- One outstanding reply per chat (message_id=''), plus each heartbeat or job
+-- message. After a partial delivery only the remaining device ids are kept.
+CREATE TABLE IF NOT EXISTS chat_pushes(
+ section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+ message_id TEXT NOT NULL, created_at REAL NOT NULL, due_at REAL NOT NULL,
+ pending_devices TEXT, PRIMARY KEY(section_id,message_id));
 -- Reactions: one emoji on a message in a bot's chat (reactions.rs). by_bot is
 -- the bot that left it, '' for the user. offered counts the times a user's
 -- reaction was handed to the chat's next turn; noted_at: Pi took it.
@@ -148,6 +153,7 @@ CREATE INDEX IF NOT EXISTS idx_sections_bot ON sections(bot);
 CREATE INDEX IF NOT EXISTS idx_memory_proposals_bot_pending ON memory_proposals(bot,consumed_at,created_at);
 CREATE INDEX IF NOT EXISTS idx_room_events_room_seq ON room_events(room_id,seq);
 CREATE INDEX IF NOT EXISTS idx_room_waiting_trigger ON room_events(room_id,json_extract(payload_json,'$.trigger_seq')) WHERE kind='waiting.human';
+CREATE INDEX IF NOT EXISTS idx_room_user_input ON room_events(room_id,json_extract(payload_json,'$.input_id')) WHERE kind='message.user' AND json_valid(payload_json);
 CREATE INDEX IF NOT EXISTS idx_room_turns_room_trigger ON room_turns(room_id,trigger_seq);
 CREATE INDEX IF NOT EXISTS idx_bot_messages_pair ON bot_messages(from_bot,to_bot,created_at);
 CREATE INDEX IF NOT EXISTS idx_dreams_bot_started ON dreams(bot,started_at DESC);
@@ -244,6 +250,12 @@ pub fn migrate(home: &Path) -> Result<()> {
     }
     let discord_plugin = table_exists(&transaction, "discord_plugin")?;
     transaction.execute_batch(TABLES)?;
+    transaction.execute_batch(
+        "INSERT OR IGNORE INTO chat_pushes(section_id,message_id,created_at,due_at)
+         SELECT m.section_id,m.id,m.created_at,m.push_due_at FROM heartbeat_messages m
+         JOIN sections s ON s.id=m.section_id WHERE m.push_due_at IS NOT NULL;
+         UPDATE heartbeat_messages SET push_due_at=NULL WHERE push_due_at IS NOT NULL;",
+    )?;
     // Discord became a plugin: a bot connected before keeps it, once.
     if !discord_plugin {
         transaction.execute(

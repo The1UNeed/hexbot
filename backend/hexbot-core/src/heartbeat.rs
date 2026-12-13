@@ -34,8 +34,8 @@ const EVERY: f64 = EVERY_MINUTES as f64 * 60.0;
 const DAILY_MESSAGES: i64 = 8;
 const MESSAGE_CAP: usize = 4_000;
 const SUMMARY_CAP: usize = 2_000;
-/// A phone push Connect did not take is tried again after this long.
-const PUSH_RETRY: f64 = 15.0 * 60.0;
+/// Retry soon after a failure, then back off up to this interval.
+const PUSH_RETRY_MAX: f64 = 15.0 * 60.0;
 /// A push not sent within this long is dropped, not sent late.
 const PUSH_GRACE: f64 = 6.0 * 3_600.0;
 /// Expo's advice for when push receipts are ready.
@@ -296,8 +296,12 @@ fn post(
     let id = common::id();
     let row_id = format!("heartbeat-{id}");
     tx.execute(
-        "INSERT INTO heartbeat_messages(id,owner_id,bot,section_id,heartbeat_id,text,created_at,push_due_at) VALUES (?,?,?,?,?,?,?,?)",
-        params![id, owner, bot, section, run, message, now, now],
+        "INSERT INTO heartbeat_messages(id,owner_id,bot,section_id,heartbeat_id,text,created_at) VALUES (?,?,?,?,?,?,?)",
+        params![id, owner, bot, section, run, message, now],
+    )?;
+    tx.execute(
+        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at) VALUES (?,?,?,?)",
+        params![section, id, now, now],
     )?;
     if let Some(run) = run {
         tx.execute(
@@ -319,6 +323,10 @@ fn post(
         &section,
         json!({"role":"assistant","text":message,"timestamp":now,"row_id":row_id,"heartbeat":true}),
     ) {
+        conn.execute(
+            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=?",
+            params![section, id],
+        )?;
         conn.execute("DELETE FROM heartbeat_messages WHERE id=?", [&id])?;
         if let Some(run) = run {
             conn.execute("UPDATE heartbeats SET message_id=NULL WHERE id=?", [run])?;
@@ -347,28 +355,30 @@ fn post(
         // chat shows it under its history row id.
         json!({"bot":bot,"section_id":section,"id":id,"row_id":row_id,"timestamp":now,"text":message}),
     );
-    push_later(home, &id);
+    push_later(home, &section, &id, Duration::ZERO);
     Ok(json!({"sent":true,"section":section}))
 }
 
 /// Phones get a push with no message text: Connect relays it, and chat never
 /// passes through Connect. The bot's Notify me switch silences it, as it does
 /// the app's notifications; the message still lands in the chat.
-fn push_later(home: &Path, message: &str) {
+fn push_later(home: &Path, section: &str, message: &str, delay: Duration) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    let (home, message) = (home.to_owned(), message.to_owned());
+    let (home, section, message) = (home.to_owned(), section.to_owned(), message.to_owned());
     handle.spawn(async move {
-        if let Err(error) = push(&home, &message).await {
-            eprintln!("Heartbeat push: {}", error.message);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let result = async {
+            let tickets = send_push(&home, &section, &message, common::now()).await?;
+            forget_removed_apps(&home, tickets).await
+        };
+        if let Err(error) = result.await {
+            eprintln!("Chat push: {}", error.message);
         }
     });
-}
-
-async fn push(home: &Path, message: &str) -> Result<()> {
-    let tickets = send_push(home, message).await?;
-    forget_removed_apps(home, tickets).await
 }
 
 /// An app removed from a phone shows only in the receipt, once Apple or
@@ -401,50 +411,77 @@ async fn forget_removed_apps(home: &Path, tickets: Vec<Value>) -> Result<()> {
     Ok(())
 }
 
-/// Sends a message's phone push and returns Expo's tickets. `push_due_at` is
-/// when it is next due: claiming it moves that PUSH_RETRY on, so two callers
-/// never send it at once and a failure is tried again then (`due_pushes`). It
-/// clears once Connect takes the push or there is no one to send it to.
-async fn send_push(home: &Path, message: &str) -> Result<Vec<Value>> {
-    let now = common::now();
-    let (row, targets) = {
+/// Claim a push before contacting Connect. A second worker sees a future due
+/// time. A crash leaves the push for the scheduler to try again. Recheck the
+/// chat, notification setting and current tokens on every attempt.
+async fn send_push(home: &Path, section: &str, message: &str, now: f64) -> Result<Vec<Value>> {
+    let (created, owner, targets, badge) = {
         let conn = db::open(home)?;
-        let claimed = conn.execute(
-            "UPDATE heartbeat_messages SET push_due_at=? WHERE id=? AND push_due_at<=? AND created_at>?",
-            params![now + PUSH_RETRY, message, now, now - PUSH_GRACE],
-        )?;
-        let Some(row) = common::rows(
-            &conn,
-            "SELECT m.owner_id,m.section_id,COALESCE(b.notify=1,0) AS notify FROM heartbeat_messages m LEFT JOIN bots b ON b.name=m.bot WHERE m.id=?",
-            &[&message],
-        )?
-        .pop()
-        .filter(|_| claimed == 1) else {
+        let claimed: Option<(f64, Option<String>)> = conn
+            .query_row(
+                "UPDATE chat_pushes SET due_at=?1+MIN(?2,MAX(60,?1-created_at))
+             WHERE section_id=?3 AND message_id=?4 AND due_at<=?1 AND created_at>?5
+             RETURNING created_at,pending_devices",
+                params![now, PUSH_RETRY_MAX, section, message, now - PUSH_GRACE],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((created, pending)) = claimed else {
             return Ok(vec![]);
         };
-        let owner = row["owner_id"].as_str().unwrap_or("");
-        let targets = if row["notify"] == 1 {
-            phones(&conn, owner)?
+        let owner = if message.is_empty() {
+            unread_reply(&conn, section, Some(created))?
         } else {
-            vec![]
+            card_owner(&conn, section)?
         };
-        let badge = unread_total(&conn, owner)?;
-        (row, (targets, badge))
+        let Some(owner) = owner else {
+            finish_push(&conn, section, message, created, &[])?;
+            return Ok(vec![]);
+        };
+        let mut targets = phones(&conn, &owner)?;
+        if let Some(pending) = pending {
+            let devices: Vec<String> = serde_json::from_str(&pending)
+                .map_err(|_| Error::new(5200, "Invalid queued phone ids"))?;
+            targets.retain(|t| devices.iter().any(|id| t["device"] == *id));
+        }
+        if targets.is_empty() {
+            finish_push(&conn, section, message, created, &[])?;
+            return Ok(vec![]);
+        }
+        let badge = unread_total(&conn, &owner)?;
+        (created, owner, targets, badge)
     };
-    let (targets, badge) = targets;
-    let tickets = wake(
-        home,
-        row["owner_id"].as_str().unwrap_or(""),
-        &targets,
-        Some(Opens::Section(row["section_id"].as_str().unwrap_or(""))),
-        badge,
-    )
-    .await?;
-    db::open(home)?.execute(
-        "UPDATE heartbeat_messages SET push_due_at=NULL WHERE id=?",
-        [message],
-    )?;
-    Ok(tickets)
+    let sent = wake(home, &owner, &targets, Some(Opens::Section(section)), badge).await?;
+    finish_push(&db::open(home)?, section, message, created, &sent.retry)?;
+    Ok(sent.tickets)
+}
+
+/// A late acknowledgement for one reply must never clear a newer reply.
+fn finish_push(
+    conn: &rusqlite::Connection,
+    section: &str,
+    message: &str,
+    created: f64,
+    retry: &[String],
+) -> Result<()> {
+    if retry.is_empty() {
+        conn.execute(
+            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=? AND created_at=?",
+            params![section, message, created],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE chat_pushes SET pending_devices=? WHERE section_id=? AND message_id=? AND created_at=?",
+            params![json!(retry).to_string(), section, message, created],
+        )?;
+    }
+    Ok(())
+}
+
+// Older daemons accepted some tokens too long for Connect.
+fn push_target(row: Value) -> Option<Value> {
+    let token = row["push_token"].as_str()?;
+    crate::services::valid_push_token(token).then(|| json!({"token":token,"device":row["id"]}))
 }
 
 /// The owner's phones that take pushes. Each learns which of its saved
@@ -456,7 +493,7 @@ fn phones(conn: &rusqlite::Connection, owner: &str) -> Result<Vec<Value>> {
         &[&owner],
     )?
     .into_iter()
-    .filter_map(|r| Some(json!({"token":r["push_token"].as_str()?,"device":r["id"].as_str()?})))
+    .filter_map(push_target)
     .collect())
 }
 
@@ -479,6 +516,12 @@ fn unread_total(conn: &rusqlite::Connection, owner: &str) -> Result<i64> {
     Ok(total)
 }
 
+#[derive(Default)]
+struct Delivery {
+    tickets: Vec<Value>,
+    retry: Vec<String>,
+}
+
 /// Pushes to `owner`'s phones `targets` to open `section`, with `badge` on
 /// the app's icon; with no section, silently, only to set that number.
 /// Forgets tokens Expo no longer knows, and returns the tickets to ask about
@@ -490,28 +533,58 @@ async fn wake(
     targets: &[Value],
     opens: Option<Opens<'_>>,
     badge: i64,
-) -> Result<Vec<Value>> {
-    let mut gone = vec![];
-    let mut tickets = vec![];
+) -> Result<Delivery> {
+    let mut delivery = Delivery::default();
     for batch in targets.chunks(20) {
-        let (lost, sent) = crate::services::push(home, batch, opens, badge).await?;
-        gone.extend(lost);
-        tickets.extend(sent);
+        let result = match crate::services::push(home, batch, opens, badge).await {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("Phone push: {}", error.message);
+                let status = error.data.as_ref().and_then(|d| d["status"].as_u64());
+                if matches!(status, None | Some(408 | 429 | 500..)) {
+                    delivery.retry.extend(
+                        batch
+                            .iter()
+                            .filter_map(|t| t["device"].as_str().map(str::to_owned)),
+                    );
+                }
+                continue;
+            }
+        };
+        forget_tokens(home, &result.gone)?;
+        // Connect reports a count of refused phones. Only retry when the
+        // tickets identify the others; an older Connect can omit receipts.
+        if result.failed > 0 {
+            let failed = batch
+                .iter()
+                .filter(|t| {
+                    !result.gone.iter().any(|token| t["token"] == *token)
+                        && !result
+                            .tickets
+                            .iter()
+                            .any(|ticket| ticket["token"] == t["token"])
+                })
+                .filter_map(|t| t["device"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            if failed.len() == result.failed {
+                delivery.retry.extend(failed);
+            }
+        }
+        delivery.tickets.extend(result.tickets);
     }
-    forget_tokens(home, &gone)?;
     // Connect answers even when Expo refused a phone: only a number every
     // phone took counts as sent. Otherwise the phones now show different
     // numbers, and the next change sends them all the right one.
     if !targets.is_empty() {
         let key = (home.to_owned(), owner.to_owned());
         let mut sent = badges_sent().lock().unwrap();
-        if tickets.len() == targets.len() {
+        if delivery.tickets.len() == targets.len() {
             sent.insert(key, badge);
         } else {
             sent.remove(&key);
         }
     }
-    Ok(tickets)
+    Ok(delivery)
 }
 
 /// While the app is closed, a phone's icon changes only with a push. Every
@@ -597,7 +670,7 @@ fn badge_phones(conn: &rusqlite::Connection, owner: &str) -> Result<Vec<Value>> 
         &[&owner],
     )?
     .into_iter()
-    .filter_map(|r| Some(json!({"token":r["push_token"].as_str()?,"device":r["id"].as_str()?})))
+    .filter_map(push_target)
     .collect())
 }
 
@@ -622,8 +695,8 @@ async fn send_badge(home: &Path, owner: &str) -> Result<()> {
     let Some((targets, badge)) = badge_due(home, owner)? else {
         return Ok(());
     };
-    let tickets = wake(home, owner, &targets, None, badge).await?;
-    forget_removed_apps(home, tickets).await
+    let delivery = wake(home, owner, &targets, None, badge).await?;
+    forget_removed_apps(home, delivery.tickets).await
 }
 
 /// Owners with a phone to send the icon's number to, for when the daemon
@@ -706,86 +779,43 @@ const REPLY_PUSH_DELAY: Duration = Duration::from_secs(4);
 /// A card waits longer: answering one on a computer takes a moment of thought.
 const CARD_PUSH_DELAY: Duration = Duration::from_secs(30);
 
-/// After a turn in `section` finished at `done_at` without an error. Like a
-/// heartbeat message's push, it carries no text and the bot's Notify me
-/// switch silences it. Not kept across a restart: a reply is pushed soon or
-/// not at all.
-pub(crate) fn push_reply_later(home: &Path, section: &str, done_at: f64) {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    let key = (home.to_owned(), section.to_owned());
-    newest_replies()
-        .lock()
-        .unwrap()
-        .insert(key.clone(), done_at);
-    handle.spawn(async move {
-        tokio::time::sleep(REPLY_PUSH_DELAY).await;
-        // A later reply in the same chat pushes for both.
-        if !still_newest(&key, done_at) {
-            return;
-        }
-        let (home, section) = key;
-        let result = async {
-            let (owner, targets, badge) = {
-                let conn = db::open(&home)?;
-                match unread_reply(&conn, &section, done_at)? {
-                    Some(owner) => {
-                        let targets = phones(&conn, &owner)?;
-                        let badge = unread_total(&conn, &owner)?;
-                        (owner, targets, badge)
-                    }
-                    None => return Ok(()),
-                }
-            };
-            let tickets = wake(
-                &home,
-                &owner,
-                &targets,
-                Some(Opens::Section(&section)),
-                badge,
-            )
-            .await?;
-            forget_removed_apps(&home, tickets).await
-        };
-        if let Err(error) = result.await {
-            eprintln!("Reply push: {}", error.message);
-        }
-    });
-}
-
-/// The reply each chat last finished, by daemon home and section.
-fn newest_replies() -> &'static Mutex<HashMap<(PathBuf, String), f64>> {
-    static NEWEST: OnceLock<Mutex<HashMap<(PathBuf, String), f64>>> = OnceLock::new();
-    NEWEST.get_or_init(Default::default)
-}
-
-/// Whether the reply that finished at `done_at` is still the chat's last one,
-/// forgetting it if so.
-fn still_newest(key: &(PathBuf, String), done_at: f64) -> bool {
-    let mut newest = newest_replies().lock().unwrap();
-    if newest.get(key) != Some(&done_at) {
-        return false;
-    }
-    newest.remove(key);
-    true
-}
-
-/// The owner to wake about the reply that finished in `section` at
-/// `done_at`, while nobody has read the chat since and no later turn has
-/// ended there: a failed or stopped one stamps the chat too, and must not
-/// bring back a reply already read. Only a bot's chat with
-/// its owner: not a thread between bots, not an earlier Check-ins, not
-/// archived.
-fn unread_reply(
+/// Queue in the same transaction that marks the chat unread. A later reply
+/// replaces the earlier one, including any phones left to retry.
+pub(crate) fn queue_reply(
     conn: &rusqlite::Connection,
     section: &str,
     done_at: f64,
+) -> Result<bool> {
+    if unread_reply(conn, section, None)?.is_none() {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO chat_pushes(section_id,message_id,created_at,due_at) VALUES (?,'',?,?)",
+        params![section, done_at, done_at + REPLY_PUSH_DELAY.as_secs_f64()],
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn push_reply_later(home: &Path, section: &str) {
+    push_later(home, section, "", REPLY_PUSH_DELAY);
+}
+
+/// A failed or stopped follow-up also stamps done_at. Only reading the
+/// chat or replacing the queued reply retires the previous successful one.
+/// Recheck the claimed row in case either happened after the claim.
+fn unread_reply(
+    conn: &rusqlite::Connection,
+    section: &str,
+    claimed: Option<f64>,
 ) -> Result<Option<String>> {
     Ok(common::rows(
         conn,
-        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot WHERE s.id=? AND s.done_at=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1",
-        &[&section, &done_at],
+        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot
+         WHERE s.id=?1 AND s.done_at IS NOT NULL AND s.peer_bot IS NULL
+         AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1
+         AND (?2 IS NULL OR EXISTS (SELECT 1 FROM chat_pushes
+             WHERE section_id=s.id AND message_id='' AND created_at=?2))",
+        &[&section, &claimed],
     )?
     .pop()
     .and_then(|row| row["owner_id"].as_str().map(str::to_owned)))
@@ -849,8 +879,8 @@ pub(crate) fn push_room_wait_later(home: &Path, room: &str, bot: &str, trigger: 
                 let badge = unread_total(&conn, &owner)?;
                 (owner, targets, badge)
             };
-            let tickets = wake(&home, &owner, &targets, Some(Opens::Room(&room)), badge).await?;
-            forget_removed_apps(&home, tickets).await
+            let delivery = wake(&home, &owner, &targets, Some(Opens::Room(&room)), badge).await?;
+            forget_removed_apps(&home, delivery.tickets).await
         };
         if let Err(error) = result.await {
             eprintln!("Room wait push: {}", error.message);
@@ -951,8 +981,8 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
                 Some(room) => Opens::Room(room),
                 None => Opens::Section(&section),
             };
-            let tickets = wake(&home, &owner, &targets, Some(opens), badge).await?;
-            forget_removed_apps(&home, tickets).await
+            let delivery = wake(&home, &owner, &targets, Some(opens), badge).await?;
+            forget_removed_apps(&home, delivery.tickets).await
         };
         if let Err(error) = result.await {
             eprintln!("Card push: {}", error.message);
@@ -962,19 +992,17 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
 
 /// Pushes still due: Connect did not take them, or the daemon stopped before
 /// sending. One older than PUSH_GRACE is dropped, not sent late.
-fn due_pushes(conn: &rusqlite::Connection, now: f64) -> Result<Vec<String>> {
+fn due_pushes(conn: &rusqlite::Connection, now: f64) -> Result<Vec<(String, String)>> {
     conn.execute(
-        "UPDATE heartbeat_messages SET push_due_at=NULL WHERE push_due_at IS NOT NULL AND created_at<=?",
+        "DELETE FROM chat_pushes WHERE created_at<=?",
         [now - PUSH_GRACE],
     )?;
-    Ok(common::rows(
-        conn,
-        "SELECT id FROM heartbeat_messages WHERE push_due_at<=? ORDER BY created_at",
-        &[&now],
-    )?
-    .into_iter()
-    .filter_map(|r| r["id"].as_str().map(str::to_owned))
-    .collect())
+    Ok(conn
+        .prepare(
+            "SELECT section_id,message_id FROM chat_pushes WHERE due_at<=? ORDER BY created_at",
+        )?
+        .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn forget_tokens(home: &Path, tokens: &[String]) -> Result<()> {
@@ -1160,8 +1188,8 @@ impl Dreaming {
             "DELETE FROM heartbeat_messages WHERE created_at<?",
             [now - RETENTION],
         )?;
-        for message in due_pushes(&conn, now)? {
-            push_later(&self.home, &message);
+        for (section, message) in due_pushes(&conn, now)? {
+            push_later(&self.home, &section, &message, Duration::ZERO);
         }
         if settings::get(&self.home)?["heartbeat_enabled"] != true {
             return Ok(());
@@ -1463,6 +1491,7 @@ impl Dreaming {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connect_mock;
 
     #[test]
     fn a_checklist_of_comments_and_headings_has_nothing_to_check() {
@@ -1511,19 +1540,147 @@ mod tests {
         assert_eq!(read(home.path(), "owl").unwrap(), "- Has Sam replied?");
     }
 
+    fn phones_fixture() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        db::open(home.path())
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO bots(name) VALUES ('owl');
+             INSERT INTO sections(id,bot,done_at,unread_count) VALUES ('chat','owl',5,1);
+             INSERT INTO devices(id,name,token_hash,push_token) VALUES
+               ('first','Phone','h1','ExpoPushToken[a]'),
+               ('second','Tablet','h2','ExpoPushToken[b]'),
+               ('old','Old','h3','ExpoPushToken[c]');",
+            )
+            .unwrap();
+        home
+    }
+
     #[test]
-    fn a_later_reply_in_the_same_chat_pushes_for_both() {
-        let chat = (PathBuf::from("/tmp/hexbot-newest-test"), "chat".to_owned());
-        let other = (chat.0.clone(), "other".to_owned());
-        newest_replies().lock().unwrap().insert(chat.clone(), 5.0);
-        newest_replies().lock().unwrap().insert(other.clone(), 5.0);
-        newest_replies().lock().unwrap().insert(chat.clone(), 6.0);
-        assert!(!still_newest(&chat, 5.0));
-        assert!(still_newest(&chat, 6.0));
-        // Pushed once.
-        assert!(!still_newest(&chat, 6.0));
-        // Another chat keeps its own.
-        assert!(still_newest(&other, 5.0));
+    fn an_old_invalid_token_cannot_block_other_phones() {
+        let home = phones_fixture();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute(
+            "UPDATE devices SET push_token=?,push_platform='ios' WHERE id='old'",
+            [format!("ExpoPushToken[{}]", "x".repeat(161))],
+        )
+        .unwrap();
+        assert_eq!(phones(&conn, "local").unwrap().len(), 2);
+        assert!(badge_phones(&conn, "local").unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_reply_is_due_even_when_the_previous_one_finishes_sending() {
+        let home = phones_fixture();
+        let conn = db::open(home.path()).unwrap();
+        assert!(queue_reply(&conn, "chat", 5.).unwrap());
+        conn.execute("UPDATE sections SET done_at=6", []).unwrap();
+        assert!(queue_reply(&conn, "chat", 6.).unwrap());
+        finish_push(&conn, "chat", "", 5., &[]).unwrap();
+        assert!(due_pushes(&conn, 9.).unwrap().is_empty());
+        assert_eq!(
+            due_pushes(&conn, 10.).unwrap(),
+            vec![("chat".into(), "".into())]
+        );
+        finish_push(&conn, "chat", "", 6., &[]).unwrap();
+        assert!(due_pushes(&conn, 10.).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outages_and_partial_delivery_retry_only_the_phones_still_due() {
+        const PATH: &str = "/api/daemons/daemon-1/push";
+        let home = phones_fixture();
+        let mut relay = connect_mock::Mock::new().await;
+        relay.configure(home.path());
+        relay.persist_registration(home.path());
+        let conn = db::open(home.path()).unwrap();
+        assert!(queue_reply(&conn, "chat", 5.).unwrap());
+        *relay.data.bad.lock().await = true;
+        send_push(home.path(), "chat", "", 9.).await.unwrap();
+        let (body, _) = relay.event(PATH).await;
+        assert_eq!(body["section"], "chat");
+        assert_eq!(body["targets"].as_array().unwrap().len(), 3);
+        assert!(due_pushes(&conn, 10.).unwrap().is_empty());
+        // A failed follow-up changes the unread count but has no reply
+        // of its own to replace the one still owed to these phones.
+        conn.execute(
+            "UPDATE sections SET done_at=20,unread_count=2 WHERE id='chat'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        // The scheduler recovers the claim on restart. One phone gets a
+        // ticket, one is gone, one fails despite HTTP 200.
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        assert_eq!(
+            due_pushes(&conn, 69.).unwrap(),
+            vec![("chat".into(), "".into())]
+        );
+        *relay.data.bad.lock().await = false;
+        relay.data.overrides.lock().await.insert(
+            PATH.into(),
+            (
+                200,
+                json!({"tickets":[{"id":"receipt", "token":"ExpoPushToken[a]"}],
+                   "gone":["ExpoPushToken[c]"], "failed":1}),
+            ),
+        );
+        let (a, b) = tokio::join!(
+            send_push(home.path(), "chat", "", 69.),
+            send_push(home.path(), "chat", "", 69.)
+        );
+        assert_eq!(a.unwrap().len() + b.unwrap().len(), 1);
+        relay.event(PATH).await;
+        assert_eq!(phones(&conn, "local").unwrap().len(), 2);
+        // A rotated token is picked up, and previously accepted devices
+        // get no duplicate even when two workers raced to send.
+        conn.execute(
+            "UPDATE devices SET push_token='ExpoPushToken[new]' WHERE id='second'",
+            [],
+        )
+        .unwrap();
+        relay.data.overrides.lock().await.insert(PATH.into(), (200,
+            json!({"tickets":[{"id":"new", "token":"ExpoPushToken[new]"}], "gone":[], "failed":0})));
+        assert_eq!(
+            send_push(home.path(), "chat", "", 135.)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let (body, _) = relay.event(PATH).await;
+        assert_eq!(
+            body,
+            json!({"section":"chat","badge":2,"targets":[{"device":"second","token":"ExpoPushToken[new]"}]})
+        );
+        assert!(due_pushes(&conn, 500.).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reading_muting_or_revoking_during_an_outage_cancels_the_retry() {
+        for change in [
+            "UPDATE sections SET done_at=NULL",
+            "UPDATE bots SET notify=0",
+            "UPDATE sections SET archived_at=1",
+            "UPDATE devices SET revoked_at=1",
+            "DELETE FROM sections",
+        ] {
+            let home = phones_fixture();
+            let mut relay = connect_mock::Mock::new().await;
+            relay.persist_registration(home.path());
+            let conn = db::open(home.path()).unwrap();
+            assert!(queue_reply(&conn, "chat", 5.).unwrap());
+            *relay.data.bad.lock().await = true;
+            send_push(home.path(), "chat", "", 9.).await.unwrap();
+            relay.event("/api/daemons/daemon-1/push").await;
+            conn.execute(change, []).unwrap();
+            send_push(home.path(), "chat", "", 69.).await.unwrap();
+            assert!(due_pushes(&conn, 300.).unwrap().is_empty(), "{change}");
+            assert!(relay.events.try_recv().is_err(), "{change}");
+        }
     }
 
     #[test]
@@ -1541,15 +1698,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            unread_reply(&conn, "chat", 5.0).unwrap().as_deref(),
+            unread_reply(&conn, "chat", None).unwrap().as_deref(),
             Some("alice")
         );
         // Read, then a later turn failed: that stamp is not this reply's.
-        assert_eq!(unread_reply(&conn, "chat", 4.0).unwrap(), None);
+        assert_eq!(unread_reply(&conn, "chat", Some(4.0)).unwrap(), None);
         // Notify me off, a thread between bots, Check-ins, archived.
         for section in ["quiet", "thread", "checkins", "old"] {
             assert_eq!(
-                unread_reply(&conn, section, 5.0).unwrap(),
+                unread_reply(&conn, section, None).unwrap(),
                 None,
                 "{section}"
             );
@@ -1557,7 +1714,7 @@ mod tests {
         // Seen on any app.
         conn.execute("UPDATE sections SET done_at=NULL WHERE id='chat'", [])
             .unwrap();
-        assert_eq!(unread_reply(&conn, "chat", 5.0).unwrap(), None);
+        assert_eq!(unread_reply(&conn, "chat", None).unwrap(), None);
     }
 
     #[test]
@@ -1898,24 +2055,21 @@ mod tests {
     }
 
     #[test]
-    fn a_push_too_old_to_matter_is_dropped_not_sent() {
-        let home = tempfile::tempdir().unwrap();
-        db::migrate(home.path()).unwrap();
+    fn old_pending_job_pushes_migrate_once_and_expire_without_sending() {
+        let home = phones_fixture();
         let conn = db::open(home.path()).unwrap();
-        let now = common::now();
-        let then = now - PUSH_GRACE - 60.0;
         conn.execute(
-            "INSERT INTO heartbeat_messages(id,owner_id,bot,section_id,text,created_at,push_due_at) VALUES ('m','local','owl','s','BA 286 is delayed.',?,?)",
-            params![then, then],
-        )
-        .unwrap();
-        assert!(due_pushes(&conn, now).unwrap().is_empty());
-        let due: Option<f64> = conn
-            .query_row("SELECT push_due_at FROM heartbeat_messages", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(due.is_none());
+            "INSERT INTO heartbeat_messages(id,owner_id,bot,section_id,text,created_at,push_due_at) VALUES ('m','local','owl','chat','BA 286 is delayed.',1,2)",
+            [],
+        ).unwrap();
+        db::migrate(home.path()).unwrap();
+        assert_eq!(
+            due_pushes(&conn, 2.).unwrap(),
+            vec![("chat".into(), "m".into())]
+        );
+        assert!(due_pushes(&conn, 1. + PUSH_GRACE).unwrap().is_empty());
+        db::migrate(home.path()).unwrap();
+        assert!(due_pushes(&conn, 2.).unwrap().is_empty());
     }
 
     #[test]

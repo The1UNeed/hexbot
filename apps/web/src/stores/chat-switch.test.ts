@@ -61,6 +61,18 @@ afterEach(async () => {
 })
 
 describe('switching to a bot', () => {
+  it('opens an empty chat in one request and keeps anything written since the list', async () => {
+    useSections.setState({ byId: { s: { ...section, message_count: 0 } } })
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      messages: [said('One')]
+    })
+    await useSections.getState().open('s')
+    expect(sectionsHistory).not.toHaveBeenCalled()
+    expect(texts(shown()?.messages)).toEqual(['One'])
+    expect(sectionsOpen).toHaveBeenCalledOnce()
+  })
+
   it('shows a chat read ahead without starting its bot, and reads only what is new', async () => {
     vi.mocked(sectionsHistory).mockResolvedValueOnce({
       history_cursor: 'c1',

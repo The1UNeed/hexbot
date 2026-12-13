@@ -505,6 +505,8 @@ struct PendingInput {
 /// One upload: an image, a file reference, or the rendered pages of a PDF.
 struct Staged {
     id: String,
+    /// A picture the user attached, as distinct from a PDF rendered into pages.
+    photo: bool,
     images: Vec<Value>,
     refs: Vec<String>,
     files: Vec<PathBuf>,
@@ -2780,7 +2782,8 @@ impl Runtime {
                 self.reload(&s);
             }
             s.run_ended.send_modify(|v| *v += 1);
-            if let Err(error) = self.mark_done(&s, common::now()) {
+            let now = common::now();
+            if let Err(error) = self.mark_done(&s, now, false) {
                 eprintln!(
                     "Compaction of {} not marked done: {}",
                     s.stored, error.message
@@ -2791,14 +2794,14 @@ impl Runtime {
                     self.emit(
                         &s,
                         "message.complete",
-                        json!({"text":"Older messages summarised.","status":"complete"}),
+                        json!({"text":"Older messages summarised.","status":"complete","done_at":now}),
                     );
                 }
                 Err(error) => {
                     self.emit(
                         &s,
                         "message.complete",
-                        json!({"text":"","status":"error","error":error.message}),
+                        json!({"text":"","status":"error","error":error.message,"done_at":now}),
                     );
                     return Err(error);
                 }
@@ -2872,10 +2875,12 @@ impl Runtime {
                         return Err(Error::new(5200, ROOM_GENERATION_STOPPED));
                     }
                     let mut command = json!({"type":"prompt","message":text});
-                    let refs = state
+                    let selected = state
                         .staged
                         .iter()
-                        .filter(|u| uploads.is_none_or(|ids| ids.contains(&u.id)))
+                        .filter(|u| uploads.is_none_or(|ids| ids.contains(&u.id)));
+                    let refs = selected
+                        .clone()
                         .flat_map(|u| u.refs.clone())
                         .collect::<Vec<_>>();
                     if !refs.is_empty() {
@@ -2883,10 +2888,8 @@ impl Runtime {
                             json!(format!("{}\n\nAttached files:\n{}", text, refs.join("\n")));
                     }
                     command["images"] = json!(
-                        state
-                            .staged
-                            .iter()
-                            .filter(|u| uploads.is_none_or(|ids| ids.contains(&u.id)))
+                        selected
+                            .clone()
                             .flat_map(|u| u.images.clone())
                             .collect::<Vec<_>>()
                     );
@@ -2895,12 +2898,17 @@ impl Runtime {
                     }
                     let fresh = !state.busy;
                     // A refused input_id leaves the turn and staged uploads untouched.
-                    let intent = store::stage_prompt_with_id(
+                    let photos = selected
+                        .filter(|u| u.photo)
+                        .flat_map(|u| &u.files)
+                        .collect::<Vec<_>>();
+                    let intent = store::stage_prompt_with_photos(
                         &self.home,
                         &s.stored,
                         command["message"].as_str().unwrap_or(text),
                         display,
                         input_id,
+                        &photos,
                     )?;
                     match s.try_input_tagged(
                         &self.home,
@@ -3101,7 +3109,8 @@ impl Runtime {
                     let closed = state.closed;
                     drop(state);
                     if !closed {
-                        if let Err(stamp) = runtime.mark_done(&s, common::now()) {
+                        let now = common::now();
+                        if let Err(stamp) = runtime.mark_done(&s, now, false) {
                             eprintln!(
                                 "Failed turn in {} not marked done: {}",
                                 s.stored, stamp.message
@@ -3113,7 +3122,7 @@ impl Runtime {
                         runtime.emit(
                             &s,
                             "message.complete",
-                            json!({"text":"","status":"error","error":error.message}),
+                            json!({"text":"","status":"error","error":error.message,"done_at":now}),
                         );
                     }
                     Ok(accepted)
@@ -4742,13 +4751,19 @@ impl Runtime {
     /// until someone sees it. Called before the turn's `message.complete`,
     /// because an app with the chat on screen marks it read at once and a
     /// later stamp would undo that.
-    fn mark_done(&self, s: &Live, now: f64) -> Result<()> {
-        let conn = db::open(&self.home)?;
-        conn.execute(
+    fn mark_done(&self, s: &Live, now: f64, reply: bool) -> Result<()> {
+        let mut conn = db::open(&self.home)?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE sections SET updated_at=?,done_at=?,unread_count=unread_count+1 WHERE id=?",
             params![now, now, s.stored],
         )?;
-        crate::catalog::stamp_chat_activity(&conn, &s.stored, now)?;
+        crate::catalog::stamp_chat_activity(&tx, &s.stored, now)?;
+        let queued = reply && heartbeat::queue_reply(&tx, &s.stored, now)?;
+        tx.commit()?;
+        if queued {
+            heartbeat::push_reply_later(&self.home, &s.stored);
+        }
         Ok(())
     }
     /// You wrote in a bot's chat: it moves to the top of every app's list now,
@@ -8228,7 +8243,7 @@ impl Runtime {
                     "tool_id": event["toolCallId"],
                     "name": store::client_tool_name(event["toolName"].as_str().unwrap_or("")),
                     "context": context,
-                    "result": result,
+                    "result": store::for_apps(result),
                     "result_text": text
                 });
                 if let Some(args) = ask_args {
@@ -8373,20 +8388,16 @@ impl Runtime {
                     json!({})
                 });
                 let now = common::now();
-                let stamped = self.mark_done(s, now);
+                let stamped = self.mark_done(s, now, error.is_none() && !superseded && !stopped);
                 // A reply in a bot's own chat notifies every app, whichever chat it shows.
                 let chat = db::open(&self.home)
                     .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
                     .unwrap_or(false);
-                self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat}), &fields));
+                self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now}), &fields));
                 self.emit_usage(s, false);
                 self.emit(s, "status.update", json!({"kind":"idle","text":""}));
                 s.settled.send_modify(|v| *v += 1);
                 stamped?;
-                // Unread a while later, it wakes the owner's phones.
-                if error.is_none() {
-                    heartbeat::push_reply_later(&self.home, &s.stored, now);
-                }
                 self.events.emit(
                     &s.owner,
                     None,
@@ -8740,7 +8751,8 @@ fn pump(
                 };
                 runtime.expired(&s, pending);
                 if busy {
-                    if let Err(stamp) = runtime.mark_done(&s, common::now()) {
+                    let now = common::now();
+                    if let Err(stamp) = runtime.mark_done(&s, now, false) {
                         eprintln!(
                             "Failed turn in {} not marked done: {}",
                             s.stored, stamp.message
@@ -8763,7 +8775,7 @@ fn pump(
                         &s,
                         "message.complete",
                         with_fields(
-                            json!({"text":"","error":error.message,"status":"error"}),
+                            json!({"text":"","error":error.message,"status":"error","done_at":now}),
                             &fields,
                         ),
                     );
@@ -10457,7 +10469,7 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         let s = runtime.open_session("alice", "owl", "first").await.unwrap();
         let mut events = hub.subscribe();
         runtime.event(&s, json!({"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"ls   -la\n"}})).unwrap();
-        runtime.event(&s, json!({"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","result":{"content":[{"type":"text","text":"total 0"}]},"isError":true})).unwrap();
+        runtime.event(&s, json!({"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","result":{"content":[{"type":"text","text":"total 0"},{"type":"image","mimeType":"image/png","data":"x".repeat(1024 * 1024)}]},"isError":true})).unwrap();
         runtime
             .event(
                 &s,
@@ -10493,6 +10505,11 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         assert_eq!(seen[1]["payload"]["name"], "terminal");
         assert!(seen[1]["payload"].get("summary").is_none());
         assert_eq!(seen[1]["payload"]["result"]["error"], "total 0");
+        assert_eq!(
+            seen[1]["payload"]["result"]["content"][1],
+            json!({"type":"image","mimeType":"image/png"})
+        );
+        assert!(seen[1].to_string().len() < 1024);
         assert_eq!(seen[2]["payload"]["name"], "web_search");
         assert_eq!(seen[2]["payload"]["context"], "weather");
         assert_eq!(seen[3]["payload"]["name"], "search_files");

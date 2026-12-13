@@ -84,6 +84,7 @@ describe('room sessions', () => {
     expect(state.turns.b.streaming).toBe('Beta ')
     expect(state.turns.b.tools[0]).toMatchObject({ name: 'write', status: 'running', detail: '' })
     state = reduce(state, wire('message.complete', 'a', { text: 'Alpha end' }))
+    expect(state.turns.a.streaming).toBe('Alpha end')
     state = reduce(
       state,
       wire('hexbot.rooms.turn', '', {
@@ -93,6 +94,7 @@ describe('room sessions', () => {
         status: 'complete'
       })
     )
+    expect(state.completingText?.alpha).toBe('Alpha end')
     state = reduce(
       state,
       wire('hexbot.rooms.event', '', {
@@ -109,6 +111,7 @@ describe('room sessions', () => {
     expect(state.approvals[0].sessionId).toBe('b')
     expect(state.questions[0].sessionId).toBe('b')
     expect(state.messages.map(m => m.text)).toEqual(['Alpha end'])
+    expect(state.completingText?.alpha).toBeUndefined()
     state = reduce(state, wire('message.complete', 'b', { text: 'Beta end' }))
     expect(state.approvals).toEqual([])
     expect(state.questions).toEqual([])

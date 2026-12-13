@@ -37,6 +37,8 @@ import {
   encodeAnswer,
   forgetWholeOnly,
   imageMime,
+  MissingAttachment,
+  UnconfirmedSend,
   WholeFilesOnly
 } from './src/core/chat-send'
 import { daemonBehind } from './src/core/version-skew'
@@ -105,6 +107,7 @@ import {
   isOpenRoom,
   pulseTarget,
   purposeOf,
+  routeId,
   stoppedIn,
   unreadOf as unreadOfBot,
   unreadCountOf
@@ -321,6 +324,17 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
   const [searchMemory, setSearchMemory] = useState('')
   const [draft, setDraft] = useState('')
+  // Only a retry of the unchanged draft may use the previous message's key.
+  const retry = useRef<{
+    id: string
+    text: string
+    files: string[]
+    comments: FileComment[]
+    error: string
+    // Keep an unconfirmed message out of a new draft started during the send.
+    separate?: string
+  } | null>(null)
+  const sending = useRef<{ typing: boolean } | null>(null)
   // What was typed while a tapped chat opened, by its row: that chat's first draft.
   const [early, setEarly] = useState<{ row: string; text: string } | null>(null)
   const earlyRef = useRef(early)
@@ -449,6 +463,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const typed = earlyRef.current
     setVisual(null)
     setFile(null)
+    retry.current = null
     setDraft(typed && typed.row === row ? typed.text : '')
     setEarly(null)
     setAttachments([])
@@ -513,6 +528,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
   showFileRef.current = showFile
   const setChatComments = (key: string, change: (list: FileComment[]) => FileComment[]) =>
     setFileComments(all => ({ ...all, [key]: change(all[key] ?? []) }))
+  const sameDraft = (pending: NonNullable<typeof retry.current>) =>
+    pending.files.join(',') === Array.from(attachmentData.current.keys()).join(',') &&
+    pending.text === withComments(attachmentPrompt(draft, attachmentData.current.size > 0), chatComments)
+  const retireSend = (pending: NonNullable<typeof retry.current>, discard = false) => {
+    if (retry.current !== pending) return
+    retry.current = null
+    if (mobile.error === pending.error) mobile.setError(null)
+    if (pending.separate === undefined && sameDraft(pending)) setDraft('')
+    if (commentKey) setChatComments(commentKey, list => list.filter(c => !pending.comments.includes(c)))
+    for (const id of pending.files) {
+      if (discard) releaseUpload(attachmentData.current.get(id)?.upload)
+      attachmentData.current.delete(id)
+    }
+    setAttachments(list => list.filter(file => !pending.files.includes(file.id)))
+  }
+  // A late room event or a fresh chat history can confirm a send whose
+  // answer never arrived. Retire only the draft that came from that send.
+  useEffect(() => {
+    const pending = retry.current
+    if (pending && mobile.chat.messages.some(m => m.inputId === pending.id)) retireSend(pending)
+  }, [mobile.chat.messages])
   // Opening a chat or a room, from the list, a link or Settings, shows it in
   // the Chats tab's native stack; its back button closes it again.
   const shownChat = useRef<string | null>(null)
@@ -1161,14 +1197,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
               // touched; and what its media tools made. Pictures, video and audio play.
               attachments: [
                 ...(m.attachments ?? []).map((file, i) => ({
-                  id: `${m.id}-file-${i}`,
+                  id: `${commentKey}-${m.id}-file-${i}`,
                   kind: file.kind ?? 'file',
                   name: file.name,
                   path: file.path,
                   uri: file.uri
                 })),
                 ...(m.role === 'assistant' ? sharedFiles(m.tools) : []).map(file => ({
-                  id: `${m.id}-${file.path}`,
+                  id: `${commentKey}-${m.id}-${file.path}`,
                   kind: mediaKind(mimeOf(file.name), file.name),
                   name: file.name,
                   path: file.path
@@ -1179,7 +1215,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 )
                   .filter(file => !sharedFiles(m.tools).some(shared => shared.path === file.path))
                   .map(file => ({
-                    id: file.path,
+                    id: `${commentKey}-${file.path}`,
                     kind: file.kind,
                     name: file.name,
                     path: file.path
@@ -1287,7 +1323,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       trailingAsk: trailingGroup ? { group: trailingGroup, itemIds: trailingAskIds } : undefined,
       trailingUntaggedSpeaker
     }
-  }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot])
+  }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot, commentKey])
   const items = [...historyItems]
   const liveTurns =
     route?.kind === 'room'
@@ -1440,7 +1476,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         items.push({ kind: 'visual', id: visual.toolId, visual })
       }
     }
-    if (turn.streaming)
+    if (turn.streaming && (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase())))
       items.push({
         kind: 'message',
         id: `${turn.sessionId}-streaming`,
@@ -1491,6 +1527,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
       })
   }
   if (route?.kind === 'room') {
+    for (const [speaker, text] of Object.entries(mobile.chat.completingText ?? {})) {
+      if (activeTurnBots.has(speaker)) continue
+      const bot = botByName(speaker)
+      items.push({
+        kind: 'message',
+        role: 'bot',
+        id: `completing-${speaker}`,
+        author: bot ? faceOf(bot) : { name: speaker },
+        speaker,
+        text
+      })
+    }
     for (const [bot, tools] of Object.entries(mobile.chat.completingAsks ?? {})) {
       if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
     }
@@ -1516,7 +1564,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
       })
     )
   )
-  const send = (text: string) => {
+  const send = (text: string, keepDraft = false) => {
+    if (sending.current || !route) return
+    // An unconfirmed send owns its input ID and staged files until it lands
+    // or the user discards it. Never replace it with a second draft.
+    const prior = retry.current
+    if (prior?.separate !== undefined && !keepDraft) return
     const pending = mobile.chat.questions[0]
     // Comments alone don't answer the bot's question; they wait for the next message.
     if (pending?.questions[0] && !text.trim() && !attachmentData.current.size) return
@@ -1542,14 +1595,28 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
     // In a chat, a message sent while the bot works cuts its reply off and goes
     // next; rooms queue messages themselves.
-    const previous = draft
+    const previous = draft || text
+    const stillSelected = mobile.sameSession()
+    const current = () => {
+      const now = mobileRef.current.route
+      return stillSelected() && now && routeId(now) === routeId(route)
+    }
+    const attempt = { typing: false }
+    sending.current = attempt
     // The comments go with this message; a send that fails puts them back.
     const sentKey = commentKey
-    const sentComments = chatComments
+    const sentComments = keepDraft && prior ? prior.comments : chatComments
+    const sentFiles = new Map(attachmentData.current)
+    if (keepDraft && prior)
+      for (const id of sentFiles.keys()) if (!prior.files.includes(id)) sentFiles.delete(id)
+    const files = sentFiles.size
+    const said = withComments(attachmentPrompt(text, files > 0), sentComments)
+    const fileIds = Array.from(sentFiles.keys())
+    const retryId =
+      prior?.text === said && prior.files.join(',') === fileIds.join(',') ? prior.id : undefined
     if (sentKey && sentComments.length) setChatComments(sentKey, list => list.filter(c => !sentComments.includes(c)))
-    setDraft('')
+    if (!keepDraft) setDraft('')
     act(async () => {
-      const daemonId = mobile.active?.id
       const sessionId = mobile.liveSessionId()
       setUploading(true)
       try {
@@ -1557,7 +1624,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
         // Each file was staged as it was picked. One staged in a chat that
         // reopened since, or on a daemon that restarted, goes again first,
         // showing its progress; the message waits for it.
-        for (const [id, asset] of attachmentData.current) {
+        for (const [id, asset] of sentFiles) {
+          if (!current()) return
           if (asset.kept) {
             // Kept here for a daemon from before part uploads: it goes now, whole.
             const now = stagingNow()
@@ -1580,48 +1648,63 @@ function MobileApp({ children }: { children?: ReactNode }) {
           }
           if (asset.upload.id) ids.push(asset.upload.id)
         }
-        if (
-          daemonId !== mobileRef.current.active?.id ||
-          sessionId !== mobileRef.current.liveSessionId()
-        )
+        if (!current() || sessionId !== mobileRef.current.liveSessionId())
           throw new Error('The conversation changed. Open it again before sending.')
-        const files = attachmentData.current.size
         // Daemons older than upload ids send every staged file.
         const named = ids.length === files
+        retry.current = null
         await mobile
           .send(
-            withComments(attachmentPrompt(text, files > 0), sentComments),
+            said,
             files > 0,
             named ? ids : undefined,
             // The daemon's copy, so a file you just sent previews before the chat reloads.
-            attachments.map(({ id, name, kind, uri, path }) => ({
+            attachments.filter(file => sentFiles.has(file.id)).map(({ id, name, kind, uri, path }) => ({
               id,
               name,
               kind,
               uri,
               path: attachmentData.current.get(id)?.upload?.path ?? path
-            }))
+            })),
+            retryId
           )
           .catch((e: unknown) => {
-            // The copies the daemon may still hold are taken back and each
-            // file goes again, so a chip never previews a removed copy.
-            if (named)
-              for (const [id, asset] of attachmentData.current) {
-                if (asset.kept) continue
-                releaseUpload(asset.upload)
+            if (!current()) throw e
+            const key = e instanceof UnconfirmedSend ? e.inputId : retryId
+            if (key)
+              retry.current = {
+                id: key,
+                text: said,
+                files: fileIds,
+                comments: sentComments,
+                error: messageOf(e),
+                separate: keepDraft || attempt.typing ? text : undefined
+              }
+            // A lost answer or a busy bot is no reason to upload everything
+            // again. Replace only an upload the daemon says is missing.
+            if (named && e instanceof MissingAttachment)
+              for (const [id, asset] of sentFiles) {
+                if (asset.kept || (e.uploadId && asset.upload?.id !== e.uploadId)) continue
+                if (sessionId && e.uploadId) mobile.unstage(sessionId, e.uploadId)
+                else releaseUpload(asset.upload)
                 asset.upload = undefined
                 void uploadAttachment(id)
               }
             throw e
           })
-        setAttachments([])
-        attachmentData.current.clear()
+        if (!current()) return
+        // A second file may have been picked while the answer was on its way.
+        for (const id of sentFiles.keys()) attachmentData.current.delete(id)
+        setAttachments(list => list.filter(file => !sentFiles.has(file.id)))
       } catch (e) {
-        setDraft(previous || text)
+        if (!current()) return
+        if (!keepDraft && retry.current?.separate === undefined)
+          setDraft(typed => (previous && typed ? `${previous}\n\n${typed}` : previous || typed))
         if (sentKey && sentComments.length)
           setChatComments(sentKey, list => [...sentComments, ...list.filter(c => !sentComments.includes(c))])
         throw e
       } finally {
+        sending.current = null
         setUploading(false)
       }
     })
@@ -1876,6 +1959,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
     [route, mobile.bots, searchMemory]
   )
 
+  const unconfirmed = retry.current?.separate !== undefined ? retry.current : null
+  // Reconnecting clears transport errors, but cannot confirm a previous send.
+  const sendError = unconfirmed?.error ?? mobile.error
   const conversation = {
     items,
     hasEarlier: mobile.hasEarlier,
@@ -1911,11 +1997,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // Comments alone don't answer a question the bot is waiting on.
     holdComments: Boolean(mobile.chat.questions[0]?.questions[0]),
     draft,
-    onDraftChange: setDraft,
+    onDraftChange: (value: string) => {
+      if (sending.current) sending.current.typing = Boolean(value)
+      if (retry.current?.separate === undefined) retry.current = null
+      setDraft(value)
+    },
     // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
     onStop: route?.kind === 'room' ? () => act(mobile.stop) : undefined,
     attachments,
-    onRemoveAttachment: removeAttachment,
+    onRemoveAttachment: (id: string) => {
+      if (unconfirmed?.files.includes(id)) mobile.setError(unconfirmed.error)
+      else removeAttachment(id)
+    },
     onOpenAttachment: route?.kind === 'section' ? openAttachment : undefined,
     onRetryAttachment: uploadAttachment,
     onApprove: approve,
@@ -1935,25 +2028,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onOpenThread: openThread,
     onOpenProviders: () => setPanels([{ kind: 'providers' }]),
     sendDisabledReason: uploading
-      ? 'Sending attachments'
-      : attachments.some(file => file.status === 'uploading')
-        ? 'Uploading files'
-        : attachments.some(file => file.status === 'failed')
-          ? 'A file did not upload. Retry or remove it'
-          : mobile.loading
-            ? 'Opening conversation'
-            : mobile.connection !== 'connected'
-              ? 'Reconnect to send'
-              : route?.kind === 'section' && route.section.peer_bot
-                ? 'Conversation between bots'
-                : route?.kind === 'section' && !mobile.liveSessionId()
-                  ? 'Open this chat to send'
-                  : undefined,
-    error: mobile.chat.error || mobile.error || stoppedElsewhere?.text || null,
+      ? 'Sending message'
+      : unconfirmed
+        ? 'Retry or discard the previous message first'
+        : attachments.some(file => file.status === 'uploading')
+          ? 'Uploading files'
+          : attachments.some(file => file.status === 'failed')
+            ? 'A file did not upload. Retry or remove it'
+            : mobile.loading
+              ? 'Opening conversation'
+              : mobile.connection !== 'connected'
+                ? 'Reconnect to send'
+                : route?.kind === 'section' && route.section.peer_bot
+                  ? 'Conversation between bots'
+                  : route?.kind === 'section' && !mobile.liveSessionId()
+                    ? 'Open this chat to send'
+                    : undefined,
+    error: mobile.chat.error || sendError || stoppedElsewhere?.text || null,
     // A turn that stopped is explained in the bot's name; anything else, such
     // as a refused send, is its own heading.
     errorBot: (() => {
-      if (route?.kind !== 'section' || (mobile.error && !mobile.chat.error)) return undefined
+      if (route?.kind !== 'section' || (sendError && !mobile.chat.error)) return undefined
       const owner = botByName(route.bot.name) ?? route.bot
       return stoppedElsewhere ||
         (mobile.chat.error &&
@@ -1963,21 +2058,41 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : undefined
     })(),
     errorAt:
-      !mobile.chat.error && !mobile.error && stoppedElsewhere
+      !mobile.chat.error && !sendError && stoppedElsewhere
         ? toMillis(stoppedElsewhere.since)
         : undefined,
     onDismissError: () => {
+      if (unconfirmed && !mobile.chat.error) {
+        confirm('Discard previous message', 'It may already have arrived. Your new draft will stay here.',
+          () => retireSend(unconfirmed, true))
+        return
+      }
       setClosedOn(mobile.chat.messages.findLast(m => m.role === 'user')?.id ?? null)
       if (stoppedElsewhere) setClosedSince(stoppedElsewhere.since)
       act(mobile.dismissError)
     },
     recallId,
     onRecall: recall,
-    onRetry: () =>
+    onRetry: () => {
+      const pending = retry.current
+      if (
+        pending &&
+        pending.error === sendError &&
+        !mobile.chat.error &&
+        mobile.connection === 'connected' &&
+        !mobile.loading &&
+        !mobile.chat.questions.length &&
+        attachments.every(file => !pending.files.includes(file.id) || file.status === 'ready') &&
+        (pending.separate !== undefined || sameDraft(pending))
+      ) {
+        send(pending.separate ?? draft.trim(), pending.separate !== undefined)
+        return
+      }
       act(async () => {
         await mobile.retry()
         await mobile.syncChat()
-      }),
+      })
+    },
     onUnarchive: () =>
       act(async () => {
         if (!route) return
@@ -2034,12 +2149,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
     act(async () => {
       const b = botByName(c.id)
       if (c.kind !== 'bot' || !b) return
-      const unread = new Set(unreadOf(b).map(s => s.id))
+      const unread = new Map(unreadOf(b).map(s => [s.id, s.done_at]))
       const sections_recent = b.sections_recent.map(s =>
         unread.has(s.id) ? { ...s, done_at: null, unread_count: 0 } : s
       )
       await mobile.change({ kind: 'bot', name: b.name }, { sections_recent }, () =>
-        Promise.all([...unread].map(id => mobile.rpc('hexbot.sections.mark_read', { id })))
+        Promise.all([...unread].map(([id, done_at]) => mobile.rpc('hexbot.sections.mark_read', { id, done_at })))
       )
     })
   const renameConversation = (c: ConversationSummary, name: string) =>

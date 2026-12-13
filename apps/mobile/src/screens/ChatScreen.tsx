@@ -359,8 +359,9 @@ export function ChatTitle(props: ChatScreenProps) {
  * system: `ChatTitle` and `chatActions` give the route what to put there.
  */
 export function ChatScreen(props: ChatScreenProps) {
+  const paned = useContext(InPane)
   return (
-    <Screen avoidKeyboard edges={['left', 'right']} testID="chat-screen">
+    <Screen avoidKeyboard={!paned} edges={paned ? [] : ['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
     </Screen>
   )
@@ -704,6 +705,9 @@ function ChatBody(props: ChatScreenProps) {
               renderItem={renderItem}
               scrollIndicatorInsets={{ bottom: top, top: dockHeight }}
               testID="chat-transcript"
+              // Keep two screens of lookahead in each direction. Mounting
+              // distant rows also starts their full-size image downloads.
+              windowSize={5}
             />
           </SoftEdges>
         )}
@@ -1026,7 +1030,7 @@ function MessageBubble({
               <MediaAttachment
                 card={card}
                 file={file}
-                key={file.id}
+                key={JSON.stringify([file.id, file.path, file.uri])}
                 load={loadMedia}
                 onOpen={
                   file.kind === 'image' && file.path && onOpenFile
@@ -1288,7 +1292,12 @@ export function VisualCard({
   const theme = useTheme()
   const wash = face ? faceWash(face, theme.fill, theme.scheme) : theme.fill
   const [height, setHeight] = useState(120)
-  const page = useMemo(() => visualDocument(html, palettes[theme.scheme], true), [html, theme.scheme])
+  // Let the transcript lay out before building the page and mounting a WebView.
+  const [laidOut, setLaidOut] = useState(false)
+  const page = useMemo(
+    () => (laidOut ? visualDocument(html, palettes[theme.scheme], true) : null),
+    [html, laidOut, theme.scheme]
+  )
 
   return (
     <View style={[styles.visual, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
@@ -1307,14 +1316,19 @@ export function VisualCard({
           testID="visual-expand"
         />
       </View>
-      <View style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}>
-        <VisualFrame
-          background={theme.surface}
-          document={page}
-          onHeight={setHeight}
-          nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
-          title={title}
-        />
+      <View
+        onLayout={laidOut ? undefined : () => setLaidOut(true)}
+        style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}
+      >
+        {page && (
+          <VisualFrame
+            background={theme.surface}
+            document={page}
+            onHeight={setHeight}
+            nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
+            title={title}
+          />
+        )}
       </View>
     </View>
   )

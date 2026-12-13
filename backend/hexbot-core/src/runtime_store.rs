@@ -96,6 +96,7 @@ pub fn open(home: &Path) -> Result<Connection> {
       CREATE INDEX IF NOT EXISTS idx_native_pi_journal_projection ON native_pi_journal(session_id,projection_seq);
       CREATE TABLE IF NOT EXISTS native_prompt_intents(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,text TEXT NOT NULL,display_kind TEXT NOT NULL,created_at REAL NOT NULL,consumed_by TEXT);
       CREATE TABLE IF NOT EXISTS native_answered_prompts(id TEXT PRIMARY KEY REFERENCES native_prompt_intents(id) ON DELETE CASCADE,row_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS native_prompt_photos(id TEXT PRIMARY KEY REFERENCES native_prompt_intents(id) ON DELETE CASCADE,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_native_prompt_intents_session ON native_prompt_intents(session_id,consumed_by);
       CREATE TABLE IF NOT EXISTS native_summaries(session_id TEXT PRIMARY KEY, message_count INTEGER NOT NULL, preview TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS native_deleted(session_id TEXT PRIMARY KEY);
@@ -360,11 +361,11 @@ fn newest_rows(
     kept.reverse();
     Ok((kept, None))
 }
-/// A row as the apps read it. They show a row's words, never the bytes of an
+/// A history row or live tool result as the apps read it. They show its words, never the bytes of an
 /// image in it, such as a screenshot from the bots' computer or a picture you
 /// pasted; one chat's screenshots can reach tens of megabytes, which every
 /// read would send again. The store and the bot's context keep the image.
-fn for_apps(mut row: Value) -> Value {
+pub(super) fn for_apps(mut row: Value) -> Value {
     if let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) {
         for part in parts.iter_mut().filter(|part| part["type"] == "image") {
             if let Some(part) = part.as_object_mut() {
@@ -2295,6 +2296,18 @@ pub fn stage_prompt_with_id(
     display: &str,
     input_id: Option<&str>,
 ) -> Result<String> {
+    stage_prompt_with_photos(home, stored, text, display, input_id, &[])
+}
+/// Keep the paths with the intent until the display row exists. Pi receives
+/// only its original image blocks, even if a restart intervenes.
+pub(crate) fn stage_prompt_with_photos(
+    home: &Path,
+    stored: &str,
+    text: &str,
+    display: &str,
+    input_id: Option<&str>,
+    photos: &[&PathBuf],
+) -> Result<String> {
     common::identifier(stored)?;
     if !matches!(display, "normal" | "hidden") {
         return Err(crate::Error::new(4202, "invalid prompt display kind"));
@@ -2310,8 +2323,30 @@ pub fn stage_prompt_with_id(
     if inserted != 1 {
         return Err(crate::Error::new(4202, "input_id is already reserved"));
     }
+    if !photos.is_empty() {
+        let paths = photos
+            .iter()
+            .map(|p| p.to_string_lossy())
+            .collect::<Vec<_>>();
+        tx.execute(
+            "INSERT INTO native_prompt_photos(id,paths) VALUES(?,?)",
+            params![id, json!(paths).to_string()],
+        )?;
+    }
     tx.commit()?;
     Ok(id)
+}
+fn photo_paths(conn: &Connection, intent: &str) -> Result<Option<Value>> {
+    let paths: Option<String> = conn
+        .query_row(
+            "SELECT paths FROM native_prompt_photos WHERE id=?",
+            [intent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    paths
+        .map(|s| serde_json::from_str(&s).map_err(|e| crate::Error::new(5200, e.to_string())))
+        .transpose()
 }
 pub(crate) fn validate_input_id(input_id: &str) -> Result<()> {
     if !uuid::Uuid::try_parse(input_id).is_ok_and(|id| !id.is_nil() && id.to_string() == input_id) {
@@ -2388,11 +2423,11 @@ pub(crate) fn answer_prompt(
     let row = id();
     let mut content = vec![json!({"type":"text","text":body})];
     content.extend_from_slice(images);
-    append_on(
-        &tx,
-        stored,
-        json!({"role":"user","text":body,"content":content,"display_kind":display,"timestamp":at,"input_id":intent,"row_id":row}),
-    )?;
+    let mut shown = json!({"role":"user","text":body,"content":content,"display_kind":display,"timestamp":at,"input_id":intent,"row_id":row});
+    if let Some(paths) = photo_paths(&tx, intent)? {
+        shown["image_paths"] = paths;
+    }
+    append_on(&tx, stored, shown)?;
     tx.execute(
         "INSERT INTO native_answered_prompts(id,row_id) VALUES(?,?)",
         params![intent, row],
@@ -2602,6 +2637,7 @@ fn persist_pi_message(
     }
     let mut bound = None;
     let mut shown = None;
+    let mut photos = None;
     if message["role"] == "user" {
         let body = text(&message["content"]);
         let intent: Option<(String, String)> = if let Some(explicit) = explicit {
@@ -2650,6 +2686,10 @@ fn persist_pi_message(
         };
         if let Some((intent, kind)) = intent {
             display = Some(kind);
+            photos = photo_paths(conn, &intent)?;
+            if photos.is_some() {
+                conn.execute("DELETE FROM native_prompt_photos WHERE id=?", [&intent])?;
+            }
             conn.execute(
                 "UPDATE native_prompt_intents SET consumed_by=? WHERE id=?",
                 params![journal, intent],
@@ -2733,6 +2773,9 @@ fn persist_pi_message(
     }
     let mut projection_seq = None;
     if let Some(mut projected) = projected {
+        if let Some(paths) = photos {
+            projected["image_paths"] = paths;
+        }
         let existing = if shown.is_some() {
             shown
         } else if recover {

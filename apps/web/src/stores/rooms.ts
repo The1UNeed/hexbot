@@ -27,14 +27,11 @@ export interface RoomsState {
   addMember: (id: string, bot: string) => Promise<void>
   byId: Record<string, Room>
   answers: Record<string, ReadOutcome>
-  /**
-   * Asks held across the brief gap between `hexbot.rooms.turn` (`complete`) and
-   * the `message.bot` event that carries persisted `payload.asks`, so the ask
-   * pill and avatar never unmount mid-handoff.
-   */
-  completingAsksByRoom: Record<string, Record<string, Ask[]>>
-  /** Room turn id that populated each `completingAsksByRoom[roomId][bot]` entry. */
-  completingAskTurnIdsByRoom: Record<string, Record<string, string>>
+  /** Keep a finished reply visible until its saved room message replaces it. */
+  completingByRoom: Record<
+    string,
+    Record<string, { asks: Ask[]; text: string; turnId?: string; after: number }>
+  >
   /** Latest room turn id seen per bot in each room, guarding against late failures after completion. */
   latestTurnIdsByRoom: Record<string, Record<string, string>>
   create: (input: RoomCreateInput) => Promise<Room>
@@ -358,6 +355,40 @@ export function applyLog(current: RoomEvent[], update: LogUpdate): RoomEvent[] {
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
+function mergeLog(state: RoomsState, id: string, update: LogUpdate, turns?: Record<string, RoomTurn>) {
+  let completingByRoom = state.completingByRoom
+
+  // A log started before completion may still lack the saved message.
+  // Leave that bot's words and expiry timer alone until something replaces them.
+  for (const [bot, held] of Object.entries(completingByRoom[id] ?? {})) {
+    const running = turns?.[bot]
+
+    const saved = update.events.some(
+      event =>
+        event.seq > held.after &&
+        event.actor_id === bot &&
+        (event.kind === 'message.bot' || event.kind === 'turn.failed')
+    )
+
+    if (saved || (running && running.id !== held.turnId)) {
+      clearCompletingTimer(id, bot)
+      completingByRoom = withoutRoomBot(completingByRoom, id, bot)
+    }
+  }
+
+  return {
+    completingByRoom,
+    logBaseline: {
+      ...state.logBaseline,
+      [id]: update.latest ? (update.events[0]?.seq ?? 0) : (state.logBaseline[id] ?? 0)
+    },
+    eventsByRoom: {
+      ...state.eventsByRoom,
+      [id]: applyLog(state.eventsByRoom[id] ?? [], update)
+    }
+  }
+}
+
 function indexRooms(rooms: Room[]): Pick<RoomsState, 'byId' | 'order'> {
   return {
     byId: Object.fromEntries(rooms.map(room => [room.id, room])),
@@ -387,8 +418,7 @@ function dropRoom(state: RoomsState, id: string): Partial<RoomsState> {
   delete endedByRoom[id]
 
   return {
-    completingAsksByRoom: withoutRoomBot(state.completingAsksByRoom, id),
-    completingAskTurnIdsByRoom: withoutRoomBot(state.completingAskTurnIdsByRoom, id),
+    completingByRoom: withoutRoomBot(state.completingByRoom, id),
     latestTurnIdsByRoom: withoutRoomBot(state.latestTurnIdsByRoom, id),
     endedByRoom,
     answers: authority.outcomes(),
@@ -403,8 +433,7 @@ function dropRoom(state: RoomsState, id: string): Partial<RoomsState> {
 export const useRooms = create<RoomsState>((set, get) => ({
   byId: {},
   answers: {},
-  completingAsksByRoom: {},
-  completingAskTurnIdsByRoom: {},
+  completingByRoom: {},
   latestTurnIdsByRoom: {},
   endedByRoom: {},
   error: null,
@@ -425,8 +454,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
     set({
       byId: {},
       answers: {},
-      completingAsksByRoom: {},
-      completingAskTurnIdsByRoom: {},
+      completingByRoom: {},
       latestTurnIdsByRoom: {},
       endedByRoom: {},
       order: [],
@@ -504,8 +532,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
       // Publish membership and prune old state before any optional log reads.
       set(state => {
         const latestTurnIdsByRoom: Record<string, Record<string, string>> = {}
-        let completingAsksByRoom: Record<string, Record<string, Ask[]>> = {}
-        let completingAskTurnIdsByRoom: Record<string, Record<string, string>> = {}
+        let completingByRoom: RoomsState['completingByRoom'] = {}
 
         for (const [id, turns] of Object.entries(state.latestTurnIdsByRoom ?? {})) {
           if (activeIds.has(id)) {
@@ -513,17 +540,11 @@ export const useRooms = create<RoomsState>((set, get) => ({
           }
         }
 
-        for (const [id, asks] of Object.entries(state.completingAsksByRoom)) {
+        for (const [id, asks] of Object.entries(state.completingByRoom)) {
           if (activeIds.has(id)) {
-            completingAsksByRoom[id] = { ...asks }
+            completingByRoom[id] = { ...asks }
           } else {
             clearCompletingTimer(id)
-          }
-        }
-
-        for (const [id, owners] of Object.entries(state.completingAskTurnIdsByRoom ?? {})) {
-          if (activeIds.has(id)) {
-            completingAskTurnIdsByRoom[id] = { ...owners }
           }
         }
 
@@ -539,16 +560,14 @@ export const useRooms = create<RoomsState>((set, get) => ({
             // Hydrating a running turn supersedes any held completing asks from
             // an earlier turn of the same bot, so clear both asks and timer.
             clearCompletingTimer(id, turn.bot)
-            completingAsksByRoom = withoutRoomBot(completingAsksByRoom, id, turn.bot)
-            completingAskTurnIdsByRoom = withoutRoomBot(completingAskTurnIdsByRoom, id, turn.bot)
+            completingByRoom = withoutRoomBot(completingByRoom, id, turn.bot)
           }
         }
 
         return {
           ...indexRooms(listed),
           answers: authority.outcomes(),
-          completingAsksByRoom,
-          completingAskTurnIdsByRoom,
+          completingByRoom,
           latestTurnIdsByRoom,
           logBaseline: Object.fromEntries(
             Object.entries(state.logBaseline).filter(([id]) => activeIds.has(id))
@@ -582,18 +601,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
               return
             }
 
-            set(state => ({
-              logBaseline: {
-                ...state.logBaseline,
-                [room.id]: update.latest
-                  ? (update.events[0]?.seq ?? 0)
-                  : (state.logBaseline[room.id] ?? 0)
-              },
-              eventsByRoom: {
-                ...state.eventsByRoom,
-                [room.id]: applyLog(state.eventsByRoom[room.id] ?? [], update)
-              }
-            }))
+            set(state => mergeLog(state, room.id, update))
           } catch (error) {
             // A failed optional log cannot suppress the roster or other logs.
             if (valid() && roomGone(error) && authority.commit(room.id, ticket, 'gone')) {
@@ -729,7 +737,6 @@ export const useRooms = create<RoomsState>((set, get) => ({
       }
 
       const [{ room }, update] = loaded
-      clearCompletingTimer(id)
 
       const canSyncTurns = Boolean(room.turns && turnChanges.get(id) === changesBefore)
       const nextTurns = canSyncTurns ? (runningTurns([room])[id] ?? {}) : undefined
@@ -774,16 +781,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
                 liveTurnsByRoom: { ...state.liveTurnsByRoom, [id]: nextTurns }
               }
             : {}),
-          completingAsksByRoom: withoutRoomBot(state.completingAsksByRoom, id),
-          completingAskTurnIdsByRoom: withoutRoomBot(state.completingAskTurnIdsByRoom, id),
-          logBaseline: {
-            ...state.logBaseline,
-            [id]: update.latest ? (update.events[0]?.seq ?? 0) : (state.logBaseline[id] ?? 0)
-          },
-          eventsByRoom: {
-            ...state.eventsByRoom,
-            [id]: applyLog(state.eventsByRoom[id] ?? [], update)
-          }
+          ...mergeLog(state, id, update, nextTurns)
         }
       })
       const seq = messageSeq(get().eventsByRoom[id] ?? [])
@@ -1024,17 +1022,11 @@ export const useRooms = create<RoomsState>((set, get) => ({
 
       const room = state.byId[roomId]
       const turns = { ...(state.liveTurnsByRoom[roomId] ?? {}) }
-      let completingAsksByRoom = state.completingAsksByRoom
-      let completingAskTurnIdsByRoom = state.completingAskTurnIdsByRoom
+      let completingByRoom = state.completingByRoom
 
       if ((event.kind === 'message.bot' || event.kind === 'turn.failed') && event.actor_id) {
         clearCompletingTimer(roomId, event.actor_id)
-        completingAsksByRoom = withoutRoomBot(completingAsksByRoom, roomId, event.actor_id)
-        completingAskTurnIdsByRoom = withoutRoomBot(
-          completingAskTurnIdsByRoom,
-          roomId,
-          event.actor_id
-        )
+        completingByRoom = withoutRoomBot(completingByRoom, roomId, event.actor_id)
       }
 
       if (event.kind === 'message.bot' && event.actor_id) {
@@ -1072,8 +1064,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
               }
             }
           : state.byId,
-        completingAsksByRoom,
-        completingAskTurnIdsByRoom,
+        completingByRoom,
         eventsByRoom: { ...state.eventsByRoom, [roomId]: events },
         liveTurnsByRoom: { ...state.liveTurnsByRoom, [roomId]: turns }
       }
@@ -1110,12 +1101,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
           : withoutRoomBot(state.latestTurnIdsByRoom, turn.room_id, turn.bot)
 
         return {
-          completingAsksByRoom: withoutRoomBot(state.completingAsksByRoom, turn.room_id, turn.bot),
-          completingAskTurnIdsByRoom: withoutRoomBot(
-            state.completingAskTurnIdsByRoom,
-            turn.room_id,
-            turn.bot
-          ),
+          completingByRoom: withoutRoomBot(state.completingByRoom, turn.room_id, turn.bot),
           latestTurnIdsByRoom,
           liveTurnsByRoom: { ...state.liveTurnsByRoom, [turn.room_id]: current }
         }
@@ -1123,7 +1109,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
 
       const previous = current[turn.bot]
       const knownLatest = state.latestTurnIdsByRoom?.[turn.room_id]?.[turn.bot]
-      const completingOwner = state.completingAskTurnIdsByRoom?.[turn.room_id]?.[turn.bot]
+      const completingOwner = state.completingByRoom[turn.room_id]?.[turn.bot]?.turnId
 
       // A late failure/completion event from an earlier stopped turn must never
       // drop a newer turn, clear its completing asks, overwrite `endedByRoom`,
@@ -1145,89 +1131,64 @@ export const useRooms = create<RoomsState>((set, get) => ({
 
       bumpTurns(turn.room_id)
 
-      let completingAsksByRoom = state.completingAsksByRoom
-      let completingAskTurnIdsByRoom = state.completingAskTurnIdsByRoom
+      let completingByRoom = state.completingByRoom
 
-      // Carry completed asks across the gap between `turn (complete)` and `message.bot`
-      // so the asking pill's avatar stays mounted until the settled row takes over.
+      // Completion and the saved room message travel in separate events.
       if (turn.status === 'complete' && previous?.live_session_id) {
         const transcript = useTranscripts.getState().bySession[previous.live_session_id]
         const turnMessages = transcript?.messages ?? []
-        const finalText = transcript?.completedText?.trim()
+        const last = turnMessages.at(-1)
+
+        const text = (
+          transcript?.completedText ?? (last?.role === 'assistant' ? last.text : '')
+        ).trim()
 
         // Match the daemon (`rooms.rs`): an empty or `(pass)` final answer emits no `message.bot`.
-        const silent =
-          transcript?.completedText !== undefined &&
-          (!finalText || finalText.toLowerCase() === '(pass)')
+        const silent = transcript?.completedText === '' || text.toLowerCase() === '(pass)'
 
-        const settled = silent
-          ? []
-          : asksOf(turnMessages.flatMap(message => message.toolCalls)).map(ask =>
-              ask.status === 'running' ? { ...ask, status: 'ok' as const } : ask
-            )
+        const settled = asksOf(turnMessages.flatMap(message => message.toolCalls)).map(ask =>
+          ask.status === 'running' ? { ...ask, status: 'ok' as const } : ask
+        )
 
         clearCompletingTimer(turn.room_id, turn.bot)
 
-        if (settled.length) {
-          completingAsksByRoom = {
-            ...completingAsksByRoom,
+        if (!silent && (settled.length || text)) {
+          completingByRoom = {
+            ...completingByRoom,
             [turn.room_id]: {
-              ...(completingAsksByRoom[turn.room_id] ?? {}),
-              [turn.bot]: settled
+              ...(completingByRoom[turn.room_id] ?? {}),
+              [turn.bot]: {
+                after: state.eventsByRoom[turn.room_id]?.at(-1)?.seq ?? 0,
+                asks: settled,
+                text,
+                turnId: turn.id
+              }
             }
           }
-          completingAskTurnIdsByRoom = turn.id
-            ? {
-                ...(completingAskTurnIdsByRoom ?? {}),
-                [turn.room_id]: {
-                  ...(completingAskTurnIdsByRoom?.[turn.room_id] ?? {}),
-                  [turn.bot]: turn.id
-                }
-              }
-            : withoutRoomBot(completingAskTurnIdsByRoom, turn.room_id, turn.bot)
           const key = `${turn.room_id}\u0000${turn.bot}`
           completingTimers.set(
             key,
             setTimeout(() => {
               completingTimers.delete(key)
               set(latest => {
-                const owner = latest.completingAskTurnIdsByRoom?.[turn.room_id]?.[turn.bot]
+                const owner = latest.completingByRoom[turn.room_id]?.[turn.bot]?.turnId
 
                 if (turn.id && owner && owner !== turn.id) {
                   return latest
                 }
 
                 return {
-                  completingAsksByRoom: withoutRoomBot(
-                    latest.completingAsksByRoom,
-                    turn.room_id,
-                    turn.bot
-                  ),
-                  completingAskTurnIdsByRoom: withoutRoomBot(
-                    latest.completingAskTurnIdsByRoom,
-                    turn.room_id,
-                    turn.bot
-                  )
+                  completingByRoom: withoutRoomBot(latest.completingByRoom, turn.room_id, turn.bot)
                 }
               })
             }, 10_000)
           )
         } else {
-          completingAsksByRoom = withoutRoomBot(completingAsksByRoom, turn.room_id, turn.bot)
-          completingAskTurnIdsByRoom = withoutRoomBot(
-            completingAskTurnIdsByRoom,
-            turn.room_id,
-            turn.bot
-          )
+          completingByRoom = withoutRoomBot(completingByRoom, turn.room_id, turn.bot)
         }
       } else {
         clearCompletingTimer(turn.room_id, turn.bot)
-        completingAsksByRoom = withoutRoomBot(completingAsksByRoom, turn.room_id, turn.bot)
-        completingAskTurnIdsByRoom = withoutRoomBot(
-          completingAskTurnIdsByRoom,
-          turn.room_id,
-          turn.bot
-        )
+        completingByRoom = withoutRoomBot(completingByRoom, turn.room_id, turn.bot)
       }
 
       // The turn is over; its live session may serve the next one, which
@@ -1239,8 +1200,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
       delete current[turn.bot]
 
       return {
-        completingAsksByRoom,
-        completingAskTurnIdsByRoom,
+        completingByRoom,
         endedByRoom: { ...state.endedByRoom, [turn.room_id]: turn.status },
         liveTurnsByRoom: { ...state.liveTurnsByRoom, [turn.room_id]: current }
       }

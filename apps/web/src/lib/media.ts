@@ -104,19 +104,36 @@ export function attachmentPrompt(text: string, hasAttachments: boolean): string 
 const KEPT = /[\\/]attachments[\\/][0-9a-f]{32}-[^\\/]+$/
 
 /**
- * Your message as the daemon keeps it: the words, then the files that went
- * with it, listed under "Attached files:".
+ * Your words and the files listed under "Attached files:". Photos go to
+ * the bot as image blocks, so history names those files separately.
  */
-export function splitAttached(text: string): { files: MediaFile[]; text: string } {
+export function splitAttached(
+  text: string,
+  imagePaths?: unknown
+): { files: MediaFile[]; text: string } {
   // The daemon adds its list last; words you wrote under that heading stay words.
   const start = `\n\n${text}`.lastIndexOf(ATTACHED)
   const paths = start < 0 ? [] : `\n\n${text}`.slice(start + ATTACHED.length).split('\n')
 
-  if (!paths.length || !paths.every(path => KEPT.test(path))) {
-    return { files: [], text }
+  const attached = paths.length > 0 && paths.every(path => KEPT.test(path))
+  const files = attached ? paths.map(mediaFile) : []
+
+  if (Array.isArray(imagePaths)) {
+    for (const path of new Set(imagePaths)) {
+      if (typeof path === 'string' && KEPT.test(path) && !(attached && paths.includes(path))) {
+        const photo = mediaFile(path)
+
+        if (photo.kind === 'image') {
+          files.push(photo)
+        }
+      }
+    }
   }
 
-  return { files: paths.map(mediaFile), text: text.slice(0, Math.max(0, start - 2)) }
+  return {
+    files,
+    text: attached ? text.slice(0, Math.max(0, start - 2)) : text
+  }
 }
 
 /** Every `MEDIA:<path>` in a tool's result, as a Pi result object or its text. */

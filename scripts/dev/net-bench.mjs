@@ -5,10 +5,12 @@
 //
 // Build the daemon and web bundle, then run: node scripts/dev/net-bench.mjs
 //
-//   PROFILES=lan,far,poor  networks to measure (see `profiles` below; also `bad`)
+//   PROFILES=lan,far,poor  networks to measure (see `profiles` below; also `slow`, `bad`)
 //   BOTS=6                 bots; every chat but the first is seeded with history
 //   TURNS=25  ROW_KB=12    size of each seeded chat (about 1 MB)
 //   TOKENS=300 TOKEN_MS=25 the streamed reply: words, and the gap between them
+//   TOKEN_MS=0             no pacing, to isolate delivery from model generation
+//   SENDS=1                ordinary sends per profile, including the first
 //   SCENARIOS=…            a subset of start,send,stall,cut,silent,offline,long
 //   HEXBOT_BIN=…           another daemon build
 //   WEB_DIST=…             another web build, such as main's
@@ -39,6 +41,7 @@ const TURNS = number('TURNS', 25)
 const ROW_KB = number('ROW_KB', 12)
 const TOKENS = number('TOKENS', 300)
 const TOKEN_MS = number('TOKEN_MS', 25)
+const SENDS = number('SENDS', 1)
 const WEB_DIST = process.env.WEB_DIST ?? path.join(root, 'apps/web/dist')
 const SCENARIOS = (process.env.SCENARIOS ?? 'start,send,stall,cut,silent,offline,long').split(',')
 
@@ -46,6 +49,8 @@ const SCENARIOS = (process.env.SCENARIOS ?? 'start,send,stall,cut,silent,offline
 // the link for `ms` every `every` ms, as a burst of lost packets does.
 const profiles = {
   lan: { delay: 1, jitter: 0, down: 0, up: 0 },
+  // The same bandwidth as "bad" with a shorter path to the daemon.
+  slow: { delay: 60, jitter: 15, down: 200_000, up: 100_000 },
   far: { delay: 150, jitter: 30, down: 8_000_000, up: 2_000_000 },
   poor: { delay: 350, jitter: 120, down: 1_500_000, up: 500_000, hiccup: { every: 9000, ms: 1500 } },
   // A phone on one bar: here a streamed reply's frames, not its text, fill the link.
@@ -246,6 +251,7 @@ function seedHistory(database, bot, section) {
 
 // A reply to "run:<tag>" streams `<tag>1 <tag>2 …`, so the page shows exactly
 // which words arrived. Anything else gets one short sentence.
+const turn = {}
 const model = http.createServer(async (request, response) => {
   if (request.url?.endsWith('/models')) {
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'test-model' }] }))
@@ -260,15 +266,17 @@ const model = http.createServer(async (request, response) => {
   try {
     const last = JSON.parse(body).messages.filter(message => message.role === 'user').at(-1)
     const said = typeof last.content === 'string' ? last.content : last.content.map(part => part.text ?? '').join(' ')
-    tag = /run:([a-z]+)/.exec(said)?.[1]
+    tag = /run:([a-z0-9]+)/.exec(said)?.[1]
   } catch {}
   if (!tag) {
     response.write(frame({ role: 'assistant', content: 'Seed reply.' }))
   } else {
+    if (tag === turn.tag) turn.modelAt = Date.now()
     response.write(frame({ role: 'assistant', content: '' }))
     for (let n = 1; n <= TOKENS && !response.destroyed; n++) {
       response.write(frame({ content: `${tag}${n} ` }))
-      await sleep(TOKEN_MS)
+      if (n === TOKENS && tag === turn.tag) turn.lastWordAt = Date.now()
+      if (TOKEN_MS) await sleep(TOKEN_MS)
     }
   }
   response.write(frame({}, 'stop'))
@@ -324,12 +332,14 @@ try {
   socket = new WebSocket(`ws://127.0.0.1:${port}/api/ws?token=${encodeURIComponent(token)}`)
   const pending = new Map()
   let nextId = 0
-  const turn = { words: 0, doneAt: null }
   socket.addEventListener('message', event => {
     for (const line of String(event.data).split('\n').filter(Boolean)) {
       const reply = JSON.parse(line)
-      if (reply.method === 'event') {
-        if (reply.params.type === 'message.delta') turn.words++
+      if (reply.method === 'event' && turn.modelAt) {
+        if (reply.params.type === 'message.delta') {
+          // One frame may carry several words on a busy link.
+          turn.words += reply.params.payload.text.split(turn.tag).length - 1
+        }
         if (reply.params.type === 'message.complete') turn.doneAt = Date.now()
       }
       pending.get(reply.id)?.(reply)
@@ -404,7 +414,13 @@ try {
       wasLocked = locked
       last = now
       if (!bench.tag) return
-      const text = [...document.querySelectorAll('[data-testid="bot-message"]')].map(node => node.textContent).join(' ')
+      if (!bench.echoAt) {
+        const messages = document.querySelectorAll('[data-testid="user-message"]')
+        if ([...messages].some(node => node.textContent === `run:${bench.tag}`)) bench.echoAt = now
+      }
+      const text = [...document.querySelectorAll('[data-testid="bot-message"] .hex-prose')]
+        .filter(node => node.textContent.includes(bench.tag) && node.checkVisibility({ opacityProperty: true }))
+        .map(node => node.textContent).join(' ')
       const found = text.match(new RegExp(`\\b${bench.tag}\\d+\\b`, 'g')) ?? []
       const count = new Set(found).size
       const previous = bench.samples.at(-1)
@@ -425,15 +441,18 @@ try {
     page.on('websocket', ws => {
       sockets++
       ws.on('framereceived', () => framesDown++)
-      if (!process.env.FRAMES) return
       const at = () => String(Date.now() % 1000000).padStart(6)
-      console.log(at(), 'socket', ws.url().replace(/ticket=[^&]+/, 'ticket=…'))
       ws.on('framesent', frame => {
         try {
           const sent = JSON.parse(frame.payload)
-          if (sent.method !== 'gateway.ping') console.log(at(), '>', sent.method, sent.background ? 'background' : '', JSON.stringify(sent.params).slice(0, 70))
+          if (sent.method === 'prompt.submit' && sent.params.text === `run:${turn.tag}`) {
+            turn.submittedAt ??= Date.now()
+          }
+          if (process.env.FRAMES && sent.method !== 'gateway.ping') console.log(at(), '>', sent.method, sent.background ? 'background' : '', JSON.stringify(sent.params).slice(0, 70))
         } catch {}
       })
+      if (!process.env.FRAMES) return
+      console.log(at(), 'socket', ws.url().replace(/ticket=[^&]+/, 'ticket=…'))
       ws.on('framereceived', frame => {
         const size = frame.payload.length
         if (typeof frame.payload !== 'string') return void (size > 2000 && console.log(at(), '< piece', size))
@@ -455,13 +474,13 @@ try {
   let sentAt = 0
   let downAtSend = 0
   let framesAtSend = 0
-  const watch = tag =>
-    page.evaluate(tag => {
-      Object.assign(window.__bench, { tag, samples: [], lockedMs: 0, lockedSpans: 0, noticeMs: 0 })
+  const watch = tag => {
+    Object.assign(turn, { tag, words: 0, submittedAt: null, doneAt: null, modelAt: null, lastWordAt: null })
+    return page.evaluate(tag => {
+      Object.assign(window.__bench, { tag, samples: [], echoAt: null, lockedMs: 0, lockedSpans: 0, noticeMs: 0 })
     }, tag)
+  }
   const ask = async tag => {
-    turn.words = 0
-    turn.doneAt = null
     await watch(tag)
     const composer = page.locator('#conversation-composer')
     await composer.fill(`run:${tag}`)
@@ -479,17 +498,30 @@ try {
     }
     return false
   }
-  const replyShown = timeoutMs => until(async () => (await shown()) >= TOKENS, timeoutMs)
+  // All the words may be visible before the turn has settled. Check for
+  // duplicates after completion, but keep the first and last paint times.
+  const replyShown = timeoutMs => until(
+    async () => turn.doneAt && (await shown()) >= TOKENS && !(await page.getByTestId('thinking').count()),
+    timeoutMs
+  )
   const midReply = () => until(() => turn.words >= TOKENS / 3, 240_000)
   // What the person saw: when the whole reply showed, how long after the
   // daemon had finished it, how long the window was locked, and whether any
   // of the reply is missing or shown twice.
   const outcome = async tag => {
     const bench = await page.evaluate(() => window.__bench)
+    const first = bench.samples.find(sample => sample[1] > 0)
     const done = bench.samples.find(sample => sample[1] >= TOKENS)
     const text = await page.evaluate(() => [...document.querySelectorAll('[data-testid="bot-message"]')].map(node => node.textContent).join(' '))
     const seen = text.match(new RegExp(`\\b${tag}\\d+\\b`, 'g')) ?? []
     const result = {
+      userMessageMs: bench.echoAt ? bench.echoAt - sentAt : null,
+      submittedMs: turn.submittedAt ? turn.submittedAt - sentAt : null,
+      modelStartedMs: turn.modelAt ? turn.modelAt - sentAt : null,
+      modelStreamMs: turn.lastWordAt && turn.modelAt ? turn.lastWordAt - turn.modelAt : null,
+      firstWordMs: first ? first[0] - sentAt : null,
+      firstWordAfterModelMs: first && turn.modelAt ? first[0] - turn.modelAt : null,
+      lastWordAfterModelMs: done && turn.lastWordAt ? done[0] - turn.lastWordAt : null,
       replyShownMs: done ? done[0] - sentAt : null,
       behindDaemonMs: done && turn.doneAt ? done[0] - turn.doneAt : null,
       wordsMissing: TOKENS - new Set(seen).size,
@@ -566,10 +598,18 @@ try {
 
     if (SCENARIOS.includes('send')) {
       useProfile()
-      await idle()
-      await ask(tagOf('send'))
-      await replyShown(TOKENS * TOKEN_MS + 120_000)
-      say('send', await outcome(tagOf('send')))
+      for (let i = 1; i <= SENDS; i++) {
+        const scenario = i === 1 ? 'send' : `send${i}`
+        await idle()
+        await ask(tagOf(scenario))
+        if (process.env.SHOTS && i === 1) {
+          await until(async () => (await shown()) > 0, 15_000)
+          await shot(`${tagOf(scenario)}-first`)
+        }
+        await replyShown(TOKENS * TOKEN_MS + 120_000)
+        say(scenario, await outcome(tagOf(scenario)))
+        await shot(tagOf(scenario))
+      }
     }
 
     if (SCENARIOS.includes('stall')) {
@@ -613,8 +653,6 @@ try {
       await idle()
       await sleep(1500)
       await watch(tagOf('offline'))
-      turn.words = 0
-      turn.doneAt = null
       proxy.offline()
       const wentOffline = Date.now()
       await sleep(3000)
@@ -669,8 +707,6 @@ try {
       await idle()
       await sleep(1500)
       await watch(tagOf('long'))
-      turn.words = 0
-      turn.doneAt = null
       proxy.offline()
       const wentOffline = Date.now()
       await sleep(38_000)
@@ -725,7 +761,7 @@ try {
   report.socketsOpened = sockets
   console.log(`\nsockets opened: ${sockets}`)
   if (errors.length) console.log('page errors', errors)
-  if (process.env.BENCH_OUT) await writeFile(process.env.BENCH_OUT, JSON.stringify({ setup: { BOTS, TURNS, ROW_KB, TOKENS, TOKEN_MS, profiles }, report }, null, 2))
+  if (process.env.BENCH_OUT) await writeFile(process.env.BENCH_OUT, JSON.stringify({ setup: { BOTS, TURNS, ROW_KB, TOKENS, TOKEN_MS, SENDS, profiles }, report }, null, 2))
 } finally {
   await browser?.close()
   socket?.close()

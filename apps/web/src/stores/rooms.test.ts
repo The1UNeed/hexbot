@@ -1636,8 +1636,7 @@ describe('rooms reducer', () => {
   it('keeps completing asks and endedByRoom when a delayed older failure arrives after the newer turn completes', () => {
     useRooms.setState({
       byId: {},
-      completingAskTurnIdsByRoom: {},
-      completingAsksByRoom: {},
+      completingByRoom: {},
       endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: {},
@@ -1673,9 +1672,9 @@ describe('rooms reducer', () => {
       status: 'complete'
     })
 
-    expect(useRooms.getState().completingAsksByRoom['room-order']?.scout?.map(a => a.target)).toEqual([
-      'writer'
-    ])
+    expect(
+      useRooms.getState().completingByRoom['room-order']?.scout?.asks.map(a => a.target)
+    ).toEqual(['writer'])
     expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
 
     useRooms.getState().handleTurn({
@@ -1686,17 +1685,16 @@ describe('rooms reducer', () => {
       status: 'failed'
     })
 
-    expect(useRooms.getState().completingAsksByRoom['room-order']?.scout?.map(a => a.target)).toEqual([
-      'writer'
-    ])
+    expect(
+      useRooms.getState().completingByRoom['room-order']?.scout?.asks.map(a => a.target)
+    ).toEqual(['writer'])
     expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
   })
 
   it('keeps endedByRoom after refresh restores a running turn that completes without asks before an older failure arrives', async () => {
     useRooms.setState({
       byId: {},
-      completingAskTurnIdsByRoom: {},
-      completingAsksByRoom: {},
+      completingByRoom: {},
       endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: {},
@@ -1729,7 +1727,7 @@ describe('rooms reducer', () => {
     await useRooms.getState().refresh()
     expect(useRooms.getState().liveTurnsByRoom['room-refresh']?.scout?.id).toBe('turn-new')
 
-    // Turn completes with no asks (nothing held in completingAsksByRoom).
+    // Turn completes with no asks (nothing held in completingByRoom).
     useRooms.getState().handleTurn({
       bot: 'scout',
       id: 'turn-new',
@@ -1754,8 +1752,7 @@ describe('rooms reducer', () => {
   it('does not let an ignored stale failure during pending refresh hide a daemon running turn', async () => {
     useRooms.setState({
       byId: {},
-      completingAskTurnIdsByRoom: {},
-      completingAsksByRoom: {},
+      completingByRoom: {},
       endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: { 'room-reconnect': { scout: 'turn-b' } },
@@ -1813,17 +1810,21 @@ describe('rooms reducer', () => {
   it('clears superseded completing asks when refresh hydrates a newer turn that finishes silently', async () => {
     useRooms.setState({
       byId: {},
-      completingAskTurnIdsByRoom: { 'room-superseded': { scout: 'turn-b' } },
-      completingAsksByRoom: {
+      completingByRoom: {
         'room-superseded': {
-          scout: [
-            {
-              sectionId: 'sec-b',
-              sent: false,
-              status: 'ok',
-              target: 'atlas'
-            }
-          ]
+          scout: {
+            turnId: 'turn-b',
+            after: 0,
+            text: '',
+            asks: [
+              {
+                sectionId: 'sec-b',
+                sent: false,
+                status: 'ok',
+                target: 'atlas'
+              }
+            ]
+          }
         }
       },
       endedByRoom: {},
@@ -1858,8 +1859,7 @@ describe('rooms reducer', () => {
     await useRooms.getState().refresh()
 
     // Hydrating turn C must clear turn B's superseded completing ask immediately.
-    expect(useRooms.getState().completingAsksByRoom['room-superseded']).toBeUndefined()
-    expect(useRooms.getState().completingAskTurnIdsByRoom['room-superseded']).toBeUndefined()
+    expect(useRooms.getState().completingByRoom['room-superseded']).toBeUndefined()
 
     // When turn C later completes silently (no asks), nothing stale reappears.
     useRooms.getState().handleTurn({
@@ -1869,7 +1869,6 @@ describe('rooms reducer', () => {
       room_id: 'room-superseded',
       status: 'complete'
     })
-    expect(useRooms.getState().completingAsksByRoom['room-superseded']).toBeUndefined()
-    expect(useRooms.getState().completingAskTurnIdsByRoom['room-superseded']).toBeUndefined()
+    expect(useRooms.getState().completingByRoom['room-superseded']).toBeUndefined()
   })
 })

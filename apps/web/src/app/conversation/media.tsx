@@ -1,5 +1,5 @@
 import { Download } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { filesRead } from '../../lib/api'
@@ -7,6 +7,7 @@ import type { AttachmentKind } from '../../lib/types'
 import { useConnection } from '../../stores/connection'
 
 import { blobFromDataUrl } from './file-tab'
+import { WhenNearby } from './when-nearby'
 
 /**
  * Use the daemon's HTTP stream for remote media. Older daemons return bytes
@@ -16,10 +17,9 @@ function useMediaUrl(
   url: string | undefined,
   path: string | undefined,
   sessionId: string | undefined,
-  attempt: number
+  attempt: number,
+  connects: number
 ): { failed: boolean; src: string | undefined } {
-  const connects = useConnection(state => state.connects)
-
   const [read, setRead] = useState<{ attempt: number; failed: boolean; src: string | undefined }>({
     attempt,
     failed: false,
@@ -103,15 +103,7 @@ export async function markupSource(
  * a video or audio file plays where it is. While the daemon's copy loads the
  * space it will take is held; a file that cannot be read is its card.
  */
-export function MediaView({
-  fallback,
-  kind,
-  name,
-  onImage,
-  path,
-  sessionId,
-  url
-}: {
+interface MediaProps {
   fallback: ReactNode
   kind: AttachmentKind
   name: string
@@ -119,20 +111,61 @@ export function MediaView({
   path?: string
   sessionId?: string
   url?: string
-}) {
+}
+
+export function MediaView(props: MediaProps) {
+  const media = <MediaContent {...props} />
+
+  return props.kind === 'image' && !props.url ? (
+    <WhenNearby label={`Loading ${props.name}`}>{media}</WhenNearby>
+  ) : (
+    media
+  )
+}
+
+function MediaContent({ fallback, kind, name, onImage, path, sessionId, url }: MediaProps) {
   const [attempt, setAttempt] = useState(0)
   const [broken, setBroken] = useState<string>()
+  const connects = useConnection(state => state.connects)
+  // A decoded picture can stay on screen. Only a new reader (e.g. the
+  // lightbox) needs a new link after its issuing socket closed.
+  const [loadedAt, setLoadedAt] = useState<number>()
   const deferred = !url && kind !== 'image'
 
   const { failed, src } = useMediaUrl(
     url,
     deferred && !attempt ? undefined : path,
     sessionId,
-    attempt
+    attempt,
+    loadedAt ?? connects
   )
 
   const retry = Boolean(path && !url && (failed || (src && broken === src)))
-  const onError = path && !url ? () => setBroken(src) : undefined
+
+  const onError =
+    path && !url
+      ? () => {
+          setLoadedAt(undefined)
+          setBroken(src)
+        }
+      : undefined
+
+  const reload = () => {
+    setBroken(undefined)
+    setAttempt(value => value + 1)
+  }
+
+  // A short drop need not tear down the socket. Retry a failed picture
+  // once even if no reconnect event arrives. The button remains available.
+  useEffect(() => {
+    if (!retry || kind !== 'image' || attempt) {
+      return
+    }
+
+    const timer = window.setTimeout(reload, 1000)
+
+    return () => window.clearTimeout(timer)
+  }, [attempt, kind, retry])
 
   if (retry || (deferred && !src && !failed)) {
     const busy = attempt > 0 && !retry
@@ -144,10 +177,7 @@ export function MediaView({
         busy={busy}
         className="max-w-full"
         icon={<Download size={16} />}
-        onClick={() => {
-          setBroken(undefined)
-          setAttempt(value => value + 1)
-        }}
+        onClick={reload}
         variant="pill"
       >
         <span className="truncate">{label}</span>
@@ -175,25 +205,48 @@ export function MediaView({
   }
 
   if (kind === 'image') {
+    const open = ({ currentTarget }: MouseEvent<HTMLButtonElement>) => {
+      if (!path || !sessionId || url) {
+        onImage(src, name)
+
+        return
+      }
+
+      const whole = () => filesRead(sessionId, path, false).then(file => file.data_url)
+
+      if (loadedAt !== undefined && loadedAt !== connects && !src.startsWith('blob:')) {
+        void filesRead(sessionId, path).then(file => {
+          const fresh = file.mediaUrl ?? file.data_url
+
+          if (!currentTarget.isConnected) {
+            return
+          }
+
+          if (fresh) {
+            onImage(fresh, name, whole)
+          } else {
+            onError?.()
+          }
+        }, onError)
+      } else {
+        onImage(src, name, whole)
+      }
+    }
+
     return (
       <button
         aria-label={`Open ${name}`}
         className="hex-focus rounded-panel"
-        onClick={() =>
-          onImage(
-            src,
-            name,
-            path && sessionId && !url
-              ? () => filesRead(sessionId, path, false).then(file => file.data_url)
-              : undefined
-          )
-        }
+        onClick={open}
         type="button"
       >
         <img
           alt={name}
           className="max-h-64 rounded-panel object-contain"
+          decoding="async"
+          fetchPriority="low"
           onError={onError}
+          onLoad={() => setLoadedAt(connects)}
           src={src}
         />
       </button>

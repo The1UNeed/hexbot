@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMobile } from './useMobile'
+import { remoteShows } from './notices'
 import { pulseTarget } from './routes'
 import * as chatDisk from './chat-disk'
 import type { Bot, Room, SavedDaemon, Section } from './types'
@@ -53,7 +54,7 @@ vi.mock('./chat-disk', () => ({
 vi.mock('./push', () => ({ registerPush: vi.fn(async () => undefined), presentNotice: vi.fn(async () => undefined) }))
 vi.mock('./session', () => ({
   MobileSession: class {
-    client = { connectionState: 'open', request: state.request }
+    client = { connectionState: 'open', linkState: 'up', request: state.request }
     #ready: () => Promise<void>
     constructor(
       _daemon: unknown,
@@ -66,7 +67,10 @@ vi.mock('./session', () => ({
       this.#ready = ready
       state.ready = ready
       state.event = event
-      state.link = link ?? (() => {})
+      state.link = value => {
+        this.client.linkState = value
+        link?.(value)
+      }
       state.revoked = () => changed('revoked')
       state.session = this
     }
@@ -155,6 +159,37 @@ describe('a socket replaced without a new connection', () => {
     // The daemon let go of the old socket's media links; the chat stays as it is.
     expect(hook.result.current.connects).toBe(before + 1)
     expect(state.request.mock.calls.length).toBe(asked)
+  })
+
+  it.each(['chat', 'room'])('reads a visible %s on resume when the phone woke before the link', async kind => {
+    const hook = await connected()
+    await act(async () => {
+      if (kind === 'chat') await hook.result.current.openSection(bot)
+      else await hook.result.current.openRoom(room)
+    })
+    state.request.mockClear()
+    act(() => appState.emit('inactive'))
+    // This event arrived on the old socket, so the daemon won't replay it.
+    const event = {
+      room_id: room.id, seq: 4, kind: 'message.bot', actor_kind: 'bot', actor_id: 'owl', payload: { text: 'Done.' }
+    }
+    act(() => state.event(kind === 'chat'
+      ? { type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 7 } }
+      : { type: 'hexbot.rooms.event', payload: { room_id: room.id, event } }
+    ))
+    act(() => state.link('down'))
+    act(() => appState.emit('active'))
+    expect(state.request).not.toHaveBeenCalled()
+    expect(hook.result.current.chat.messages.at(-1)?.text).toBe('Done.')
+    act(() => state.link('up'))
+    if (kind === 'room') expect(hook.result.current.rooms[0]?.unread_count).toBe(0)
+    const receipt = kind === 'chat'
+      ? ['hexbot.sections.mark_read', { id: 'owl-chat', done_at: 7 }]
+      : ['hexbot.rooms.mark_read', { id: room.id, seq: 4 }]
+    expect(state.request.mock.calls).toEqual([receipt])
+    act(() => state.link('down'))
+    act(() => state.link('up'))
+    expect(state.request.mock.calls).toEqual([receipt])
   })
 })
 
@@ -880,9 +915,9 @@ describe('recall and closing an error in a bot chat', () => {
     await chat()
     const reads = () => state.request.mock.calls.filter(([m]) => m === 'hexbot.sections.mark_read').length
     const before = reads()
-    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.' } }))
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 5 } }))
     expect(reads()).toBe(before + 1)
-    expect(state.request).toHaveBeenLastCalledWith('hexbot.sections.mark_read', { id: 'owl-chat' })
+    expect(state.request).toHaveBeenLastCalledWith('hexbot.sections.mark_read', { id: 'owl-chat', done_at: 5 })
     // In the background the reply stays unread for the push.
     appState.currentState = 'background'
     act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Again.' } }))
@@ -890,16 +925,126 @@ describe('recall and closing an error in a bot chat', () => {
     expect(reads()).toBe(before + 1)
   })
 
+  it('keeps remote alerts available when the open chat loses its link or the phone goes inactive', async () => {
+    const hook = await chat()
+    const target = { section: 'owl-chat' }
+    expect(remoteShows(target)).toBe(false)
+    const read = pause('hexbot.sections.mark_read')
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'First', done_at: 5 } }))
+    await read.called
+    const pending = state.request.mock.calls.at(-1)![1]
+    act(() => state.link('down'))
+    act(() => hook.result.current.setChatCovered(true))
+    state.request.mockClear()
+    act(() => hook.result.current.setChatCovered(false))
+    expect(state.request.mock.calls.some(([m]) => m === 'hexbot.sections.mark_read')).toBe(false)
+    act(() => hook.result.current.setChatCovered(true))
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'New', done_at: 6 } }))
+    expect(pending).toEqual({ id: 'owl-chat', done_at: 5 })
+    read.resolve({})
+    expect(remoteShows(target)).toBe(true)
+    act(() => state.link('up'))
+    expect(remoteShows(target)).toBe(true)
+    act(() => hook.result.current.setChatCovered(false))
+    expect(state.request).toHaveBeenCalledWith('hexbot.sections.mark_read', { id: 'owl-chat', done_at: 6 })
+    expect(remoteShows(target)).toBe(false)
+    act(() => appState.emit('inactive'))
+    expect(remoteShows(target)).toBe(true)
+    act(() => appState.emit('active'))
+    expect(remoteShows(target)).toBe(false)
+  })
+
+  it('keeps a mid-turn reply unread if the phone sleeps during the history refresh', async () => {
+    const hook = await connected()
+    const open = pause('hexbot.sections.open')
+    open.resolve({ section: section('owl-chat', { done_at: null }), busy: true, messages: [] })
+    await act(async () => { await hook.result.current.openSection(bot) })
+    const history = pause('hexbot.sections.open')
+    const read = () => state.request.mock.calls.some(([m, p]) => m === 'hexbot.sections.mark_read' && p.done_at === 6)
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 6 } }))
+    await history.called
+    expect(read()).toBe(false)
+    expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+    act(() => appState.emit('inactive'))
+    await act(async () => history.resolve({
+      section: section('owl-chat', { done_at: 6 }),
+      busy: false,
+      messages: [{ row_id: 'answer', role: 'assistant', text: 'Done.' }]
+    }))
+    expect(read()).toBe(false)
+    expect(hook.result.current.chat.messages.at(-1)?.text).toBe('Done.')
+    act(() => appState.emit('active'))
+    expect(read()).toBe(true)
+  })
+
+  it.each([
+    { stage: 'none', failAt: Infinity },
+    { stage: 'initial', failAt: 1 },
+    { stage: 'immediate', failAt: 2 },
+    { stage: 'scheduled', failAt: 4 }
+  ])('catches up before reading past a missed reply (timeout: $stage)', async ({ stage, failAt }) => {
+    const hook = await chat()
+    const latest = failAt <= 2 ? 8 : 10
+    const complete = (done_at: number) => state.event({
+      type: 'message.complete', session_id: 'live-owl-chat',
+      payload: { text: `Reply ${done_at}`, done_at }
+    })
+    const history = (done_at: number) => ({
+      section: section('owl-chat', { done_at }), busy: false,
+      messages: Array.from({ length: done_at - 5 }, (_, i) => ({
+        role: 'assistant', row_id: String(i + 6), text: `Reply ${i + 6}`
+      }))
+    })
+    let opens = 0
+    state.request.mockClear().mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'hexbot.sections.open') return reply(method, params)
+      opens++
+      if (stage === 'initial' && opens === 1) complete(7)
+      if (opens === failAt)
+        throw new Error('request timed out after 30s: hexbot.sections.open')
+      if (latest === 8 && opens > failAt) return history(8)
+      if (opens > 3) return history(10)
+      complete(opens + 6)
+      return history(opens + 5)
+    })
+    const reads = () => state.request.mock.calls
+      .filter(([method]) => method === 'hexbot.sections.mark_read').map(([, p]) => p.done_at)
+    const visible = () => hook.result.current.chat.messages.map(m => m.text)
+    vi.useFakeTimers()
+    try {
+      await act(async () => { await hook.result.current.syncChat() })
+      if (latest === 10) expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8'])
+      act(() => complete(latest))
+      expect(reads()).toEqual([])
+      expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+      if (stage === 'scheduled') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+        expect(opens).toBe(4)
+        expect(reads()).toEqual([])
+        act(() => state.link('down'))
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+        expect(opens).toBe(4)
+        await act(async () => state.link('up'))
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(visible()).toEqual(history(latest).messages.map(m => m.text))
+      expect(reads()).toEqual([latest])
+      expect(remoteShows({ section: 'owl-chat' })).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {
     const hook = await chat()
     const reads = () => state.request.mock.calls.filter(([m]) => m === 'hexbot.sections.mark_read').length
     const before = reads()
     act(() => hook.result.current.setChatCovered(true))
-    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.' } }))
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 5 } }))
     expect(reads()).toBe(before)
     act(() => hook.result.current.setChatCovered(false))
     expect(reads()).toBe(before + 1)
-    expect(state.request).toHaveBeenLastCalledWith('hexbot.sections.mark_read', { id: 'owl-chat' })
+    expect(state.request).toHaveBeenLastCalledWith('hexbot.sections.mark_read', { id: 'owl-chat', done_at: 5 })
   })
 
   it('leaves the bot’s state alone when the error is not a Stopped state here', async () => {
@@ -1007,7 +1152,7 @@ describe('mobile history critical path', () => {
     await act(async () => { status.resolve({ status: 'working' }); await opening })
     expect(hook.result.current.route?.kind).toBe('room')
     expect(hook.result.current.chat.busy).toBe(false)
-    expect(state.request).not.toHaveBeenCalledWith('hexbot.sections.mark_read', { id: 'owl-chat' })
+    expect(state.request).not.toHaveBeenCalledWith('hexbot.sections.mark_read', expect.objectContaining({ id: 'owl-chat' }))
   })
 
   it('leaves a room message unread while the room is covered, and reads it when it is back', async () => {

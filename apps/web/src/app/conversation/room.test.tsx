@@ -243,7 +243,7 @@ describe('reading a room', () => {
     useTranscripts.setState({ bySession: {} })
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -326,6 +326,7 @@ describe('reading a room', () => {
   })
 
   it('keeps asks mounted across multi-message room turns and restores failed room asks as Asked', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
     const room = { id: 'r1', members: [], name: 'Lab', owner_id: 'alice' } as unknown as Room
     useBots.setState({
       byName: {
@@ -335,7 +336,7 @@ describe('reading a room', () => {
     })
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -347,8 +348,14 @@ describe('reading a room', () => {
       status: 'running'
     })
 
+    let finishLog!: () => void
+
+    const log = new Promise(resolve => {
+      finishLog = () => resolve({ events: [] })
+    })
+
     const call = vi.fn((method: string) =>
-      Promise.resolve(method === 'hexbot.rooms.log' ? { events: [] } : { room })
+      method === 'hexbot.rooms.log' ? log : Promise.resolve({ room })
     )
 
     setActiveRpc({ call } as never)
@@ -382,12 +389,13 @@ describe('reading a room', () => {
         type: 'message.start'
       } as GatewayEvent)
       routeEvent({
-        payload: { text: 'Proceeding without Writer.' },
+        payload: { text: 'Proceeding without' },
         session_id: 'live-room-2',
         type: 'message.delta'
       } as GatewayEvent)
     })
 
+    expect(screen.getByText('Proceeding without')).toBeVisible()
     // First message's ask stays mounted even after a second assistant message opens.
     const liveRow = await screen.findByTestId('asking-row')
     expect(liveRow).toHaveTextContent('Asked Writer')
@@ -405,7 +413,11 @@ describe('reading a room', () => {
         type: 'hexbot.rooms.turn'
       } as GatewayEvent)
     })
+    expect(screen.getByText('Proceeding without')).toBeVisible()
+    // The room opened before completion. Its log does not have the saved reply yet.
+    await act(async () => finishLog())
     expect(screen.getByRole('img', { name: 'Writer' })).toBe(face)
+    expect(screen.getByText('Proceeding without')).toBeVisible()
     expect(screen.getByTestId('asking-row')).toHaveTextContent('Asked Writer')
 
     act(() => {
@@ -431,6 +443,7 @@ describe('reading a room', () => {
     })
 
     expect(await screen.findByText('Proceeding without Writer.')).toBeVisible()
+    expect(screen.queryByText('Proceeding without')).toBeNull()
     expect(screen.getByTestId('asking-row')).toHaveTextContent('Asked Writer')
     expect(screen.getByRole('img', { name: 'Writer' })).toBe(face)
   })
@@ -439,7 +452,7 @@ describe('reading a room', () => {
     const room = { id: 'r1', members: [], name: 'Lab', owner_id: 'alice' } as unknown as Room
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -484,7 +497,7 @@ describe('reading a room', () => {
         session_id: '',
         type: 'hexbot.rooms.turn'
       } as GatewayEvent)
-      expect(useRooms.getState().completingAsksByRoom.r1?.owl).toBeUndefined()
+      expect(useRooms.getState().completingByRoom.r1?.owl).toBeUndefined()
     }
   })
 })
@@ -1014,6 +1027,35 @@ describe('sending in a room', () => {
     expect(screen.queryByTestId('room-unsent')).toBeNull()
     expect(screen.getAllByText('hi')).toHaveLength(1)
     expect(sends(call)).toBe(1)
+  })
+
+  it('retries under one id even when identical words land from another client', async () => {
+    const { call } = await mount(() => Promise.reject(new Error('connection closed')))
+    expect(await screen.findByText('Not sent')).toBeVisible()
+
+    const ids = () =>
+      call.mock.calls.filter(([name]) => name === 'hexbot.rooms.send').map(([, p]) => p.input_id)
+
+    const id = ids()[0] as string
+    expect(id).toMatch(/^[\da-f-]{36}$/)
+
+    const landed = (seq: number, input: string) =>
+      act(() =>
+        useRooms.getState().handleEvent('r1', {
+          ...stored(seq, 'hi'),
+          created_at: 1, // The daemon's clock is behind this client's.
+          payload: { input_id: input, text: 'hi' }
+        })
+      )
+
+    landed(1, 'another-id')
+    expect(screen.getByText('Not sent')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Not sent')).toBeVisible()
+    expect(ids()).toEqual([id, id])
+    landed(2, id)
+    expect(screen.queryByTestId('room-unsent')).toBeNull()
+    expect(screen.getAllByText('hi')).toHaveLength(2)
   })
 
   it('keeps a second identical message that failed, and Retry sends it', async () => {

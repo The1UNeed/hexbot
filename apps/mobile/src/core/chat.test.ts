@@ -469,6 +469,25 @@ describe('restored tools and questions', () => {
       status: 'ok'
     })
   })
+  it('restores sent photos from a history row without image bytes', () => {
+    const photo = '/h/runtime/sessions/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'
+    const notes = '/h/runtime/sessions/s/attachments/456789abcdef0123456789abcdef0123-notes.md'
+    const [message] = historyMessages([{
+      role: 'user',
+      content: [
+        { type: 'text', text: `Our trip\n\nAttached files:\n${notes}` },
+        { type: 'image', mimeType: 'image/jpeg' }
+      ],
+      image_paths: [photo]
+    }])
+    expect(message).toMatchObject({
+      text: 'Our trip',
+      attachments: [
+        { kind: 'file', name: 'notes.md', path: notes },
+        { kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo }
+      ]
+    })
+  })
   it('brings back the files you sent and the media a bot made', () => {
     const kept = '/h/runtime/sessions/s/attachments/0123456789abcdef0123456789abcdef-clip.mp4'
     const messages = historyMessages([

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../lib/api'
@@ -26,11 +26,91 @@ const row = (partial: Partial<Message>) =>
   render(<MessageRow message={message(partial)} onImage={() => {}} onRetry={() => {}} />)
 
 describe('MessageRow', () => {
-  it('shows only finished messages while the turn runs', () => {
+  it('shows the words before loading nearby images and visual frames', async () => {
+    const seen: (() => void)[] = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private notify: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe() {
+          seen.push(() => this.notify([{ isIntersecting: true }]))
+        }
+        disconnect() {}
+      }
+    )
+
+    const read = vi.spyOn(api, 'filesRead').mockResolvedValue({
+      mediaUrl: 'https://daemon.test/api/media/sales',
+      mime: 'image/png',
+      modified: 0,
+      name: 'sales.png',
+      path: '/sales.png',
+      size: 8,
+      version: 'v'
+    })
+
+    try {
+      const tool = { durationS: 1, result: 'ok', startedAt: 1, status: 'ok' as const }
+      render(
+        <MessageRow
+          message={message({
+            text: 'Your report is ready.',
+            toolCalls: [
+              {
+                ...tool,
+                args: { html: '<p>Totals</p>', title: 'Costs' },
+                name: 'hexbot_show_html',
+                toolId: 'v'
+              },
+              { ...tool, args: { path: 'sales.png' }, name: 'hexbot_share_file', toolId: 'i' }
+            ]
+          })}
+          onFile={() => {}}
+          onImage={() => {}}
+          onRetry={() => {}}
+          sessionId="s"
+        />
+      )
+      const text = screen.getByText('Your report is ready.')
+      expect(text).toBeVisible()
+      expect(read).not.toHaveBeenCalled()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      await act(async () => seen.forEach(start => start()))
+      expect(read).toHaveBeenCalledOnce()
+      expect(screen.getByTitle('Costs')).toBeInTheDocument()
+      expect(text).toBeVisible()
+    } finally {
+      read.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows new words alongside finished messages while the turn runs', () => {
     row({ parts: ['I will check.'], streaming: true, text: 'Do' })
     expect(screen.getByText('I will check.')).toBeInTheDocument()
-    expect(screen.queryByText('Do')).toBeNull()
+    expect(screen.getByText('Do')).toBeVisible()
     expect(screen.getByRole('status')).toBeInTheDocument()
+  })
+
+  it('does not load a visual ahead of the first words, and allows a visual-only reply', () => {
+    const toolCalls: Message['toolCalls'] = [
+      {
+        args: { html: '<p>chart</p>', title: 'Costs' },
+        durationS: 0,
+        name: 'hexbot_show_html',
+        result: null,
+        startedAt: 0,
+        status: 'ok',
+        toolId: 't1'
+      }
+    ]
+
+    const view = row({ streaming: true, toolCalls })
+    expect(screen.queryByTitle('Costs')).toBeNull()
+    view.rerender(
+      <MessageRow message={message({ toolCalls })} onImage={() => {}} onRetry={() => {}} />
+    )
+    expect(screen.getByTitle('Costs')).toBeInTheDocument()
   })
 
   it('draws each message of a finished turn as its own bubble', () => {

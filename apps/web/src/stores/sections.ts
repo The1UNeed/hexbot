@@ -763,9 +763,15 @@ export const useSections = create<SectionsState>((set, get) => ({
           onDisk: true,
           touched: Date.now()
         })
-      } else if (!memory && !disk && daemon?.section_history && !get().liveSessionId[id]) {
-        // Nothing to show: the stored history comes first, without waiting for
-        // the bot to start, and the open after it sends only what is newer.
+      } else if (
+        !memory &&
+        !disk &&
+        daemon?.section_history &&
+        get().byId[id]?.message_count !== 0 &&
+        !get().liveSessionId[id]
+      ) {
+        // Show existing history without waiting for Pi. For an empty chat,
+        // open at once. It also returns anything written since the last list.
         try {
           const first = await sectionsHistory(id, undefined, false, limit)
 
@@ -1451,7 +1457,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
     ...Object.values(useSections.getState().byId),
     ...Object.values(useBots.getState().byName).flatMap(bot => bot.sections_recent ?? [])
   ]) {
-    if (ids.includes(section.id) && section.done_at != null) {
+    if (ids.includes(section.id) && section.done_at != null && !before.has(section.id)) {
       before.set(section.id, section.done_at)
     }
   }
@@ -1460,7 +1466,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
 
   return Promise.all(
     ids.map(id =>
-      sectionsMarkRead(id).catch((error: unknown) => {
+      sectionsMarkRead(id, before.get(id) ?? null).catch((error: unknown) => {
         if (before.has(id)) {
           setDone(new Map([[id, before.get(id)]]), section => section.done_at == null)
         }

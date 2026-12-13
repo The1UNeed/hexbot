@@ -435,26 +435,44 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 Ok(json!({"room":result,"event":event}))
             }
             "hexbot.rooms.send" => {
-                if crate::discord::is_room(&conn, required(p, "id")?)? {
+                let room = required(p, "id")?;
+                let mut conn = conn;
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                get_with_conn(&tx, caller, room)?;
+                if crate::discord::is_room(&tx, room)? {
                     return Err(Error::new(
                         crate::discord::NOT_IN_DISCORD,
                         crate::discord::DISCORD_ROOM_TEXT,
                     ));
                 }
-                Ok(json!({
-                    "event": append(
-                        home,
-                        caller,
-                        required(p, "id")?,
-                        "message.user",
-                        "human",
-                        Some(caller),
-                        json!({
-                            "text": required(p, "text")?,
-                            "attachments": p.get("attachments").cloned().unwrap_or(json!([]))
-                        }),
-                    )?
-                }))
+                let mut payload = json!({
+                    "text": required(p, "text")?,
+                    "attachments": p.get("attachments").cloned().unwrap_or(json!([]))
+                });
+                // An acknowledgement may be lost even across a daemon restart.
+                // Check and append under one write lock so racing retries agree.
+                if p.get("input_id").is_some() {
+                    let input = required(p, "input_id")?;
+                    crate::runtime_store::validate_input_id(input)?;
+                    payload["input_id"] = json!(input);
+                    if let Some(mut event) = rows(
+                        &tx,
+                        "SELECT * FROM room_events WHERE room_id=? AND kind='message.user' AND json_valid(payload_json) AND json_extract(payload_json,'$.input_id')=? AND actor_kind='human' AND actor_id=? LIMIT 1",
+                        &[&room, &input, &caller],
+                    )?.pop() {
+                        if json_field(&event["payload_json"]) != payload {
+                            return Err(Error::new(4202, "input_id is already reserved"));
+                        }
+                        event.as_object_mut().unwrap().remove("payload_json");
+                        event["payload"] = payload;
+                        return Ok(json!({"event":event,"duplicate":true}));
+                    }
+                }
+                let event =
+                    append_with_conn(&tx, room, "message.user", "human", Some(caller), payload)?;
+                tx.commit()?;
+                Ok(json!({"event":event}))
             }
             "hexbot.rooms.log" => Ok(json!({"events":log(
                 home,
@@ -2561,6 +2579,38 @@ fn validate_approval_mode(p: &Value) -> Result<()> {
 #[cfg(test)]
 mod candidate_tests {
     use super::*;
+
+    #[test]
+    fn retries_return_the_original_room_event_even_after_restart() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        db::open(home.path())
+            .unwrap()
+            .execute_batch("INSERT INTO rooms(id,name) VALUES('room','Room'),('other','Other');")
+            .unwrap();
+        let send = |p: &Value| call(home.path(), "local", "hexbot.rooms.send", p).unwrap();
+        let mut message = json!({
+            "id": "room", "text": "hi", "input_id": uuid::Uuid::new_v4().to_string()
+        });
+        let first = send(&message).unwrap();
+        assert_eq!(first["event"]["payload"]["input_id"], message["input_id"]);
+        db::migrate(home.path()).unwrap();
+        let retry = send(&message).unwrap();
+        assert_eq!(retry["duplicate"], true);
+        assert_eq!(retry["event"], first["event"]);
+        message["attachments"] = json!(["changed"]);
+        assert_eq!(send(&message).unwrap_err().code, 4202);
+        message["attachments"] = json!([]);
+        message["id"] = json!("other");
+        assert_eq!(send(&message).unwrap()["event"]["room_id"], "other");
+        message["id"] = json!("room");
+        // Identical words sent separately, including by an older app, count.
+        message["input_id"] = json!(uuid::Uuid::new_v4().to_string());
+        assert_eq!(send(&message).unwrap()["event"]["seq"], 2);
+        message.as_object_mut().unwrap().remove("input_id");
+        assert_eq!(send(&message).unwrap()["event"]["seq"], 3);
+        assert_eq!(send(&message).unwrap()["event"]["seq"], 4);
+    }
 
     #[test]
     fn waiting_index_survives_migration_and_preserves_trigger_affinity() {

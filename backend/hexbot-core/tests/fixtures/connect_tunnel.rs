@@ -1,9 +1,7 @@
+use crate::connect_mock::{Mock, jwks};
 use crate::{common, db, services};
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
-#[path = "connect_mock.rs"]
-mod connect_mock;
-use connect_mock::{Mock, jwks};
 
 fn home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
