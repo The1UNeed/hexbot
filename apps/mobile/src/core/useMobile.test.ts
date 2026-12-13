@@ -946,8 +946,14 @@ describe('recall and closing an error in a bot chat', () => {
     expect(read()).toBe(true)
   })
 
-  it('catches up before reading past a reply missed during the last history refresh', async () => {
+  it.each([
+    { stage: 'none', failAt: Infinity },
+    { stage: 'initial', failAt: 1 },
+    { stage: 'immediate', failAt: 2 },
+    { stage: 'scheduled', failAt: 4 }
+  ])('catches up before reading past a missed reply (timeout: $stage)', async ({ stage, failAt }) => {
     const hook = await chat()
+    const latest = failAt <= 2 ? 8 : 10
     const complete = (done_at: number) => state.event({
       type: 'message.complete', session_id: 'live-owl-chat',
       payload: { text: `Reply ${done_at}`, done_at }
@@ -958,25 +964,44 @@ describe('recall and closing an error in a bot chat', () => {
         role: 'assistant', row_id: String(i + 6), text: `Reply ${i + 6}`
       }))
     })
-    let last = 5
+    let opens = 0
     state.request.mockClear().mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method !== 'hexbot.sections.open') return reply(method, params)
-      if (last === 8) return history(10)
-      last++
-      complete(last + 1)
-      return history(last)
+      opens++
+      if (stage === 'initial' && opens === 1) complete(7)
+      if (opens === failAt)
+        throw new Error('request timed out after 30s: hexbot.sections.open')
+      if (latest === 8 && opens > failAt) return history(8)
+      if (opens > 3) return history(10)
+      complete(opens + 6)
+      return history(opens + 5)
     })
     const reads = () => state.request.mock.calls
       .filter(([method]) => method === 'hexbot.sections.mark_read').map(([, p]) => p.done_at)
     const visible = () => hook.result.current.chat.messages.map(m => m.text)
-    await act(async () => { await hook.result.current.syncChat() })
-    expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8'])
-    expect(remoteShows({ section: 'owl-chat' })).toBe(true)
-    act(() => complete(10))
-    expect(reads()).toEqual([])
-    await act(async () => { await vi.waitFor(() => expect(reads()).toEqual([10])) })
-    expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8', 'Reply 9', 'Reply 10'])
-    expect(remoteShows({ section: 'owl-chat' })).toBe(false)
+    vi.useFakeTimers()
+    try {
+      await act(async () => { await hook.result.current.syncChat() })
+      if (latest === 10) expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8'])
+      act(() => complete(latest))
+      expect(reads()).toEqual([])
+      expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+      if (stage === 'scheduled') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+        expect(opens).toBe(4)
+        expect(reads()).toEqual([])
+        act(() => state.link('down'))
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+        expect(opens).toBe(4)
+        await act(async () => state.link('up'))
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(visible()).toEqual(history(latest).messages.map(m => m.text))
+      expect(reads()).toEqual([latest])
+      expect(remoteShows({ section: 'owl-chat' })).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {

@@ -804,6 +804,7 @@ export function useMobile() {
     result?: SectionOpenResult
   }
   const observedFinish = useRef<Section['done_at']>(null)
+  const retryHistory = useRef<(() => void) | null>(null)
   /** Marks the open chat read while it is on screen: the app in front, no page over it. */
   const readOpenChat = useCallback(() => {
     const target = routeRef.current
@@ -821,6 +822,21 @@ export function useMobile() {
       if (target.kind === 'room') return syncRoom(target.room.id)
       if (ownerPending.current) return
       let failure: string | null = initialFailure
+      // Only the latest read of this chat can request a catch-up. A short
+      // reconnect can run it early, or resume one deferred while offline.
+      const catchUp = (sequence: number, delay: number) => {
+        const retry = () => {
+          if (retryHistory.current !== retry || session.current?.client.linkState === 'down') return
+          retryHistory.current = null
+          if (sequence !== openSequence.current) return
+          const current = routeRef.current
+          void syncChatRef.current(failure).catch(e => {
+            if (routeRef.current === current) setError(errorText(e))
+          })
+        }
+        retryHistory.current = retry
+        setTimeout(retry, delay)
+      }
       const sameLive = liveId.current
       const sameLoading = loadingForSection.current === target.section.id
       const priorBuffered = sameLoading ? (loadingEvents.current ?? []) : []
@@ -924,6 +940,7 @@ export function useMobile() {
             return events
           }
           const replay = replayChat(snapshot, sessionEvents)
+          if (replay.reread) setReadId(null)
           const replayedTools = [
             ...Object.values(replay.state.completingAsks ?? {}).flat(),
             ...(replay.state.completingVisuals ?? [])
@@ -1017,9 +1034,6 @@ export function useMobile() {
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
         })
-        // A completion during the last read is missing from these rows. Keep
-        // alerts enabled and do not let a later live reply read past the gap.
-        setReadId(replay.reread ? null : target.section.id)
         // A daemon from before one chat names no purpose; keep the one the list marked.
         const section =
           'purpose' in result.section
@@ -1028,17 +1042,18 @@ export function useMobile() {
         const newRoute: ChatRoute = { ...target, section }
         routeRef.current = newRoute
         setRoute(newRoute)
-        if (replay.reread) {
-          // Publish what we have and let a burst of completions settle before
-          // reading from the new cursor. Navigation or another read takes over.
-          setTimeout(() => {
-            if (sequence !== openSequence.current) return
-            void syncChatRef.current(failure).catch(e => {
-              if (routeRef.current === newRoute) setError(errorText(e))
-            })
-          }, 250)
-        } else readOpenChat()
+        if (replay.reread) catchUp(sequence, 250)
+        else {
+          setReadId(target.section.id)
+          readOpenChat()
+        }
         return
+        } catch (error) {
+          if (sequence !== openSequence.current) return
+          if (readIdRef.current !== null || !/timeout|timed out|websocket closed/i.test(errorText(error)))
+            throw error
+          catchUp(sequence, 1000)
+          return
         } finally {
           if (!retrying && sequence === openSequence.current) {
             loadingEvents.current = null
@@ -1047,7 +1062,7 @@ export function useMobile() {
           }
         }
     }
-  }, [rpc, syncRoom, readOpenChat, restorePending])
+  }, [rpc, syncRoom, readOpenChat, setReadId, restorePending])
   const syncChatRef = useRef(syncChat)
   syncChatRef.current = syncChat
   /**
@@ -1334,6 +1349,16 @@ export function useMobile() {
         }
       }
       if (loadingEvents.current) {
+        // These replies won't be visible until history arrives. A timeout
+        // must not let the next live reply acknowledge them in the meantime.
+        if (
+          target?.kind === 'section' &&
+          ((event.type === 'message.complete' && event.session_id === liveId.current) ||
+            (postedOnItsOwn(event.type) && p.section_id === target.section.id))
+        ) {
+          setReadId(null)
+          changed.current.add(target.section.id)
+        }
         loadingEvents.current.push(event)
         return
       }
@@ -1649,11 +1674,11 @@ export function useMobile() {
           if (session.current !== next || !mounted.current) return
           linkChanged(link)
           if (link === 'down') setOnScreen(null)
-          // A new socket: the daemon let go of the old one's media links, so an
-          // open player asks for new ones. Nothing else is read again. What
-          // this phone shares went with the old socket, so it is offered again.
+          // Renew media links and phone shares on the new socket. Only
+          // retry history if the open chat missed a reply or timed out.
           if (link === 'up') {
             setConnects(count => count + 1)
+            retryHistory.current?.()
             void offerSharesRef.current()
           }
         }
