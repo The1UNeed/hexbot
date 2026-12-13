@@ -326,6 +326,7 @@ describe('reading a room', () => {
   })
 
   it('keeps asks mounted across multi-message room turns and restores failed room asks as Asked', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
     const room = { id: 'r1', members: [], name: 'Lab', owner_id: 'alice' } as unknown as Room
     useBots.setState({
       byName: {
@@ -347,8 +348,12 @@ describe('reading a room', () => {
       status: 'running'
     })
 
+    let finishLog!: () => void
+    const log = new Promise(resolve => {
+      finishLog = () => resolve({ events: [] })
+    })
     const call = vi.fn((method: string) =>
-      Promise.resolve(method === 'hexbot.rooms.log' ? { events: [] } : { room })
+      method === 'hexbot.rooms.log' ? log : Promise.resolve({ room })
     )
 
     setActiveRpc({ call } as never)
@@ -406,6 +411,9 @@ describe('reading a room', () => {
         type: 'hexbot.rooms.turn'
       } as GatewayEvent)
     })
+    expect(screen.getByText('Proceeding without')).toBeVisible()
+    // The room opened before completion. Its log does not have the saved reply yet.
+    await act(async () => finishLog())
     expect(screen.getByRole('img', { name: 'Writer' })).toBe(face)
     expect(screen.getByText('Proceeding without')).toBeVisible()
     expect(screen.getByTestId('asking-row')).toHaveTextContent('Asked Writer')

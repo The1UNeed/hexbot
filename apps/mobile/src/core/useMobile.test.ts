@@ -946,6 +946,28 @@ describe('recall and closing an error in a bot chat', () => {
     expect(read()).toBe(true)
   })
 
+  it('only reads the history shown when a new reply lands during every refresh', async () => {
+    const hook = await chat()
+    let done = 5
+    state.request.mockClear().mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'hexbot.sections.open') return reply(method, params)
+      const stamped = ++done
+      state.event({
+        type: 'message.complete', session_id: 'live-owl-chat',
+        payload: { text: `Reply ${stamped + 1}`, done_at: stamped + 1 }
+      })
+      return {
+        section: section('owl-chat', { done_at: stamped }), busy: false,
+        messages: [{ role: 'assistant', text: `Reply ${stamped}` }]
+      }
+    })
+    await act(async () => { await hook.result.current.syncChat() })
+    expect(hook.result.current.chat.messages.at(-1)?.text).toBe(`Reply ${done}`)
+    const reads = state.request.mock.calls.filter(([method]) => method === 'hexbot.sections.mark_read')
+    expect(reads.map(([, p]) => p.done_at)).toEqual([done])
+    expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+  })
+
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {
     const hook = await chat()
     const reads = () => state.request.mock.calls.filter(([m]) => m === 'hexbot.sections.mark_read').length

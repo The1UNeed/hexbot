@@ -8,6 +8,7 @@ import type { Bot, Room, Section } from './types'
 
 const state = vi.hoisted(() => ({
   request: vi.fn(),
+  reconnect: async () => {},
   event: (_event: unknown) => {},
   chat: null as ChatScreenProps | null,
   navigate: vi.fn(),
@@ -82,7 +83,10 @@ vi.mock('./session', () => ({
       private changed: (status: string) => void,
       private ready: () => Promise<void>,
       event: (event: unknown) => void
-    ) { state.event = event }
+    ) {
+      state.event = event
+      state.reconnect = () => this.connect()
+    }
     async connect() { this.changed('connected'); await this.ready() }
     stop() {}
   }
@@ -536,6 +540,8 @@ it('takes a double tap once and preserves typing done while the answer was missi
   await act(async () => lose())
   expect(calls('prompt.submit')).toHaveLength(1)
   expect(state.chat!.draft).toBe('Second message')
+  await act(() => state.reconnect())
+  expect(state.chat!.error).toBe('Disconnected')
   expect(state.chat!.sendDisabledReason).toMatch(/previous message/)
   await act(async () => state.chat!.onSend('Second message'))
   expect(calls('prompt.submit')).toHaveLength(1)

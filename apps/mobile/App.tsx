@@ -531,17 +531,23 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const sameDraft = (pending: NonNullable<typeof retry.current>) =>
     pending.files.join(',') === Array.from(attachmentData.current.keys()).join(',') &&
     pending.text === withComments(attachmentPrompt(draft, attachmentData.current.size > 0), chatComments)
-  // A late room event or a fresh chat history can confirm a send whose
-  // answer never arrived. Retire only the draft that came from that send.
-  useEffect(() => {
-    const pending = retry.current
-    if (!pending || !mobile.chat.messages.some(m => m.inputId === pending.id)) return
+  const retireSend = (pending: NonNullable<typeof retry.current>, discard = false) => {
+    if (retry.current !== pending) return
     retry.current = null
     if (mobile.error === pending.error) mobile.setError(null)
     if (pending.separate === undefined && sameDraft(pending)) setDraft('')
     if (commentKey) setChatComments(commentKey, list => list.filter(c => !pending.comments.includes(c)))
-    for (const id of pending.files) attachmentData.current.delete(id)
+    for (const id of pending.files) {
+      if (discard) releaseUpload(attachmentData.current.get(id)?.upload)
+      attachmentData.current.delete(id)
+    }
     setAttachments(list => list.filter(file => !pending.files.includes(file.id)))
+  }
+  // A late room event or a fresh chat history can confirm a send whose
+  // answer never arrived. Retire only the draft that came from that send.
+  useEffect(() => {
+    const pending = retry.current
+    if (pending && mobile.chat.messages.some(m => m.inputId === pending.id)) retireSend(pending)
   }, [mobile.chat.messages])
   // Opening a chat or a room, from the list, a link or Settings, shows it in
   // the Chats tab's native stack; its back button closes it again.
@@ -1563,10 +1569,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // An unconfirmed send owns its input ID and staged files until it lands
     // or the user discards it. Never replace it with a second draft.
     const prior = retry.current
-    if (prior?.separate !== undefined && !keepDraft) {
-      mobile.setError(prior.error)
-      return
-    }
+    if (prior?.separate !== undefined && !keepDraft) return
     const pending = mobile.chat.questions[0]
     // Comments alone don't answer the bot's question; they wait for the next message.
     if (pending?.questions[0] && !text.trim() && !attachmentData.current.size) return
@@ -1957,7 +1960,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   )
 
   const unconfirmed = retry.current?.separate !== undefined ? retry.current : null
-  const pendingNotice = unconfirmed && unconfirmed.error === mobile.error && !mobile.chat.error
+  // Reconnecting clears transport errors, but cannot confirm a previous send.
+  const sendError = unconfirmed?.error ?? mobile.error
   const conversation = {
     items,
     hasEarlier: mobile.hasEarlier,
@@ -2025,7 +2029,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     onOpenProviders: () => setPanels([{ kind: 'providers' }]),
     sendDisabledReason: uploading
       ? 'Sending message'
-      : pendingNotice
+      : unconfirmed
         ? 'Retry or discard the previous message first'
         : attachments.some(file => file.status === 'uploading')
           ? 'Uploading files'
@@ -2040,11 +2044,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
                   : route?.kind === 'section' && !mobile.liveSessionId()
                     ? 'Open this chat to send'
                     : undefined,
-    error: mobile.chat.error || mobile.error || stoppedElsewhere?.text || null,
+    error: mobile.chat.error || sendError || stoppedElsewhere?.text || null,
     // A turn that stopped is explained in the bot's name; anything else, such
     // as a refused send, is its own heading.
     errorBot: (() => {
-      if (route?.kind !== 'section' || (mobile.error && !mobile.chat.error)) return undefined
+      if (route?.kind !== 'section' || (sendError && !mobile.chat.error)) return undefined
       const owner = botByName(route.bot.name) ?? route.bot
       return stoppedElsewhere ||
         (mobile.chat.error &&
@@ -2054,18 +2058,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : undefined
     })(),
     errorAt:
-      !mobile.chat.error && !mobile.error && stoppedElsewhere
+      !mobile.chat.error && !sendError && stoppedElsewhere
         ? toMillis(stoppedElsewhere.since)
         : undefined,
     onDismissError: () => {
-      if (pendingNotice) {
-        confirm('Discard previous message', 'It may already have arrived. Your new draft will stay here.', () => {
-          if (retry.current !== unconfirmed) return
-          retry.current = null
-          for (const id of unconfirmed.files) removeAttachment(id)
-          if (commentKey) setChatComments(commentKey, list => list.filter(c => !unconfirmed.comments.includes(c)))
-          mobile.setError(null)
-        })
+      if (unconfirmed && !mobile.chat.error) {
+        confirm('Discard previous message', 'It may already have arrived. Your new draft will stay here.',
+          () => retireSend(unconfirmed, true))
         return
       }
       setClosedOn(mobile.chat.messages.findLast(m => m.role === 'user')?.id ?? null)
@@ -2078,7 +2077,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       const pending = retry.current
       if (
         pending &&
-        pending.error === mobile.error &&
+        pending.error === sendError &&
         !mobile.chat.error &&
         mobile.connection === 'connected' &&
         !mobile.loading &&

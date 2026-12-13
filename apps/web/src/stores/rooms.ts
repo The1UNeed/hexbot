@@ -355,6 +355,39 @@ export function applyLog(current: RoomEvent[], update: LogUpdate): RoomEvent[] {
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
+function mergeLog(state: RoomsState, id: string, update: LogUpdate, turns?: Record<string, RoomTurn>) {
+  let completingByRoom = state.completingByRoom
+
+  // A log started before completion may still lack the saved message.
+  // Leave that bot's words and expiry timer alone until something replaces them.
+  for (const [bot, held] of Object.entries(completingByRoom[id] ?? {})) {
+    const running = turns?.[bot]
+    const saved = update.events.some(
+      event =>
+        event.seq > held.after &&
+        event.actor_id === bot &&
+        (event.kind === 'message.bot' || event.kind === 'turn.failed')
+    )
+
+    if (saved || (running && running.id !== held.turnId)) {
+      clearCompletingTimer(id, bot)
+      completingByRoom = withoutRoomBot(completingByRoom, id, bot)
+    }
+  }
+
+  return {
+    completingByRoom,
+    logBaseline: {
+      ...state.logBaseline,
+      [id]: update.latest ? (update.events[0]?.seq ?? 0) : (state.logBaseline[id] ?? 0)
+    },
+    eventsByRoom: {
+      ...state.eventsByRoom,
+      [id]: applyLog(state.eventsByRoom[id] ?? [], update)
+    }
+  }
+}
+
 function indexRooms(rooms: Room[]): Pick<RoomsState, 'byId' | 'order'> {
   return {
     byId: Object.fromEntries(rooms.map(room => [room.id, room])),
@@ -567,18 +600,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
               return
             }
 
-            set(state => ({
-              logBaseline: {
-                ...state.logBaseline,
-                [room.id]: update.latest
-                  ? (update.events[0]?.seq ?? 0)
-                  : (state.logBaseline[room.id] ?? 0)
-              },
-              eventsByRoom: {
-                ...state.eventsByRoom,
-                [room.id]: applyLog(state.eventsByRoom[room.id] ?? [], update)
-              }
-            }))
+            set(state => mergeLog(state, room.id, update))
           } catch (error) {
             // A failed optional log cannot suppress the roster or other logs.
             if (valid() && roomGone(error) && authority.commit(room.id, ticket, 'gone')) {
@@ -714,7 +736,6 @@ export const useRooms = create<RoomsState>((set, get) => ({
       }
 
       const [{ room }, update] = loaded
-      clearCompletingTimer(id)
 
       const canSyncTurns = Boolean(room.turns && turnChanges.get(id) === changesBefore)
       const nextTurns = canSyncTurns ? (runningTurns([room])[id] ?? {}) : undefined
@@ -759,15 +780,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
                 liveTurnsByRoom: { ...state.liveTurnsByRoom, [id]: nextTurns }
               }
             : {}),
-          completingByRoom: withoutRoomBot(state.completingByRoom, id),
-          logBaseline: {
-            ...state.logBaseline,
-            [id]: update.latest ? (update.events[0]?.seq ?? 0) : (state.logBaseline[id] ?? 0)
-          },
-          eventsByRoom: {
-            ...state.eventsByRoom,
-            [id]: applyLog(state.eventsByRoom[id] ?? [], update)
-          }
+          ...mergeLog(state, id, update, nextTurns)
         }
       })
       const seq = messageSeq(get().eventsByRoom[id] ?? [])

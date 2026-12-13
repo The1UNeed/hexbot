@@ -804,6 +804,7 @@ export function useMobile() {
     result?: SectionOpenResult
   }
   const observedFinish = useRef<Section['done_at']>(null)
+  const historyBehind = useRef(false)
   /** Marks the open chat read while it is on screen: the app in front, no page over it. */
   const readOpenChat = useCallback(() => {
     const target = routeRef.current
@@ -955,12 +956,13 @@ export function useMobile() {
           ? { sessionId: restoredLiveId, events: tailAfterComplete(sessionEvents) }
           : null
         let restored = { ...replay.state, error: failure }
+        // A completion that raced the last refresh is not in the replayed
+        // messages. Only acknowledge the snapshot and let the newer push through.
+        historyBehind.current = replay.reread
         observedFinish.current = result.section.done_at
         // Heartbeat messages that arrived while it loaded carry no session; match the section.
         for (const event of loadingEvents.current ?? []) {
           const p = (event.payload ?? {}) as Record<string, unknown>
-          if (event.session_id === restoredLiveId && event.type === 'message.complete' && typeof p.done_at === 'number')
-            observedFinish.current = p.done_at
           if (
             postedOnItsOwn(event.type) &&
             p.section_id === target.section.id &&
@@ -1139,7 +1141,8 @@ export function useMobile() {
   const onScreenId = () => {
     const target = routeRef.current
     if (!target || !canSeeChat()) return null
-    if (target.kind === 'section' && target.section.id !== readIdRef.current) return null
+    if (target.kind === 'section' && (target.section.id !== readIdRef.current || historyBehind.current))
+      return null
     return target.kind === 'section' ? target.section.id : target.room.id
   }
   useEffect(() => setOnScreen(onScreenId()), [route, readId, connection, connects])
