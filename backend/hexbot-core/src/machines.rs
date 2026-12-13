@@ -17,10 +17,10 @@
 //!
 //! A computer given to a bot is one of its environments: config.yaml keeps,
 //! under `computers`, each computer's bots in its `terminal` list, like a
-//! plugin's `bots`, and the bot's bash runs in every one. Its desktop on a
-//! computer is never a grant of its own: the Computer Use connector
-//! (`computers.computer_use`, a list of bots) puts its environments' screens
-//! in reach where each is shared. A daemon without that key predates
+//! plugin's `bots`, and the bot's bash runs in every one. Updated paired
+//! clients keep an independent `screen` list. Other screens use the terminal
+//! list. All screens also require the Computer Use connector
+//! (`computers.computer_use`). A daemon without that key predates
 //! computers: every bot then has the bots' computer's desktop, and the bots
 //! with the `terminal` toolset have this computer's terminal, as before;
 //! `migrate` writes that down once, giving every bot the bots' computer and
@@ -49,9 +49,13 @@ pub const MAC: &str = "mac";
 /// Work for what a phone shares (`phone.rs`). A phone is never a computer:
 /// it offers only what it shares, and no bot works on it.
 pub const PHONE: &str = "phone";
-/// What a phone shares, in an endpoint's `shares`: its calendar, its place.
+/// What a phone shares, in an endpoint's `shares`: calendar, location and iPhone health summaries.
 pub const PHONE_CALENDAR: &str = "phone_calendar";
 pub const PHONE_LOCATION: &str = "phone_location";
+pub const PHONE_HEALTH: &str = "phone_health";
+/// Paired computers with separate screen and shell grants. Never reuse the
+/// obsolete "desktop" key, which can contain grants the user took away.
+const SCREEN: &str = "screen";
 /// A request that ends what bots started on a user's computer.
 const RELEASE: &str = "release";
 const DEVICE: &str = "device:";
@@ -75,14 +79,6 @@ pub fn device_computer(device: &str) -> String {
 }
 
 // ---------------------------------------------------------------- grants
-
-// A bot's **environments** are the computers it works on: `terminal` in each
-// computer's config keeps its bots, and bash runs in every one. Its desktop on
-// a computer is not a grant of its own: the Computer Use connector
-// (`computer_use`, a list of bots) puts the bot's environments' screens in
-// reach, each where that computer's screen is shared (the bots' computer
-// always; this computer once its desktop is shared; a user's computer while
-// its app shares it, checked on every call).
 
 /// The Computer Use connector's key in `computers`.
 pub const COMPUTER_USE: &str = "computer_use";
@@ -176,7 +172,14 @@ impl Grants {
                     // Unix stdio MCP dispatch; paired `device:*` desktops use
                     // WebSocket dispatch and remain available on all daemons.
                     _ => {
-                        here && names(&c[COMPUTER_USE]).contains(&self.bot)
+                        let screen =
+                            if device_id(computer).is_some() && c[computer][SCREEN].is_array() {
+                                names(&c[computer][SCREEN]).contains(&self.bot)
+                            } else {
+                                here
+                            };
+                        screen
+                            && names(&c[COMPUTER_USE]).contains(&self.bot)
                             && (device_id(computer).is_some() || cfg!(unix))
                             && (computer != HOST || c[HOST]["desktop_on"] == true)
                     }
@@ -301,41 +304,69 @@ pub fn migrate(home: &Path) -> Result<()> {
         Ok(())
     })
 }
-/// Change the bots on one computer's capability under the config lock.
-fn change(
+fn assign(list: &mut Value, bot: &str, on: bool) {
+    let mut bots = names(list);
+    bots.retain(|b| b != bot);
+    if on {
+        bots.push(bot.to_owned());
+    }
+    bots.sort();
+    bots.dedup();
+    *list = json!(bots);
+}
+pub fn set(home: &Path, computer: &str, capability: &str, bot: &str, on: bool) -> Result<()> {
+    grant(home, computer, capability, bot, on, false)
+}
+fn grant(
     home: &Path,
     computer: &str,
     capability: &str,
-    edit: impl FnOnce(&mut Vec<String>),
+    bot: &str,
+    on: bool,
+    enable_computer_use: bool,
 ) -> Result<()> {
-    migrate(home)?;
-    common::update_config(home, |config| {
-        let list = &mut config["computers"][computer][capability];
-        let mut bots = names(list);
-        edit(&mut bots);
-        bots.sort();
-        bots.dedup();
-        *list = json!(bots);
-        Ok(())
-    })
-}
-pub fn set(home: &Path, computer: &str, capability: &str, bot: &str, on: bool) -> Result<()> {
     valid_computer(computer)?;
-    let capability = self::capability(capability)?;
+    let capability = if capability == SCREEN && device_id(computer).is_some() {
+        SCREEN
+    } else {
+        self::capability(capability)?
+    };
     if !on {
         if computer == VM {
             crate::computers::bump_desktop_epoch(home, bot);
         } else if let Some(device) = device_id(computer) {
-            cancel_pending(home, Some(device), Some(bot), capability);
+            // A legacy terminal grant covered both kinds of request.
+            let kind = if capability == SCREEN {
+                Some(DESKTOP)
+            } else if configured(home)?.is_some_and(|c| c[computer][SCREEN].is_array()) {
+                Some(TERMINAL)
+            } else {
+                None
+            };
+            cancel_pending(home, Some(device), Some(bot), kind);
         }
     }
-    change(home, computer, capability, |bots| {
-        bots.retain(|b| b != bot);
-        if on {
-            bots.push(bot.to_owned());
+    migrate(home)?;
+    common::update_config(home, |config| {
+        let computers = &mut config["computers"];
+        // Enabling Computer Use affects other shared screens too. Only do
+        // both in a single write after the user confirmed that extra grant.
+        if capability == SCREEN && on {
+            if enable_computer_use {
+                assign(&mut computers[COMPUTER_USE], bot, true);
+            } else if !names(&computers[COMPUTER_USE])
+                .iter()
+                .any(|name| name == bot)
+            {
+                return Err(Error::new(
+                    4202,
+                    "Turn on Computer Use for this bot in Settings, Plugins first.",
+                ));
+            }
         }
-    })?;
-    Ok(())
+        assign(&mut computers[computer][capability], bot, on);
+        Ok(())
+    })
 }
 /// Whether `bot` has the Computer Use connector.
 pub fn computer_use_on(home: &Path, bot: &str) -> Result<bool> {
@@ -350,17 +381,10 @@ pub fn set_computer_use(home: &Path, bot: &str, on: bool) -> Result<()> {
     migrate(home)?;
     if !on {
         crate::computers::bump_desktop_epoch(home, bot);
-        cancel_pending(home, None, Some(bot), DESKTOP);
+        cancel_pending(home, None, Some(bot), Some(DESKTOP));
     }
     common::update_config(home, |config| {
-        let list = &mut config["computers"][COMPUTER_USE];
-        let mut bots = names(list);
-        bots.retain(|b| b != bot);
-        if on {
-            bots.push(bot.to_owned());
-        }
-        bots.sort();
-        *list = json!(bots);
+        assign(&mut config["computers"][COMPUTER_USE], bot, on);
         Ok(())
     })?;
     Ok(())
@@ -421,7 +445,7 @@ pub fn new_bot(home: &Path, bot: &str) -> Result<()> {
 }
 /// A deleted bot leaves every computer, and its allowed apps go with it.
 pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
-    cancel_pending(home, None, Some(bot), TERMINAL);
+    cancel_pending(home, None, Some(bot), None);
     if configured(home)?.is_none() {
         return Ok(());
     }
@@ -446,10 +470,12 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
                     *entry = json!(bots);
                     continue;
                 }
-                if entry[TERMINAL].is_array() {
-                    let mut bots = names(&entry[TERMINAL]);
-                    bots.retain(|b| b != bot);
-                    entry[TERMINAL] = json!(bots);
+                for key in [TERMINAL, SCREEN] {
+                    if entry[key].is_array() {
+                        let mut bots = names(&entry[key]);
+                        bots.retain(|b| b != bot);
+                        entry[key] = json!(bots);
+                    }
                 }
             }
         }
@@ -856,14 +882,13 @@ impl Registry {
 /// Marks queued paired-device requests cancelled and wakes any in-flight
 /// WebSocket send so the socket drops/aborts undelivered frames before
 /// delivery (without disturbing requests that have already reached the app or
-/// injecting extra wire frames ahead of `release`). Turning off `TERMINAL`
-/// removes the computer environment entirely, so it cancels both `TERMINAL`
-/// and `DESKTOP` requests.
+/// injecting extra wire frames ahead of `release`). Pass no kind to cancel
+/// everything, for example when forgetting a device.
 fn cancel_pending_in_critical(
     home: &Path,
     device: Option<&str>,
     bot: Option<&str>,
-    capability: &str,
+    kind: Option<&str>,
 ) {
     let mut registry = lock();
     for req in registry.pending.values_mut() {
@@ -876,16 +901,16 @@ fn cancel_pending_in_critical(
         if bot.is_some_and(|b| req.bot.as_deref() != Some(b)) {
             continue;
         }
-        if capability != TERMINAL && req.kind != DESKTOP {
+        if kind.is_some_and(|k| req.kind != k) {
             continue;
         }
         req.cancelled = true;
         req.cancel_notify.notify_waiters();
     }
 }
-fn cancel_pending(home: &Path, device: Option<&str>, bot: Option<&str>, capability: &str) {
+fn cancel_pending(home: &Path, device: Option<&str>, bot: Option<&str>, kind: Option<&str>) {
     let _crit = crate::computers::dispatch_critical(home);
-    cancel_pending_in_critical(home, device, bot, capability);
+    cancel_pending_in_critical(home, device, bot, kind);
 }
 /// Invalidates queued/in-flight paired-device requests when the global or
 /// per-bot approval mode changes so work queued under an older mode (e.g.
@@ -934,7 +959,7 @@ pub(crate) fn cancel_pending_on_room_approval_change_in_critical(home: &Path, ro
 /// Invalidates queued/in-flight paired-device requests when a bot is deleted.
 /// Caller holds `crate::computers::dispatch_critical(home)`.
 pub(crate) fn cancel_pending_on_bot_delete_in_critical(home: &Path, bot: &str) {
-    cancel_pending_in_critical(home, None, Some(bot), TERMINAL);
+    cancel_pending_in_critical(home, None, Some(bot), None);
 }
 /// Immediately cancels and wakes any queued/in-flight paired-device request
 /// whose lock-free `stop_check` reports Stop intent (even before dialog
@@ -1036,8 +1061,8 @@ pub fn attach(
         .as_str()
         .map(|os| os.chars().take(40).collect::<String>())
         .unwrap_or_default();
-    // Mac apps sit on Let bots work here, as Computer Use here does, and only
-    // a Mac offers them; a phone offers its calendar and place, nothing else.
+    // Mac app scripts require the Mac's terminal share. Phone shares never
+    // grant a shell or desktop.
     let mut shares: Vec<String> = if terminal && crate::apple::is_mac_os(&os) {
         p["mac_apps"]
             .as_array()
@@ -1053,7 +1078,10 @@ pub fn attach(
     shares.sort();
     shares.dedup();
     if !terminal && !desktop {
-        for share in [PHONE_CALENDAR, PHONE_LOCATION] {
+        for share in [PHONE_CALENDAR, PHONE_LOCATION, PHONE_HEALTH] {
+            if share == PHONE_HEALTH && os != "iOS" {
+                continue;
+            }
             if p[share] == true {
                 shares.push(share.to_owned());
             }
@@ -1062,6 +1090,25 @@ pub fn attach(
     let offered = terminal || desktop || !shares.is_empty();
     let key = (home.to_owned(), device.to_owned());
     let computer = device_computer(device);
+    let separate = p["screen_grants"] == true;
+    if (terminal || desktop)
+        && ((!os.is_empty() && saved_os(home, &computer).as_deref() != Some(&os))
+            || (separate && !configured(home)?.is_some_and(|c| c[&computer][SCREEN].is_array())))
+    {
+        // Persist the grant boundary before making the endpoint reachable.
+        // Old terminal assignments don't prove this client shared a screen.
+        migrate(home)?;
+        common::update_config(home, |config| {
+            let entry = &mut config["computers"][&computer];
+            if !os.is_empty() {
+                entry["os"] = json!(os);
+            }
+            if separate && !entry[SCREEN].is_array() {
+                entry[SCREEN] = json!([]);
+            }
+            Ok(())
+        })?;
+    }
     let mut replaced = None;
     {
         let mut registry = lock();
@@ -1109,16 +1156,6 @@ pub fn attach(
                 },
             );
         }
-    }
-    if (terminal || desktop) && !os.is_empty() && saved_os(home, &computer).as_deref() != Some(&os)
-    {
-        // Kept so a frozen prompt can say what the computer runs while it is
-        // away; written only when it changed, so an offer rereads no config.
-        migrate(home)?;
-        common::update_config(home, |config| {
-            config["computers"][&computer]["os"] = json!(os);
-            Ok(())
-        })?;
     }
     if let (Some(old), Ok(runtime)) = (replaced, tokio::runtime::Handle::try_current()) {
         let (home, owner, device) = (home.to_owned(), owner.to_owned(), device.to_owned());
@@ -1187,7 +1224,7 @@ pub fn detach_device(home: &Path, device: &str) {
 /// the `4401` authentication revocation signal so a rolled-back SQLite revoke
 /// leaves an idle still-paired desktop both signed in and attached.
 pub fn fence_device(home: &Path, device: &str) {
-    cancel_pending(home, Some(device), None, TERMINAL);
+    cancel_pending(home, Some(device), None, None);
 }
 /// Detach `device` AND immediately notify all active WebSocket connections for
 /// that device so revocation closes them without waiting for the 1s poll or
@@ -1593,11 +1630,7 @@ where
             ));
         }
         if !allowed && kind == PHONE {
-            let what = if payload["app"] == "location" {
-                "its location"
-            } else {
-                "its calendar"
-            };
+            let what = crate::phone::what(payload["app"].as_str().unwrap_or(""));
             return Err(Error::new(
                 4302,
                 format!(
@@ -1610,7 +1643,7 @@ where
                 4302,
                 if kind == TERMINAL {
                     format!(
-                        "{label} does not let bots work on it. The user turns on Let bots work here in Hexbot on that computer."
+                        "{label} does not let bots work on it. The user turns on Share terminal in Hexbot on that computer."
                     )
                 } else {
                     format!(
@@ -3114,7 +3147,7 @@ pub fn allow_app(
 }
 pub fn remove_app(home: &Path, computer: &str, bot: &str, app: &str) -> Result<()> {
     if let Some(device) = device_id(computer) {
-        cancel_pending(home, Some(device), Some(bot), DESKTOP);
+        cancel_pending(home, Some(device), Some(bot), Some(DESKTOP));
     }
     if configured(home)?.is_none() {
         return Ok(());
@@ -3692,7 +3725,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         // Granted: a bot working on it, or an app allowed there
         // (its saved OS alone doesn't keep it listed).
         let granted = config.as_ref().is_some_and(|c| {
-            [TERMINAL, DESKTOP]
+            [TERMINAL, DESKTOP, SCREEN]
                 .iter()
                 .any(|cap| !names(&c[computer.as_str()][*cap]).is_empty())
                 || c["apps"][computer.as_str()]
@@ -3719,6 +3752,8 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             // The bots that reach its screen now: only while its app shares it.
             "desktop": {
                 "available": desktop,
+                "assigned": config.as_ref().and_then(|c| c[&computer][SCREEN].as_array()),
+                "computer_use": config.as_ref().map(|c| names(&c[COMPUTER_USE])),
                 "bots": if desktop { bots_for(&computer, DESKTOP)? } else { vec![] },
             },
             "apps": apps(&computer),
@@ -3770,7 +3805,7 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
                     }
                     common::bot_owner(home, owner, bot)?;
                     check_device()?;
-                    set(home, computer, capability, bot, on)?;
+                    grant(home, computer, capability, bot, on, p["enable_computer_use"] == true)?;
                 }
                 changed(home, owner);
                 bots_changed(home, owner, bot);
@@ -3822,13 +3857,13 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
 /// by Forget and when the device is revoked, so no bot keeps a tool for a
 /// computer nobody can see any more.
 pub fn forget_device(home: &Path, owner: &str, device: &str) -> Result<()> {
-    cancel_pending(home, Some(device), None, TERMINAL);
+    cancel_pending(home, Some(device), None, None);
     let computer = format!("device:{device}");
     let Some(config) = configured(home)? else {
         return Ok(());
     };
     // Bots that used it: their tools change, so open bot settings reload.
-    let mut holders: Vec<String> = [TERMINAL, DESKTOP]
+    let mut holders: Vec<String> = [TERMINAL, DESKTOP, SCREEN]
         .iter()
         .flat_map(|capability| names(&config[computer.as_str()][*capability]))
         .collect();

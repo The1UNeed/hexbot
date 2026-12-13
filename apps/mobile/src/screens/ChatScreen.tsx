@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { FileComment } from '../../../web/src/lib/file-comments'
 import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
 import { plainError } from '../../../web/src/lib/plain-error'
-import { withSpoken } from '../../../web/src/lib/voice'
+import { type ComposerTools, insertIntoDraft } from '../../../web/src/lib/composer-tools'
 import type { WorkLabel } from '../../../web/src/lib/work-label'
 import { messageText } from '../core/message-text'
 
@@ -116,6 +116,7 @@ export interface ChatScreenProps {
   onStop?: () => void
   /** Leave out to hide the attach button. Its menu offers photos, the camera and files. */
   onAttach?: (source: AttachSource) => void
+  loadTools?: () => Promise<ComposerTools>
   attachments?: ComposerAttachment[]
   onRemoveAttachment?: (id: string) => void
   /** Opens a file that finished uploading, to preview it. */
@@ -1450,6 +1451,7 @@ function Composer({
   draft,
   holdComments,
   onAttach,
+  loadTools,
   onDraftChange,
   onOpenAttachment,
   onOpenComment,
@@ -1481,7 +1483,7 @@ function Composer({
   }, [voiceScope])
   const speak = (spoken: string) => {
     const at = selection.current
-    const next = withSpoken(text, spoken, at?.start, at?.end)
+    const next = insertIntoDraft(text, spoken, at?.start, at?.end)
     selection.current = { end: next.caret, start: next.caret }
     setText(next.text)
   }
@@ -1681,7 +1683,13 @@ function Composer({
                 testID="chat-attach"
                 variant="tinted"
               />
-              <AttachMenu anchor={menu} onChoose={onAttach} onClose={() => setMenu(null)} />
+              <AttachMenu
+                anchor={menu}
+                loadTools={loadTools}
+                onInsert={speak}
+                onChoose={onAttach}
+                onClose={() => setMenu(null)}
+              />
             </View>
           ) : null}
           {speaking ? <VoiceBar voice={recorder} /> : null}

@@ -63,23 +63,34 @@ export async function uninstallService(
   await rm(file, { force: true })
 }
 
+export async function launchAgentStatus(
+  file = servicePath(),
+  run: (command: string, args: string[]) => Promise<unknown> = exec
+): Promise<{ installed: boolean; running: boolean; pid?: number }> {
+  const content = await readFile(file, 'utf8').catch(() => '')
+  const homes = [...content.matchAll(/<key>HEXBOT_HOME<\/key>\s*<string>([^<]*)<\/string>/g)]
+  const owner = homes[0]?.[1]?.replaceAll('&quot;', '"').replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+  if (homes.length !== 1 || owner !== hexbotHome()) return { installed: false, running: false }
+  for (const domain of launchdDomains()) {
+    try {
+      const output = await run('launchctl', ['print', `${domain}/app.hexbot.daemon`]) as { stdout?: string }
+      if (output?.stdout?.split('\n').some(line => line.trim() === 'state = running')) {
+        const pid = Number(output.stdout.match(/^\s*pid = (\d+)\s*$/m)?.[1])
+        return { installed: true, running: true, ...(pid > 0 && { pid }) }
+      }
+    } catch {}
+  }
+  return { installed: true, running: false }
+}
+
 export async function serviceStatus(
   file = servicePath(), targetPlatform = process.platform,
   run: (command: string, args: string[]) => Promise<unknown> = exec
 ): Promise<{ installed: boolean; running: boolean }> {
   if (targetPlatform === 'darwin') {
-    const content = await readFile(file, 'utf8').catch(() => '')
-    const homes = [...content.matchAll(/<key>HEXBOT_HOME<\/key>\s*<string>([^<]*)<\/string>/g)]
-    const owner = homes[0]?.[1]?.replaceAll('&quot;', '"').replaceAll('&apos;', "'")
-      .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
-    if (homes.length !== 1 || owner !== hexbotHome()) return { installed: false, running: false }
-    for (const domain of launchdDomains()) {
-      try {
-        const output = await run('launchctl', ['print', `${domain}/app.hexbot.daemon`]) as { stdout?: string }
-        if (output?.stdout?.split('\n').some(line => line.trim() === 'state = running'))
-          return { installed: true, running: true }
-      } catch {}
-    }
+    const { installed, running } = await launchAgentStatus(file, run)
+    return { installed, running }
   } else if (targetPlatform === 'linux') {
     const content = await readFile(file, 'utf8').catch(() => '')
     const homes = [...content.matchAll(/^Environment=HEXBOT_HOME=(.*)$/gm)]

@@ -7,7 +7,7 @@ import * as ImagePicker from 'expo-image-picker'
  * Where the composer's + takes a file from. Android's camera takes a photo or
  * records a video, never both from one launch, so it has `video` too.
  */
-export type AttachSource = 'library' | 'camera' | 'video' | 'files'
+export type AttachSource = 'screenshot' | 'library' | 'camera' | 'video' | 'files'
 
 /** A file read off this phone, ready to upload. */
 export interface PickedFile {
@@ -69,7 +69,7 @@ async function pickAssets(source: AttachSource): Promise<Asset[]> {
     return result.canceled ? [] : result.assets.map(fromDocument)
   }
   const options: ImagePicker.ImagePickerOptions = {
-    mediaTypes: ['images', 'videos'],
+    mediaTypes: source === 'screenshot' ? ['images'] : ['images', 'videos'],
     // A HEIC photo arrives as a JPEG, which every model reads.
     preferredAssetRepresentationMode:
       ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,

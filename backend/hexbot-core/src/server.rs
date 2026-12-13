@@ -2770,7 +2770,11 @@ async fn handle_request(
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.computers.attach" {
-        // Only this connection's app can offer its own computer.
+        // Keep a dispatch using legacy grants from reaching the endpoint
+        // published by an offer that switches to independent screen grants.
+        let _gate = crate::computers::dispatch_gate(&app.home)
+            .lock_owned()
+            .await;
         crate::machines::attach(
             &app.home, &owner, &device_id, computer.1, computer.0, &params,
         )
@@ -3095,6 +3099,49 @@ mod auth_tests {
         .unwrap();
         (home, app)
     }
+    #[tokio::test]
+    async fn switching_to_screen_grants_waits_for_dispatch_before_publishing() {
+        use crate::machines::{self, DESKTOP, TERMINAL};
+        let (home, app) = connect_fixture();
+        let h = home.path();
+        let code = auth::new_code(h, "local").unwrap();
+        let paired = auth::redeem_code_from(
+            h,
+            code["code"].as_str().unwrap(),
+            "Mac",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let id = paired["device_id"].as_str().unwrap();
+        let computer = machines::device_computer(id);
+        machines::set(h, &computer, TERMINAL, "owl", true).unwrap();
+        machines::set_computer_use(h, "owl", true).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let connection = machines::connection_id();
+        // A desktop action has checked the old grant but not yet looked up the endpoint.
+        let dispatch = crate::computers::dispatch_gate(h).lock_owned().await;
+        assert!(machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        let mut attach = std::pin::pin!(handle_request(
+            app,
+            "local".into(),
+            id.into(),
+            paired["device_token"].as_str().unwrap().into(),
+            (tx, connection),
+            Ok(
+                json!({"jsonrpc":"2.0","method":"hexbot.computers.attach","id":1,
+                "params":{"desktop":true,"os":"macOS","screen_grants":true}})
+            ),
+        ));
+        assert!(futures_util::poll!(&mut attach).is_pending());
+        assert!(machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        drop(dispatch);
+        assert_eq!(attach.await.unwrap()["result"]["attached"], true);
+        assert!(!machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        machines::detach(h, id, connection);
+    }
+
     #[tokio::test]
     async fn daemon_identity_is_tied_to_the_home_and_local_process() {
         let (_home, app) = connect_fixture();

@@ -41,6 +41,7 @@ import {
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
+import { insertIntoDraft } from '../../lib/composer-tools'
 import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
@@ -57,7 +58,6 @@ import type {
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'
-import { withSpoken } from '../../lib/voice'
 import { botMissing, useBot, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
@@ -93,6 +93,7 @@ import {
 import { useUi } from '../../stores/ui'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 
+import { AddMenu } from './add-menu'
 import { AskingRow } from './asking-row'
 import { ClarifyCard } from './clarify-card'
 import { CommentChips } from './comment-chips'
@@ -1228,19 +1229,20 @@ export function suggestedPrompts(description: string, name = 'this bot'): string
  * `input_id`. The daemon reserves that key on first sight, so a copy that did
  * arrive answers "already reserved" and is never taken twice.
  */
-async function submitOrReopen(
+export async function submitOrReopen(
   sessionId: string,
   sectionId: string | null,
   text: string,
   retry: {
     current: () => boolean
-    files: File[]
+    draft?: SentDraft
     pending: TranscriptMessage
     uploads: string[]
     resend?: boolean
   }
 ): Promise<boolean> {
-  const { current, files, uploads } = retry
+  const { current, draft, uploads } = retry
+  const files = draft?.files ?? []
   let pending = retry.pending
   const identified = useConnection.getState().daemon?.transcript_identity === true
   // A message sent while the bot works cuts its reply off and goes next. A
@@ -1249,6 +1251,10 @@ async function submitOrReopen(
 
   if (!current()) {
     return false
+  }
+
+  if (identified && draft && pending.inputId) {
+    sentDrafts.set(pending.inputId, draft)
   }
 
   const { target, epoch } = useConnection.getState()
@@ -1326,6 +1332,7 @@ async function submitOrReopen(
               .bySession[active]?.messages.some(message => message.id === pending.id)
           ) {
             pending = transcriptActions().appendUserMessage(active, text, pending.attachments)
+            rekeyDraft(retry.pending.inputId, pending.inputId!)
           }
 
           // Closing a process can discard its staged uploads. Send the
@@ -1333,7 +1340,7 @@ async function submitOrReopen(
           begin()
           const attachments: string[] = []
 
-          for (const file of files) {
+          for (const { file } of files) {
             const upload = await attachFile(active, file)
 
             if (!current()) {
@@ -1350,7 +1357,7 @@ async function submitOrReopen(
           if (identified) {
             const inputId = newInputId()
             transcriptActions().setInputId(active, pending.id, inputId)
-            rekeyDraft(retry.pending.inputId, inputId)
+            rekeyDraft(pending.inputId, inputId)
             pending = { ...pending, inputId }
           }
 
@@ -1441,10 +1448,14 @@ async function submitOrReopen(
  * stays until the bot takes the message, so a reload never loses one that did
  * not send.
  */
-const sentDrafts = new Map<
-  string,
-  { comments: FileComment[]; files: DraftAttachment[]; section: null | string; text: string }
->()
+type SentDraft = {
+  comments: FileComment[]
+  files: DraftAttachment[]
+  section: null | string
+  text: string
+}
+
+const sentDrafts = new Map<string, SentDraft>()
 
 /** The bot took it: its saved draft goes, unless something new was typed since. */
 function settleDraft(key: string) {
@@ -1523,6 +1534,7 @@ function Composer({
       : saved
   })
 
+  const [captureError, setCaptureError] = useState('')
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
@@ -1687,12 +1699,6 @@ function Composer({
       // with Retry if it does not, so the field clears at once. Older daemons
       // cannot say which send failed and keep the draft until one is taken.
       if (identified) {
-        sentDrafts.set(pending.inputId!, {
-          comments: sentComments,
-          files,
-          section: sectionId,
-          text
-        })
         setText('')
         draft.take()
         setSending(false)
@@ -1701,7 +1707,7 @@ function Composer({
       if (
         !(await submitOrReopen(sessionId, sectionId, said, {
           current,
-          files: files.map(item => item.file),
+          draft: { comments: sentComments, files, section: sectionId, text },
           pending,
           uploads
         }))
@@ -1740,10 +1746,10 @@ function Composer({
 
   sendRef.current = () => send(true)
 
-  const voice = useVoice(sectionId ?? sessionId, spoken => {
+  const insert = (spoken: string) => {
     const field = document.getElementById('conversation-composer') as HTMLTextAreaElement | null
     const now = field?.value ?? text
-    const next = withSpoken(now, spoken, field?.selectionStart, field?.selectionEnd)
+    const next = insertIntoDraft(now, spoken, field?.selectionStart, field?.selectionEnd)
 
     setText(next.text)
 
@@ -1752,7 +1758,9 @@ function Composer({
     }
 
     placeCaret(field, next.caret)
-  })
+  }
+
+  const voice = useVoice(sectionId ?? sessionId, insert)
 
   const speaking = voice.phase !== 'idle'
 
@@ -1899,9 +1907,31 @@ function Composer({
         ) : null
       }
       accessory={accessory}
+      addMenu={
+        <AddMenu
+          bot={bot?.name}
+          onAttach={() => picker.current?.click()}
+          onError={setCaptureError}
+          onRequest={insert}
+          onScreen={draft.add}
+        />
+      }
       canSend={(Boolean(text.trim()) || files.length > 0 || comments.length > 0) && draft.ready}
-      dock={dock}
-      onAttach={() => picker.current?.click()}
+      dock={
+        <>
+          {dock}
+          {captureError ? (
+            <button
+              className="mb-2 text-danger"
+              onClick={() => setCaptureError('')}
+              role="alert"
+              type="button"
+            >
+              {captureError} ×
+            </button>
+          ) : null}
+        </>
+      }
       onSend={() => void send()}
       sending={sending || queued}
       status={status}
@@ -2909,7 +2939,6 @@ function BotConversation() {
       rekeyDraft(pending.inputId, inputId)
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: { ...pending, inputId },
         uploads: source.uploads ?? []
       })
@@ -2935,7 +2964,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: input,
         resend: true,
         uploads: source.uploads ?? []
@@ -3012,7 +3040,6 @@ function BotConversation() {
         if (pending && canPrompt()) {
           void submitOrReopen(liveId, sectionId, input.text, {
             current: canPrompt,
-            files: [],
             pending,
             uploads: []
           })
@@ -3098,7 +3125,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, section.id, prompt, {
         current: canPrompt,
-        files: [],
         pending,
         uploads: []
       }).finally(() => void sectionsActions().settleTitle(section.id))

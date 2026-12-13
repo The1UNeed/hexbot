@@ -460,6 +460,10 @@ export interface ComputerCursor {
 
 /** Terminal or desktop on one computer: whether it can be used now, and the bots that may. */
 export interface ComputerCapability {
+  /** Paired clients with a separate permission for screen control. */
+  assigned?: string[] | null
+  /** Bots with the Computer Use plugin, including those without this screen. */
+  computer_use?: string[] | null
   available: boolean
   bots: string[]
   /** This computer's desktop: shared with the bots, and set up for Cua. */

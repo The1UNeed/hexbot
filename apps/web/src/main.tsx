@@ -4,6 +4,7 @@ import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { ScreenPanel } from './app/screen-panel'
 import { installCleanCopy } from './lib/clean-copy'
 import { routeTree } from './routeTree.gen'
 
@@ -23,8 +24,14 @@ if (!root) {
   throw new Error('Missing #root element')
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <RouterProvider router={router} />
-  </StrictMode>
-)
+if (window.hexbotPanel) {
+  document.documentElement.style.background = 'transparent'
+  document.body.style.background = 'transparent'
+  createRoot(root).render(<ScreenPanel panel={window.hexbotPanel} />)
+} else {
+  createRoot(root).render(
+    <StrictMode>
+      <RouterProvider router={router} />
+    </StrictMode>
+  )
+}

@@ -4327,7 +4327,7 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
         )
         .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    // Mac apps without Let bots work here are not offered.
+    // Mac apps without Share terminal are not offered.
     attach(
         h,
         "alice",
@@ -4460,7 +4460,7 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
             "a revoked phone got work"
         );
     }
-    // Taking Let bots work here away takes its Mac apps with it.
+    // Taking Share terminal away takes its Mac apps with it.
     attach(
         h,
         "alice",
@@ -4471,4 +4471,55 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
     )
     .unwrap();
     assert!(sharing(h, "alice", "mail").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
+    let home = setup();
+    let h = home.path();
+    let mac = "device:mac";
+    set(h, mac, TERMINAL, "owl", true).unwrap();
+    set_computer_use(h, "fox", true).unwrap();
+    let connect = |desktop| {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        attach(
+            h,
+            "alice",
+            "mac",
+            connection_id(),
+            tx,
+            &json!({"os":"macOS","terminal":true,"desktop":desktop,"screen_grants":true}),
+        )
+        .unwrap();
+    };
+    connect(false);
+    connect(true);
+    assert!(!has(h, "owl", mac, DESKTOP).unwrap());
+    set(h, mac, SCREEN, "owl", true).unwrap();
+    assert!(has(h, "owl", mac, DESKTOP).unwrap());
+    set(h, mac, SCREEN, "owl", false).unwrap();
+    set(h, mac, SCREEN, "fox", true).unwrap();
+    connect(true);
+    assert!(!has(h, "owl", mac, DESKTOP).unwrap());
+    assert!(has(h, "owl", mac, TERMINAL).unwrap());
+    assert!(has(h, "fox", mac, DESKTOP).unwrap());
+    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
+    let listed = list(h, "alice").await.unwrap();
+    assert_eq!(
+        listed["computers"][2]["desktop"]["assigned"],
+        json!(["fox"])
+    );
+    set_computer_use(h, "fox", false).unwrap();
+    assert!(may_use_desktop(h, "fox", mac).is_err());
+    set(h, mac, SCREEN, "fox", false).unwrap();
+    assert!(set(h, mac, SCREEN, "fox", true).is_err());
+    assert!(!computer_use_on(h, "fox").unwrap());
+    call(h, "alice", "hexbot.computers.grant",
+        &json!({"computer": mac, "capability": SCREEN, "bot": "fox", "on": true, "enable_computer_use": true}),
+    ).await.unwrap().unwrap();
+    assert!(has(h, "fox", mac, DESKTOP).unwrap());
+    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
+    forget_bot(h, "fox").unwrap();
+    set_computer_use(h, "fox", true).unwrap();
+    assert!(!has(h, "fox", mac, DESKTOP).unwrap());
 }

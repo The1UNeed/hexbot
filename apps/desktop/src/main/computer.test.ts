@@ -414,9 +414,10 @@ describe('this computer', () => {
     expect(changes.length).toBeGreaterThan(0)
   })
 
-  it('lets Computer Use reach the screen only while bots may work here', async () => {
+  it('asks for and persists screen access separately from the terminal', async () => {
     const asked: string[] = []
-    const computer = new ThisComputer(join(temp(), 'c.json'), {
+    const file = join(temp(), 'c.json')
+    const computer = new ThisComputer(file, {
       acting: () => {},
       changed: () => {},
       confirm: async what => {
@@ -424,17 +425,17 @@ describe('this computer', () => {
         return true
       }
     })
-    // Not a computer bots work on: nothing to ask, nothing turned on.
     await computer.allow({ desktop: true })
-    expect(asked).toEqual([])
-    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
-    // Both in one go: bots may work here, then its screen.
-    await computer.allow({ desktop: true, terminal: true })
-    expect(asked).toEqual(['terminal', 'desktop'])
+    expect(asked).toEqual(['desktop'])
+    expect(readAllowed(file)).toEqual({ desktop: true, macApps: [], terminal: false })
+    await expect(computer.run({ kind: 'terminal', command: 'echo hello' })).rejects.toThrow()
+    await computer.allow({ terminal: true })
+    expect(asked).toEqual(['desktop', 'terminal'])
     expect(computer.allowedNow).toEqual({ desktop: true, macApps: [], terminal: true })
-    // Taking the computer away takes its screen too.
     await computer.allow({ terminal: false })
-    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
+    expect(computer.allowedNow).toEqual({ desktop: true, macApps: [], terminal: false })
+    await computer.stop()
+    expect(readAllowed(file).desktop).toBe(false)
   })
 
   it('ends running commands, and what they started, when the user stops bots here', async () => {
@@ -622,7 +623,7 @@ describe('this computer', () => {
     await expect(waiting).rejects.toThrow(/stopped/)
   })
 
-  it('keeps desktop work waiting here when the terminal is turned on, and ends it on Stop, a release, or the terminal or desktop turned off', async () => {
+  it('keeps desktop work waiting here when the terminal is turned on, and ends it on Stop, a release, or the desktop turned off', async () => {
     const make = () => {
       // Every lookup waits for one answer: the request's, and the offer's after a save.
       const waiting: ((value: { note: null; target: string }) => void)[] = []
@@ -668,31 +669,6 @@ describe('this computer', () => {
       await turnedOn
       // Past the switch, it reaches Cua: not stopped.
       expect(String(await waiting)).toMatch(/Cua reached/)
-
-      // Turning the terminal off takes the screen with it (Computer Use here
-      // sits on Let bots work here): desktop work waiting there ends.
-      const terminalOff = make()
-      ;(terminalOff.computer as unknown as { allowed: object; on: object }).allowed = {
-        desktop: true,
-        macApps: [],
-        terminal: true
-      }
-      ;(terminalOff.computer as unknown as { allowed: object; on: object }).on = {
-        desktop: true,
-        macApps: [],
-        terminal: true
-      }
-      const stillWaiting = terminalOff.computer
-        .run({ args: {}, kind: 'desktop', request_id: 'd3', tool: 'computer_screenshot' })
-        .catch((error: Error) => error)
-      const turnedTerminalOff = terminalOff.computer.allow({ terminal: false })
-      await new Promise(resolve => setTimeout(resolve, 0))
-      terminalOff.found()
-      await turnedTerminalOff
-      expect(terminalOff.computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
-      expect(String(await stillWaiting)).toMatch(
-        /stopped|does not let Computer Use reach its screen/
-      )
 
       // A release keeps the switch on: only the desktop's generation ends it.
       const released = make()

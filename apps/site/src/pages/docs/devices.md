@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Calendars, your Mac and your phone
-description: Connect any CalDAV calendar, share Calendar, Reminders, Contacts, Notes, Mail and Messages on a Mac, and share your phone's calendar and location.
+description: Connect any CalDAV calendar, share Calendar, Reminders, Contacts, Notes, Mail and Messages on a Mac, and share your phone's calendar, location and Apple Health summary.
 ---
 
 Beyond [Google and Microsoft](/docs/google-and-microsoft/), bots can reach any calendar that speaks CalDAV, the apps on your Mac, and your phone. Each is a plugin you turn on for the bots you choose in **Settings**, **Plugins**. The Mac and phone plugins are on the **On your devices** shelf, and each device also decides for itself what it shares.
@@ -35,18 +35,19 @@ When Hexbot runs on a Mac, or the app is open on one of your Macs, that Mac can 
 
 A bot needs both: the plugin turned on for it (**Apple Calendar**, **Reminders**, **Contacts**, **Apple Notes**, **Apple Mail**, **Messages** or **Location**), and a Mac that shares the app.
 
-- **The Mac Hexbot runs on**: open **Settings**, **Computers**, then turn apps on under **Mac apps** from any app, your phone included.
-- **Another Mac of yours**: open Hexbot there, turn on **Let bots work here** in **Settings**, **Computers**, then turn apps on under **Mac apps**. That Mac asks before it shares each one, and shares only while Hexbot is open there.
+- **The Mac running the daemon** can share apps from **Settings → Environments → Mac apps** on any client.
+- **A paired Mac** can share apps while Hexbot is open there. On that Mac, turn on **Share terminal** in **Settings → Environments**, then choose the apps under **Mac apps**. The Mac asks before it shares each one.
 
-macOS asks once for each app the first time a bot uses it. Messages needs **Full Disk Access** for Hexbot in **System Settings**, **Privacy & Security**, because macOS keeps your messages in a protected database.
+macOS asks for permission the first time a bot uses an app. Messages also needs **Full Disk Access** for the app that reads it. If the daemon runs as a login service on this Mac, the guide offers the daemon executable instead. For permissions with a list in System Settings, drag the app from Hexbot's floating guide into the list and turn on its switch. Reopen the app if macOS asks.
 
 **Mail and Messages never send by themselves.** A draft appears in the bot's chat as a card: change it, then choose **Send**. A message goes to the conversation the bot chose, which the card shows and can't change.
 
 ## Your phone
 
-The mobile app can share your phone's calendar and where it is. Open **Settings** in the app, then under **This phone** turn on **Share its calendar with bots** or **Share where it is with bots**. The phone asks first. Then turn on **Phone calendar** or **Location** for a bot in **Settings**, **Plugins**.
+Open **Settings → Environments → This phone**. Turn on what to share, answer the phone's permission request, then choose the bots beneath each item. These bot switches also appear in **Settings → Plugins**. Each applies to every device sharing that kind of information with this daemon.
 
-- **Phone calendar** reaches every calendar the phone syncs, such as iCloud, Google or Exchange, in the phone's own time zone. As with CalDAV, a repeating event's time changes only in the phone's calendar app.
-- **Location** gives the phone's position and the place around it, read when a bot asks and never kept. Hexbot never tracks your phone in the background.
+- **Phone calendar** reaches the calendars the phone syncs, such as iCloud, Google and Exchange. Change the time of a repeating event in the phone's calendar app.
+- **Location** supplies the phone's position and nearby place on request. Hexbot does no background tracking.
+- **Apple Health** on iPhone lets a bot read today's steps, active energy and average heart rate in your chat with it. This includes Apple Watch readings synced to Health. Choose which readings to allow in Health. If a reading is missing or private, Hexbot leaves it out.
 
-A phone is reachable only while Hexbot is open on it. When it isn't, a bot says so.
+Keep Hexbot open in the foreground for a request. Shared information goes to your daemon and the bot's model provider and can appear in chat history. Turn off a switch under **This phone** to stop sharing from this phone, or turn off a bot's plugin to take its access away across devices. Each pairing starts with sharing off. If you shared location or calendar before pairing-specific settings were introduced, turn it on again for the daemon you choose.

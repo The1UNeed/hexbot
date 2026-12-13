@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { PluginSheet } from '../app/settings/plugin-sheet'
 import { UsageDataSummary } from '../app/settings/privacy'
+import { guideComputerUse } from '../app/settings/screen-shortcut'
 import {
   connectorFieldMissing,
   ConnectorFields,
@@ -1554,6 +1555,10 @@ export function ComputersStep({
       const share = desktop && useComputer && terminal && Boolean(host?.desktop.available)
 
       if (share) {
+        if (useConnection.getState().target?.kind === 'local') {
+          await guideComputerUse()
+        }
+
         await computersSet('host', { desktop: true })
       }
 

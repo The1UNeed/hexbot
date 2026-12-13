@@ -7,12 +7,12 @@
 
 import { JsonRpcGatewayError } from '@hermes/shared'
 
-import { useConnection } from '../stores/connection'
+import { connectionRead, useConnection } from '../stores/connection'
 
 import { type AskCall, askExpectedSent, asksCompatible, asksOf, askTarget } from './asks'
 import { targetOrigin } from './daemon-origin'
 import { mediaSource, splitAttached } from './media'
-import { type HexbotRpcClient, rpcCall } from './rpc'
+import { activeRpc, type HexbotRpcClient, rpcCall } from './rpc'
 import { settledCard } from './settled-cards'
 import { toMillis } from './time'
 import type {
@@ -788,13 +788,21 @@ export const computerConfigure = (size: ComputerSize) =>
 
 /** Every computer bots can use, with the bots on each (`machines.rs`). */
 export const computersList = () => rpcCall<{ computers: Computer[] }>('hexbot.computers.list')
-/** Give a bot one computer as an environment, or take it; its screen comes with Computer Use. */
+/** A paired screen can include a separately confirmed Computer Use grant. */
 export const computersGrant = (
   computer: string,
-  capability: 'terminal',
+  capability: 'screen' | 'terminal',
   bot: string,
-  on: boolean
-) => rpcCall<{ ok: true }>('hexbot.computers.grant', { bot, capability, computer, on })
+  on: boolean,
+  enableComputerUse = false
+) =>
+  rpcCall<{ ok: true }>('hexbot.computers.grant', {
+    bot,
+    capability,
+    computer,
+    on,
+    ...(enableComputerUse && { enable_computer_use: true })
+  })
 /** The bots' computer in use or not; this computer's desktop shared (set up first) or not. */
 export const computersSet = (
   computer: 'host' | 'vm',
@@ -811,8 +819,9 @@ export const computersForget = (computer: string) =>
   rpcCall<{ note?: string; ok: true; released?: boolean }>('hexbot.computers.forget', { computer })
 /** This app offers its own computer, or withdraws it with neither. */
 export const computersAttach = (offer: {
+  screen_grants?: boolean
   desktop: boolean
-  /** The Mac apps a Mac shares with bots, on Let bots work here. */
+  /** The Mac apps a Mac shares with bots, on Share terminal. */
   mac_apps?: string[]
   name: string
   os: string
@@ -1408,33 +1417,6 @@ export interface AttachResult {
   [key: string]: unknown
 }
 
-export function imageAttachBytes(
-  sessionId: string,
-  contentBase64: string,
-  filename?: string
-): Promise<AttachResult> {
-  return rpcCall<AttachResult>('image.attach_bytes', {
-    content_base64: contentBase64,
-    session_id: sessionId,
-    ...(filename ? { filename } : {})
-  })
-}
-
-export function pdfAttach(sessionId: string, contentBase64: string): Promise<AttachResult> {
-  return rpcCall<AttachResult>('pdf.attach', {
-    content_base64: contentBase64,
-    session_id: sessionId
-  })
-}
-
-export function fileAttach(
-  sessionId: string,
-  dataUrl: string,
-  name: string
-): Promise<AttachResult> {
-  return rpcCall<AttachResult>('file.attach', { data_url: dataUrl, name, session_id: sessionId })
-}
-
 /** A file opened beside the chat: text to edit, or its bytes to show. */
 export interface OpenedFile {
   mediaUrl?: string
@@ -1560,15 +1542,11 @@ export function unknownMethod(error: unknown): boolean {
  * that takes files only whole.
  */
 async function sendParts(
-  sessionId: string,
+  call: (method: string, input: Record<string, unknown>) => Promise<AttachResult>,
   file: File,
   onProgress?: (fraction: number) => void,
   signal?: AbortSignal
 ): Promise<null | string> {
-  if (wholeOnly.has(sessionId)) {
-    return null
-  }
-
   const upload = newInputId()
 
   for (let offset = 0; offset === 0 || offset < file.size; offset += PART_BYTES) {
@@ -1577,11 +1555,9 @@ async function sendParts(
     signal?.throwIfAborted()
 
     try {
-      await rpcCall('attachments.part', { data, offset, session_id: sessionId, upload })
+      await call('attachments.part', { data, offset, upload })
     } catch (error) {
       if (offset === 0 && unknownMethod(error)) {
-        wholeOnly.add(sessionId)
-
         return null
       }
 
@@ -1629,30 +1605,41 @@ export async function attachFile(
     throw new Error(`attachment exceeds ${limitMiB} MiB`)
   }
 
-  const upload = await sendParts(sessionId, file, onProgress, signal)
+  // FileReader yields between parts. A switch or reconnect must never
+  // redirect this file (or a retry) to the next daemon.
+  const client = activeRpc()
+  const current = connectionRead()
+
+  const call = (method: string, input: Record<string, unknown>) => {
+    signal?.throwIfAborted()
+
+    if (!client || client !== activeRpc() || !current()) {
+      throw new Error('Your connection changed. Attach the file again.')
+    }
+
+    return client.call<AttachResult>(method, { ...input, session_id: sessionId })
+  }
+
+  const upload = wholeOnly.has(sessionId) ? null : await sendParts(call, file, onProgress, signal)
+
+  if (!upload && current()) {
+    wholeOnly.add(sessionId)
+  }
 
   if (!upload && ahead) {
     throw new WholeFilesOnly()
   }
 
-  const whole = async () => {
-    const dataUrl = await readFileAsDataUrl(file)
-    signal?.throwIfAborted()
-
-    return dataUrl
-  }
+  const whole = upload ? null : await readFileAsDataUrl(file)
+  const bytes = whole ? { content_base64: base64FromDataUrl(whole) } : { upload }
 
   if (kind === 'image') {
-    return upload
-      ? rpcCall('image.attach_bytes', { filename: file.name, session_id: sessionId, upload })
-      : imageAttachBytes(sessionId, base64FromDataUrl(await whole()), file.name)
+    return call('image.attach_bytes', { filename: file.name, ...bytes })
   }
 
   if (kind === 'pdf') {
     try {
-      return upload
-        ? await rpcCall('pdf.attach', { session_id: sessionId, upload })
-        : await pdfAttach(sessionId, base64FromDataUrl(await whole()))
+      return await call('pdf.attach', bytes)
     } catch (error) {
       // A daemon without a PDF renderer (5028) still takes the PDF as a file:
       // the bot reads it with its tools, and it opens beside the chat. It
@@ -1663,9 +1650,7 @@ export async function attachFile(
     }
   }
 
-  return upload
-    ? rpcCall('file.attach', { name: file.name, session_id: sessionId, upload })
-    : fileAttach(sessionId, await whole(), file.name)
+  return call('file.attach', { name: file.name, ...(upload ? { upload } : { data_url: whole }) })
 }
 
 /**

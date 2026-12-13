@@ -42,12 +42,7 @@ export interface ComputersState {
   /** Why this connection's list failed, apart from what Settings actions report in `error`. */
   listFailed: { connects: number; message: string } | null
   forget: (computer: string) => Promise<void>
-  grant: (
-    computer: string,
-    capability: 'terminal',
-    bot: string,
-    on: boolean
-  ) => Promise<void>
+  grant: (...args: Parameters<typeof computersGrant>) => Promise<void>
   refresh: () => Promise<void>
   /** Refresh only when something already showed the list. */
   refreshLoaded: () => Promise<void>
@@ -105,8 +100,7 @@ export const useComputers = create<ComputersState>((set, get) => {
     older: false,
     answered: null,
     listFailed: null,
-    grant: (computer, capability, bot, on) =>
-      run(() => computersGrant(computer, capability, bot, on)),
+    grant: (...args) => run(() => computersGrant(...args)),
     async refresh() {
       const { connects, target } = useConnection.getState()
       const mine = ++latest

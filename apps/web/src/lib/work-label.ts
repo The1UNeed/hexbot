@@ -168,6 +168,9 @@ const WORKSPACE: Record<string, Record<string, [live: string, done: string]>> = 
     read: ['Reading a contact', 'Read a contact'],
     search: ['Searching contacts', 'Searched contacts']
   },
+  hexbot_health: {
+    '': ['Checking Apple Health', 'Checked Apple Health']
+  },
   hexbot_location: {
     '': ['Finding where you are', 'Found where you are']
   },

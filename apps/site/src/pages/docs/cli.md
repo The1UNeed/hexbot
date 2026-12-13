@@ -130,11 +130,13 @@ hexbot computers give vm owl               # owl works on the bots' computer
 hexbot computers take host owl             # owl no longer works on this computer
 hexbot computers vm off                    # stop using the bots' computer
 hexbot computers host desktop on           # Computer Use here: share this screen (sets up Cua first)
+hexbot computers give device:ID screen owl # give owl this paired screen
+hexbot computers take device:ID screen owl # take it away, keeping terminal access unchanged
 hexbot computers forget device:ID          # one of your computers: take it from every bot
 hexbot plugins assign connector computer_use owl fox   # owl and fox see and use their computers' screens
 ```
 
-A computer is `vm` (the bots' computer), `host` (this computer, where the daemon runs) or `device:ID` (one of your computers). `hexbot computers` lists the IDs. A computer you give a bot is one of its environments: its terminal runs there. **Computer Use** is a plugin: with it, a bot also sees and uses the screens of its environments where they are shared. One of your computers shows up once Hexbot there has **Let bots work here** on, and only that app can turn it, or **Computer Use here**, on. `forget` works only on one of your computers. Taking back an always allowed app is in the app, under Settings, Environments.
+Use `vm` for the bots' computer, `host` for the daemon's computer or `device:ID` for a paired computer. Run `hexbot computers` to see the IDs. On the paired computer, first turn on **Share terminal** or **Computer Use here** in **Settings → Environments**. Only that computer can start sharing. Give a bot the Computer Use plugin before granting its screen. The screen and terminal grants on updated clients are independent. To remove a saved app approval, open **Settings → Environments**.
 
 ## Send a message and list rooms
 

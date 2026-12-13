@@ -137,17 +137,28 @@ Three nouns, each with one page.
 - **Environments** are where bots work: the bots' computer (a shared Cua
   Linux sandbox), this computer (the daemon's own), and any client the
   user turns into an environment. Each environment decides what it shares:
-  a terminal, its screen (Computer Use), Mac apps, a phone's calendar and
-  location. A bot names an environment in each call; every call checks the
-  grant again, and a change never rebuilds the bot's prompt.
-- **Clients** are apps connected to a daemon: the desktop app, a phone, a
-  browser. A client becomes an environment only when its user turns on
-  "Let bots work here" on it.
-
-Direction, not built yet: Computer Use stops being a connector and becomes
-something an environment shares, and a bot's access becomes one switch per
-environment. Until then, Computer Use is still a connector in Plugins and
-the terminal is granted per environment.
+  a terminal, its screen (Computer Use), Mac apps, a phone's calendar,
+  location or Apple Health. Grants are checked on each call. Reconnecting
+  a client leaves the bot's prompt alone.
+- **Clients** are apps connected to a daemon. A paired desktop app can
+  offer a screen or terminal independently. The user confirms on that
+  computer, then picks bots for each in Environments. A screen also
+  requires the Computer Use plugin. Stopping access locally takes effect
+  even while the daemon is offline.
+- **This phone** shares only while the app is in front. Consent belongs to
+  one pairing. Bot switches control the corresponding plugins across the
+  daemon. On iPhone, Apple Health offers today's steps, active energy and
+  average heart rate, including synced Watch data, read only in a bot's
+  own chat. Absent readings stay absent.
+- **Ask Hexbot on this Mac** has an optional global shortcut, set in
+  Environments. In a frozen view of the display, hover to preview a
+  window, click to select or drag a rectangle. Hold Command to add more.
+  The bot face picks the chat. Only Send shares the selected pixels.
+  The local permission guide opens System Settings and offers the app
+  to drag into the appropriate list. macOS decides access.
+- **The chat + menu** attaches files and screenshots. Choosing an enabled
+  skill or plugin inserts a request into the draft. Sending it uses the
+  bot's existing permissions.
 
 ## 4. Bots
 

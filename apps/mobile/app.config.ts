@@ -21,7 +21,10 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: 'app.hexbot.mobile',
     supportsTablet: true,
+    entitlements: { 'com.apple.developer.healthkit': true },
     infoPlist: {
+      NSHealthShareUsageDescription:
+        'Hexbot shares today’s steps, active energy and average heart rate with the bots you choose and their model providers when they ask.',
       NSLocalNetworkUsageDescription: 'Hexbot connects to your daemons on your local network.',
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true, NSAllowsArbitraryLoads: true },
       ITSAppUsesNonExemptEncryption: false

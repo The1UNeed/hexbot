@@ -11,7 +11,7 @@
  *
  * On a Mac it can also share Mac apps (Calendar, Reminders, Contacts, Notes,
  * Mail, Messages, and where the Mac is) with bots, each its own switch on
- * Let bots work here, asked natively like the rest. A request for one runs
+ * Share terminal, asked natively like the rest. A request for one runs
  * the daemon's own script (`backend/hexbot-core/assets/mac.js`) under
  * `osascript`, which macOS asks about once per app the first time.
  */
@@ -143,10 +143,10 @@ export function readAllowed(
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const terminal = saved.terminal === true
-    // Computer Use here and Mac apps sit on Let bots work here; a file an
-    // earlier build saved with only the screen on loads with neither.
+    // Old screen-only files were dormant. Only a fresh confirmation can
+    // activate screen sharing without terminal access.
     return {
-      desktop: terminal && saved.desktop === true,
+      desktop: (terminal || saved.screen_only === true) && saved.desktop === true,
       macApps: terminal && platform === 'darwin' ? macAppsOf(saved.mac_apps) : [],
       terminal
     }
@@ -728,8 +728,7 @@ export class ThisComputer {
   /**
    * Each moves on whenever bots lose that one (its switch off, Stop, the
    * connection ending), so work already waiting for it can't run after;
-   * turning the screen off leaves running commands be (turning the terminal
-   * off takes the screen with it, as Computer Use here sits on it).
+   * stopping either leaves the other one running.
    */
   private generations = { desktop: 0, terminal: 0 }
   private readyCache: { at: number; note: null | string; target: null | string } | null = null
@@ -832,7 +831,10 @@ export class ThisComputer {
     this.saving = this.saving
       .catch(() => {})
       .then(() =>
-        this.write(this.file, JSON.stringify({ desktop, mac_apps: macApps, terminal }))
+        this.write(
+          this.file,
+          JSON.stringify({ desktop, mac_apps: macApps, terminal, ...(desktop && !terminal && { screen_only: true }) })
+        )
       )
     await this.saving
     const share = await this.state()
@@ -853,9 +855,6 @@ export class ThisComputer {
     for (const what of ['terminal', 'desktop'] as const) {
       const next = change[what]
       if (typeof next !== 'boolean' || next === this.allowed[what]) continue
-      // Computer Use here sits on Let bots work here: a computer no bot can
-      // be given has no screen for a bot to reach.
-      if (what === 'desktop' && next && !this.allowed.terminal) continue
       if (next) {
         const asked = this.generations[what]
         if (!(await this.host.confirm(what)) || asked !== this.generations[what]) continue
@@ -865,7 +864,7 @@ export class ThisComputer {
     if (Array.isArray(change.mac_apps) && this.platform === 'darwin') {
       const next = macAppsOf(change.mac_apps)
       const added = next.filter(id => !this.allowed.macApps.includes(id))
-      // Taking one away never asks. Mac apps sit on Let bots work here too;
+      // Taking one away never asks. Mac apps sit on Share terminal too;
       // turning one on asks, and the answer counts only if bots weren't
       // stopped while it was open.
       let macApps = this.allowed.macApps.filter(id => next.includes(id))
@@ -879,8 +878,6 @@ export class ThisComputer {
       }
       this.allowed = { ...this.allowed, macApps }
     }
-    if (!this.allowed.terminal && this.allowed.desktop)
-      this.allowed = { ...this.allowed, desktop: false }
     if (!this.allowed.terminal && this.allowed.macApps.length)
       this.allowed = { ...this.allowed, macApps: [] }
     return this.save()

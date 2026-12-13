@@ -502,9 +502,9 @@ try {
   await expect(page.getByTestId('question-choice-Morning')).toBeVisible({ timeout: 30000 })
   await page.getByTestId('question-sheet-close').click()
   const answerFile = page.waitForEvent('filechooser')
-  // The + offers the phone's photos, its camera, and its files.
+  // The + includes screenshots and the bot’s tools alongside files and photos.
   await page.getByTestId('chat-attach').click()
-  for (const source of ['library', 'camera', 'files'])
+  for (const source of ['library', 'camera', 'files', 'screenshot', 'skills', 'plugins'])
     await expect(page.getByTestId(`chat-attach-${source}`)).toBeVisible()
   await settle()
   await shot('chat-attach-menu')
@@ -672,6 +672,14 @@ try {
     path.join(home, 'profiles/owl/config.yaml'),
     `model:\n  provider: lmstudio\n  default: mobile-test\n  base_url: ${modelBase}\n  api_key: test-key\ntools:\n  enabled_toolsets: [file]\ncomputer_use:\n  command: ${process.execPath}\napproval_mode: manual\n`
   )
+  await page.getByTestId('chat-attach').click()
+  await page.getByTestId('chat-attach-plugins').click()
+  const useComputer = page.getByTestId('chat-attach-menu').getByText('Computer Use', { exact: true })
+  await expect(useComputer).toBeVisible()
+  await settle()
+  await shot('chat-plugins')
+  await useComputer.click()
+  await expect(page.getByTestId('chat-input')).toHaveValue(/hexbot:plugin\/Computer%20Use/)
   await page.getByTestId('chat-input').fill('Sign in to the school site')
   await page.getByTestId('chat-send').click()
   // The card folds its form behind Sign in, like a plugin's Connect.
@@ -1202,6 +1210,7 @@ try {
       'isolated bot memory',
       'About you',
       'daemon management panels and unlimited room turn budget',
+      'chat menu inserts a plugin enabled for the current bot',
       'skill creation',
       'rooms in the chat list, archive and restore from All rooms',
       'scheduled jobs, edits that keep the schedule, and pause',
