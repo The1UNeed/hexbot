@@ -188,7 +188,7 @@ const SERVER_KEY_PLACEHOLDER: &str = "hexbot-server";
 /// nor `model.context_length` gives. Small enough that a local server does not
 /// truncate the prompt unnoticed; compaction scales to it below.
 const DEFAULT_CONTEXT_WINDOW: u64 = 32768;
-/// Pi 1.5.2's own compaction defaults, written explicitly so a Pi upgrade cannot
+/// Pi's compaction defaults, written explicitly so a Pi upgrade cannot
 /// move them. Compaction fires when the context exceeds `window - reserve`.
 const COMPACTION_RESERVE_TOKENS: u64 = 16384;
 const COMPACTION_KEEP_RECENT_TOKENS: u64 = 20000;
@@ -218,10 +218,9 @@ fn compaction_budget(context_window: u64) -> (u64, u64) {
 }
 /// Hexbot owns the `compaction` and `cacheWarming` keys of the bot's Pi
 /// `settings.json`; every other key is kept. Models Pi knows natively keep Pi's
-/// metadata, and their budgets scale by the windows in the pinned catalog, so a
-/// small built-in model such as `openai/gpt-4` (8,192) does not keep a reserve
-/// larger than its window. A running Pi keeps the settings it loaded, so an
-/// unchanged file is left alone.
+/// metadata. Scale their budgets to the windows in the pinned catalog so a
+/// small model never reserves its entire window. A running Pi keeps the
+/// settings it loaded, so an unchanged file is left alone.
 fn write_pi_settings(agent_dir: &Path, providers: &Value) -> Result<()> {
     let mut overrides = json!({});
     // A registry model can use the global budgets and need no override.
@@ -3061,7 +3060,7 @@ mod migration_tests {
         assert!(
             catalog_models("openai-codex")
                 .iter()
-                .any(|id| id == "gpt-6.1-sol")
+                .any(|id| id == "gpt-6.3-astra")
         );
         let none = json!({});
         let levels =
@@ -3510,11 +3509,11 @@ mod migration_tests {
     fn registry_windows_take_precedence_over_catalog_compaction_budgets() {
         let home = tempfile::tempdir().unwrap();
         crate::db::migrate(home.path()).unwrap();
-        let id = "@cf/qwen/qwen3-30b-a3b-fp8";
+        let id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
         let key = format!("cloudflare-workers-ai/{id}");
         assert_eq!(
             pi_catalog()["providers"]["cloudflare-workers-ai"]["windows"][id],
-            32768
+            24000
         );
         let dir = home.path().join("profiles/owl/pi");
         for (window, expected) in [
@@ -3557,7 +3556,7 @@ mod migration_tests {
         let settings = read_json(&dir.join("settings.json")).unwrap();
         assert_eq!(
             settings["compaction"]["modelOverrides"][&key],
-            json!({"reserveTokens":8192,"keepRecentTokens":8192})
+            json!({"reserveTokens":6000,"keepRecentTokens":6000})
         );
     }
 
@@ -3661,7 +3660,7 @@ mod migration_tests {
             "reserveTokens": 16384,
             "modelOverrides": {"custom/small": {"reserveTokens": 2048}}
         });
-        // Pi 1.5.2 shouldCompact uses tokens > window - reserveTokens.
+        // Pi's shouldCompact uses tokens > window - reserveTokens.
         for (model, window, expected) in [
             ("small", 8192, 6144),
             ("wide", 200000, 183616),
@@ -3744,16 +3743,16 @@ mod migration_tests {
         assert!(overrides.get("custom/wide").is_none());
         assert!(overrides.get("custom/gone").is_none());
         // Models Pi ships natively are not in models.json, but their budgets
-        // scale by the pinned catalog's windows: gpt-4 has 8,192 tokens.
+        // scale by the pinned catalog's windows. Reka Edge has 16,384 tokens.
         assert_eq!(
-            overrides["openai/gpt-4"],
-            json!({"reserveTokens": 2048, "keepRecentTokens": 2048})
+            overrides["openrouter/rekaai/reka-edge"],
+            json!({"reserveTokens": 4096, "keepRecentTokens": 4096})
         );
-        assert!(overrides.get("anthropic/claude-sonnet-4-5").is_none());
+        assert!(overrides.get("anthropic/claude-opus-5").is_none());
         assert!(
-            models["providers"]["openai"]["models"]
+            models["providers"]["openrouter"]["models"]
                 .as_array()
-                .is_none_or(|models| models.iter().all(|m| m["id"] != "gpt-4"))
+                .is_none_or(|models| models.iter().all(|m| m["id"] != "rekaai/reka-edge"))
         );
         // Catalog models of every provider with an endpoint are listed without a
         // window while the models.dev cache is empty, so they scale too.
@@ -3783,7 +3782,10 @@ mod migration_tests {
             compaction_point(&compaction, "custom", "wide", 200000),
             183616
         );
-        assert_eq!(compaction_point(&compaction, "openai", "gpt-4", 8192), 6144);
+        assert_eq!(
+            compaction_point(&compaction, "openrouter", "rekaai/reka-edge", 16384),
+            12288
+        );
         assert_eq!(
             compaction_point(&compaction, "anthropic", "claude-opus-5", 200000),
             183616

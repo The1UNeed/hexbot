@@ -4,12 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.5.2"
+    "@earendil-works/pi-ai": "1.10.0"
   },
   "overrides": {
-    "undici": "8.12.3"
+    "minimatch@11.0.9": "11.0.13"
   }
 }

@@ -211,7 +211,7 @@ export default function hexbot(pi: any) {
   };
   let live = config;
   let primary: any;
-  // Pi 1.5.2 holds its forced prompt for the whole run. Only adopt a rebuilt
+  // Pi holds its forced prompt for the whole run. Only adopt a rebuilt
   // prompt if the first request after compaction starts a new run. A resumed
   // request caches the old prompt again, so discard the replacement then.
   let prompt = config.prompt;
@@ -735,7 +735,7 @@ export default function hexbot(pi: any) {
     // it. Aborting now keeps the message and asks the model for nothing. A
     // prompt offered after a summary waits for a run that sends a request.
     if (stopped) { stopped = false; ctx.abort(); return {systemPrompt: prompt}; }
-    // Pi 1.5.2 drops the result of a handler that throws and runs on its
+    // Pi drops the result of a handler that throws and runs on its
     // launch prompt, which is stale once a section adopts a refreshed one.
     // Whatever fails here, still return the prompt Pi is running.
     try {
@@ -786,7 +786,7 @@ export default function hexbot(pi: any) {
     // never stops the other.
     try {
       const todo = await bridge(ctx, 'hexbot_todo_context');
-      // Pi 1.5.2 counts a starting run as streaming, so a plain message steers in
+      // Pi counts a starting run as streaming, so a plain message steers in
       // after the user's. Held, it goes before them; during a run it still steers.
       if (todo?.text) pi.sendMessage({customType: 'hexbot_todo', content: todo.text, display: false}, requested ? undefined : {triggerTurn: false});
     } catch {}
