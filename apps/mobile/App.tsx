@@ -1435,7 +1435,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
       })
     )
     if (route?.kind === 'section') {
-      for (const visual of chatVisuals(turn.sessionId, turn.tools)) {
+      const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
+      for (const visual of chatVisuals(turn.sessionId, tools)) {
         items.push({ kind: 'visual', id: visual.toolId, visual })
       }
     }

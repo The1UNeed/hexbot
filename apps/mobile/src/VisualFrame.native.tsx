@@ -8,7 +8,7 @@ export function VisualFrame({
   document,
   title,
   onHeight,
-  scrollEnabled = true
+  nestedScrollEnabled
 }: VisualFrameProps) {
   const source = useMemo(() => ({ html: document }), [document])
   const receive = (event: WebViewMessageEvent) => {
@@ -32,8 +32,8 @@ export function VisualFrame({
       accessibilityLabel={title}
       source={source}
       onMessage={onHeight ? receive : undefined}
-      scrollEnabled={scrollEnabled}
-      nestedScrollEnabled={!!onHeight && scrollEnabled}
+      bounces={!onHeight}
+      nestedScrollEnabled={nestedScrollEnabled}
       originWhitelist={['*']}
       incognito
       allowFileAccess={false}

@@ -947,6 +947,9 @@ export function useMobile() {
           else pendingAsksBySection.current.delete(target.section.id)
           return {
             ...restored,
+            completingVisuals: sameSection
+              ? unconfirmedTurnTools(previous.completingVisuals ?? [], restored.messages)
+              : [],
             completingAsks: remaining.length ? { [target.section.bot]: remaining } : {}
           }
         })
@@ -1302,7 +1305,7 @@ export function useMobile() {
         ) {
           // Part of this turn was already in the history, or an out-of-band peer question
           // preceded this reply; re-read history so both question and reply stay separated,
-          // keeping completed ask chips visible under the same key until history confirms them.
+          // keeping completed asks and visuals visible until history confirms them.
           straddling.current = null
           const failed = typeof p.error === 'string' ? p.error : null
           setChat(c => {
@@ -1338,6 +1341,10 @@ export function useMobile() {
             return {
               ...reduceChat(c, event),
               messages: c.messages,
+              completingVisuals: [
+                ...(c.completingVisuals ?? []),
+                ...c.tools.filter(t => t.name === 'hexbot_show_html' && t.status === 'ok')
+              ],
               ...(completingAsks && { completingAsks })
             }
           })

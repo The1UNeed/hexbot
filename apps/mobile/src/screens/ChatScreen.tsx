@@ -817,7 +817,6 @@ const TranscriptEntry = memo(function TranscriptEntry({
           face={face}
           html={entry.visual.html}
           onOpen={() => onOpenVisual?.(entry.visual)}
-          testID={`visual-open-${entry.id}`}
           title={entry.visual.title}
         />
       )
@@ -1236,14 +1235,12 @@ export function VisualCard({
   face,
   html,
   onOpen,
-  testID,
   title
 }: {
   face?: FaceSource | null
   html: string
   title: string
   onOpen: () => void
-  testID: string
 }) {
   const theme = useTheme()
   const wash = face ? faceWash(face, theme.fill, theme.scheme) : theme.fill
@@ -1264,7 +1261,7 @@ export function VisualCard({
           icon="expand-outline"
           iconSize={17}
           onPress={onOpen}
-          testID={testID}
+          testID="visual-expand"
         />
       </View>
       <View style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}>
@@ -1272,7 +1269,7 @@ export function VisualCard({
           background={theme.surface}
           document={page}
           onHeight={setHeight}
-          scrollEnabled={height > VISUAL_MAX_HEIGHT}
+          nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
           title={title}
         />
       </View>

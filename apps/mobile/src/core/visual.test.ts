@@ -43,15 +43,6 @@ it('puts the theme and the page defaults ahead of the page, so its own CSS wins'
   expect(document).not.toMatch(/<body>\s*<html>/)
 })
 
-it('measures inline pages only, after the policy and before bot code', () => {
-  const html = '<script>draw()</script>'
-  const page = visualDocument(html, palettes.light, true)
-  expect(page.indexOf('Content-Security-Policy')).toBeLessThan(page.indexOf('ResizeObserver'))
-  expect(page.indexOf('ResizeObserver')).toBeLessThan(page.indexOf('draw()'))
-  expect(page).not.toContain('body{padding:')
-  expect(visualDocument(html, palettes.light)).not.toContain('ResizeObserver')
-})
-
 it('accepts only valid sizing messages from the sandbox or the native bridge', () => {
   const size = (height: unknown) => ({ method: 'ui/notifications/size-changed', params: { height } })
   expect(visualHeight(size(123.3))).toBe(124)

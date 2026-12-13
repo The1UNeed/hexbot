@@ -182,6 +182,8 @@ export interface RoomTurnState extends TurnState {
 }
 export interface ChatState extends TurnState {
   messages: ChatMessage[]
+  /** Pages that finished while the chat was open, until history includes them. */
+  completingVisuals?: ChatTool[]
   /** Room turns in flight by live session id. A section keeps its own turn in the top-level fields. */
   turns: Record<string, RoomTurnState>
   /**

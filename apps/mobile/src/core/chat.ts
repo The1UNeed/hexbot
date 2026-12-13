@@ -64,9 +64,7 @@ export function chatVisuals(group: string, tools: ChatTool[] = []) {
       const args = parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
       if (typeof args?.html !== 'string' || !args.html.trim()) return []
       // Keep the frame mounted when a live call moves into history.
-      const key = tool.turnId
-        ? `${tool.turnId}-${tool.occurrenceId ?? tool.id}`
-        : `${group}-${index}`
+      const key = tool.occurrenceId ? `${tool.turnId ?? ''}-${tool.occurrenceId}` : `${group}-${index}`
       return [
         {
           html: args.html,

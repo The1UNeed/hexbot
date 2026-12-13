@@ -37,7 +37,7 @@ export interface VisualFrameProps {
   document: string
   title: string
   onHeight?: (height: number) => void
-  scrollEnabled?: boolean
+  nestedScrollEnabled?: boolean
 }
 
 // The native bridge takes strings. The sandboxed iframe posts to its parent.

@@ -31,6 +31,7 @@ const messages: ChatMessage[] = [
         detail: '',
         id: 't2',
         name: 'hexbot_show_html',
+        turnId: 'turn-1',
         status: 'ok'
       }
     ]
