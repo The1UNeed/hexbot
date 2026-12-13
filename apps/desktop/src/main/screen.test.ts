@@ -11,7 +11,7 @@ vi.mock('electron', () => ({ app: { isPackaged: true } }))
 it('offers the running Messages reader across updates and refuses stale or unrelated binaries', async () => {
   const home = await mkdtemp(join(tmpdir(), 'hexbot-reader-'))
   vi.stubEnv('HEXBOT_HOME', home)
-  const status = vi.spyOn(service, 'serviceStatus')
+  const status = vi.spyOn(service, 'launchAgentStatus')
   // The update selected a new launcher while the old login service is still running.
   const launcher = join(paths.nativeDir('new'), 'hexbot')
   const core = join(paths.nativeDir('old'), 'hexbot-core')

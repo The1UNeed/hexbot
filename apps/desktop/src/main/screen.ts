@@ -19,7 +19,7 @@ import { lockedDaemonPid } from './backend/manager'
 import { canonicalRuntimePath, hexbotExecutable, nativeDir, runtimeDir } from './backend/paths'
 import { changeDesktopState, readDesktopState } from './desktop-state'
 import { requireRuntime } from './edition'
-import { serviceStatus } from './service'
+import { launchAgentStatus } from './service'
 import { guardWindow, isTrustedSender } from './window-security'
 
 // Core Graphics uses the same top-left origin and point units as Electron.
@@ -65,7 +65,7 @@ export async function hostMessagesReader(state: string, bundle: string) {
   requireRuntime('Allowing Messages on this Mac')
   if (state === 'running') return bundle
   if (state === 'external') {
-    const { running, pid } = await serviceStatus()
+    const { running, pid } = await launchAgentStatus()
     if (running && pid && pid === (await lockedDaemonPid())) {
       // The launcher may already point at the next version. The service
       // records the binary it actually runs in native/<version>/hexbot-core.

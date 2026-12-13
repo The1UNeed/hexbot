@@ -69,13 +69,13 @@ it('a failed service restart restores the old definition', async () => {
 })
 
 it('finds an SSH-installed launchd service in the user domain', async () => {
-  const { serviceStatus } = await import('./service')
+  const { launchAgentStatus, serviceStatus } = await import('./service')
   const root = await mkdtemp(join(tmpdir(), 'hexbot-launchd-status-'))
   const file = join(root, 'daemon.plist')
   const calls: string[][] = []
   try {
     await writeFile(file, launchdPlist({ home: hexbotHome(), executable: '/fixture/hexbot', path: '/usr/bin', logDir: '/fixture/logs' }))
-    const status = await serviceStatus(file, 'darwin', async (command, args) => {
+    const status = await launchAgentStatus(file, async (command, args) => {
       calls.push([command, ...args])
       if (args[1]?.startsWith('gui/')) throw new Error('No GUI session')
       return { stdout: '\tstate = running\n\tpid = 1234\n' }
