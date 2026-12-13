@@ -12,6 +12,7 @@ import { RoomCluster } from '../../components/ui/room-cluster'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { Select } from '../../components/ui/select'
 import { StatusDot, StatusTag, UnreadCount } from '../../components/ui/status-dot'
+import { Switch } from '../../components/ui/switch'
 import { providerModels } from '../../lib/api'
 import { approvalModes } from '../../lib/approval-modes'
 import {
@@ -469,8 +470,10 @@ export function RosterColumn() {
   const [renaming, setRenaming] = useState<null | Renaming>(null)
 
   const [newBot, setNewBot] = useState<{
+    fast?: boolean
     model: string
     name: string
+    pickedModel?: boolean
     provider: string
     reasoning: null | ReasoningEffort
   }>({ model: '', name: '', provider: '', reasoning: null })
@@ -494,28 +497,33 @@ export function RosterColumn() {
       return
     }
 
-    void useSettings.getState().refreshProviders()
-    void useSettings.getState().refresh()
-  }, [botDialog])
+    // Another client may have changed the default. Seed only after refreshing,
+    // and keep a model the user picked while the requests were in flight.
+    let current = true
+    const store = useSettings.getState()
+    void Promise.all([store.refreshProviders(), store.refresh()])
+      .then(() => {
+        if (!current) {
+          return
+        }
 
-  useEffect(() => {
-    if (!botDialog) {
-      return
-    }
+        const { providers, settings } = useSettings.getState()
+        const connected = providers.filter(item => item.configured)
+        setNewBot(value => ({
+          ...value,
+          ...startingModel(value, connected, settings?.default_model)
+        }))
+      })
+      .catch(error => current && setNewBotError(String(error)))
 
-    setNewBot(value => ({
-      ...value,
-      ...startingModel(value, configuredProviders, settings?.default_model)
-    }))
-  }, [botDialog, configuredProviders, settings?.default_model])
-  // Each open starts at the default level, which the collapsed summary implies.
-  useEffect(() => {
-    if (botDialog) {
-      setNewBot(value => ({ ...value, reasoning: null }))
+    return () => {
+      current = false
     }
   }, [botDialog])
   useEffect(() => {
     if (!newBot.provider) {
+      setNewModels([])
+
       return
     }
 
@@ -540,7 +548,18 @@ export function RosterColumn() {
     }
   }, [newBot.provider])
 
+  const pickModel = (provider: string, model = '') =>
+    setNewBot(value => ({ name: value.name, provider, model, pickedModel: true, reasoning: null }))
+
   const newModel = newModels.find(item => item.id === newBot.model)
+
+  const defaults =
+    settings?.default_model === `${newBot.provider}/${newBot.model}` ? settings : null
+
+  const reasoning = newBot.reasoning ?? defaults?.default_reasoning_effort
+  const level = runningLevel(reasoning ?? 'medium', newModel)
+  const levels = reasoningOptions(newModel)
+  const fast = newBot.fast ?? defaults?.default_fast ?? false
   const [focused, setFocused] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   // The chat column shows the clicked bot opening, not the chat it leaves.
@@ -621,6 +640,13 @@ export function RosterColumn() {
   // Every way in starts on a random face none of the other bots has; its name never changes it.
   const openNewBot = () => {
     setNewStyle(randomStyle(ordered.flatMap(bot => [bot.face, bot.kept_face])))
+    setNewBot(value => ({
+      name: value.name,
+      provider: value.pickedModel ? value.provider : '',
+      model: value.pickedModel ? value.model : '',
+      pickedModel: value.pickedModel,
+      reasoning: null
+    }))
     setBotDialog(true)
   }
 
@@ -950,16 +976,16 @@ export function RosterColumn() {
                   model: newBot.model,
                   name: handle,
                   provider: newBot.provider,
-                  ...(newBot.reasoning
-                    ? { reasoning_effort: runningLevel(newBot.reasoning, newModel) }
-                    : {}),
+                  ...(newBot.reasoning ? { reasoning_effort: level } : {}),
+                  ...(newModel?.fast && newBot.fast !== undefined ? { fast } : {}),
                   ...(avatar ? { avatar } : {}),
                   face: newStyle
                 })
               )
               .then(async ({ bot, section }) => {
                 setBotDialog(false)
-                setNewBot(value => ({ ...value, name: '' }))
+                setNewBot({ model: '', name: '', provider: '', reasoning: null })
+                setShowModel(false)
                 open(bot.name, section.id)
                 await introduceBot(section, bot)
               })
@@ -996,7 +1022,7 @@ export function RosterColumn() {
                   onValueChange={provider => {
                     // The old provider's models must not be created with the new provider.
                     setNewModels([])
-                    setNewBot(value => ({ ...value, model: '', provider }))
+                    pickModel(provider)
                   }}
                   options={configuredProviders.map(item => ({ label: item.label, value: item.id }))}
                   placeholder="Provider"
@@ -1006,26 +1032,49 @@ export function RosterColumn() {
               <Field label="Model">
                 <Select
                   label="Model"
-                  onValueChange={model => setNewBot(value => ({ ...value, model }))}
+                  onValueChange={model => pickModel(newBot.provider, model)}
                   options={newModels.map(item => ({ label: item.label, value: item.id }))}
                   placeholder="Model"
                   value={newBot.model || undefined}
                 />
               </Field>
-              <Field label="Reasoning">
-                <Select
-                  label="Reasoning"
-                  onValueChange={reasoning =>
-                    setNewBot(value => ({ ...value, reasoning: reasoning as ReasoningEffort }))
-                  }
-                  options={reasoningOptions(newModel)}
-                  value={runningLevel(newBot.reasoning ?? 'medium', newModel)}
-                />
-              </Field>
+              {levels.length > 1 ? (
+                <Field label="Reasoning">
+                  <Select
+                    label="Reasoning"
+                    onValueChange={reasoning =>
+                      setNewBot(value => ({ ...value, reasoning: reasoning as ReasoningEffort }))
+                    }
+                    options={levels}
+                    value={level}
+                  />
+                </Field>
+              ) : null}
+              {newModel?.fast ? (
+                <Field label="Fast mode">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      aria-label="Fast mode"
+                      checked={fast}
+                      onCheckedChange={fast => setNewBot(value => ({ ...value, fast }))}
+                    />
+                    <span className="text-secondary text-muted">Costs more per token</span>
+                  </div>
+                </Field>
+              ) : null}
             </div>
           ) : (
             <p className="flex items-center gap-2 text-[length:var(--text-secondary)] text-muted">
-              <span className="min-w-0 truncate">Runs on {newModel?.label ?? newBot.model}</span>
+              <span className="min-w-0 truncate">
+                Runs on{' '}
+                {[
+                  newModel?.label ?? newBot.model,
+                  reasoning && levels.find(item => item.value === level)?.label,
+                  newModel?.fast && fast && 'Fast'
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
               <button
                 className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
                 onClick={() => setShowModel(true)}

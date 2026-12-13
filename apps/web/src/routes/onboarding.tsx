@@ -2,6 +2,12 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowRight, ArrowUp, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import {
+  DefaultModelOptions,
+  loadModelChoices,
+  type ModelChoice,
+  type ModelDefaults
+} from '../app/settings/default-model'
 import { PluginSheet } from '../app/settings/plugin-sheet'
 import { UsageDataSummary } from '../app/settings/privacy'
 import { guideComputerUse } from '../app/settings/screen-shortcut'
@@ -34,7 +40,6 @@ import {
   connectorsList,
   connectorsSetForBot,
   connectorsSetup,
-  providerModels,
   providersList,
   settingsGet,
   settingsSet,
@@ -52,7 +57,6 @@ import type {
   BotFace,
   Computer,
   Connector,
-  ModelOption,
   Plugin,
   Provider,
   Section
@@ -718,28 +722,6 @@ function ProvidersStep({
   )
 }
 
-interface ModelChoice {
-  label: string
-  value: string
-}
-
-async function loadModelChoices(providers: Provider[]): Promise<ModelChoice[]> {
-  const lists = await Promise.all(
-    providers.map(provider =>
-      providerModels(provider.id)
-        .then(models => ({ models, provider }))
-        .catch(() => ({ models: [] as ModelOption[], provider }))
-    )
-  )
-
-  return lists.flatMap(({ models, provider }) =>
-    models.map(model => ({
-      label: `${provider.label} · ${model.label}`,
-      value: `${provider.id}/${model.id}`
-    }))
-  )
-}
-
 /** The daemon's cap on About you (`hexbot.memory.USER_CAP`). */
 const ABOUT_CAP = 2000
 /** The daemon's cap on your display name (`hexbot.users.me.set`). */
@@ -884,6 +866,7 @@ function DefaultsStep({
 }) {
   const [choices, setChoices] = useState<ModelChoice[] | null>(null)
   const [defaultModel, setDefaultModel] = useState<string>('')
+  const [defaults, setDefaults] = useState<ModelDefaults>({})
   const [fallback, setFallback] = useState<string>('')
   const [busy, setBusy] = useState(false)
 
@@ -892,16 +875,31 @@ function DefaultsStep({
       ([models, settings]) => {
         setChoices(models)
         setDefaultModel(settings?.default_model ?? models[0]?.value ?? '')
+
+        if (settings && 'default_fast' in settings) {
+          setDefaults({
+            default_fast: settings.default_fast,
+            default_reasoning_effort: settings.default_reasoning_effort
+          })
+        }
+
         setFallback(settings?.fallback_model ?? '')
       }
     )
   }, [configured])
 
+  const current = choices?.find(item => item.value === defaultModel)?.model
+
   const save = async () => {
     setBusy(true)
 
     try {
-      await settingsSet({ default_model: defaultModel || null, fallback_model: fallback || null })
+      await settingsSet({
+        default_model: defaultModel || null,
+        fallback_model: fallback || null,
+        ...defaults,
+        default_fast: current?.fast ? defaults.default_fast : undefined
+      })
       onContinue(defaultModel || null)
     } catch (reason) {
       onError(String(reason))
@@ -921,12 +919,24 @@ function DefaultsStep({
         </span>
         <Select
           label="Default model"
-          onValueChange={setDefaultModel}
+          onValueChange={value => {
+            setDefaultModel(value)
+
+            if (value !== defaultModel && 'default_fast' in defaults) {
+              setDefaults({ default_fast: false, default_reasoning_effort: null })
+            }
+          }}
           options={choices ?? []}
           placeholder={choices ? 'Choose a model' : 'Loading models…'}
           value={defaultModel || undefined}
         />
       </label>
+      <DefaultModelOptions
+        className="min-h-0 px-0 py-0"
+        model={current}
+        onChange={patch => setDefaults(value => ({ ...value, ...patch }))}
+        settings={defaults}
+      />
       <label className="block space-y-2">
         <span className="font-medium">
           Fallback <span className="text-muted">(optional)</span>

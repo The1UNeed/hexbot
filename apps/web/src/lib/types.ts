@@ -557,6 +557,7 @@ export interface BotFace {
 
 export interface BotCreateInput {
   avatar?: string
+  fast?: boolean
   face?: BotFace | null
   description?: string
   display_name?: string
@@ -574,7 +575,6 @@ export type BotUpdatePatch = Partial<Omit<BotCreateInput, 'avatar' | 'name'>> & 
   approval_mode?: BotApprovalMode
   avatar?: null | string
   dream_enabled?: boolean
-  fast?: boolean
   notify?: boolean
   workdir?: null | string
   soul_char_limit?: null | number
@@ -1070,6 +1070,9 @@ export interface Settings {
   approval_mode: ApprovalMode
   /** `provider/model` pre-filled for new bots. */
   default_model?: null | string
+  /** Copied to new bots on this model. Older daemons omit both fields. */
+  default_reasoning_effort?: null | ReasoningEffort
+  default_fast?: boolean
   /** `provider/model` bots fall back to when their own provider fails. */
   fallback_model?: null | string
   /** `provider/model` that reviews Auto mode's steps; null is each bot's own model. */

@@ -22,7 +22,7 @@ Keep it practical. Your preferred language, units, and working hours are useful.
 
 ## 3. Connect a model provider
 
-Next, sign in to a subscription provider or paste an API key. Choose a default model for new bots and, optionally, a fallback for provider outages or rate limits. Add more providers later in Settings, Providers.
+Next, sign in to a subscription provider or paste an API key. Choose a default model for new bots. Where supported, you can set the reasoning level and turn on Fast mode for faster replies at a higher cost. You can also choose a fallback for provider outages or rate limits. Change these choices later in Settings, Providers.
 
 Model credentials and tool credentials are separate. A model key does not configure web search or other connectors. Setup suggests accounts next (Microsoft or Google, GitHub, X, and web search, then the other connectors), then asks where your bots can work: the bots' computer, this computer, or both, and whether they get Computer Use. Skip any account and add it later in Settings, Plugins; change where bots work in Settings, Environments, and Computer Use in Settings, Plugins. See [Providers and billing](/docs/providers/).
 

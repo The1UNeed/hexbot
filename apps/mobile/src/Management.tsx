@@ -46,6 +46,7 @@ import {
   type Room,
   type Rpc,
   type Section,
+  type Settings,
   type SkillRequirement
 } from './core/types'
 import { botPhoto, refusesFace } from './core/avatar'
@@ -843,12 +844,30 @@ export function Management({
   // Microsoft page keeps its sign-in notices at the top, by the code to copy.
   const resultBelow =
     kind === 'connector' && !(panel?.data as unknown as Connector | undefined)?.account
-  // The bot's chosen model, for what it offers beyond its levels.
-  const chosenModel = useCurrentModel(mobile.models, {
-    provider: str(values.provider),
-    model: str(values.model),
-    reasoning: ''
-  })
+  const editingDefaults = ['providers', 'settings', 'approvals'].includes(kind)
+  // Keep the daemon's choices separate from edits. Saving one field must
+  // never put back a paid speed another client has since turned off.
+  const defaults = extra.defaults as Settings | undefined
+  const defaultId = str(values.default_model ?? defaults?.default_model)
+  const [defaultProvider, ...modelId] = defaultId.split('/')
+  const inherited = defaultId === defaults?.default_model ? defaults : null
+  const defaultModel = {
+    provider: defaultProvider,
+    model: modelId.join('/'),
+    reasoning: str(values.default_reasoning_effort ?? inherited?.default_reasoning_effort)
+  }
+  const botDefaults =
+    !bot && defaults?.default_model === `${values.provider}/${values.model}` ? defaults : null
+  const chosenModel = useCurrentModel(
+    mobile.models,
+    editingDefaults
+      ? defaultModel
+      : {
+          provider: str(values.provider),
+          model: str(values.model),
+          reasoning: ''
+        }
+  )
   // A new bot's face, kept with its draft; typing a name never changes it.
   const newFace: FaceStyle | null =
     kind === 'bot-create' && values.face_shape && values.face_color
@@ -902,19 +921,47 @@ export function Management({
     let fields: Values = {}
     let detail: RowData = {}
     switch (kind) {
+      case 'providers': {
+        const [list, settings] = await Promise.all([
+          rpc<{ providers: RowData[] }>('hexbot.providers.list'),
+          rpc<Settings>('hexbot.settings.get')
+        ])
+        data = list.providers
+        detail.defaults = settings
+        // Returning from a provider keeps edits unless it was disconnected.
+        const draft = panel?.data?.draft as Values | undefined
+        const provider = str(draft?.default_model).split('/')[0]
+        if (
+          draft &&
+          (!draft.expectedModel || draft.expectedModel === settings.default_model) &&
+          (!provider || data.some(p => p.id === provider && p.configured))
+        ) {
+          fields = draft
+        }
+        break
+      }
       case 'settings':
       case 'approvals':
       case 'daemon-memory':
-      case 'privacy':
+      case 'privacy': {
+        const settings = editingDefaults
+          ? await rpc<Settings>('hexbot.settings.get')
+          : mobile.settings
+        detail.defaults = settings
         fields = Object.fromEntries(
-          Object.entries(mobile.settings ?? {})
+          Object.entries(settings ?? {})
             .filter(
-              ([, v]) => typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number'
+              ([k, v]) =>
+                (settings?.default_fast === undefined || !k.startsWith('default_')) &&
+                (typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number')
             )
             .map(([k, v]) => [k, typeof v === 'number' ? String(v) : v])
         ) as Values
         break
+      }
       case 'bot-create': {
+        const settings = await rpc<Settings>('hexbot.settings.get')
+        detail.defaults = settings
         // A face picked once for this draft, none of the other bots has; a name never changes it.
         const face = randomFace(mobile.bots.flatMap(b => [b.face, b.kept_face]))
         fields = {
@@ -925,9 +972,8 @@ export function Management({
           title: '',
           description: '',
           persona: '',
-          provider: str(mobile.settings?.default_model).split('/')[0] ?? '',
-          model: str(mobile.settings?.default_model).split('/').slice(1).join('/'),
-          reasoning_effort: ''
+          provider: str(settings.default_model).split('/')[0] ?? '',
+          model: str(settings.default_model).split('/').slice(1).join('/')
         }
         break
       }
@@ -987,9 +1033,6 @@ export function Management({
             bot_turns_per_human_turn: str(room.limits.bot_turns_per_human_turn),
             budget_tokens_per_human_turn: str(room.limits.budget_tokens_per_human_turn)
           }
-        break
-      case 'providers':
-        data = (await rpc<{ providers: RowData[] }>('hexbot.providers.list')).providers
         break
       case 'provider':
         fields = { key: '' }
@@ -1206,7 +1249,7 @@ export function Management({
       setRows(data)
       // A plugin card reloads after each action; keep values typed but not
       // yet saved. It opens empty, and Save values clears them itself.
-      if (kind !== 'plugin' && !keep) setValues(fields)
+      if (kind !== 'plugin' && (!keep || kind === 'providers')) setValues(fields)
       // An open vault item read again keeps what it showed, so an identity's
       // edits still save with its fields.
       if (keep && kind === 'vault-item')
@@ -1423,17 +1466,25 @@ export function Management({
       maxLength={maxLength}
     />
   )
-  const toggle = (key: string, label: string) => (
+  const toggle = (key: string, label: string, fallback = false) => (
     <SwitchRow
       key={key}
       title={label}
       testID={`toggle-${key}`}
-      value={values[key] === true}
+      value={(values[key] ?? fallback) === true}
       onValueChange={v => set(key, v)}
       disabled={busy || mobile.connection !== 'connected'}
     />
   )
-  const keepDraft = ['bot', 'bot-create'].includes(kind) ? values : undefined
+  const expectedModel =
+    values.default_model === undefined &&
+    (values.default_fast !== undefined || values.default_reasoning_effort !== undefined)
+      ? defaults?.default_model
+      : undefined
+  const keepDraft =
+    kind === 'providers'
+      ? { ...values, expectedModel: expectedModel ?? '' }
+      : ['bot', 'bot-create'].includes(kind) ? values : undefined
   const navigate = (next: Panel['kind'], data?: RowData) =>
     onNavigate({ kind: next, bot, room, data }, keepDraft)
   const row = (title: string, next: Panel['kind'], subtitle?: string, data?: RowData) => (
@@ -1487,9 +1538,54 @@ export function Management({
       </Group>
     )
   }
+  const supportsDefaults = typeof defaults?.default_fast === 'boolean'
+  const defaultPatch = {
+    ...(values.default_model !== undefined ? { default_model: values.default_model || null } : {}),
+    ...(values.default_reasoning_effort
+      ? { default_reasoning_effort: values.default_reasoning_effort }
+      : {}),
+    ...(values.default_fast !== undefined ? { default_fast: values.default_fast } : {})
+  }
+  const defaultGroup = () => (
+    <Group
+      title="Default for new bots"
+      footer={
+        chosenModel?.fast
+          ? 'Tap the model to change reasoning. Fast mode costs more per token.'
+          : 'Choose a model and how hard it thinks. Existing bots keep their own settings.'
+      }
+    >
+      <View style={styles.inset}>
+        <ModelPill
+          defaultForNewBots
+          disabled={busy || mobile.connection !== 'connected'}
+          models={mobile.models}
+          onChange={next => {
+            const id = next.model && next.provider ? `${next.provider}/${next.model}` : ''
+            if (next.model !== undefined && id !== defaultId)
+              setValues(v => {
+                const {
+                  default_fast: _fast,
+                  default_reasoning_effort: _level,
+                  default_model: _model,
+                  ...rest
+                } = v
+                return id === str(defaults?.default_model) ? rest : { ...rest, default_model: id }
+              })
+            if (next.reasoning !== undefined) set('default_reasoning_effort', next.reasoning)
+          }}
+          rpc={rpc}
+          testID="default-model"
+          value={defaultModel}
+        />
+      </View>
+      {chosenModel?.fast ? toggle('default_fast', 'Fast mode', inherited?.default_fast) : null}
+    </Group>
+  )
   /** Saves the daemon's settings that this page's fields hold. */
   const saveDaemonSettings = () =>
         rpc('hexbot.settings.set', {
+          expected_default_model: expectedModel,
           patch: {
             approval_mode: values.approval_mode,
             workspace_dir: values.workspace_dir,
@@ -1503,7 +1599,7 @@ export function Management({
             ...(typeof mobile.settings?.usage_data === 'boolean'
               ? { usage_data: values.usage_data }
               : {}),
-            default_model: values.default_model || null,
+            ...(editingDefaults ? defaultPatch : {}),
             fallback_model: values.fallback_model || null,
             // A daemon from before the review model has no such setting.
             ...(mobile.settings && 'review_model' in mobile.settings
@@ -1584,8 +1680,9 @@ export function Management({
             />
           ) : null}
           {chooseMode('approval_mode', false)}
+          {supportsDefaults ? defaultGroup() : null}
           <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
-            {field('default_model', 'Default for new bots')}
+            {supportsDefaults ? null : field('default_model', 'Default for new bots')}
             {field('fallback_model', 'Fallback when a provider fails')}
             {mobile.settings && 'review_model' in mobile.settings
               ? field(
@@ -1652,8 +1749,9 @@ export function Management({
             />
           ) : null}
           {chooseMode('approval_mode', false)}
+          {supportsDefaults ? defaultGroup() : null}
           <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
-            {field('default_model', 'Default for new bots')}
+            {supportsDefaults ? null : field('default_model', 'Default for new bots')}
             {field('fallback_model', 'Fallback when a provider fails')}
             {mobile.settings && 'review_model' in mobile.settings
               ? field(
@@ -1792,7 +1890,10 @@ export function Management({
           ...(values.provider && values.model
             ? { provider: values.provider, model: values.model }
             : {}),
-          reasoning_effort: values.reasoning_effort || null,
+          ...(bot || values.reasoning_effort
+            ? { reasoning_effort: values.reasoning_effort || null }
+            : {}),
+          ...(!bot && chosenModel?.fast && values.fast !== undefined ? { fast: values.fast } : {}),
           ...(bot
             ? {
                 approval_mode: values.approval_mode,
@@ -1933,8 +2034,8 @@ export function Management({
           <Group
             title="Model"
             footer={
-              bot && chosenModel?.fast
-                ? 'Applies from the next message. Fast mode answers faster and costs more for each token; scheduled jobs and the heartbeat keep the standard speed.'
+              chosenModel?.fast
+                ? 'Fast mode costs more per token. Scheduled jobs and the heartbeat keep the standard speed.'
                 : 'Applies from the next message.'
             }
           >
@@ -1942,24 +2043,25 @@ export function Management({
               <ModelPill
                 disabled={busy || mobile.connection !== 'connected'}
                 models={mobile.models}
-                onChange={next =>
-                  setValues(v => ({
-                    ...v,
-                    ...(next.provider !== undefined ? { provider: next.provider } : {}),
-                    ...(next.model !== undefined ? { model: next.model } : {}),
-                    ...(next.reasoning !== undefined ? { reasoning_effort: next.reasoning } : {})
-                  }))
-                }
+                onChange={next => {
+                  if (next.reasoning !== undefined) set('reasoning_effort', next.reasoning)
+                  if (!next.provider || !next.model) return
+                  if (next.provider === values.provider && next.model === values.model) return
+                  setValues(v => {
+                    const { fast: _fast, reasoning_effort: _level, ...rest } = v
+                    return { ...(bot ? v : rest), ...next }
+                  })
+                }}
                 rpc={rpc}
                 testID="manage-models"
                 value={{
                   model: str(values.model),
                   provider: str(values.provider),
-                  reasoning: str(values.reasoning_effort)
+                  reasoning: str(values.reasoning_effort ?? botDefaults?.default_reasoning_effort)
                 }}
               />
             </View>
-            {bot && chosenModel?.fast ? toggle('fast', 'Fast mode') : null}
+            {chosenModel?.fast ? toggle('fast', 'Fast mode', botDefaults?.default_fast) : null}
           </Group>
           {bot ? (
             <>
@@ -2311,9 +2413,13 @@ export function Management({
       // the server row on top of the rest: adding a server never connects it.
       const connected = rows.filter(p => p.configured === true && !adds(p))
       const rest = [...rows.filter(adds), ...rows.filter(p => p.configured !== true && !adds(p))]
+      if (supportsDefaults && (connected.length || defaults?.default_model))
+        save = () =>
+          rpc('hexbot.settings.set', { patch: defaultPatch, expected_default_model: expectedModel })
       content = (
         <>
           {connected.length ? <Group title="Connected">{connected.map(provider)}</Group> : null}
+          {save ? defaultGroup() : null}
           {rest.length ? (
             <Group title={connected.length ? 'More providers' : 'All providers'}>
               {rest.map(provider)}

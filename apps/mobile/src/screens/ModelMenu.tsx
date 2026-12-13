@@ -69,6 +69,7 @@ export function ModelSummary({
  * thinking levels the daemon says the model supports and the other models.
  */
 export function ModelPill({
+  defaultForNewBots,
   disabled,
   models,
   onChange,
@@ -76,6 +77,7 @@ export function ModelPill({
   testID,
   value
 }: {
+  defaultForNewBots?: boolean
   value: ModelValue
   onChange: (next: Partial<ModelValue>) => void
   models: Models
@@ -118,6 +120,7 @@ export function ModelPill({
       </Pressable>
       <ModelMenu
         anchor={frame}
+        defaultForNewBots={defaultForNewBots}
         onChange={onChange}
         onClose={() => setFrame(null)}
         rpc={rpc}
@@ -130,6 +133,7 @@ export function ModelPill({
 
 function ModelMenu({
   anchor,
+  defaultForNewBots,
   onChange,
   onClose,
   rpc,
@@ -137,6 +141,7 @@ function ModelMenu({
   value
 }: {
   anchor: { x: number; y: number; w: number; h: number } | null
+  defaultForNewBots?: boolean
   value: ModelValue
   onChange: (next: Partial<ModelValue>) => void
   onClose: () => void
@@ -241,18 +246,18 @@ function ModelMenu({
         <View
           style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.chromeBorder }]}
         >
-          <View style={styles.section}>
-            <Text tone="muted" variant="footnote">
-              Thinking
-            </Text>
-            {groups === null && !error ? (
-              <ActivityIndicator />
-            ) : withoutThinking ? (
-              <Text tone="muted" variant="footnote" testID={`${testID}-no-thinking`}>
-                {value.model} answers without a thinking step.
+          {value.model ? (
+            <View style={styles.section}>
+              <Text tone="muted" variant="footnote">
+                {defaultForNewBots ? 'Reasoning' : 'Thinking'}
               </Text>
-            ) : (
-              <>
+              {groups === null && !error ? (
+                <ActivityIndicator />
+              ) : withoutThinking ? (
+                <Text tone="muted" variant="footnote" testID={`${testID}-no-thinking`}>
+                  {value.model} answers without a thinking step.
+                </Text>
+              ) : (
                 <View style={styles.levels}>
                   {options.map(level => {
                     const selected = running === level.value
@@ -282,10 +287,10 @@ function ModelMenu({
                     )
                   })}
                 </View>
-              </>
-            )}
-          </View>
-          <View style={[styles.rule, { backgroundColor: theme.hairline }]} />
+              )}
+            </View>
+          ) : null}
+          {value.model ? <View style={[styles.rule, { backgroundColor: theme.hairline }]} /> : null}
           {total > 8 ? (
             <View style={styles.search}>
               <SearchField
@@ -302,6 +307,20 @@ function ModelMenu({
             </Text>
           ) : null}
           <ScrollView keyboardShouldPersistTaps="handled" style={styles.list}>
+            {defaultForNewBots && !query ? (
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityState={{ checked: !value.model }}
+                onPress={() => onChange({ model: '', provider: '' })}
+                style={styles.model}
+                testID={`${testID}-clear`}
+              >
+                <Text style={styles.modelText} variant="callout">
+                  No default
+                </Text>
+                {!value.model ? <Ionicons color={theme.accent} name="checkmark" size={20} /> : null}
+              </Pressable>
+            ) : null}
             {filtered.map(group => (
               <View key={group.id}>
                 <Text style={styles.provider} tone="muted" variant="caption">
@@ -342,7 +361,9 @@ function ModelMenu({
             ))}
           </ScrollView>
           <Text style={styles.note} tone="muted" variant="caption">
-            Threads using this bot's default follow changes when idle.
+            {defaultForNewBots
+              ? 'Existing bots keep their own settings.'
+              : "Threads using this bot's default follow changes when idle."}
           </Text>
         </View>
       </View>

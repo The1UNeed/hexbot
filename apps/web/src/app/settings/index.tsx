@@ -20,7 +20,6 @@ import {
   daemonInfo,
   modelsList,
   pairingCode,
-  providerModels,
   userMemoryGet,
   userMemorySet
 } from '../../lib/api'
@@ -38,7 +37,7 @@ import { connectBaseUrl } from '../../lib/connect-url'
 import { pairWithDaemon, targetOrigin } from '../../lib/connection'
 import { SERVER_DESCRIPTION, SERVER_PROVIDER, SERVER_TITLE, serverSubtitle } from '../../lib/servers'
 import { primeSounds } from '../../lib/sounds'
-import type { DaemonInfo, ModelOption, PairingCode, Provider } from '../../lib/types'
+import type { DaemonInfo, PairingCode, Provider, Settings } from '../../lib/types'
 import { daemonBehind } from '../../lib/version-skew'
 import { useApprovalRules } from '../../stores/approval-rules'
 import { useBots } from '../../stores/bots'
@@ -67,6 +66,7 @@ import { ConfirmUpdate, installTarget } from '../confirm-update'
 import { UpdateEverythingGroup } from '../update-everything'
 
 import { ComputerSettings } from './computer'
+import { DefaultModelOptions, loadModelChoices, type ModelChoice } from './default-model'
 import { DiagnosticsSettings } from './diagnostics'
 import { ExperimentalSettings } from './experimental'
 import { OPEN_SOURCE } from './licenses'
@@ -640,6 +640,7 @@ export function ProvidersSettings(): React.JSX.Element {
           />
         </label>
         {connected.length ? <Group title="Connected">{connected.map(row)}</Group> : null}
+        {!needle ? <DefaultModels /> : null}
         {rest.length ? (
           <Group title={connected.length ? 'More providers' : 'All providers'}>
             {rest.map(row)}
@@ -650,7 +651,6 @@ export function ProvidersSettings(): React.JSX.Element {
             No provider matches that.
           </p>
         ) : null}
-        <DefaultModels />
       </div>
     </>
   )
@@ -826,21 +826,15 @@ function ServerRow({
 /** Every model on a connected provider, as `provider/model` choices. */
 function useModelChoices() {
   const providers = useSettings(state => state.providers)
-  const [choices, setChoices] = useState<{ label: string; value: string }[]>([])
+  const [choices, setChoices] = useState<ModelChoice[]>([])
   useEffect(() => {
+    let current = true
     const configured = providers.filter(item => item.configured === true)
-    void Promise.all(
-      configured.map(provider =>
-        providerModels(provider.id)
-          .catch(() => [] as ModelOption[])
-          .then(models =>
-            models.map(model => ({
-              label: `${provider.label} · ${model.label}`,
-              value: `${provider.id}/${model.id}`
-            }))
-          )
-      )
-    ).then(lists => setChoices(lists.flat()))
+    void loadModelChoices(configured).then(list => current && setChoices(list))
+
+    return () => {
+      current = false
+    }
   }, [providers])
 
   return choices
@@ -849,15 +843,34 @@ function useModelChoices() {
 function DefaultModels() {
   const settings = useSettings(state => state.settings)
   const refresh = useSettings(state => state.refresh)
-  const patch = useSettings(state => state.patch)
+  const save = useSettings(state => state.patch)
+  const [error, setError] = useState<null | string>(null)
   const choices = useModelChoices()
   useEffect(() => {
     void refresh()
   }, [refresh])
 
+  const patch = async (changes: Partial<Settings>, expectedModel?: string) => {
+    setError(null)
+
+    try {
+      await save(changes, expectedModel)
+    } catch (reason) {
+      setError(errorText(reason))
+    }
+  }
+
   return (
     <Group
-      footer="New bots start on the default model. A bot falls back when its own provider fails."
+      footer={
+        error ? (
+          <span className="text-danger" role="alert">
+            {error}
+          </span>
+        ) : (
+          'New bots start with these settings. All bots can use the fallback if their provider fails.'
+        )
+      }
       title="Defaults"
     >
       <Row
@@ -865,14 +878,20 @@ function DefaultModels() {
           <div className="w-[min(260px,42vw)]">
             <Select
               label="Default model"
-              onValueChange={value => void patch({ default_model: value })}
-              options={choices}
-              placeholder="Choose a model"
-              value={settings?.default_model ?? undefined}
+              onValueChange={value =>
+                void patch({ default_model: value === '__none__' ? null : value })
+              }
+              options={[{ label: 'No default', value: '__none__' }, ...choices]}
+              value={settings?.default_model ?? '__none__'}
             />
           </div>
         }
         title="Default model"
+      />
+      <DefaultModelOptions
+        model={choices.find(item => item.value === settings?.default_model)?.model}
+        onChange={changes => void patch(changes, settings?.default_model ?? undefined)}
+        settings={settings}
       />
       <Row
         control={
