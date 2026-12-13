@@ -3486,7 +3486,7 @@ for raw in sys.stdin:
 async fn idle_stop_followed_by_steer_re_enables_lockfree_computer_tools() {
     let (home, runtime, _hub) = setup();
     let h = home.path();
-    // Mirror Pi 1.5.2: an idle `abort` sends a success response with NO
+    // Mirror Pi: an idle `abort` sends a success response with NO
     // `agent_settled` event, and a subsequent `steer` starts a fresh run.
     let pi_path = h.join("pi.cjs");
     let script = fs::read_to_string(&pi_path).unwrap().replace(

@@ -885,7 +885,7 @@ fn native_providers_keep_pis_own_model_endpoints() {
         providers::prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
         serde_json::from_slice::<Value>(&fs::read(dir.join("models.json")).unwrap()).unwrap()
     };
-    // Pi 1.5 sends each OpenCode model to its protocol's endpoint. A provider
+    // Pi sends each OpenCode model to its protocol's endpoint. A provider
     // baseUrl would move every built-in model to Hexbot's one URL.
     let written =
         models(json!({"model":{"provider":"opencode-zen","default":"operator-new-model"}}));
@@ -897,6 +897,17 @@ fn native_providers_keep_pis_own_model_endpoints() {
         .find(|m| m["id"] == "operator-new-model")
         .unwrap();
     assert_eq!(added["baseUrl"], "https://opencode.ai/zen/v1");
+    // Hexbot still offers this model after Pi dropped it. Let Pi pick the
+    // endpoint for its protocol instead of forcing the provider's legacy URL.
+    let go = &written["providers"]["opencode-go"];
+    let glm = go["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "glm-5.2")
+        .unwrap();
+    assert_eq!(glm["api"], "openai-completions");
+    assert!(glm.get("baseUrl").is_none() && go.get("baseUrl").is_none());
     // A base URL the user chose still covers the whole provider.
     let written = models(
         json!({"model":{"provider":"opencode-zen","default":"operator-new-model",

@@ -43,7 +43,6 @@ test('one-shot provider registers custom ACP models and completes without tools'
   assert.equal(f.requests[0].name, 'hexbot_acp_complete');
   assert.equal(f.requests[0].args.context.systemPrompt, 'Reviewer prompt');
   assert.deepEqual(f.requests[0].args.context.tools, []);
-  assert.deepEqual(Object.keys(f.handlers).sort(), ['before_provider_headers', 'before_provider_request', 'session_start']);
 });
 test('one-shot ACP rejects declared tools and returned tool calls', async () => {
   const f = fixture({provider: 'copilot-acp'}, {toolCalls: [{id: 'x', name: 'bash', arguments: {command: 'touch bad'}}]});

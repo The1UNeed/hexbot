@@ -6,16 +6,21 @@ use hexbot_core::pi::{PiOptions, PiProcess};
 use serde_json::json;
 
 #[tokio::test]
-#[ignore = "requires HEXBOT_TEST_PI pointing to the Pi 1.5.2 executable"]
+#[ignore = "requires HEXBOT_TEST_PI pointing to the pinned Pi executable"]
 async fn pinned_pi_accepts_commands_in_an_isolated_home() {
     let executable =
-        std::env::var_os("HEXBOT_TEST_PI").expect("set HEXBOT_TEST_PI to the Pi 1.5.2 executable");
+        std::env::var_os("HEXBOT_TEST_PI").expect("set HEXBOT_TEST_PI to the pinned Pi executable");
     let version = std::process::Command::new(&executable)
         .arg("--version")
         .output()
         .expect("start Pi");
     assert!(version.status.success());
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.5.2");
+    let runtime: serde_json::Value =
+        serde_json::from_str(include_str!("../../pi-runtime/package.json")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        runtime["dependencies"]["@earendil-works/pi-coding-agent"]
+    );
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().join("work");
     let agent_home = dir.path().join("agent");

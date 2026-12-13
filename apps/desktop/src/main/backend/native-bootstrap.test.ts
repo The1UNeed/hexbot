@@ -259,6 +259,7 @@ it.skipIf(!process.env.HEXBOT_NATIVE_TEST_BUNDLE)(
     const source = process.env.HEXBOT_NATIVE_TEST_BUNDLE!
     const metadata = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8')) as {
       version: string
+      piVersion: string
     }
     const root = await mkdtemp(join(tmpdir(), 'hexbot native installed '))
     const oldHome = process.env.HEXBOT_HOME
@@ -278,7 +279,7 @@ it.skipIf(!process.env.HEXBOT_NATIVE_TEST_BUNDLE)(
       expect(result.stdout.trim()).toBe(metadata.version)
       const installed = dirname(await realpath(launcher))
       const pi = await promisify(execFile)(join(installed, 'pi/hexbot-pi'), ['--version'])
-      expect(pi.stdout).toContain('1.5.2')
+      expect(pi.stdout.trim()).toBe(metadata.piVersion)
       const daemon = spawn(launcher, ['serve', '--port', '0', '--host', '127.0.0.1'], {
         env: { ...process.env, HEXBOT_HOME: root },
         stdio: ['ignore', 'pipe', 'pipe']

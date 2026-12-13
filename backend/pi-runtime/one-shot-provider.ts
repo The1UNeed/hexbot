@@ -8,6 +8,12 @@ export default function oneShotProvider(pi: any) {
   const config = JSON.parse(process.env.HEXBOT_ONE_SHOT_PROVIDER ?? '{}');
   let context: any;
   pi.on('session_start', (_event: any, ctx: any) => { context = ctx; });
+  // Keep server-supplied model names out of the reviewer's instructions.
+  // Read the rendered prompt now, before Pi adds the model back at request time.
+  pi.on('before_agent_start', (event: any) => {
+    event.systemPromptOptions.model = undefined;
+    return {systemPrompt: event.systemPrompt};
+  });
   const bridge = async (name: string, args: any) => {
     if (!context) throw new Error('Provider context is unavailable');
     const raw = await context.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name, args}));

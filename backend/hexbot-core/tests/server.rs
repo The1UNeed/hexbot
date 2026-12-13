@@ -1905,7 +1905,7 @@ async fn remote_index_and_secure_cookies_do_not_expose_local_token() {
     let mut socket = fixture.socket(&fixture.token).await;
     assert_eq!(
         request(&mut socket, "info-version", "hexbot.info", json!({})).await["result"]["hermes_version"],
-        "1.5.2"
+        serde_json::from_str::<Value>(include_str!("../src/pi_catalog.json")).unwrap()["version"]
     );
     fixture.shutdown().await;
 }
