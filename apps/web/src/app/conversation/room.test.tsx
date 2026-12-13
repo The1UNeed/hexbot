@@ -243,7 +243,7 @@ describe('reading a room', () => {
     useTranscripts.setState({ bySession: {} })
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -335,7 +335,7 @@ describe('reading a room', () => {
     })
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -407,6 +407,7 @@ describe('reading a room', () => {
       } as GatewayEvent)
     })
     expect(screen.getByRole('img', { name: 'Writer' })).toBe(face)
+    expect(screen.getByText('Proceeding without')).toBeVisible()
     expect(screen.getByTestId('asking-row')).toHaveTextContent('Asked Writer')
 
     act(() => {
@@ -441,7 +442,7 @@ describe('reading a room', () => {
     const room = { id: 'r1', members: [], name: 'Lab', owner_id: 'alice' } as unknown as Room
     useRooms.setState({
       byId: { r1: room },
-      completingAsksByRoom: {},
+      completingByRoom: {},
       eventsByRoom: {},
       liveTurnsByRoom: {},
       order: ['r1']
@@ -486,7 +487,7 @@ describe('reading a room', () => {
         session_id: '',
         type: 'hexbot.rooms.turn'
       } as GatewayEvent)
-      expect(useRooms.getState().completingAsksByRoom.r1?.owl).toBeUndefined()
+      expect(useRooms.getState().completingByRoom.r1?.owl).toBeUndefined()
     }
   })
 })

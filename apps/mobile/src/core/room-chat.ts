@@ -277,6 +277,7 @@ export function reduceRoom(
   const p = (event.payload ?? {}) as Record<string, unknown>
   const turns = { ...state.turns }
   const completingAsks = { ...(state.completingAsks ?? {}) }
+  const completingText = { ...state.completingText }
   const completingAskTurnIds = { ...(state.completingAskTurnIds ?? {}) }
   const latestRoomTurnIds = { ...(state.latestRoomTurnIds ?? {}) }
   if (event.type === 'hexbot.rooms.turn' && p.room_id === room.id) {
@@ -286,6 +287,7 @@ export function reduceRoom(
     const status = String(p.status ?? '')
     if (id && ['running', 'working', 'waiting'].includes(status)) {
       if (bot) {
+        delete completingText[bot]
         delete completingAsks[bot]
         delete completingAskTurnIds[bot]
         if (roomTurnId) latestRoomTurnIds[bot] = roomTurnId
@@ -311,9 +313,11 @@ export function reduceRoom(
         return key === id || turn.bot === bot
       }
       let matched = false
+      let reply = ''
       const endedTools = Object.entries(turns).flatMap(([key, turn]) => {
         if (!matchesEnded(key, turn)) return []
         matched = true
+        if (!turn.silent && turn.streaming.trim().toLowerCase() !== '(pass)') reply = turn.streaming
         return !turn.silent
           ? (turn.asked?.length ? turn.asked : turn.tools)
               .filter(t => t.name === 'message_bot')
@@ -336,6 +340,8 @@ export function reduceRoom(
         )
       if (!matched && (isStaleTurn || hasNewerActiveForBot)) return state
       if (bot && !isStaleTurn) {
+        if (status === 'complete' && reply) completingText[bot] = reply
+        else if (!hasNewerActiveForBot) delete completingText[bot]
         if (status === 'complete' && endedTools.length) {
           completingAsks[bot] = endedTools
           if (roomTurnId) completingAskTurnIds[bot] = roomTurnId
@@ -346,26 +352,24 @@ export function reduceRoom(
         }
       }
     }
-    return roomChat({ ...state, completingAsks, completingAskTurnIds, latestRoomTurnIds, turns })
+    return roomChat({ ...state, completingText, completingAsks, completingAskTurnIds, latestRoomTurnIds, turns })
   }
   if (event.type === 'hexbot.rooms.event' && p.room_id === room.id) {
     const incoming = p.event as RoomEvent | undefined
     if (!incoming || state.messages.some(m => m.id === `room-${incoming.seq}`)) return state
     const message = roomMessage(incoming, room)
     // A durable reply replaces only that bot's transient text and completing asks.
-    if (incoming.kind === 'message.bot') {
-      if (incoming.actor_id) {
-        delete completingAsks[incoming.actor_id]
-        delete completingAskTurnIds[incoming.actor_id]
-      }
+    if (incoming.kind === 'message.bot')
       for (const [id, turn] of Object.entries(turns))
         if (turn.bot === incoming.actor_id) turns[id] = { ...turn, streaming: '', interim: [] }
-    } else if (incoming.kind === 'turn.failed' && incoming.actor_id) {
+    if ((incoming.kind === 'message.bot' || incoming.kind === 'turn.failed') && incoming.actor_id) {
+      delete completingText[incoming.actor_id]
       delete completingAsks[incoming.actor_id]
       delete completingAskTurnIds[incoming.actor_id]
     }
     return roomChat({
       ...state,
+      completingText,
       completingAsks,
       completingAskTurnIds,
       turns,
@@ -422,6 +426,8 @@ export function reduceRoom(
     // Match the daemon (`rooms.rs`): decide silence from the final completion answer, not interim text.
     const finalText = (typeof p.text === 'string' ? p.text : turn.streaming).trim()
     silent = !finalText || finalText.toLowerCase() === '(pass)'
+    // The saved room message follows both completion events.
+    reduced.streaming = silent || p.error ? '' : finalText
   } else if (
     event.type === 'message.start' ||
     event.type === 'message.delta' ||

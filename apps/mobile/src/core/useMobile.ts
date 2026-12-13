@@ -1378,11 +1378,6 @@ export function useMobile() {
         } else {
           liveTurnEvents.current = { sessionId: event.session_id, events: [event] }
         }
-        // Read as it lands on screen, so the daemon does not wake this phone about it.
-        if (event.type === 'message.complete') {
-          observedFinish.current = typeof p.done_at === 'number' ? p.done_at : undefined
-          readOpenChat()
-        }
         if (
           event.type === 'message.complete' &&
           (straddling.current === event.session_id || Boolean(target.section.peer_bot))
@@ -1391,6 +1386,9 @@ export function useMobile() {
           // preceded this reply; re-read history so both question and reply stay separated,
           // keeping completed asks and visuals visible until history confirms them.
           straddling.current = null
+          // The old rows stay on screen until the new history arrives. A
+          // suspension or a failed read in the meantime must keep the push.
+          setReadId(null)
           const failed = typeof p.error === 'string' ? p.error : null
           setChat(c => {
             const turnId =
@@ -1434,9 +1432,14 @@ export function useMobile() {
           return
         }
         setChat(c => reduceChat(c, event))
+        // Read as it lands on screen, so the daemon does not wake this phone about it.
+        if (event.type === 'message.complete') {
+          observedFinish.current = typeof p.done_at === 'number' ? p.done_at : undefined
+          readOpenChat()
+        }
       }
     },
-    [rpc, readOpenChat, finishCard]
+    [rpc, readOpenChat, setReadId, finishCard]
   )
   // A bot's own chat keeps reactions, on a daemon that has them. Read once its
   // history shows and after every reconnect; another chat starts with none.

@@ -510,16 +510,24 @@ it('retries a lost acknowledgement under the same key with no second upload or i
 })
 
 it('takes a double tap once and preserves typing done while the answer was missing', async () => {
+  const { pickAttachments } = await import('./pickFile')
+  vi.mocked(pickAttachments).mockResolvedValueOnce({
+    files: [{ name: 'notes.txt', uri: 'file:///notes.txt', base64: 'YQ==', bytes: 1 }],
+    refused: null
+  })
   const answer = state.request.getMockImplementation()!
   let lose!: () => void
   state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'hexbot.info') return { one_chat: true, install_id: 'first', transcript_identity: true }
+    if (method === 'file.attach') return { id: 'first-file' }
     if (method === 'prompt.submit' && calls(method).length === 1)
       return new Promise((_, reject) => { lose = () => reject(new Error('Disconnected')) })
     return answer(method, params)
   })
   await open('Bot')
   await screen.findByText('owner history')
+  await act(async () => state.chat!.onAttach!('files'))
+  await waitFor(() => expect(state.chat!.attachments?.[0]?.status).toBe('ready'))
   act(() => {
     state.chat!.onSend('First message')
     state.chat!.onSend('First message')
@@ -528,10 +536,20 @@ it('takes a double tap once and preserves typing done while the answer was missi
   await act(async () => lose())
   expect(calls('prompt.submit')).toHaveLength(1)
   expect(state.chat!.draft).toBe('Second message')
+  expect(state.chat!.sendDisabledReason).toMatch(/previous message/)
+  await act(async () => state.chat!.onSend('Second message'))
+  expect(calls('prompt.submit')).toHaveLength(1)
   await act(async () => state.chat!.onRetry!())
   const [first, retry] = calls('prompt.submit').map(([, params]) => params)
+  expect(first).toMatchObject({ attachments: ['first-file'], text: 'First message' })
   expect(retry).toEqual({ ...first, interrupt: false })
   expect(state.chat!.draft).toBe('Second message')
+  expect(state.chat!.sendDisabledReason).toBeUndefined()
+  await act(async () => state.chat!.onSend('Second message'))
+  const second = calls('prompt.submit')[2]![1]
+  expect(second.text).toBe('Second message')
+  expect(second.input_id).not.toBe(first!.input_id)
+  expect(second.attachments).not.toContain('first-file')
 })
 
 it('restages only the file that is missing from a refused send', async () => {

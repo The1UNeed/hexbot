@@ -128,8 +128,10 @@ your phone sleeps briefly, the app picks up where it left off and retries
 pending sends. It tries for 30 seconds. A new message sent during that time
 gets a fresh 30 seconds. If the app cannot confirm a send, retry the
 unchanged message to keep its ID. An up-to-date daemon uses that ID to
-prevent duplicates in chats and rooms. Keep the app running until it
-confirms the send.
+prevent duplicates in chats and rooms. If you started typing a second
+message while the first was sending, that draft stays in the message field.
+Retry the first message or close the notice and confirm you want to discard
+it before sending the next one. Keep the app running until it confirms the send.
 
 The words in a reply appear while its pictures load. You can reopen photos
 you send from another paired app. If a picture or a [visual](/docs/visuals)

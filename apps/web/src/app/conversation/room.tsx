@@ -23,7 +23,7 @@ import { useBots } from '../../stores/bots'
 import { connectorsActions } from '../../stores/connectors'
 import { useEmotion, useEmotions, useRoomFeelings } from '../../stores/emotions'
 import { useMe } from '../../stores/me'
-import { roomFailure, roomStatus, useRooms } from '../../stores/rooms'
+import { roomFailure, type RoomsState, roomStatus, useRooms } from '../../stores/rooms'
 import { useSearch } from '../../stores/search'
 import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
@@ -71,7 +71,7 @@ interface Unsent {
 // Stable empty values: a fresh [] or {} per render re-renders forever.
 const NO_EVENTS: RoomEvent[] = []
 const NO_TURNS: Record<string, RoomTurn> = {}
-const NO_COMPLETING_ASKS: Record<string, Ask[]> = {}
+const NO_COMPLETING: RoomsState['completingByRoom'][string] = {}
 
 function RoomBubble({
   bot,
@@ -347,7 +347,7 @@ export function RoomConversation() {
   const events = useRooms(state => state.eventsByRoom[roomId] ?? NO_EVENTS)
   const loaded = useRooms(state => roomId in state.eventsByRoom)
   const turns = useRooms(state => state.liveTurnsByRoom[roomId] ?? NO_TURNS)
-  const completingAsks = useRooms(state => state.completingAsksByRoom[roomId] ?? NO_COMPLETING_ASKS)
+  const completing = useRooms(state => state.completingByRoom[roomId] ?? NO_COMPLETING)
   const transcripts = useTranscripts(state => state.bySession)
   const bots = useBots(state => state.byName)
   const [text, setText] = useState('')
@@ -446,6 +446,7 @@ export function RoomConversation() {
   }, [members])
 
   const mention = /(?:^|\s)@([\w-]*)$/.exec(text)?.[1]
+  const speakers = Object.keys({ ...turns, ...completing })
   const streaming = Object.keys(turns).length > 0
   const status = roomStatus(events, turns)
   const failure = roomFailure(events)
@@ -817,21 +818,27 @@ export function RoomConversation() {
             ...unsentHere.map(item => (
               <UnsentBubble item={item} key={`unsent:${item.id}`} onRetry={() => void deliver(item)} />
             )),
-            ...Object.values(turns).flatMap(turn => {
-              const transcript = turn.live_session_id
+            ...speakers.flatMap(speaker => {
+              const turn = turns[speaker]
+              const held = completing[speaker]
+
+              // A refreshed log can overtake the saved event on a weak connection.
+              if (!turn && held && (latestByBot[speaker] ?? 0) > held.after) {return []}
+
+              const transcript = turn?.live_session_id
                 ? transcripts[turn.live_session_id]
                 : undefined
 
               const message = transcript?.messages.at(-1)
-              const words = message?.role === 'assistant' ? message.text : ''
-              const bot = bots[turn.bot]
+              const words = held?.text ?? (message?.role === 'assistant' ? message.text : '')
+              const bot = bots[speaker]
 
               const name =
                 bot?.display_name ??
                 room.members.find(
-                  member => member.member_kind === 'bot' && member.member_id === turn.bot
+                  member => member.member_kind === 'bot' && member.member_id === speaker
                 )?.display_name ??
-                turn.bot
+                speaker
 
               // Members see the bot wait while the owner answers an approval or
               // question; the daemon writes the text ("Waiting for Alice").
@@ -848,56 +855,63 @@ export function RoomConversation() {
 
               // Keep asks from every assistant message in the live turn so an approval or
               // clarify split mid-turn never drops and remounts the ask pill.
-              const liveAsks = asksOf((transcript?.messages ?? []).flatMap(item => item.toolCalls))
+              const liveAsks =
+                held?.asks ?? asksOf((transcript?.messages ?? []).flatMap(item => item.toolCalls))
 
               return [
-                <article
-                  className="flex gap-2 py-1"
-                  data-testid="room-event"
-                  key={`turn:${turn.bot}`}
-                >
-                  <span className="relative mt-1 shrink-0">
-                    <Avatar
-                      {...botFace(bot)}
-                      mood={
-                        feelings[turn.bot] ??
-                        (message ? (liveMood(message) ?? 'working') : 'thinking')
-                      }
-                      name={name}
-                      size="sm"
-                    />
-                    <StatusDot size="sm" status="working" />
-                  </span>
-                  <div className="flex min-w-0 max-w-[80%] flex-col">
-                    {waiting ? (
-                      <p
-                        className="py-1 text-[length:var(--text-secondary)] text-muted"
-                        role="status"
-                      >
-                        {waiting}
-                      </p>
-                    ) : null}
-                    {/* A bot that declines to speak sends (pass), sometimes in pieces. */}
-                    {words && !'(pass)'.startsWith(words.trim().toLowerCase()) ? (
-                      <TagScope speaker={turn.bot}>
-                        <RoomBubble bot={bot} name={name} streaming text={words} />
-                      </TagScope>
-                    ) : null}
-                    {/* The live status sits at the foot of the turn until it is done. */}
-                    {message ? (
-                      <WorkStatus checking={transcript?.checking} message={message} name={name} />
-                    ) : (
-                      <StatusLine label={phaseLabel('thinking')} name={name} />
-                    )}
-                  </div>
-                </article>,
+                turn || words ? (
+                  <article
+                    className="flex gap-2 py-1"
+                    data-testid="room-event"
+                    key={`turn:${speaker}`}
+                  >
+                    <span className="relative mt-1 shrink-0">
+                      <Avatar
+                        {...botFace(bot)}
+                        mood={
+                          feelings[speaker] ??
+                          (turn
+                            ? message
+                              ? (liveMood(message) ?? 'working')
+                              : 'thinking'
+                            : undefined)
+                        }
+                        name={name}
+                        size="sm"
+                      />
+                      {turn ? <StatusDot size="sm" status="working" /> : null}
+                    </span>
+                    <div className="flex min-w-0 max-w-[80%] flex-col">
+                      {waiting ? (
+                        <p
+                          className="py-1 text-[length:var(--text-secondary)] text-muted"
+                          role="status"
+                        >
+                          {waiting}
+                        </p>
+                      ) : null}
+                      {/* A bot that declines to speak sends (pass), sometimes in pieces. */}
+                      {words && !'(pass)'.startsWith(words.trim().toLowerCase()) ? (
+                        <TagScope speaker={speaker}>
+                          <RoomBubble bot={bot} name={name} streaming text={words} />
+                        </TagScope>
+                      ) : null}
+                      {/* The live status sits at the foot of the turn until it is done. */}
+                      {!turn ? null : message ? (
+                        <WorkStatus checking={transcript?.checking} message={message} name={name} />
+                      ) : (
+                        <StatusLine label={phaseLabel('thinking')} name={name} />
+                      )}
+                    </div>
+                  </article>
+                ) : null,
                 ...(liveAsks.length
                   ? [
                       <AskRows
                         asks={liveAsks}
-                        fresh
-                        key={`ask:${turn.bot}:${botMessageTotal[turn.bot] ?? 0}`}
-                        sender={turn.bot}
+                        fresh={Boolean(turn)}
+                        key={`ask:${speaker}:${botMessageTotal[speaker] ?? 0}`}
+                        sender={speaker}
                       />
                     ]
                   : []),
@@ -912,17 +926,7 @@ export function RoomConversation() {
                   </CardRow>
                 ))
               ]
-            }),
-            ...Object.entries(completingAsks)
-              .filter(([bot]) => !(bot in turns))
-              .map(([bot, held]) => (
-                <AskRows
-                  asks={held}
-                  fresh={false}
-                  key={`ask:${bot}:${botMessageTotal[bot] ?? 0}`}
-                  sender={bot}
-                />
-              ))
+            })
           ]}
           <div ref={bottom} />
         </div>

@@ -252,7 +252,8 @@ Three nouns, each with one page.
   a new socket resumes from the last one seen. A phone can do the same after
   a brief sleep. The client tries for 30 seconds and gives the first new
   send during a drop a fresh 30 seconds. Retrying an unconfirmed message
-  keeps its ID in both chats and rooms.
+  keeps its ID in both chats and rooms. A second draft stays separate
+  until the first send is confirmed or discarded.
 - **Send less.** On a remote link, clients can ask for compressed answers
   and repeated pieces of a streamed reply can share the message's identity.
   Uploads start small and grow with the link. Tool screenshots stay with

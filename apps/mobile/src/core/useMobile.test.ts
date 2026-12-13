@@ -923,6 +923,29 @@ describe('recall and closing an error in a bot chat', () => {
     expect(remoteShows(target)).toBe(false)
   })
 
+  it('keeps a mid-turn reply unread if the phone sleeps during the history refresh', async () => {
+    const hook = await connected()
+    const open = pause('hexbot.sections.open')
+    open.resolve({ section: section('owl-chat', { done_at: null }), busy: true, messages: [] })
+    await act(async () => { await hook.result.current.openSection(bot) })
+    const history = pause('hexbot.sections.open')
+    const read = () => state.request.mock.calls.some(([m, p]) => m === 'hexbot.sections.mark_read' && p.done_at === 6)
+    act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 6 } }))
+    await history.called
+    expect(read()).toBe(false)
+    expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+    act(() => appState.emit('inactive'))
+    await act(async () => history.resolve({
+      section: section('owl-chat', { done_at: 6 }),
+      busy: false,
+      messages: [{ row_id: 'answer', role: 'assistant', text: 'Done.' }]
+    }))
+    expect(read()).toBe(false)
+    expect(hook.result.current.chat.messages.at(-1)?.text).toBe('Done.')
+    act(() => appState.emit('active'))
+    expect(read()).toBe(true)
+  })
+
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {
     const hook = await chat()
     const reads = () => state.request.mock.calls.filter(([m]) => m === 'hexbot.sections.mark_read').length
