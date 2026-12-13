@@ -422,14 +422,14 @@ describe('chat event projection', () => {
 })
 
 describe('restored tools and questions', () => {
-  it.each(['tagged', 'turn-only', 'legacy'])('confirms a %s visual on an existing row', kind => {
+  it.each(['tagged', 'turn-only', 'same HTML', 'legacy'])('confirms only the matching visual on an existing row (%s)', kind => {
     const turn = kind === 'legacy' ? {} : { turn_id: 'turn-1' }
     const call = (page: string) => ({
       ...turn,
       ...(kind === 'tagged' && { occurrence_id: page }),
       name: 'hexbot_show_html',
       tool_id: 'call_0',
-      args: { html: page }
+      args: kind === 'same HTML' ? { html: '<p>42</p>', title: page } : { html: page }
     })
     const first = { role: 'tool', ...call('first') }
     const question = { role: 'user', text: 'Compare routes' }

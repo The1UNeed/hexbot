@@ -56,8 +56,15 @@ export const parseArgs = (value: unknown): unknown => {
     return value
   }
 }
-const visualArgs = (tool: ChatTool) =>
-  parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
+function visualPage(tool: ChatTool) {
+  const args = parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
+  if (typeof args?.html !== 'string' || !args.html.trim()) return
+  return {
+    html: args.html,
+    title: typeof args.title === 'string' && args.title.trim() ? args.title : 'Visual'
+  }
+}
+
 export const isChatVisual = (tool: ChatTool) =>
   tool.name === 'hexbot_show_html' && tool.status === 'ok'
 
@@ -66,8 +73,8 @@ export function chatVisuals(group: string, tools: ChatTool[] = []) {
   return tools
     .filter(isChatVisual)
     .flatMap((tool, index, pages) => {
-      const args = visualArgs(tool)
-      if (typeof args?.html !== 'string' || !args.html.trim()) return []
+      const page = visualPage(tool)
+      if (!page) return []
       // A provider can reuse call IDs across rows of a turn. Keep the frame
       // mounted if the daemon identifies the occurrence or its assistant row.
       const key = tool.occurrenceId
@@ -75,13 +82,7 @@ export function chatVisuals(group: string, tools: ChatTool[] = []) {
         : tool.row && !pages.some(t => t !== tool && t.row === tool.row && t.id === tool.id)
           ? `row-${tool.row}-${tool.id}`
           : `${group}-${index}`
-      return [
-        {
-          html: args.html,
-          title: typeof args.title === 'string' && args.title.trim() ? args.title : 'Visual',
-          toolId: `visual-${key}`
-        }
-      ]
+      return [{ ...page, toolId: `visual-${key}` }]
     })
 }
 
@@ -871,8 +872,11 @@ const toolAsk = (tool: ChatTool) =>
  * `wait: true` reply following a `wait: false` send to the same bot.
  */
 const sameUntaggedTool = (live: ChatTool, stored: ChatTool): boolean => {
-  if (isChatVisual(live))
-    return isChatVisual(stored) && visualArgs(live)?.html === visualArgs(stored)?.html
+  if (isChatVisual(live)) {
+    const page = visualPage(live)
+    const saved = visualPage(stored)
+    return isChatVisual(stored) && !!page && page.html === saved?.html && page.title === saved.title
+  }
   if (live.name !== 'message_bot' || stored.name !== 'message_bot') return true
   return asksCompatible(toAskCall(live), toAskCall(stored))
 }
