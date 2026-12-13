@@ -121,6 +121,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter ./apps/web run build
       - run: pnpm --filter ./apps/desktop exec playwright install --with-deps chromium
+      - name: Installer layout at different display scales
+        run: node apps/installer/scripts/layout-smoke.mjs
       - name: Install a Linux window manager, with no tray host
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openbox dbus-x11 xvfb
       - name: Unchanged browser app against Rust and Pi
