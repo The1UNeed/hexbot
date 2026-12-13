@@ -868,6 +868,9 @@ describe('room history window', () => {
     const view = render(<RoomConversation />)
     await waitFor(() => expect(screen.getAllByTestId('room-event')).toHaveLength(60))
     const viewport = screen.getByText('Event 1000').closest('.overflow-y-auto') as HTMLDivElement
+    const rows = () => [...viewport.querySelectorAll('[data-search-id]')]
+    const first = rows()[0]!
+    Object.defineProperty(first, 'offsetTop', { get: () => rows().indexOf(first) * 20 })
     Object.defineProperty(viewport, 'scrollHeight', {
       configurable: true,
       get: () => screen.getAllByTestId('room-event').length * 20

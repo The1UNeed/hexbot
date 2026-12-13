@@ -16,6 +16,7 @@ const nativeAnim = vi.hoisted(() => ({
   loopStops: 0
 }))
 
+const renderedList = vi.hoisted(() => vi.fn())
 // FlatList's native windowing is irrelevant here; exercise every production row.
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
@@ -79,12 +80,11 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Platform: { OS: 'ios' },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    FlatList: ({ data, onEndReached, renderItem }: {
-      data: { id: string }[]
-      onEndReached?: () => void
-      renderItem: (input: unknown) => ReactNode
-    }) => createElement('div', { 'data-testid': 'transcript', onScroll: onEndReached },
-      data.map((item, index) => createElement('div', { key: item.id }, renderItem({ item, index }))))
+    FlatList: (props: { data: { id: string }[]; renderItem: (input: unknown) => ReactNode }) => {
+      renderedList(props)
+      return createElement('div', null, props.data.map((item, index) =>
+        createElement('div', { key: item.id }, props.renderItem({ item, index }))))
+    }
   }
 })
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
@@ -146,16 +146,27 @@ vi.mock('../ui', async () => {
 })
 afterEach(cleanup)
 
-it('retries a failed history page without reopening the chat', async () => {
+it('waits for a pull on a short transcript and retries a failed page without reopening the chat', async () => {
   const load = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(undefined)
   const reconnect = vi.fn()
   render(createElement(ChatScreen, {
     title: 'Owl', items: [{ kind: 'message', id: 'one', role: 'bot', text: 'Hello' }],
     hasEarlier: true, onLoadEarlier: load, onRetry: reconnect, onSend: vi.fn(), onApprove: vi.fn()
   }))
+  const list = () => renderedList.mock.lastCall![0]
+  const pull = () => {
+    list().onTouchStart({ nativeEvent: { touches: [{ pageY: 30 }] } })
+    list().onTouchMove({ nativeEvent: { touches: [{ pageY: 60 }] } })
+  }
+  list().onLayout({ nativeEvent: { layout: { height: 500 } } })
+  list().onContentSizeChange(390, 250)
+  list().onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 250 }, layoutMeasurement: { height: 500 } } })
   expect(load).not.toHaveBeenCalled()
-  fireEvent.scroll(screen.getByTestId('transcript'))
+  act(pull)
   const retry = await screen.findByRole('button', { name: 'Retry' })
+  list().onContentSizeChange(390, 350)
+  act(pull)
+  expect(load).toHaveBeenCalledTimes(1)
   fireEvent.click(retry)
   expect(load).toHaveBeenCalledTimes(2)
   expect(reconnect).not.toHaveBeenCalled()

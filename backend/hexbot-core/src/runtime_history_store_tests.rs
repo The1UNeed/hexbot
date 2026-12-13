@@ -300,6 +300,13 @@ fn history_bytes_stops_after_a_large_exchange_and_keeps_the_rest_reachable() {
     exchanges(h, "chat", 1);
     append(h, "chat", json!({"role":"user","text":"large ask"})).unwrap();
     append(h, "chat", json!({"role":"tool","text":"x".repeat(4096)})).unwrap();
+    append(h, "chat", json!({"role":"user","text":"look"})).unwrap();
+    append(
+        h,
+        "chat",
+        json!({"role":"tool","text":"screenshot","content":[{"type":"image","data":"x".repeat(4096)}]}),
+    )
+    .unwrap();
     exchanges(h, "chat", 7);
     let tail = history_page(h, "chat", &json!({"history_limit":20})).unwrap();
     let page = history_page(
@@ -308,7 +315,10 @@ fn history_bytes_stops_after_a_large_exchange_and_keeps_the_rest_reachable() {
         &json!({"history_before":tail["history_before"],"history_limit":100,"history_bytes":2048}),
     )
     .unwrap();
-    assert_eq!(texts(&page), ["large ask", &"x".repeat(4096)]);
+    assert_eq!(
+        texts(&page),
+        ["large ask", &"x".repeat(4096), "look", "screenshot"]
+    );
     let rest = history_page(
         h,
         "chat",

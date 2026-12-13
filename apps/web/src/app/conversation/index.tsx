@@ -3270,13 +3270,13 @@ function BotConversation() {
       {/* Messages fade out under the header and the composer, as every
           scroller does (`.hex-fade-mask`), and are whole where they end. */}
       <div
+        {...history.edgeProps}
         className="hex-fade-mask absolute inset-0 overflow-y-auto"
         onScroll={event => {
           const node = event.currentTarget
           setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80)
           history.onScroll(node)
         }}
-        onWheel={history.onWheel}
         ref={viewport}
         style={{
           ...fadeLengths({ bottom: composerHeight + 8, top: clearTop }),

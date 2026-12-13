@@ -386,10 +386,12 @@ function ChatBody(props: ChatScreenProps) {
   // without reconnecting and reopening the chat at the newest message.
   const first = items[0]?.id
   const [failedBefore, setFailedBefore] = useState<string>()
+  const history = useRef({ offset: 0, height: 0, content: Infinity, touch: Infinity })
   const loadEarlier = () => {
     setFailedBefore(undefined)
     void onLoadEarlier?.().catch(() => setFailedBefore(first))
   }
+  const canLoadEarlier = hasEarlier && !loadingEarlier && failedBefore !== first
   const retryEarlier = !props.error && hasEarlier && failedBefore && failedBefore === first
   const error = retryEarlier ? 'Couldn’t load earlier messages' : props.error
   const onRetry = retryEarlier ? loadEarlier : props.onRetry
@@ -645,9 +647,34 @@ function ChatBody(props: ChatScreenProps) {
               keyExtractor={entryKey}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
-              // The end of the inverted list is the oldest message.
-              onEndReached={hasEarlier && !loadingEarlier ? loadEarlier : undefined}
-              onEndReachedThreshold={0.2}
+              // The inverted list moves toward older messages as its offset grows.
+              // A layout change alone (including the Retry notice) must never fetch.
+              onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+                const up = contentOffset.y > Math.max(0, history.current.offset)
+                history.current.offset = contentOffset.y
+                const end = contentSize.height - layoutMeasurement.height
+                if (canLoadEarlier && up && end > 0 && end - contentOffset.y <= layoutMeasurement.height * 0.2) {
+                  loadEarlier()
+                }
+              }}
+              // A short page can't scroll. Let a pull down reveal its earlier messages.
+              onLayout={event => {
+                history.current.height = event.nativeEvent.layout.height
+              }}
+              onContentSizeChange={(_, height) => {
+                history.current.content = height
+              }}
+              onTouchStart={event => {
+                history.current.touch = event.nativeEvent.touches[0]?.pageY ?? Infinity
+              }}
+              onTouchMove={event => {
+                const { content, height, touch } = history.current
+                const finger = event.nativeEvent.touches[0]
+                if (canLoadEarlier && content <= height && finger && finger.pageY > touch + 10) {
+                  history.current.touch = Infinity
+                  loadEarlier()
+                }
+              }}
               onScrollToIndexFailed={info => {
                 // Rows far up are not measured yet: get near, then try again.
                 list.current?.scrollToOffset({

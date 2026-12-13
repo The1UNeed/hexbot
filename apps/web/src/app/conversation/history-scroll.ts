@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useRef, type WheelEvent } from 'react'
+import { type HTMLAttributes, type RefObject, useLayoutEffect, useRef } from 'react'
 
 /** Reveal one page as the reader scrolls up to the oldest visible messages. */
 export function useHistoryScroll(
@@ -9,7 +9,14 @@ export function useHistoryScroll(
   pending = false
 ) {
   const previous = useRef<number | null>(null)
-  const anchor = useRef<{ first: typeof first; height: number; top: number } | null>(null)
+  const touch = useRef<number | undefined>(undefined)
+
+  const anchor = useRef<{
+    first: typeof first
+    row: HTMLElement | null
+    offset: number
+    top: number
+  } | null>(null)
 
   useLayoutEffect(() => {
     previous.current = null
@@ -21,7 +28,11 @@ export function useHistoryScroll(
     const saved = anchor.current
 
     if (node && saved && saved.first !== first) {
-      node.scrollTop = saved.top + node.scrollHeight - saved.height
+      // A streaming reply below the reader can grow while the page is in flight.
+      if (saved.row && node.contains(saved.row)) {
+        node.scrollTop = saved.top + saved.row.offsetTop - saved.offset
+      }
+
       previous.current = node.scrollTop
       anchor.current = null
     } else if (!pending) {
@@ -32,7 +43,8 @@ export function useHistoryScroll(
 
   const earlier = (node: HTMLDivElement) => {
     if (loadEarlier && !pending && !anchor.current) {
-      anchor.current = { first, height: node.scrollHeight, top: node.scrollTop }
+      const row = node.querySelector<HTMLElement>('[data-search-id]')
+      anchor.current = { first, row, offset: row?.offsetTop ?? 0, top: node.scrollTop }
       loadEarlier()
     }
   }
@@ -49,13 +61,36 @@ export function useHistoryScroll(
     }
   }
 
-  // At the edge (including a page shorter than the viewport) the wheel
-  // still moves, but the browser has no scroll event to send.
-  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0 && event.currentTarget.scrollTop <= 0) {
-      earlier(event.currentTarget)
+  // At the top, even a short page needs to respond to an upward gesture.
+  const edgeProps: HTMLAttributes<HTMLDivElement> = {
+    tabIndex: loadEarlier ? 0 : undefined,
+    onWheel: ({ currentTarget, deltaY }) => {
+      if (deltaY < 0 && currentTarget.scrollTop <= 0) {
+        earlier(currentTarget)
+      }
+    },
+    onKeyDown: ({ currentTarget, target, key }) => {
+      if (
+        target === currentTarget &&
+        currentTarget.scrollTop <= 0 &&
+        ['ArrowUp', 'PageUp', 'Home'].includes(key)
+      ) {
+        earlier(currentTarget)
+      }
+    },
+    onTouchStart: ({ touches }) => {
+      touch.current = touches[0]?.clientY
+    },
+    onTouchMove: ({ currentTarget, touches }) => {
+      if (touch.current !== undefined && touches[0] && touches[0].clientY > touch.current + 10) {
+        touch.current = undefined
+
+        if (currentTarget.scrollTop <= 0) {
+          earlier(currentTarget)
+        }
+      }
     }
   }
 
-  return { onScroll, onWheel }
+  return { onScroll, edgeProps }
 }

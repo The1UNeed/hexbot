@@ -494,8 +494,12 @@ it('renders only the streaming row on each delta, keeping finished rows and Mark
 
 function historyViewport(message: HTMLElement) {
   const viewport = message.closest('.overflow-y-auto') as HTMLDivElement
+  const rows = () => [...viewport.querySelectorAll('[data-search-id]')]
+  const first = rows()[0]!
+  Object.defineProperty(first, 'offsetTop', { get: () => rows().indexOf(first) * 20 })
   Object.defineProperty(viewport, 'scrollHeight', {
-    get: () => viewport.querySelectorAll('[data-testid="bot-message"]').length * 20
+    configurable: true,
+    get: () => rows().length * 20
   })
   Object.defineProperty(viewport, 'clientHeight', { value: 400 })
 
@@ -507,7 +511,7 @@ it('reveals one page per upward scroll and resets the window on navigation', asy
     method === 'hexbot.sections.open'
       ? Promise.resolve({
           section: section(input.id!, `live-${input.id}`),
-          messages: Array.from({ length: 130 }, (_, i) => ({
+          messages: Array.from({ length: 190 }, (_, i) => ({
             row_id: `r${i}`,
             role: 'assistant',
             text: `${input.id} ${i}`
@@ -527,8 +531,8 @@ it('reveals one page per upward scroll and resets the window on navigation', asy
   }
 
   const view = render(<ConversationColumn />)
-  await firstFrame('old 129')
-  const viewport = historyViewport(screen.getByText('old 129'))
+  await firstFrame('old 189')
+  const viewport = historyViewport(screen.getByText('old 189'))
   fireEvent.scroll(viewport, { target: { scrollTop: 300 } })
   expect(screen.getAllByTestId('bot-message')).toHaveLength(60)
   fireEvent.scroll(viewport, { target: { scrollTop: 50 } })
@@ -536,12 +540,18 @@ it('reveals one page per upward scroll and resets the window on navigation', asy
   expect(viewport.scrollTop).toBe(1250)
   fireEvent.scroll(viewport)
   expect(screen.getAllByTestId('bot-message')).toHaveLength(120)
-  fireEvent.scroll(viewport, { target: { scrollTop: 0 } })
-  expect(screen.getAllByTestId('bot-message')).toHaveLength(130)
+  // At the hard edge there is no scroll event for a pull or Page Up.
+  viewport.scrollTop = 0
+  fireEvent.touchStart(viewport, { touches: [{ clientY: 50 }] })
+  fireEvent.touchMove(viewport, { touches: [{ clientY: 95 }] })
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(180)
+  viewport.scrollTop = 0
+  fireEvent.keyDown(viewport, { key: 'PageUp' })
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(190)
   params = { bot: 'owl', section: 'new' }
   useSections.setState({ byId: { new: section('new') } })
   view.rerender(<ConversationColumn />)
-  await firstFrame('new 129')
+  await firstFrame('new 189')
 })
 
 it('reads one earlier page at a time and keeps the latest scroll position while it loads', async () => {
@@ -577,6 +587,8 @@ it('reads one earlier page at a time and keeps the latest scroll position while 
   fireEvent.scroll(viewport, { target: { scrollTop: 0 } })
   fireEvent.wheel(viewport, { deltaY: -10 })
   fireEvent.scroll(viewport, { target: { scrollTop: 200 } })
+  // A reply grew by 120px below the reader, in addition to the 20px prepended above.
+  Object.defineProperty(viewport, 'scrollHeight', { value: 1340 })
   await act(async () => {
     page.resolve({ messages: [{ role: 'assistant', row_id: 'first', text: 'First message' }] })
   })

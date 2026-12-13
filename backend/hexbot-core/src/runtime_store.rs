@@ -347,11 +347,14 @@ fn newest_rows(
             return Ok((kept, first));
         }
         let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
-        // Use the stored size so we don't have to serialize the rows twice.
-        bytes += json.len() as u64;
         let message =
             serde_json::from_str(&json).map_err(|e| crate::Error::new(5200, e.to_string()))?;
-        kept.push(for_apps(message));
+        let message = for_apps(message);
+        if byte_limit.is_some() {
+            // Screenshot bytes stay on the daemon and don't count against the page.
+            bytes += message.to_string().len() as u64;
+        }
+        kept.push(message);
         first = Some(seq);
     }
     kept.reverse();

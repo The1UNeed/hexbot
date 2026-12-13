@@ -748,7 +748,7 @@ export function RoomConversation() {
             </div>
           </>
         }
-        viewportProps={{ onWheel: history.onWheel }}
+        viewportProps={history.edgeProps}
         viewportRef={viewport}
       >
         <div className={transcriptClass}>
