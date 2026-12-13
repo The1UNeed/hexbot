@@ -78,6 +78,17 @@ fn pi_entry(slug: &str) -> Option<&'static Value> {
         .then(|| &pi_catalog()["providers"][&pi])
         .filter(|entry| entry.is_object())
 }
+/// The window for a model newer than the pinned Pi on a provider Pi drives
+/// natively: the smallest one Pi knows there, never below the default. With
+/// the default alone, a 33k-token Codex chat was compacted before every request.
+fn catalog_window(slug: &str) -> Option<u64> {
+    pi_entry(slug)?["windows"]
+        .as_object()?
+        .values()
+        .filter_map(Value::as_u64)
+        .min()
+        .filter(|&window| window > DEFAULT_CONTEXT_WINDOW)
+}
 pub fn canonical_provider(name: &str) -> String {
     let name = name.trim().to_lowercase();
     let alias = match name.as_str() {
@@ -1681,6 +1692,13 @@ fn prepare_pi_config_locked(
                 let window = configured_window
                     .or_else(|| meta["limit"]["context"].as_u64())
                     .filter(|&window| window > 0)
+                    .or_else(|| {
+                        // Only a model newer than Hexbot's list too; models.dev sizes listed ones.
+                        let listed = p["models"]
+                            .as_array()
+                            .is_some_and(|models| models.iter().any(|m| m == id.as_str()));
+                        if listed { None } else { catalog_window(slug) }
+                    })
                     .unwrap_or(DEFAULT_CONTEXT_WINDOW);
                 let mut model = json!({
                     "id": id,
@@ -3459,6 +3477,33 @@ mod migration_tests {
                 json!({"reserveTokens":2048,"keepRecentTokens":2048})
             );
         }
+    }
+
+    #[test]
+    fn a_codex_model_newer_than_pi_gets_codex_sized_room() {
+        // A 32k default made Pi compact a 33k-token chat before every request.
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        common::write_config(
+            home.path(),
+            &json!({"model":{"provider":"openai-codex","default":"gpt-99-new"}}),
+        )
+        .unwrap();
+        let dir = home.path().join("profiles/owl/pi");
+        prepare_pi_for_bot(home.path(), "owl", &dir).unwrap();
+        let models = read_json(&dir.join("models.json")).unwrap();
+        let window = |id: &str| {
+            models["providers"]["openai-codex"]["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|model| model["id"] == id)
+                .unwrap()["contextWindow"]
+                .clone()
+        };
+        assert_eq!(window("gpt-99-new"), 272000);
+        // A model Hexbot lists is never inflated: Spark has only 128k.
+        assert_eq!(window("gpt-5.3-codex-spark"), DEFAULT_CONTEXT_WINDOW);
     }
 
     #[test]
