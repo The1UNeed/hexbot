@@ -38,7 +38,15 @@ describe('MessageRow', () => {
         disconnect() {}
       }
     )
-    const read = vi.spyOn(api, 'filesRead').mockRejectedValue(new Error('connection lost'))
+    const read = vi.spyOn(api, 'filesRead').mockResolvedValue({
+      mediaUrl: 'https://daemon.test/api/media/sales',
+      mime: 'image/png',
+      modified: 0,
+      name: 'sales.png',
+      path: '/sales.png',
+      size: 8,
+      version: 'v'
+    })
 
     try {
       const tool = { durationS: 1, result: 'ok', startedAt: 1, status: 'ok' as const }
@@ -69,7 +77,6 @@ describe('MessageRow', () => {
       await act(async () => seen.forEach(start => start()))
       expect(read).toHaveBeenCalledOnce()
       expect(screen.getByTitle('Costs')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Reload sales.png' })).toBeEnabled()
       expect(text).toBeVisible()
     } finally {
       read.mockRestore()

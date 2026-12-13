@@ -803,6 +803,17 @@ export function useMobile() {
     cursor?: string
     result?: SectionOpenResult
   }
+  const observedFinish = useRef<Section['done_at']>(null)
+  /** Marks the open chat read while it is on screen: the app in front, no page over it. */
+  const readOpenChat = useCallback(() => {
+    const target = routeRef.current
+    if (target?.kind !== 'section' || target.section.id !== readIdRef.current || !canSeeChat())
+      return
+    // A reconnect can replay this request after a different reply has arrived.
+    const done_at = observedFinish.current
+    if (done_at !== null)
+      void rpc('hexbot.sections.mark_read', { id: target.section.id, done_at: done_at ?? null }).catch(() => {})
+  }, [rpc])
   const syncChat = useCallback(
     async (initialFailure: string | null = null, preloaded?: PreloadedSection) => {
       const target = routeRef.current
@@ -944,16 +955,21 @@ export function useMobile() {
           ? { sessionId: restoredLiveId, events: tailAfterComplete(sessionEvents) }
           : null
         let restored = { ...replay.state, error: failure }
+        observedFinish.current = result.section.done_at
         // Heartbeat messages that arrived while it loaded carry no session; match the section.
         for (const event of loadingEvents.current ?? []) {
           const p = (event.payload ?? {}) as Record<string, unknown>
+          if (event.session_id === restoredLiveId && event.type === 'message.complete' && typeof p.done_at === 'number')
+            observedFinish.current = p.done_at
           if (
             postedOnItsOwn(event.type) &&
             p.section_id === target.section.id &&
             typeof p.row_id === 'string' &&
             typeof p.text === 'string'
-          )
+          ) {
             restored = heartbeatMessage(restored, p.row_id, p.text)
+            if (typeof p.timestamp === 'number') observedFinish.current = p.timestamp
+          }
         }
         // What arrived during the read is on screen but not in its rows.
         const missed = (loadingEvents.current ?? []).some(
@@ -1012,8 +1028,7 @@ export function useMobile() {
         const newRoute: ChatRoute = { ...target, section }
         routeRef.current = newRoute
         setRoute(newRoute)
-        if (canSeeChat())
-          void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
+        readOpenChat()
         return
         } finally {
           if (!retrying && sequence === openSequence.current) {
@@ -1023,7 +1038,7 @@ export function useMobile() {
           }
         }
     }
-  }, [rpc, syncRoom, restorePending])
+  }, [rpc, syncRoom, readOpenChat, restorePending])
   const syncChatRef = useRef(syncChat)
   syncChatRef.current = syncChat
   /**
@@ -1120,13 +1135,6 @@ export function useMobile() {
   }
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
-  /** Marks the open chat read while it is on screen: the app in front, no page over it. */
-  const readOpenChat = useCallback(() => {
-    const target = routeRef.current
-    if (target?.kind !== 'section' || target.section.id !== readIdRef.current || !canSeeChat())
-      return
-    void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
-  }, [rpc])
   /** The conversation on screen, a section or room id; null under a page or on the list. */
   const onScreenId = () => {
     const target = routeRef.current
@@ -1350,7 +1358,7 @@ export function useMobile() {
             const [id, text] = [p.row_id, p.text]
             changed.current.add(target.section.id)
             setChat(c => heartbeatMessage(c, id, text))
-            // Seen as it arrived, so it is read.
+            observedFinish.current = typeof p.timestamp === 'number' ? p.timestamp : undefined
             readOpenChat()
           }
           return
@@ -1371,7 +1379,10 @@ export function useMobile() {
           liveTurnEvents.current = { sessionId: event.session_id, events: [event] }
         }
         // Read as it lands on screen, so the daemon does not wake this phone about it.
-        if (event.type === 'message.complete') readOpenChat()
+        if (event.type === 'message.complete') {
+          observedFinish.current = typeof p.done_at === 'number' ? p.done_at : undefined
+          readOpenChat()
+        }
         if (
           event.type === 'message.complete' &&
           (straddling.current === event.session_id || Boolean(target.section.peer_bot))

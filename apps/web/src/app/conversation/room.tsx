@@ -73,6 +73,43 @@ const NO_EVENTS: RoomEvent[] = []
 const NO_TURNS: Record<string, RoomTurn> = {}
 const NO_COMPLETING_ASKS: Record<string, Ask[]> = {}
 
+function RoomBubble({
+  bot,
+  fresh = false,
+  mine = false,
+  name,
+  streaming = false,
+  text
+}: {
+  bot?: Bot
+  fresh?: boolean
+  mine?: boolean
+  name?: string
+  streaming?: boolean
+  text: string
+}) {
+  const color = useFaceColor(bot, bot ? (name ?? 'Bot') : null)
+
+  return (
+    <div
+      className={cn(
+        mine ? userBubbleClass : bubbleClass,
+        'max-w-full',
+        fresh && 'hex-message',
+        fresh && mine && 'hex-message-mine'
+      )}
+      style={mine ? undefined : botBubbleStyle(color)}
+    >
+      {!mine ? (
+        <div className="mb-0.5 text-[length:var(--text-meta)] font-semibold text-muted">{name}</div>
+      ) : null}
+      <div className="hex-prose">
+        <Markdown streaming={streaming} text={text} />
+      </div>
+    </div>
+  )
+}
+
 export const RoomEventRow = memo(function RoomEventRow({
   event,
   fresh = false,
@@ -125,7 +162,6 @@ export const RoomEventRow = memo(function RoomEventRow({
   const system = ['member.added', 'member.left', 'note'].includes(event.kind)
 
   const said = event.kind === 'message.bot'
-  const color = useFaceColor(said ? bot : undefined, said ? (member ?? 'Bot') : null)
 
   if (event.kind === 'turn.started') {
     return null
@@ -210,24 +246,13 @@ export const RoomEventRow = memo(function RoomEventRow({
           />
         )}
         <div className="flex min-w-0 max-w-[80%] flex-col items-start">
-          <div
-            className={cn(
-              mine ? userBubbleClass : bubbleClass,
-              'max-w-full',
-              fresh && 'hex-message',
-              fresh && mine && 'hex-message-mine'
-            )}
-            style={mine ? undefined : botBubbleStyle(color)}
-          >
-            {!mine ? (
-              <div className="mb-0.5 text-[length:var(--text-meta)] font-semibold text-muted">
-                {name}
-              </div>
-            ) : null}
-            <div className="hex-prose">
-              <Markdown text={text} />
-            </div>
-          </div>
+          <RoomBubble
+            bot={said ? bot : undefined}
+            fresh={fresh}
+            mine={mine}
+            name={name}
+            text={text}
+          />
         </div>
       </article>
       {showAsks && asked.length ? (
@@ -798,6 +823,7 @@ export function RoomConversation() {
                 : undefined
 
               const message = transcript?.messages.at(-1)
+              const words = message?.role === 'assistant' ? message.text : ''
               const bot = bots[turn.bot]
 
               const name =
@@ -851,7 +877,12 @@ export function RoomConversation() {
                         {waiting}
                       </p>
                     ) : null}
-                    {/* The bot's words arrive whole, as its room message when the turn ends. */}
+                    {/* A bot that declines to speak sends (pass), sometimes in pieces. */}
+                    {words && !'(pass)'.startsWith(words.trim().toLowerCase()) ? (
+                      <TagScope speaker={turn.bot}>
+                        <RoomBubble bot={bot} name={name} streaming text={words} />
+                      </TagScope>
+                    ) : null}
                     {/* The live status sits at the foot of the turn until it is done. */}
                     {message ? (
                       <WorkStatus checking={transcript?.checking} message={message} name={name} />
@@ -916,7 +947,10 @@ function UnsentBubble({ item, onRetry }: { item: Unsent; onRetry: () => void }) 
             </div>
           </div>
         </div>
-        <DeliveryMark delivery={failed ? 'failed' : 'sending'} onRetry={failed ? onRetry : undefined} />
+        <DeliveryMark
+          delivery={failed ? 'failed' : 'sending'}
+          onRetry={failed ? onRetry : undefined}
+        />
       </div>
       {failed ? <NotSent label="Not sent" onRetry={onRetry} reason={reason} /> : null}
     </article>

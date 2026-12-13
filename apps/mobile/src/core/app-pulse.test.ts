@@ -512,11 +512,12 @@ it('retries a lost acknowledgement under the same key with no second upload or i
 it('takes a double tap once and preserves typing done while the answer was missing', async () => {
   const answer = state.request.getMockImplementation()!
   let lose!: () => void
-  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
-    method === 'prompt.submit'
-      ? new Promise((_, reject) => { lose = () => reject(new Error('Disconnected')) })
-      : answer(method, params)
-  )
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'hexbot.info') return { one_chat: true, install_id: 'first', transcript_identity: true }
+    if (method === 'prompt.submit' && calls(method).length === 1)
+      return new Promise((_, reject) => { lose = () => reject(new Error('Disconnected')) })
+    return answer(method, params)
+  })
   await open('Bot')
   await screen.findByText('owner history')
   act(() => {
@@ -526,7 +527,11 @@ it('takes a double tap once and preserves typing done while the answer was missi
   act(() => state.chat!.onDraftChange!('Second message'))
   await act(async () => lose())
   expect(calls('prompt.submit')).toHaveLength(1)
-  expect(state.chat!.draft).toBe('First message\n\nSecond message')
+  expect(state.chat!.draft).toBe('Second message')
+  await act(async () => state.chat!.onRetry!())
+  const [first, retry] = calls('prompt.submit').map(([, params]) => params)
+  expect(retry).toEqual({ ...first, interrupt: false })
+  expect(state.chat!.draft).toBe('Second message')
 })
 
 it('restages only the file that is missing from a refused send', async () => {
@@ -578,17 +583,21 @@ it('uses the stored chat message when a retry finds the first send already reser
   expect(state.chat!.error).toBeNull()
 })
 
-it('clears only the failed room draft that a late event confirms', async () => {
+it.each(['', 'Next question'])('a late confirmation leaves the next room draft "%s" intact', async next => {
   rooms = [room]
   bot.status_detail!.room_id = room.id
   const answer = state.request.getMockImplementation()!
+  let lose!: () => void
   state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
-    if (method === 'hexbot.rooms.send') throw new Error('Lost reply')
+    if (method === 'hexbot.rooms.send' && calls(method).length === 1)
+      return new Promise((_, reject) => { lose = () => reject(new Error('Lost reply')) })
     return answer(method, params)
   })
   await open()
   await waitFor(() => expect(state.chat!.title).toBe(room.name))
   await act(async () => state.chat!.onSend('Hi'))
+  if (next) act(() => state.chat!.onDraftChange!(next))
+  await act(async () => lose())
   const id = calls('hexbot.rooms.send')[0]![1].input_id
   expect(id).toEqual(expect.any(String))
   const arrive = (seq: number, input: string) => act(() =>
@@ -601,11 +610,11 @@ it('clears only the failed room draft that a late event confirms', async () => {
     })
   )
   arrive(1, 'another-client')
-  expect(state.chat!.draft).toBe('Hi')
+  expect(state.chat!.draft).toBe(next || 'Hi')
   arrive(2, id)
-  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.draft).toBe(next)
   expect(state.chat!.error).toBeNull()
-  await act(async () => state.chat!.onSend('Hi'))
+  await act(async () => state.chat!.onSend(next || 'Hi'))
   expect(calls('hexbot.rooms.send')[1]![1].input_id).not.toBe(id)
 })
 

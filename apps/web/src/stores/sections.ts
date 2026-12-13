@@ -1457,7 +1457,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
     ...Object.values(useSections.getState().byId),
     ...Object.values(useBots.getState().byName).flatMap(bot => bot.sections_recent ?? [])
   ]) {
-    if (ids.includes(section.id) && section.done_at != null) {
+    if (ids.includes(section.id) && section.done_at != null && !before.has(section.id)) {
       before.set(section.id, section.done_at)
     }
   }
@@ -1466,7 +1466,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
 
   return Promise.all(
     ids.map(id =>
-      sectionsMarkRead(id).catch((error: unknown) => {
+      sectionsMarkRead(id, before.get(id) ?? null).catch((error: unknown) => {
         if (before.has(id)) {
           setDone(new Map([[id, before.get(id)]]), section => section.done_at == null)
         }

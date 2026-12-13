@@ -222,8 +222,8 @@ Three nouns, each with one page.
   user sends. No approval mode lets a bot send email on its own.
 - **Reactions, tags, visuals, shared files:** a chat shows what bots say,
   not how they got there. Files a bot touches while working stay out of
-  the chat; it shares the ones the user asked for. Show the reply as the
-  words arrive, in the same bubble that holds the finished message.
+  the chat; it shares the ones the user asked for. Chats and rooms show the
+  words as they arrive and keep one copy of the finished reply.
   Pictures and visuals load separately and can be retried in place. The
   history keeps references to photos you sent so they open on other clients.
 - **Visuals** run directly in the chat on every client. They fill the chat

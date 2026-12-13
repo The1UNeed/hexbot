@@ -2782,7 +2782,8 @@ impl Runtime {
                 self.reload(&s);
             }
             s.run_ended.send_modify(|v| *v += 1);
-            if let Err(error) = self.mark_done(&s, common::now(), false) {
+            let now = common::now();
+            if let Err(error) = self.mark_done(&s, now, false) {
                 eprintln!(
                     "Compaction of {} not marked done: {}",
                     s.stored, error.message
@@ -2793,14 +2794,14 @@ impl Runtime {
                     self.emit(
                         &s,
                         "message.complete",
-                        json!({"text":"Older messages summarised.","status":"complete"}),
+                        json!({"text":"Older messages summarised.","status":"complete","done_at":now}),
                     );
                 }
                 Err(error) => {
                     self.emit(
                         &s,
                         "message.complete",
-                        json!({"text":"","status":"error","error":error.message}),
+                        json!({"text":"","status":"error","error":error.message,"done_at":now}),
                     );
                     return Err(error);
                 }
@@ -3108,7 +3109,8 @@ impl Runtime {
                     let closed = state.closed;
                     drop(state);
                     if !closed {
-                        if let Err(stamp) = runtime.mark_done(&s, common::now(), false) {
+                        let now = common::now();
+                        if let Err(stamp) = runtime.mark_done(&s, now, false) {
                             eprintln!(
                                 "Failed turn in {} not marked done: {}",
                                 s.stored, stamp.message
@@ -3120,7 +3122,7 @@ impl Runtime {
                         runtime.emit(
                             &s,
                             "message.complete",
-                            json!({"text":"","status":"error","error":error.message}),
+                            json!({"text":"","status":"error","error":error.message,"done_at":now}),
                         );
                     }
                     Ok(accepted)
@@ -8391,7 +8393,7 @@ impl Runtime {
                 let chat = db::open(&self.home)
                     .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
                     .unwrap_or(false);
-                self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat}), &fields));
+                self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now}), &fields));
                 self.emit_usage(s, false);
                 self.emit(s, "status.update", json!({"kind":"idle","text":""}));
                 s.settled.send_modify(|v| *v += 1);
@@ -8749,7 +8751,8 @@ fn pump(
                 };
                 runtime.expired(&s, pending);
                 if busy {
-                    if let Err(stamp) = runtime.mark_done(&s, common::now(), false) {
+                    let now = common::now();
+                    if let Err(stamp) = runtime.mark_done(&s, now, false) {
                         eprintln!(
                             "Failed turn in {} not marked done: {}",
                             s.stored, stamp.message
@@ -8772,7 +8775,7 @@ fn pump(
                         &s,
                         "message.complete",
                         with_fields(
-                            json!({"text":"","error":error.message,"status":"error"}),
+                            json!({"text":"","error":error.message,"status":"error","done_at":now}),
                             &fields,
                         ),
                     );

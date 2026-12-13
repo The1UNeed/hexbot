@@ -1103,8 +1103,11 @@ export function sessionHistory(
   })
 }
 
-export function sectionsMarkRead(id: string): Promise<{ section: Section }> {
-  return rpcCall<{ section: Section }>('hexbot.sections.mark_read', { id })
+export function sectionsMarkRead(
+  id: string,
+  done_at: null | number
+): Promise<{ section: Section }> {
+  return rpcCall<{ section: Section }>('hexbot.sections.mark_read', { done_at, id })
 }
 
 export function sectionsTouch(id: string): Promise<{ section: Section }> {

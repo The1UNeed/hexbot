@@ -382,12 +382,13 @@ describe('reading a room', () => {
         type: 'message.start'
       } as GatewayEvent)
       routeEvent({
-        payload: { text: 'Proceeding without Writer.' },
+        payload: { text: 'Proceeding without' },
         session_id: 'live-room-2',
         type: 'message.delta'
       } as GatewayEvent)
     })
 
+    expect(screen.getByText('Proceeding without')).toBeVisible()
     // First message's ask stays mounted even after a second assistant message opens.
     const liveRow = await screen.findByTestId('asking-row')
     expect(liveRow).toHaveTextContent('Asked Writer')
@@ -431,6 +432,7 @@ describe('reading a room', () => {
     })
 
     expect(await screen.findByText('Proceeding without Writer.')).toBeVisible()
+    expect(screen.queryByText('Proceeding without')).toBeNull()
     expect(screen.getByTestId('asking-row')).toHaveTextContent('Asked Writer')
     expect(screen.getByRole('img', { name: 'Writer' })).toBe(face)
   })

@@ -430,7 +430,7 @@ async fn send_push(home: &Path, section: &str, message: &str, now: f64) -> Resul
             return Ok(vec![]);
         };
         let owner = if message.is_empty() {
-            unread_reply(&conn, section, created)?
+            unread_reply(&conn, section, Some(created))?
         } else {
             card_owner(&conn, section)?
         };
@@ -786,7 +786,7 @@ pub(crate) fn queue_reply(
     section: &str,
     done_at: f64,
 ) -> Result<bool> {
-    if unread_reply(conn, section, done_at)?.is_none() {
+    if unread_reply(conn, section, None)?.is_none() {
         return Ok(false);
     }
     conn.execute(
@@ -800,21 +800,22 @@ pub(crate) fn push_reply_later(home: &Path, section: &str) {
     push_later(home, section, "", REPLY_PUSH_DELAY);
 }
 
-/// The owner to wake about the reply that finished in `section` at
-/// `done_at`, while nobody has read the chat since and no later turn has
-/// ended there: a failed or stopped one stamps the chat too, and must not
-/// bring back a reply already read. Only a bot's chat with
-/// its owner: not a thread between bots, not an earlier Check-ins, not
-/// archived.
+/// A failed or stopped follow-up also stamps done_at. Only reading the
+/// chat or replacing the queued reply retires the previous successful one.
+/// Recheck the claimed row in case either happened after the claim.
 fn unread_reply(
     conn: &rusqlite::Connection,
     section: &str,
-    done_at: f64,
+    claimed: Option<f64>,
 ) -> Result<Option<String>> {
     Ok(common::rows(
         conn,
-        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot WHERE s.id=? AND s.done_at=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1",
-        &[&section, &done_at],
+        "SELECT s.owner_id FROM sections s JOIN bots b ON b.name=s.bot
+         WHERE s.id=?1 AND s.done_at IS NOT NULL AND s.peer_bot IS NULL
+         AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1
+         AND (?2 IS NULL OR EXISTS (SELECT 1 FROM chat_pushes
+             WHERE section_id=s.id AND message_id='' AND created_at=?2))",
+        &[&section, &claimed],
     )?
     .pop()
     .and_then(|row| row["owner_id"].as_str().map(str::to_owned)))
@@ -1601,6 +1602,13 @@ mod tests {
         assert_eq!(body["section"], "chat");
         assert_eq!(body["targets"].as_array().unwrap().len(), 3);
         assert!(due_pushes(&conn, 10.).unwrap().is_empty());
+        // A failed follow-up changes the unread count but has no reply
+        // of its own to replace the one still owed to these phones.
+        conn.execute(
+            "UPDATE sections SET done_at=20,unread_count=2 WHERE id='chat'",
+            [],
+        )
+        .unwrap();
         drop(conn);
 
         // The scheduler recovers the claim on restart. One phone gets a
@@ -1646,7 +1654,7 @@ mod tests {
         let (body, _) = relay.event(PATH).await;
         assert_eq!(
             body,
-            json!({"section":"chat","badge":1,"targets":[{"device":"second","token":"ExpoPushToken[new]"}]})
+            json!({"section":"chat","badge":2,"targets":[{"device":"second","token":"ExpoPushToken[new]"}]})
         );
         assert!(due_pushes(&conn, 500.).unwrap().is_empty());
     }
@@ -1690,15 +1698,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            unread_reply(&conn, "chat", 5.0).unwrap().as_deref(),
+            unread_reply(&conn, "chat", None).unwrap().as_deref(),
             Some("alice")
         );
         // Read, then a later turn failed: that stamp is not this reply's.
-        assert_eq!(unread_reply(&conn, "chat", 4.0).unwrap(), None);
+        assert_eq!(unread_reply(&conn, "chat", Some(4.0)).unwrap(), None);
         // Notify me off, a thread between bots, Check-ins, archived.
         for section in ["quiet", "thread", "checkins", "old"] {
             assert_eq!(
-                unread_reply(&conn, section, 5.0).unwrap(),
+                unread_reply(&conn, section, None).unwrap(),
                 None,
                 "{section}"
             );
@@ -1706,7 +1714,7 @@ mod tests {
         // Seen on any app.
         conn.execute("UPDATE sections SET done_at=NULL WHERE id='chat'", [])
             .unwrap();
-        assert_eq!(unread_reply(&conn, "chat", 5.0).unwrap(), None);
+        assert_eq!(unread_reply(&conn, "chat", None).unwrap(), None);
     }
 
     #[test]
