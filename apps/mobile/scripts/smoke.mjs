@@ -969,6 +969,18 @@ try {
     await expect(page.getByTestId('management-error')).not.toBeVisible()
     await settle()
     await shot(`area-${area}`)
+    if (area === 'providers') {
+      await page.getByTestId('default-model').click()
+      await page.getByTestId('default-model-menu-level-high').click()
+      await page.getByTestId('default-model-menu-backdrop').click({ position: { x: 12, y: 12 } })
+      await page.getByTestId('management-sheet-action').click()
+      await expect
+        .poll(async () => (await rpc('hexbot.settings.get')).default_reasoning_effort)
+        .toBe('high')
+      await expect(page.getByTestId('management-sheet')).not.toBeVisible()
+      await page.getByTestId('daemon-providers').click()
+      await expect(page.getByTestId('default-model')).toContainText('High')
+    }
     if (area === 'voice') {
       // Looking through what there is changes nothing.
       await expect(page.getByTestId('voice-in-use')).toContainText('Voice is off')
@@ -1164,6 +1176,7 @@ try {
   await shot('home-new')
   await page.getByTestId('home-new-bot').click()
   await expect(page.getByTestId('field-name')).toBeVisible()
+  await expect(page.getByTestId('manage-models')).toContainText('High')
   await settle()
   await shot('bot-new')
   const facePreview = page.getByTestId('new-bot-face-preview')
@@ -1174,8 +1187,13 @@ try {
   await shot('bot-new-face')
   await facePreview.tap()
   await expect(page.getByTestId('new-bot-face')).not.toBeVisible()
-  await page.getByTestId('management-sheet-close').click()
+  // Editing the face leaves the bot on the latest default reasoning level.
+  await rpc('hexbot.settings.set', { patch: { default_reasoning_effort: 'low' } })
+  await page.getByTestId('field-name').fill('robin')
+  await page.getByTestId('management-sheet-action').click()
   await expect(page.getByTestId('management-sheet')).not.toBeVisible()
+  assert.equal((await rpc('hexbot.bots.get', { name: 'robin' })).bot.reasoning_effort, 'low')
+  await back()
   await page.getByTestId('bot-row-owl').click()
   // The chat opens at its newest message, and the list draws only the
   // messages near it: scroll up to the first reply and the visual.

@@ -24,6 +24,8 @@ pub fn defaults() -> Value {
         "dream_enabled": true,
         "heartbeat_enabled": true,
         "default_model": null,
+        "default_reasoning_effort": null,
+        "default_fast": false,
         "fallback_model": null,
         "review_model": null,
         "usage_data": false,
@@ -68,11 +70,16 @@ fn validate(patch: &Value) -> Result<()> {
         }
         let valid = match key.as_str() {
             "approval_mode" => matches!(value.as_str(), Some("manual" | "smart" | "off")),
-            "default_model" | "fallback_model" => {
-                value.is_null() || value.as_str().is_some_and(|s| s.contains('/'))
+            "default_reasoning_effort" => {
+                value.is_null()
+                    || value
+                        .as_str()
+                        .is_some_and(|s| crate::pi::THINKING_LEVELS.contains(&s))
             }
+            "default_fast" => value.is_boolean(),
+            "fallback_model" => value.is_null() || value.as_str().is_some_and(|s| s.contains('/')),
             // Half a choice would send reviews to whatever model Pi picks.
-            "review_model" => {
+            "default_model" | "review_model" => {
                 value.is_null()
                     || value
                         .as_str()
@@ -149,6 +156,15 @@ pub fn mirror(home: &Path, profile: &Path) -> Result<()> {
 }
 
 pub fn update(home: &Path, caller: &str, patch: &Value) -> Result<Value> {
+    update_if_current(home, caller, patch, None)
+}
+
+fn update_if_current(
+    home: &Path,
+    caller: &str,
+    patch: &Value,
+    expected_default_model: Option<&Value>,
+) -> Result<Value> {
     common::user(home, caller)?;
     validate(patch)?;
     if let Some(dir) = patch["workspace_dir"].as_str() {
@@ -156,10 +172,40 @@ pub fn update(home: &Path, caller: &str, patch: &Value) -> Result<Value> {
     }
     let writer = common::config_writer()?;
     let mut settings = get(home)?;
+    // Never apply a speed or level chosen for a different model on a paired client.
+    if expected_default_model.is_some_and(|model| model != &settings["default_model"]) {
+        return Err(Error::new(
+            4209,
+            "The default model changed elsewhere. Reopen this page to edit the new model.",
+        ));
+    }
+    // A different model starts at standard speed and its own reasoning level,
+    // unless setup chose both in the same save. This also covers disconnects.
+    let mut patch = patch.clone();
+    if patch
+        .get("default_model")
+        .is_some_and(|m| m != &settings["default_model"])
+    {
+        let fields = patch.as_object_mut().unwrap();
+        fields.entry("default_fast").or_insert(json!(false));
+        fields
+            .entry("default_reasoning_effort")
+            .or_insert(Value::Null);
+    }
     let before_approval = settings["approval_mode"].clone();
     for (key, value) in patch.as_object().unwrap() {
         if key != "auto_approver_model" {
             settings[key] = value.clone();
+        }
+    }
+    if patch["default_fast"] == true || !patch["default_reasoning_effort"].is_null() {
+        let (provider, model) = settings["default_model"]
+            .as_str()
+            .and_then(|s| s.split_once('/'))
+            .ok_or_else(|| Error::new(4202, "Choose a default model first."))?;
+        if patch["default_fast"] == true && !crate::providers::supports_fast(home, provider, model)
+        {
+            return Err(Error::new(4202, "This model does not offer fast mode."));
         }
     }
     let mut profiles = vec![home.to_path_buf()];
@@ -1125,7 +1171,9 @@ pub fn resolve_incidents(home: &Path, filters: &Value) -> Result<Vec<Value>> {
 pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     Some(match method {
         "hexbot.settings.get" => common::user(home, caller).and_then(|_| get(home)),
-        "hexbot.settings.set" => update(home, caller, &p["patch"]),
+        "hexbot.settings.set" => {
+            update_if_current(home, caller, &p["patch"], p.get("expected_default_model"))
+        }
         "hexbot.usage.summary" => {
             let since = p
                 .get("since")

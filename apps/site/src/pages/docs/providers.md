@@ -19,7 +19,11 @@ Credentials belong to the daemon deployment, not to one bot. Every bot on that d
 
 ## Default and fallback models
 
-Provider settings also hold two deployment-wide choices. The **default model** is pre-filled whenever you create a bot. The optional **fallback** is the model every bot switches to when its own provider is down or rate limited.
+In setup or **Settings → Providers**, choose a **default model** for new bots. You can also choose its **Reasoning** level and turn on **Fast mode** if the model offers it. Fast mode costs more. On the phone, tap the model to see the reasoning levels.
+
+New bots on that model start with those choices, including your primary bot during setup. You can override them when you create a bot. Existing bots keep their settings. Choosing a different default model resets reasoning to the model's usual level and turns off Fast mode.
+
+The optional **fallback** is the model every bot switches to when its own provider is down or rate limited.
 
 When a model request fails partway through a reply, even after the provider's own retries, the bot carries on once with the same model from where it was, without repeating finished steps. If that fails too, or the plan's usage limit was reached or the sign-in refused, the fallback model takes over. Without a fallback, the reply stops and shows the error.
 

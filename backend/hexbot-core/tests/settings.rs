@@ -258,6 +258,80 @@ fn defaults_and_settings_are_persisted_and_access_controlled() {
 }
 
 #[test]
+fn new_bots_copy_only_their_models_defaults_and_can_override_them() {
+    let dir = setup();
+    let home = dir.path();
+    let call = |method, params| {
+        hexbot_core::catalog::call(home, "alice", method, &params)
+            .unwrap()
+            .unwrap()["bot"]
+            .clone()
+    };
+    fs::write(
+        home.join("live_model_fast.json"),
+        r#"{"openai-codex":["gpt-test"]}"#,
+    )
+    .unwrap();
+    let choice = json!({"default_model":"openai-codex/gpt-test","default_fast":true,"default_reasoning_effort":"high"});
+    settings::update(home, "alice", &choice).unwrap();
+    let saved = settings::update(
+        home,
+        "alice",
+        &json!({"default_model":"openai-codex/gpt-test"}),
+    )
+    .unwrap();
+    assert_eq!(saved["default_fast"], true);
+    assert_eq!(saved["default_reasoning_effort"], "high");
+    // A paired client was still editing a different model when we switched.
+    let stale = json!({"expected_default_model":"openai-codex/older","patch":{"default_reasoning_effort":"low"}});
+    assert!(
+        settings::call(home, "alice", "hexbot.settings.set", &stale)
+            .unwrap()
+            .is_err()
+    );
+    let primary = call("hexbot.bots.create_primary", json!({}));
+    assert_eq!(primary["model"], "gpt-test");
+    assert_eq!(primary["fast"], true);
+    assert_eq!(primary["reasoning_effort"], "high");
+    let create = |p| call("hexbot.bots.create", p);
+    let bot = create(json!({"name":"cat","provider":"codex","model":"gpt-test"}));
+    assert_eq!(bot["fast"], true);
+    assert_eq!(bot["reasoning_effort"], "high");
+    for bot in [
+        create(
+            json!({"name":"bee","provider":"openai-codex","model":"gpt-test","fast":false,"reasoning_effort":null}),
+        ),
+        create(json!({"name":"ant","provider":"openai-api","model":"gpt-test"})),
+        create(json!({"name":"elk","provider":"openai-codex","model":"other"})),
+    ] {
+        assert_eq!(bot["fast"], false);
+        assert!(bot["reasoning_effort"].is_null());
+    }
+    settings::update(
+        home,
+        "alice",
+        &json!({"default_model":"openrouter/other/model"}),
+    )
+    .unwrap();
+    let saved = settings::get(home).unwrap();
+    assert_eq!(saved["default_fast"], false);
+    assert!(saved["default_reasoning_effort"].is_null());
+    assert!(settings::update(home, "alice", &json!({"default_fast":true})).is_err());
+    settings::update(home, "alice", &json!({"default_reasoning_effort":"off"})).unwrap();
+    let other = create(json!({"name":"hen"}));
+    assert_eq!(other["model"], "other/model");
+    assert_eq!(other["reasoning_effort"], "off");
+    settings::update(home, "alice", &choice).unwrap();
+    assert!(settings::forget_provider(home, "alice", "codex").unwrap());
+    let saved = settings::get(home).unwrap();
+    assert_eq!(saved["default_fast"], false);
+    assert!(saved["default_reasoning_effort"].is_null());
+    let existing = call("hexbot.bots.get", json!({"name":"cat"}));
+    assert_eq!(existing["fast"], true);
+    assert_eq!(existing["reasoning_effort"], "high");
+}
+
+#[test]
 fn the_review_model_is_chosen_cleared_and_forgotten_with_its_provider() {
     let home = setup();
     // Unset, Auto reviews run on each bot's own model.
@@ -299,6 +373,9 @@ fn invalid_patches_never_partially_change_settings_or_profiles() {
         json!({"bot_daily_token_budget":-1}),
         json!({"room_budget_tokens_per_human_turn":1.2}),
         json!({"default_model":"bad"}),
+        json!({"default_model":"openai/gpt","default_reasoning_effort":"extra"}),
+        json!({"default_model":"openai/gpt","default_fast":"true"}),
+        json!({"default_reasoning_effort":"high"}),
         json!({"review_model":"bad"}),
         json!({"review_model":true}),
         json!({"review_model":"openai/"}),

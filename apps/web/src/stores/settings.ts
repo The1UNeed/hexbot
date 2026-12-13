@@ -26,7 +26,7 @@ export interface SettingsState {
   loading: boolean
   models: { all: ModelOption[]; curated: ModelOption[] }
   network: NetworkInfo | null
-  patch: (patch: Partial<Settings>) => Promise<void>
+  patch: (patch: Partial<Settings>, expectedModel?: string) => Promise<void>
   providers: Provider[]
   refresh: () => Promise<void>
   refreshDevices: () => Promise<void>
@@ -58,8 +58,8 @@ export const useSettings = create<SettingsState>((set, get) => ({
     }
   },
 
-  async patch(patch) {
-    set({ settings: await settingsSet(patch) })
+  async patch(patch, expectedModel) {
+    set({ settings: await settingsSet(patch, expectedModel) })
   },
 
   async refreshProviders() {

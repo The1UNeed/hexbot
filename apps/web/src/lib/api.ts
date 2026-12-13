@@ -176,8 +176,8 @@ export function settingsGet(): Promise<Settings> {
   return rpcCall<Settings>('hexbot.settings.get')
 }
 
-export function settingsSet(patch: Partial<Settings>): Promise<Settings> {
-  return rpcCall<Settings>('hexbot.settings.set', { patch })
+export function settingsSet(patch: Partial<Settings>, expectedModel?: string): Promise<Settings> {
+  return rpcCall<Settings>('hexbot.settings.set', { patch, expected_default_model: expectedModel })
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +227,7 @@ export function botsCreatePrimary(
   input: Partial<
     Pick<
       BotCreateInput,
-      'avatar' | 'display_name' | 'face' | 'model' | 'provider' | 'reasoning_effort'
+      'avatar' | 'display_name' | 'face' | 'fast' | 'model' | 'provider' | 'reasoning_effort'
     >
   > = {}
 ): Promise<{ bot: Bot; section: Section }> {

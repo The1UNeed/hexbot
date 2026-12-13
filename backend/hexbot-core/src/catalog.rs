@@ -2160,6 +2160,7 @@ fn create_primary(home: &Path, caller: &str, p: &Value) -> Result<Value> {
             "provider",
             "model",
             "reasoning_effort",
+            "fast",
             "avatar",
             "face",
         ]
@@ -2194,6 +2195,37 @@ fn set_primary(home: &Path, caller: &str, name: &str) -> Result<Value> {
     }
     Ok(json!({"bot":bot(home,caller,name)?}))
 }
+/// Copy the defaults once, before the bot's first chat. An explicit level
+/// (including null) or speed always wins, even on the same model.
+fn apply_model_defaults(home: &Path, patch: &mut Value) -> Result<()> {
+    let settings = crate::settings::get(home)?;
+    let Some((provider, model)) = settings["default_model"]
+        .as_str()
+        .and_then(|s| s.split_once('/'))
+    else {
+        return Ok(());
+    };
+    if patch["provider"].is_null() && patch["model"].is_null() {
+        patch["provider"] = json!(provider);
+        patch["model"] = json!(model);
+    }
+    if patch["model"] == model
+        && crate::providers::canonical_provider(patch["provider"].as_str().unwrap_or_default())
+            == crate::providers::canonical_provider(provider)
+    {
+        if patch.get("reasoning_effort").is_none() {
+            patch["reasoning_effort"] = settings["default_reasoning_effort"].clone();
+        }
+        if patch.get("fast").is_none()
+            && settings["default_fast"] == true
+            && crate::providers::supports_fast(home, provider, model)
+        {
+            patch["fast"] = json!(true);
+        }
+    }
+    Ok(())
+}
+
 fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> {
     user(home, caller)?;
     validate_patch(home, p)?;
@@ -2211,6 +2243,8 @@ fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> 
     {
         return Err(Error::new(4202, "invalid or reserved bot name"));
     }
+    let mut patch = p.clone();
+    apply_model_defaults(home, &mut patch)?;
     // Reserve the name and profile against journal cleanup. Release the catalog
     // write reservation before taking the skills/config locks below.
     let mut conn = db::open(home)?;
@@ -2239,7 +2273,6 @@ fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> 
     if dir.try_exists()? {
         return Err(Error::new(4208, format!("profile already exists: {name}")));
     }
-    let mut patch = p.clone();
     let display = p["display_name"]
         .as_str()
         .map(str::trim)
