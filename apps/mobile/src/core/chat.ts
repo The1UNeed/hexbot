@@ -56,6 +56,8 @@ export const parseArgs = (value: unknown): unknown => {
     return value
   }
 }
+const visualArgs = (tool: ChatTool) =>
+  parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
 export const isChatVisual = (tool: ChatTool) =>
   tool.name === 'hexbot_show_html' && tool.status === 'ok'
 
@@ -64,7 +66,7 @@ export function chatVisuals(group: string, tools: ChatTool[] = []) {
   return tools
     .filter(isChatVisual)
     .flatMap((tool, index, pages) => {
-      const args = parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
+      const args = visualArgs(tool)
       if (typeof args?.html !== 'string' || !args.html.trim()) return []
       // A provider can reuse call IDs across rows of a turn. Keep the frame
       // mounted if the daemon identifies the occurrence or its assistant row.
@@ -865,11 +867,12 @@ const toolAsk = (tool: ChatTool) =>
   tool.name === 'message_bot' ? (asksOf([toAskCall(tool)])[0] ?? null) : null
 
 /**
- * Checks whether an untagged live/held `message_bot` tool matches a stored
- * history occurrence without letting an earlier `wait: false` send (`Messaged`)
- * confirm or suppress a later `wait: true` reply (`Message from`) on the same target.
+ * A reused call ID alone cannot confirm a different page, or a later
+ * `wait: true` reply following a `wait: false` send to the same bot.
  */
-const sameUntaggedAsk = (live: ChatTool, stored: ChatTool): boolean => {
+const sameUntaggedTool = (live: ChatTool, stored: ChatTool): boolean => {
+  if (isChatVisual(live))
+    return isChatVisual(stored) && visualArgs(live)?.html === visualArgs(stored)?.html
   if (live.name !== 'message_bot' || stored.name !== 'message_bot') return true
   return asksCompatible(toAskCall(live), toAskCall(stored))
 }
@@ -1727,18 +1730,18 @@ export function replayChat(
     if (live.occurrenceId && stored.occurrenceId) return stored.occurrenceId === live.occurrenceId
     if (live.parentToolCallId) {
       if (live.row && stored.row && stored.row !== live.row) return false
-      return live.name === 'message_bot' ? sameUntaggedAsk(live, stored) : true
+      return sameUntaggedTool(live, stored)
     }
     if (live.row) {
       if (stored.row !== live.row) return false
-      return live.name === 'message_bot' ? sameUntaggedAsk(live, stored) : true
+      return sameUntaggedTool(live, stored)
     }
     // On a turn-tagged daemon, a stored tool bound to a single proven fragment (`stored.row`)
     // always emitted `message_id: stored.row` on its own live events (`runtime_identity.rs`).
     // An untagged live event (`!live.row`) with `turnId` only happens when a later fragment
     // reused the same provider tool ID (`call_0`), so it cannot be that earlier proven call.
     if (live.turnId && stored.row) return false
-    return sameUntaggedAsk(live, stored)
+    return sameUntaggedTool(live, stored)
   }
   let reservedPending = state.tools.filter(t => t.hydrated)
   const matchesPendingSlot = (pending: ChatTool, tool: ChatTool) =>
@@ -1751,7 +1754,7 @@ export function replayChat(
     (!pending.occurrenceId || !tool.occurrenceId || tool.occurrenceId === pending.occurrenceId) &&
     (!pending.row || !tool.row || tool.row === pending.row) &&
     (!pending.turnId || !tool.turnId || tool.turnId === pending.turnId) &&
-    sameUntaggedAsk(pending, tool)
+    sameUntaggedTool(pending, tool)
   const matchesAnyStored = (tool: ChatTool) => {
     if (tool.turnId) {
       return storedByTurn.some(
@@ -1958,7 +1961,8 @@ export function replayChat(
         turnId,
         freshAfter,
         freshExchange
-      ).map(t =>
+      )
+      const finishedAsks = finishedTools.filter(t => t.name === 'message_bot').map(t =>
         t.turnId &&
         !t.row &&
         !t.parentToolCallId &&
@@ -1974,8 +1978,11 @@ export function replayChat(
           ? { ...t, afterHistoryCount: state.messages.length }
           : t
       )
-      const finishedAsks = finishedTools.filter(t => t.name === 'message_bot')
-      const visuals = finishedTools.filter(isChatVisual)
+      // A visual result can be attached to an assistant row already in this
+      // snapshot. Match by turn and occurrence, or within the current exchange.
+      const visuals = finishedTools.filter(isChatVisual).map(t =>
+        t.turnId ? t : { ...t, afterHistoryCount: lastBoundaryIndex + 1 }
+      )
       reservedPending = []
       state = {
         ...reduceChat(state, event),
@@ -2037,10 +2044,7 @@ export function mergeTurnTools(stored: readonly ChatTool[], extra: readonly Chat
       } else if (item.row !== tool.row) {
         return false
       }
-      if (item.name === 'message_bot') {
-        return sameUntaggedAsk(tool, item)
-      }
-      return true
+      return sameUntaggedTool(tool, item)
     })
     if (at >= 0) {
       used.add(at)
@@ -2127,13 +2131,13 @@ export function unconfirmedTurnTools(
       if (t.occurrenceId && entry.tool.occurrenceId) return entry.tool.occurrenceId === t.occurrenceId
       if (t.parentToolCallId) {
         if (t.row && entry.tool.row && entry.tool.row !== t.row) return false
-        return t.name === 'message_bot' ? sameUntaggedAsk(t, entry.tool) : true
+        return sameUntaggedTool(t, entry.tool)
       }
       if (t.row) {
         if (entry.tool.row !== t.row) return false
-        return t.name === 'message_bot' ? sameUntaggedAsk(t, entry.tool) : true
+        return sameUntaggedTool(t, entry.tool)
       }
-      return sameUntaggedAsk(t, entry.tool)
+      return sameUntaggedTool(t, entry.tool)
     })
     if (matchIndex >= 0) {
       used.add(matchIndex)

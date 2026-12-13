@@ -422,6 +422,32 @@ describe('chat event projection', () => {
 })
 
 describe('restored tools and questions', () => {
+  it.each(['tagged', 'turn-only', 'legacy'])('confirms a %s visual on an existing row', kind => {
+    const turn = kind === 'legacy' ? {} : { turn_id: 'turn-1' }
+    const call = (page: string) => ({
+      ...turn,
+      ...(kind === 'tagged' && { occurrence_id: page }),
+      name: 'hexbot_show_html',
+      tool_id: 'call_0',
+      args: { html: page }
+    })
+    const first = { role: 'tool', ...call('first') }
+    const question = { role: 'user', text: 'Compare routes' }
+    const row = (id: string) => ({ role: 'assistant', row_id: id, text: id, ...turn })
+    const rows = kind === 'legacy' ? [first, question, row('b')] : [question, row('a'), first, row('b')]
+    const messages = historyMessages(rows)
+    const replay = replayChat({ ...emptyChat(), messages }, [
+      event('message.start', turn),
+      event('tool.start', call('second')),
+      event('tool.complete', { ...call('second'), result: 'Shown' }),
+      event('message.complete', turn)
+    ])
+    const held = replay.state.completingVisuals ?? []
+    expect(unconfirmedTurnTools(held, messages)).toHaveLength(1)
+    const saved = historyMessages([...rows, { role: 'tool', ...call('second') }])
+    expect(unconfirmedTurnTools(held, saved)).toEqual([])
+  })
+
   it('keeps a visual call and its arguments when reopening a section', () => {
     const messages = historyMessages([
       {
