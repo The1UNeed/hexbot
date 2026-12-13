@@ -386,10 +386,19 @@ function ChatBody(props: ChatScreenProps) {
   // without reconnecting and reopening the chat at the newest message.
   const first = items[0]?.id
   const [failedBefore, setFailedBefore] = useState<string>()
-  const history = useRef({ offset: 0, height: 0, content: Infinity, touch: Infinity })
-  const loadEarlier = () => {
+  const history = useRef({ offset: 0, height: 0, content: Infinity, touch: Infinity, pending: false })
+  const loadEarlier = async () => {
+    // Another scroll event can arrive before loadingEarlier renders.
+    if (!onLoadEarlier || history.current.pending) return
+    history.current.pending = true
     setFailedBefore(undefined)
-    void onLoadEarlier?.().catch(() => setFailedBefore(first))
+    try {
+      await onLoadEarlier()
+    } catch {
+      setFailedBefore(first)
+    } finally {
+      history.current.pending = false
+    }
   }
   const canLoadEarlier = hasEarlier && !loadingEarlier && failedBefore !== first
   const retryEarlier = !props.error && hasEarlier && failedBefore && failedBefore === first

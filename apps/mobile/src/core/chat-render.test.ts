@@ -146,6 +146,22 @@ vi.mock('../ui', async () => {
 })
 afterEach(cleanup)
 
+it('requests one page when two scroll events arrive before the loading state renders', async () => {
+  const load = vi.fn(async () => {})
+  render(createElement(ChatScreen, {
+    title: 'Owl', items: [{ kind: 'message', id: 'one', role: 'bot', text: 'Hello' }],
+    hasEarlier: true, onLoadEarlier: load, onSend: vi.fn(), onApprove: vi.fn()
+  }))
+  const { onScroll } = renderedList.mock.lastCall![0]
+  const scroll = (y: number) =>
+    onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1000 }, layoutMeasurement: { height: 500 } } })
+  await act(async () => {
+    scroll(450)
+    scroll(500)
+  })
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
 it('waits for a pull on a short transcript and retries a failed page without reopening the chat', async () => {
   const load = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(undefined)
   const reconnect = vi.fn()
