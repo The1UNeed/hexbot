@@ -362,6 +362,7 @@ function mergeLog(state: RoomsState, id: string, update: LogUpdate, turns?: Reco
   // Leave that bot's words and expiry timer alone until something replaces them.
   for (const [bot, held] of Object.entries(completingByRoom[id] ?? {})) {
     const running = turns?.[bot]
+
     const saved = update.events.some(
       event =>
         event.seq > held.after &&

@@ -1629,6 +1629,7 @@ export async function attachFile(
   if (!upload && current()) {
     wholeOnly.add(sessionId)
   }
+
   signal?.throwIfAborted()
 
   if (!upload && ahead) {

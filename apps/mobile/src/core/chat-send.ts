@@ -4,7 +4,11 @@ import type { Rpc } from './types'
 /** A lost acknowledgement leaves the original key with the draft for Retry. */
 export class UnconfirmedSend extends Error {
   constructor(readonly inputId: string, message: string) {
-    super(message)
+    super(
+      message === 'WebSocket closed' || message.startsWith('request timed out after ')
+        ? "Hexbot couldn't confirm delivery."
+        : message
+    )
   }
 }
 

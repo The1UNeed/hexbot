@@ -525,7 +525,7 @@ it('takes a double tap once and preserves typing done while the answer was missi
     if (method === 'hexbot.info') return { one_chat: true, install_id: 'first', transcript_identity: true }
     if (method === 'file.attach') return { id: 'first-file' }
     if (method === 'prompt.submit' && calls(method).length === 1)
-      return new Promise((_, reject) => { lose = () => reject(new Error('Disconnected')) })
+      return new Promise((_, reject) => { lose = () => reject(new Error('WebSocket closed')) })
     return answer(method, params)
   })
   await open('Bot')
@@ -541,7 +541,7 @@ it('takes a double tap once and preserves typing done while the answer was missi
   expect(calls('prompt.submit')).toHaveLength(1)
   expect(state.chat!.draft).toBe('Second message')
   await act(() => state.reconnect())
-  expect(state.chat!.error).toBe('Disconnected')
+  expect(state.chat!.error).toBe("Hexbot couldn't confirm delivery.")
   expect(state.chat!.sendDisabledReason).toMatch(/previous message/)
   await act(async () => state.chat!.onSend('Second message'))
   expect(calls('prompt.submit')).toHaveLength(1)

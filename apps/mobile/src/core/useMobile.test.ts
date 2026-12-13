@@ -946,26 +946,37 @@ describe('recall and closing an error in a bot chat', () => {
     expect(read()).toBe(true)
   })
 
-  it('only reads the history shown when a new reply lands during every refresh', async () => {
+  it('catches up before reading past a reply missed during the last history refresh', async () => {
     const hook = await chat()
-    let done = 5
+    const complete = (done_at: number) => state.event({
+      type: 'message.complete', session_id: 'live-owl-chat',
+      payload: { text: `Reply ${done_at}`, done_at }
+    })
+    const history = (done_at: number) => ({
+      section: section('owl-chat', { done_at }), busy: false,
+      messages: Array.from({ length: done_at - 5 }, (_, i) => ({
+        role: 'assistant', row_id: String(i + 6), text: `Reply ${i + 6}`
+      }))
+    })
+    let last = 5
     state.request.mockClear().mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method !== 'hexbot.sections.open') return reply(method, params)
-      const stamped = ++done
-      state.event({
-        type: 'message.complete', session_id: 'live-owl-chat',
-        payload: { text: `Reply ${stamped + 1}`, done_at: stamped + 1 }
-      })
-      return {
-        section: section('owl-chat', { done_at: stamped }), busy: false,
-        messages: [{ role: 'assistant', text: `Reply ${stamped}` }]
-      }
+      if (last === 8) return history(10)
+      last++
+      complete(last + 1)
+      return history(last)
     })
+    const reads = () => state.request.mock.calls
+      .filter(([method]) => method === 'hexbot.sections.mark_read').map(([, p]) => p.done_at)
+    const visible = () => hook.result.current.chat.messages.map(m => m.text)
     await act(async () => { await hook.result.current.syncChat() })
-    expect(hook.result.current.chat.messages.at(-1)?.text).toBe(`Reply ${done}`)
-    const reads = state.request.mock.calls.filter(([method]) => method === 'hexbot.sections.mark_read')
-    expect(reads.map(([, p]) => p.done_at)).toEqual([done])
+    expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8'])
     expect(remoteShows({ section: 'owl-chat' })).toBe(true)
+    act(() => complete(10))
+    expect(reads()).toEqual([])
+    await act(async () => { await vi.waitFor(() => expect(reads()).toEqual([10])) })
+    expect(visible()).toEqual(['Reply 6', 'Reply 7', 'Reply 8', 'Reply 9', 'Reply 10'])
+    expect(remoteShows({ section: 'owl-chat' })).toBe(false)
   })
 
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {

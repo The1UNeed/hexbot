@@ -804,7 +804,6 @@ export function useMobile() {
     result?: SectionOpenResult
   }
   const observedFinish = useRef<Section['done_at']>(null)
-  const historyBehind = useRef(false)
   /** Marks the open chat read while it is on screen: the app in front, no page over it. */
   const readOpenChat = useCallback(() => {
     const target = routeRef.current
@@ -956,9 +955,6 @@ export function useMobile() {
           ? { sessionId: restoredLiveId, events: tailAfterComplete(sessionEvents) }
           : null
         let restored = { ...replay.state, error: failure }
-        // A completion that raced the last refresh is not in the replayed
-        // messages. Only acknowledge the snapshot and let the newer push through.
-        historyBehind.current = replay.reread
         observedFinish.current = result.section.done_at
         // Heartbeat messages that arrived while it loaded carry no session; match the section.
         for (const event of loadingEvents.current ?? []) {
@@ -1021,7 +1017,9 @@ export function useMobile() {
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
         })
-        setReadId(target.section.id)
+        // A completion during the last read is missing from these rows. Keep
+        // alerts enabled and do not let a later live reply read past the gap.
+        setReadId(replay.reread ? null : target.section.id)
         // A daemon from before one chat names no purpose; keep the one the list marked.
         const section =
           'purpose' in result.section
@@ -1030,7 +1028,16 @@ export function useMobile() {
         const newRoute: ChatRoute = { ...target, section }
         routeRef.current = newRoute
         setRoute(newRoute)
-        readOpenChat()
+        if (replay.reread) {
+          // Publish what we have and let a burst of completions settle before
+          // reading from the new cursor. Navigation or another read takes over.
+          setTimeout(() => {
+            if (sequence !== openSequence.current) return
+            void syncChatRef.current(failure).catch(e => {
+              if (routeRef.current === newRoute) setError(errorText(e))
+            })
+          }, 250)
+        } else readOpenChat()
         return
         } finally {
           if (!retrying && sequence === openSequence.current) {
@@ -1141,8 +1148,7 @@ export function useMobile() {
   const onScreenId = () => {
     const target = routeRef.current
     if (!target || !canSeeChat()) return null
-    if (target.kind === 'section' && (target.section.id !== readIdRef.current || historyBehind.current))
-      return null
+    if (target.kind === 'section' && target.section.id !== readIdRef.current) return null
     return target.kind === 'section' ? target.section.id : target.room.id
   }
   useEffect(() => setOnScreen(onScreenId()), [route, readId, connection, connects])

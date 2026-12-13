@@ -349,9 +349,11 @@ describe('reading a room', () => {
     })
 
     let finishLog!: () => void
+
     const log = new Promise(resolve => {
       finishLog = () => resolve({ events: [] })
     })
+
     const call = vi.fn((method: string) =>
       method === 'hexbot.rooms.log' ? log : Promise.resolve({ room })
     )

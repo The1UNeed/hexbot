@@ -38,6 +38,7 @@ describe('MessageRow', () => {
         disconnect() {}
       }
     )
+
     const read = vi.spyOn(api, 'filesRead').mockResolvedValue({
       mediaUrl: 'https://daemon.test/api/media/sales',
       mime: 'image/png',
