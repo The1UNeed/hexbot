@@ -1717,6 +1717,14 @@ fn prepare_pi_config_locked(
                     "contextWindow": window,
                     "maxTokens": meta["limit"]["output"].as_u64().filter(|&n| n > 0).unwrap_or(8192)
                 });
+                // For models Pi dropped, keep their protocol and let Pi resolve
+                // its endpoint unless the user supplied a provider URL.
+                if let Some(api) = p["model_apis"][&id].as_str() {
+                    model["api"] = json!(api);
+                } else if native && !override_base {
+                    // A provider baseUrl would also replace Pi's built-in model endpoints.
+                    model["baseUrl"] = json!(base);
+                }
                 // A model newer than the pinned Pi takes the levels its provider reported.
                 // The single endpoint's levels hold only for the address they came from,
                 // and never over a `supports_reasoning: false` override.
@@ -1740,13 +1748,7 @@ fn prepare_pi_config_locked(
             }
         };
         let mut entry = json!({"api":api,"models":models});
-        if native && !override_base {
-            // A provider baseUrl also replaces the endpoints of Pi's own models, which
-            // can differ by model (OpenCode by protocol, OpenRouter's Anthropic aliases).
-            for model in entry["models"].as_array_mut().unwrap() {
-                model["baseUrl"] = json!(base);
-            }
-        } else {
+        if !native || override_base {
             entry["baseUrl"] = json!(base);
         }
         if !native {
