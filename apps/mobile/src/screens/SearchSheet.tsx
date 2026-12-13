@@ -9,7 +9,7 @@ import {
   type SearchHit,
   type SearchResults
 } from '../core/search'
-import type { SearchEntry } from '../../../web/src/lib/search'
+import type { SearchEntry, SearchVisual } from '../../../web/src/lib/search'
 import {
   EmptyState,
   formatListTime,
@@ -31,7 +31,7 @@ export interface SearchSheetProps {
   documents?: SearchDocument[]
   /** Shows a found message in the transcript. */
   onMessage: (id: string) => void
-  onVisual: (id: string) => void
+  onVisual: (visual: SearchVisual) => void
   onDocument?: (kind: SearchDocument['kind']) => void
 }
 
@@ -70,7 +70,7 @@ export function SearchSheet({
     const target = hit.target
     onClose()
     if (target.kind === 'entry') onMessage(target.id)
-    else if (target.kind === 'visual') onVisual(target.visual.toolId)
+    else if (target.kind === 'visual') onVisual(target.visual)
     else onDocument?.(target.document)
   }
 

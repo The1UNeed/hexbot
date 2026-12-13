@@ -403,6 +403,29 @@ it('keeps historical items, the face and row callbacks stable while a reply stre
   expect(after.items.at(-2)).toMatchObject({ streaming: true, text: 'tokentokentokentokentoken' })
 })
 
+it('shows a completed visual while the reply streams and keeps it once in history', async () => {
+  // Open an idle chat, without the default fixture's pending approval from an older turn.
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params: Record<string, unknown>) =>
+    method === 'hexbot.sections.open' ? { section: owner, messages: [] } : answer(method, params)
+  )
+  await open('Bot')
+  const visual = { html: '<p>42 tasks</p>', title: 'Today' }
+  const tool = { tool_id: 'call_0', name: 'hexbot_show_html', args: visual }
+  const pages = () => state.chat!.items.filter(item => item.kind === 'visual')
+  const emit = (type: string, payload = {}) =>
+    act(() => state.event({ type, session_id: 'live-owner', payload: { turn_id: 'a', ...payload } }))
+  emit('message.start')
+  emit('tool.start', tool)
+  expect(pages()).toHaveLength(0)
+  emit('tool.complete', { tool_id: tool.tool_id, result: 'Shown' })
+  emit('message.delta', { text: 'You' })
+  const live = pages()
+  expect(live).toMatchObject([{ visual }])
+  emit('message.complete', { text: 'You finished them all.' })
+  expect(pages()).toEqual(live)
+})
+
 it('a file you send carries the path the daemon gave its upload, so its card previews before the chat reloads', async () => {
   const { pickAttachments } = await import('./pickFile')
   vi.mocked(pickAttachments).mockResolvedValueOnce({

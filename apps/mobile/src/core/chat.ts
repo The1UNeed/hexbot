@@ -56,6 +56,27 @@ export const parseArgs = (value: unknown): unknown => {
     return value
   }
 }
+/** The same successful pages appear in live chat, restored messages and search. */
+export function chatVisuals(group: string, tools: ChatTool[] = []) {
+  return tools
+    .filter(tool => tool.name === 'hexbot_show_html' && tool.status === 'ok')
+    .flatMap((tool, index) => {
+      const args = parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
+      if (typeof args?.html !== 'string' || !args.html.trim()) return []
+      // Keep the frame mounted when a live call moves into history.
+      const key = tool.turnId
+        ? `${tool.turnId}-${tool.occurrenceId ?? tool.id}`
+        : `${group}-${index}`
+      return [
+        {
+          html: args.html,
+          title: typeof args.title === 'string' && args.title.trim() ? args.title : 'Visual',
+          toolId: `visual-${key}`
+        }
+      ]
+    })
+}
+
 /** The file's own name: an attachment is kept as `<32-hex id>-<name>`. */
 const fileName = (path: string) =>
   (path.split(/[\\/]/).filter(Boolean).at(-1) ?? path).replace(/^[0-9a-f]{32}-(?=.)/, '')

@@ -33,7 +33,11 @@ import type { FileComment } from '../../../web/src/lib/file-comments'
 import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
 import { plainError } from '../../../web/src/lib/plain-error'
 import { type ComposerTools, insertIntoDraft } from '../../../web/src/lib/composer-tools'
+import type { SearchVisual } from '../../../web/src/lib/search'
+import { VISUAL_MAX_HEIGHT } from '../../../web/src/lib/visual-style'
 import type { WorkLabel } from '../../../web/src/lib/work-label'
+import { visualDocument } from '../core/visual'
+import { VisualFrame } from '../VisualFrame'
 import { messageText } from '../core/message-text'
 
 import {
@@ -44,7 +48,6 @@ import {
   Button,
   EdgeFade,
   FLOAT_GAP,
-  faceColor,
   faceWash,
   dividesChat,
   type FaceMood,
@@ -54,6 +57,7 @@ import {
   IconButton,
   InPane,
   mono,
+  palettes,
   NoticeStack,
   radius,
   RoomFace,
@@ -197,7 +201,7 @@ export interface ChatScreenProps {
   /** A bot is acting on the computer, or you paused them: the button shows a dot. */
   computerLive?: boolean
   /** Opens a visual item from the transcript. */
-  onOpenVisual?: (id: string) => void
+  onOpenVisual?: (visual: SearchVisual) => void
   /** Previews a file the daemon keeps; its card opens it only with this. */
   onOpenFile?: (file: AttachmentView) => void
   /** Opens search in this conversation; the button shows only with this. */
@@ -809,14 +813,13 @@ const TranscriptEntry = memo(function TranscriptEntry({
       )
     case 'visual':
       return (
-        <View style={styles.visualItem}>
-          <VisualCard
-            face={face}
-            onOpen={() => onOpenVisual?.(entry.id)}
-            testID={`visual-open-${entry.index}`}
-            title={entry.title}
-          />
-        </View>
+        <VisualCard
+          face={face}
+          html={entry.visual.html}
+          onOpen={() => onOpenVisual?.(entry.visual)}
+          testID={`visual-open-${entry.id}`}
+          title={entry.visual.title}
+        />
       )
     case 'approval':
       return entry.request.form?.kind === 'email_draft' ? (
@@ -1228,56 +1231,52 @@ function AskRow({
   )
 }
 
-/** A bot's visual as a post in the transcript; Open shows it on its own card. */
+/** A live page in the transcript. Only the expand button opens the sheet. */
 export function VisualCard({
   face,
+  html,
   onOpen,
   testID,
   title
 }: {
-  /** The bot that drew it: the card takes its bubbles' wash and its face colour. */
   face?: FaceSource | null
+  html: string
   title: string
   onOpen: () => void
   testID: string
 }) {
   const theme = useTheme()
-  const paint = face ? faceColor(face) : null
   const wash = face ? faceWash(face, theme.fill, theme.scheme) : theme.fill
+  const [height, setHeight] = useState(120)
+  const page = useMemo(() => visualDocument(html, palettes[theme.scheme], true), [html, theme.scheme])
 
   return (
-    <Pressable
-      accessibilityHint="Opens the visual"
-      accessibilityLabel={`${title}, visual`}
-      accessibilityRole="button"
-      onPress={onOpen}
-      style={({ pressed }) => [
-        styles.visual,
-        { backgroundColor: wash, opacity: pressed ? 0.7 : 1 }
-      ]}
-      testID={testID}
-    >
-      <View
-        style={[
-          styles.visualIcon,
-          { backgroundColor: paint?.color ?? withAlpha(theme.text, 0.08) }
-        ]}
-        testID={`${testID}-icon`}
-      >
-        <Ionicons color={paint?.on ?? theme.muted} name="bar-chart" size={22} />
-      </View>
-      <View style={styles.visualText}>
-        <Text numberOfLines={2} variant="subhead">
+    <View style={[styles.visual, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+      <View style={styles.visualHeader}>
+        <View style={[styles.visualIcon, { backgroundColor: wash }]}>
+          <Ionicons color={theme.text} name="bar-chart" size={14} />
+        </View>
+        <Text numberOfLines={2} style={{ flex: 1 }} variant="subhead">
           {title}
         </Text>
-        <Text tone="muted" variant="footnote">
-          Interactive visual
-        </Text>
+        <IconButton
+          accessibilityLabel="Expand visual"
+          icon="expand-outline"
+          iconSize={17}
+          onPress={onOpen}
+          testID={testID}
+        />
       </View>
-      <View style={[styles.visualOpen, { backgroundColor: withAlpha(theme.text, 0.08) }]}>
-        <Text variant="subhead">Open</Text>
+      <View style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}>
+        <VisualFrame
+          background={theme.surface}
+          document={page}
+          onHeight={setHeight}
+          scrollEnabled={height > VISUAL_MAX_HEIGHT}
+          title={title}
+        />
       </View>
-    </Pressable>
+    </View>
   )
 }
 
@@ -1902,23 +1901,27 @@ const styles = StyleSheet.create({
   flash: { borderRadius: 16 },
   transcript: { paddingBottom: 8, paddingHorizontal: 14, paddingTop: 12 },
   visual: {
-    alignItems: 'center',
-    borderRadius: radius.bubble,
-    flexDirection: 'row',
-    gap: 12,
-    minHeight: 64,
-    padding: 12
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 10,
+    overflow: 'hidden',
+    width: '100%'
   },
-  visualItem: { marginTop: 10, maxWidth: '88%' },
+  visualHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+    minHeight: 48,
+    paddingLeft: 14
+  },
   visualIcon: {
     alignItems: 'center',
-    borderRadius: 12,
-    height: 44,
+    borderRadius: 8,
+    height: 24,
     justifyContent: 'center',
-    width: 44
+    width: 24
   },
-  visualOpen: { borderRadius: 999, justifyContent: 'center', minHeight: 36, paddingHorizontal: 14 },
-  visualText: { flex: 1, gap: 2 },
+  visualPage: { marginBottom: 14, marginHorizontal: 14 },
   waiting: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 14 },
   waitingText: { flexShrink: 1 },
   wellButton: { marginBottom: 6, marginRight: 6 },

@@ -22,6 +22,7 @@ import {
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
+import { VISUAL_MAX_HEIGHT } from '../../lib/visual-style'
 import { useUi } from '../../stores/ui'
 import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
 import { RecentPage } from '../panel/files/recent-page'
@@ -29,12 +30,9 @@ import { RecentPage } from '../panel/files/recent-page'
 import { closeTabs, FileTabView } from './file-tab'
 import {
   hostContext,
-  mixHex,
   readVisualTheme,
-  themeOnSurface,
   type Visual,
   VISUAL_FRAME_SRC,
-  VISUAL_MAX_HEIGHT,
   visualDocument,
   type VisualTheme
 } from './visual'
@@ -55,38 +53,13 @@ function systemDark(): boolean {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
 }
 
-/**
- * The theme a visual sees; it changes when the user's theme or the system's
- * mode does. `surface` names the app token the page sits on, so a page drawn
- * inside a bubble or a card has that background. `tint` washes it with a
- * bot's face colour, the way `botBubbleStyle` washes the bubble around it.
- */
-function useVisualTheme(surface: string, tint: null | string): VisualTheme {
+function useVisualTheme(): VisualTheme {
   const choice = useUi(state => state.theme)
   const dark = useSyncExternalStore(subscribeToSystemTheme, systemDark)
 
   // The store applies a theme to the document before its subscribers render.
-  return useMemo(() => {
-    const theme = readVisualTheme()
-    const root = getComputedStyle(document.documentElement)
-    const value = root.getPropertyValue(surface).trim()
-
-    if (!value || surface === '--hex-background') {
-      return theme
-    }
-
-    if (!tint) {
-      return themeOnSurface(theme, value)
-    }
-
-    const wash = parseFloat(root.getPropertyValue('--hex-bot-wash')) / 100
-    const washed = themeOnSurface(theme, mixHex(value, tint, wash) ?? value)
-    const muted = root.getPropertyValue('--hex-bot-muted').trim()
-
-    // Secondary text takes the bot bubble's muted colour, readable on every wash.
-    return muted ? { ...washed, variables: { ...washed.variables, '--muted': muted } } : washed
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choice, dark, surface, tint])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => readVisualTheme(), [choice, dark])
 }
 
 /** An http(s) URL the page asked to open, or null for anything else. */
@@ -117,18 +90,14 @@ function openLink(url: URL) {
  */
 export function VisualPage({
   onLink,
-  surface = '--hex-background',
-  tint = null,
   visual
 }: {
   onLink: (url: URL) => void
-  surface?: string
-  tint?: null | string
   visual: Visual
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState<number>()
-  const theme = useVisualTheme(surface, tint)
+  const theme = useVisualTheme()
   const current = useRef(theme)
   const link = useRef(onLink)
   const clicks = useRef<MessagePort | null>(null)
@@ -301,11 +270,7 @@ function Action({
   )
 }
 
-/**
- * One visual in the chat: a bot bubble with the page inside, live to hover
- * and click, under a title row whose one action, Expand, opens it beside the
- * chat as a tab.
- */
+/** The page uses the same neutral background here and beside the chat. */
 export function VisualBubble({
   color = null,
   fresh = false,
@@ -321,13 +286,17 @@ export function VisualBubble({
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <div
-        className={cn('w-full rounded-[20px] bg-bubble pb-3.5', fresh && 'hex-message')}
+        className={cn('w-full rounded-[16px] border border-border bg-background pb-4', fresh && 'hex-message')}
         data-testid="visual-bubble"
-        style={botBubbleStyle(color)}
       >
-        <div className="flex h-11 items-center gap-2 pr-2 pl-4">
-          <ChartColumn className="shrink-0 text-muted" size={14} />
-          <span className="min-w-0 flex-1 truncate text-[length:var(--text-secondary)] font-medium">
+        <div className="flex h-12 items-center gap-2 pr-2.5 pl-4">
+          <span
+            className="grid size-6 shrink-0 place-items-center rounded-lg bg-bubble"
+            style={botBubbleStyle(color)}
+          >
+            <ChartColumn size={14} />
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[length:var(--text-body)] font-medium">
             {visual.title}
           </span>
           <Action
@@ -339,7 +308,7 @@ export function VisualBubble({
           </Action>
         </div>
         <div className="px-4">
-          <VisualPage onLink={setLink} surface="--hex-bubble" tint={color} visual={visual} />
+          <VisualPage onLink={setLink} visual={visual} />
         </div>
       </div>
       {offer}
@@ -347,7 +316,7 @@ export function VisualBubble({
   )
 }
 
-/** The visuals of one bot message, each its own bubble, washed like the bot's others. */
+/** The visuals of one bot message, each with its own title and expand button. */
 export function Visuals({
   color,
   fresh,
