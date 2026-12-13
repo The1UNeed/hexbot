@@ -2,7 +2,7 @@ import { USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Linking, Platform, StyleSheet, View } from 'react-native'
+import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native'
 import {
   Banner,
   BotFace,
@@ -14,6 +14,8 @@ import {
   Field,
   Form,
   Group,
+  HIT,
+  IconButton,
   Layer,
   moodForStatus,
   PageLook,
@@ -814,7 +816,6 @@ export function Management({
   const [notice, setNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadedPanel, setLoadedPanel] = useState<Panel | null>(null)
-  // The new-bot card's shapes and colours, behind its Change face button.
   const [choosingFace, setChoosingFace] = useState(false)
   // Experimental, on this phone only: Plugins as a table in place of the list.
   const [pluginsTable, setPluginsTable] = useState(false)
@@ -1825,21 +1826,46 @@ export function Management({
       content = (
         <>
           <View style={[styles.identity, { backgroundColor: theme.surface }]}>
-            <BotFace
-              face={bot ? bot.face : newFace}
-              imageUri={botPhoto(bot)}
-              // What the bot is doing now, wherever it is, as in Library.
-              mood={bot ? moodForStatus(botStatusOf(bot, mobile.sections)) : undefined}
-              name={
-                bot ? bot.display_name : str(values.display_name) || str(values.name) || 'New bot'
-              }
-              size={88}
-            />
-            <View style={styles.pictureActions}>
-              {bot ? null : (
+            {bot ? (
+              <>
+                <BotFace
+                  face={bot.face}
+                  imageUri={botPhoto(bot)}
+                  mood={moodForStatus(botStatusOf(bot, mobile.sections))}
+                  name={bot.display_name}
+                  size={88}
+                />
                 <Button
                   disabled={busy}
-                  label="Shuffle"
+                  label="Change face"
+                  onPress={() => navigate('face')}
+                  size="small"
+                  style={{ alignSelf: 'center' }}
+                  testID="action-change-face"
+                  variant="secondary"
+                />
+              </>
+            ) : (
+              <View style={styles.facePreview}>
+                <Pressable
+                  accessibilityLabel="Change face"
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: busy, expanded: choosingFace }}
+                  disabled={busy}
+                  onPress={() => setChoosingFace(open => !open)}
+                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                  testID="new-bot-face-preview"
+                >
+                  <BotFace
+                    face={newFace}
+                    name={str(values.display_name) || str(values.name) || 'New bot'}
+                    size={88}
+                  />
+                </Pressable>
+                <IconButton
+                  accessibilityLabel="Shuffle face"
+                  disabled={busy}
+                  icon="shuffle"
                   onPress={() => {
                     const face = randomFace([
                       newFace,
@@ -1847,20 +1873,13 @@ export function Management({
                     ])
                     setValues(v => ({ ...v, face_color: face.color, face_shape: face.shape }))
                   }}
-                  size="small"
+                  size={36}
+                  style={styles.shuffleFace}
                   testID="action-shuffle-face"
-                  variant="secondary"
+                  variant="tinted"
                 />
-              )}
-              <Button
-                disabled={busy}
-                label="Change face"
-                onPress={() => (bot ? navigate('face') : setChoosingFace(open => !open))}
-                size="small"
-                testID="action-change-face"
-                variant={bot ? 'secondary' : 'plain'}
-              />
-            </View>
+              </View>
+            )}
             {!bot && choosingFace && newFace ? (
               <View style={styles.newFace}>
                 <FacePicker
@@ -1874,7 +1893,7 @@ export function Management({
             ) : null}
             {bot ? null : (
               <Text align="center" tone="muted" variant="footnote">
-                Renaming it keeps this face. You can add a photo after it is created.
+                You can add a photo later.
               </Text>
             )}
           </View>
@@ -4518,14 +4537,9 @@ const styles = StyleSheet.create({
   controls: { flexDirection: 'row', gap: 6 },
   description: { marginBottom: -8, marginTop: 4, paddingHorizontal: 4 },
   dot: { borderRadius: 4, height: 8, width: 8 },
+  facePreview: { paddingHorizontal: HIT },
   identity: { alignItems: 'center', borderRadius: radius.panel, gap: 12, padding: 18 },
   inset: { gap: 14, paddingHorizontal: 16, paddingVertical: 14 },
   newFace: { alignSelf: 'stretch' },
-  pictureActions: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 4,
-    justifyContent: 'center'
-  }
+  shuffleFace: { bottom: 4, position: 'absolute', right: 4 }
 })
