@@ -172,13 +172,10 @@ export function noticeShown(id: string, now = Date.now()): void {
 }
 
 /**
- * Note what an event the open app saw keeps quiet: a chat's notice, the
- * push for that reply; a room starting to wait on you, the push for that
- * wait. A room's other messages have no push, so their notices quiet none
- * and a card's push in that room still shows.
+ * A room starting to wait on you quiets the push for that wait if you saw
+ * its message. A card's push in that room still shows.
  */
 export function noteSeen(event: GatewayEvent, notice: Notice | null, now = Date.now()): void {
-  if (notice?.section) noticeShown(notice.section, now)
   const p = (event.payload ?? {}) as Record<string, unknown>
   const e = p.event as RoomEvent | undefined
   if (event.type !== 'hexbot.rooms.event' || typeof p.room_id !== 'string') return

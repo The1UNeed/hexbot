@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMobile } from './useMobile'
+import { remoteShows } from './notices'
 import { pulseTarget } from './routes'
 import * as chatDisk from './chat-disk'
 import type { Bot, Room, SavedDaemon, Section } from './types'
@@ -53,7 +54,7 @@ vi.mock('./chat-disk', () => ({
 vi.mock('./push', () => ({ registerPush: vi.fn(async () => undefined), presentNotice: vi.fn(async () => undefined) }))
 vi.mock('./session', () => ({
   MobileSession: class {
-    client = { connectionState: 'open', request: state.request }
+    client = { connectionState: 'open', linkState: 'up', request: state.request }
     #ready: () => Promise<void>
     constructor(
       _daemon: unknown,
@@ -66,7 +67,10 @@ vi.mock('./session', () => ({
       this.#ready = ready
       state.ready = ready
       state.event = event
-      state.link = link ?? (() => {})
+      state.link = value => {
+        this.client.linkState = value
+        link?.(value)
+      }
       state.revoked = () => changed('revoked')
       state.session = this
     }
@@ -888,6 +892,24 @@ describe('recall and closing an error in a bot chat', () => {
     act(() => state.event({ type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Again.' } }))
     appState.currentState = 'active'
     expect(reads()).toBe(before + 1)
+  })
+
+  it('keeps remote alerts available when the open chat loses its link or the phone goes inactive', async () => {
+    const hook = await chat()
+    const target = { section: 'owl-chat' }
+    expect(remoteShows(target)).toBe(false)
+    act(() => state.link('down'))
+    act(() => hook.result.current.setChatCovered(true))
+    state.request.mockClear()
+    act(() => hook.result.current.setChatCovered(false))
+    expect(state.request).not.toHaveBeenCalledWith('hexbot.sections.mark_read', { id: 'owl-chat' })
+    expect(remoteShows(target)).toBe(true)
+    act(() => state.link('up'))
+    expect(remoteShows(target)).toBe(false)
+    act(() => appState.emit('inactive'))
+    expect(remoteShows(target)).toBe(true)
+    act(() => appState.emit('active'))
+    expect(remoteShows(target)).toBe(false)
   })
 
   it('leaves a reply unread while a page covers the chat, and reads it when the page closes', async () => {

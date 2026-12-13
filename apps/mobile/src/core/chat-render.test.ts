@@ -42,7 +42,9 @@ vi.mock('react-native', async () => {
     stop: () => onStop?.()
   })
   return {
-    View: view, ScrollView: view, Text: view, Image: () => null,
+    View: view, ScrollView: view, Text: view,
+    Image: ({ source, onError, onLoad }: { source: { uri: string }; onError: () => void; onLoad: () => void }) =>
+      createElement('img', { src: source.uri, onError, onLoad }),
     AccessibilityInfo: {
       isReduceMotionEnabled: () => Promise.resolve(nativeAnim.reduceMotion),
       addEventListener: () => ({ remove: () => {} })
@@ -187,6 +189,54 @@ it('waits for a pull on a short transcript and retries a failed page without reo
   expect(load).toHaveBeenCalledTimes(2)
   expect(reconnect).not.toHaveBeenCalled()
   expect(screen.queryByText('Couldn’t load earlier messages')).toBeNull()
+})
+
+it('shows text during an interrupted image load and reuses the decoded image on reconnect', async () => {
+  const items: ChatItem[] = [{
+    kind: 'message', id: 'made', role: 'bot', text: 'Your report is ready.',
+    attachments: [{ id: 'a', kind: 'image', name: 'sales.png', path: '/art/sales.png' }]
+  }]
+  const props = { title: 'Owl', items, onSend: vi.fn(), onApprove: vi.fn() }
+  let finish!: (value: string) => void
+  const stalled = () => new Promise<string>(resolve => { finish = resolve })
+  const view = render(createElement(ChatScreen, { ...props, loadMedia: stalled }))
+  const words = screen.getByText('Your report is ready.')
+  expect(screen.getByTestId('chat-media-loading')).toBeDefined()
+  const fresh = vi.fn(async () => 'https://daemon.test/new')
+  view.rerender(createElement(ChatScreen, { ...props, loadMedia: fresh }))
+  const image = await screen.findByRole('img')
+  fireEvent.load(image)
+  await act(async () => finish('https://daemon.test/old'))
+  const next = vi.fn(async () => 'https://daemon.test/again')
+  view.rerender(createElement(ChatScreen, { ...props, loadMedia: next }))
+  expect(next).not.toHaveBeenCalled()
+  expect(image.getAttribute('src')).toBe('https://daemon.test/new')
+  expect(screen.getByText('Your report is ready.')).toBe(words)
+})
+
+it('replaces an expired local photo with the daemon copy and bounds automatic retries', async () => {
+  const items: ChatItem[] = [{
+    kind: 'message', id: 'sent', role: 'user', text: 'Picture',
+    attachments: [{ id: 'a', kind: 'image', name: 'a.png', path: '/a.png', uri: 'file:///tmp/a.png' }]
+  }]
+  const load = vi.fn(async () => 'https://daemon.test/a')
+  vi.useFakeTimers()
+  try {
+    render(createElement(ChatScreen, {
+      title: 'Owl', items, loadMedia: load, onSend: vi.fn(), onApprove: vi.fn()
+    }))
+    expect(load).not.toHaveBeenCalled()
+    fireEvent.error(screen.getByRole('img'))
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(screen.getByRole('img').getAttribute('src')).toBe('https://daemon.test/a')
+    fireEvent.error(screen.getByRole('img'))
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(load).toHaveBeenCalledOnce()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload a.png' })) })
+    expect(load).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('renders only the streaming row per delta, and refreshes historical rows when the bot face changes', () => {

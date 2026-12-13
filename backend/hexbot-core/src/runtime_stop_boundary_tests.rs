@@ -81,6 +81,7 @@ async fn accepted_follow_up_keeps_its_uploads_intent_and_caller_chain_until_old_
     fs::write(&path, "owned attachment").unwrap();
     let image = json!({"type":"image","mimeType":"image/png","data":"fixture-image"});
     s.state.lock().unwrap().staged.push(Staged {
+        photo: false,
         id: "owned".into(),
         images: vec![image.clone()],
         refs: vec![path.to_string_lossy().into_owned()],
@@ -1120,6 +1121,7 @@ async fn omitted_queue_metadata_replays_ordered_original_envelopes() {
     let image = json!({"type":"image","mimeType":"image/png","data":"fixture-image"});
     for _ in 0..2 {
         s.state.lock().unwrap().staged.push(Staged {
+            photo: false,
             id: "owned".into(),
             images: vec![image.clone()],
             refs: vec![path.to_string_lossy().into_owned()],

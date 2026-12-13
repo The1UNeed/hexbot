@@ -43,9 +43,9 @@ const textContent = (raw: unknown): string =>
     ? raw
     : Array.isArray(raw)
       ? raw
-          .map(part =>
-            typeof part === 'string' ? part : part?.type === 'text' ? (part.text ?? '') : ''
-          )
+          // Empty image blocks must not append blank lines to a list of attachments.
+          .filter(part => typeof part === 'string' || part?.type === 'text')
+          .map(part => typeof part === 'string' ? part : part.text ?? '')
           .join('\n')
       : ''
 export const parseArgs = (value: unknown): unknown => {
@@ -390,9 +390,10 @@ export function historyMessages(raw: unknown[], sender?: string | null): ChatMes
         : []
       target.tools = [...(target.tools ?? []), tool, ...nestedTools]
     } else if (row.role === 'user' || row.role === 'assistant') {
-      // The files you sent are listed under your words; each shows as it did live.
       const said = textContent(row.content ?? row.text)
-      const { files, text } = row.role === 'user' ? splitAttached(said) : { files: [], text: said }
+      const { files, text } = row.role === 'user'
+        ? splitAttached(said, row.image_paths)
+        : { files: [], text: said }
       if (text || files.length || (Array.isArray(row.tool_calls) && row.tool_calls.length)) {
         const message: ChatMessage = {
           id: String(row.id ?? row.row_id ?? `history-${messages.length}`),

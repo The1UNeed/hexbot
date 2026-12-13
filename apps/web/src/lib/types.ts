@@ -1505,6 +1505,8 @@ export interface RoomEvent {
     attachments?: unknown[]
     author?: { id?: string; name?: string }
     bot?: string
+    /** One id per send, including its retries. Absent on older daemons. */
+    input_id?: string
     text?: string
   }
   room_id: string

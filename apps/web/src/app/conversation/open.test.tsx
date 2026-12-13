@@ -485,11 +485,19 @@ it('renders only the streaming row on each delta, keeping finished rows and Mark
 
   for (let i = 0; i < 5; i++) {
     act(() => useTranscripts.getState().messageDelta('live-old', 'token'))
+    expect(screen.getByText('token'.repeat(i + 1))).toBeVisible()
   }
 
   expect(rowRender).toHaveBeenCalledTimes(5)
   expect(useTranscripts.getState().bySession['live-old']!.messages[0]).toBe(before[0])
   rowRender.mockRestore()
+  act(() => useTranscripts.getState().messageInterim('live-old', '', true))
+  act(() => useTranscripts.getState().messageDelta('live-old', 'Final words'))
+  expect(screen.getAllByText('token'.repeat(5))).toHaveLength(1)
+  expect(screen.getByText('Final words')).toBeVisible()
+  act(() => useTranscripts.getState().messageComplete('live-old', { text: 'Final words.' }))
+  expect(screen.queryByText('Final words')).toBeNull()
+  expect(screen.getAllByText('Final words.')).toHaveLength(1)
 })
 
 function historyViewport(message: HTMLElement) {

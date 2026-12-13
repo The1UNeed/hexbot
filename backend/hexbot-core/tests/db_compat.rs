@@ -164,6 +164,16 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
     let real = |name: &str, required: bool| (name.into(), "REAL".into(), required, None, 0);
     let key = |name: &str| (name.into(), "TEXT".into(), false, None, 1);
     expected.push((
+        "chat_pushes".into(),
+        vec![
+            ("section_id".into(), "TEXT".into(), true, None, 1),
+            ("message_id".into(), "TEXT".into(), true, None, 2),
+            real("created_at", true),
+            real("due_at", true),
+            text("pending_devices", false),
+        ],
+    ));
+    expected.push((
         "heartbeat_messages".into(),
         vec![
             key("id"),

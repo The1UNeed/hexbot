@@ -6,6 +6,8 @@ description: Let a Hexbot bot show a chart, table, diagram, or mockup in its cha
 
 When a picture says more than prose, a bot can show a **visual** in its chat. A chart, table, diagram, timeline, or mockup appears above the reply and works right in the chat, including on your phone. You can tap a point, switch a tab, or scroll a table.
 
+The reply text appears first. On desktop and web, visuals load as you scroll near them. If a visual fails to open, Hexbot tries once more. Choose **Reload visual** to try again without asking the bot to repeat its answer.
+
 ![Ledger answers how September went with a live bar chart of sales by channel above its reply.](/screens/visual.webp)
 
 ## Ask for one

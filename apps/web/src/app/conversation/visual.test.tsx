@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ToolCall } from '../../lib/types'
+import { useConnection } from '../../stores/connection'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 
 import { readVisualTheme, visualDocument, visualsOf } from './visual'
@@ -89,6 +90,49 @@ const map = { html: '<svg></svg>', title: 'Map', toolId: 't2' }
 
 describe('VisualBubble', () => {
   afterEach(() => visualsActions().closeAll())
+
+  it('recovers from a lost frame and bounds retries if the bootstrap never loads', () => {
+    vi.useFakeTimers()
+
+    try {
+      render(<VisualBubble visual={costs} />)
+      const first = screen.getByTitle('Costs')
+
+      const miss = () =>
+        act(() => {
+          vi.advanceTimersByTime(12_000)
+        })
+
+      miss()
+      expect(screen.getByTitle('Costs')).not.toBe(first)
+      miss()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Reload visual' }))
+      miss()
+      miss()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      act(() => useConnection.getState().resumed())
+      const recovered = screen.getByTitle('Costs') as HTMLIFrameElement
+      expect(recovered).toHaveAttribute('sandbox', 'allow-scripts')
+      // A drawing made of absolutely positioned elements can measure zero.
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { method: 'ui/notifications/size-changed', params: { height: 0 } },
+            source: recovered.contentWindow
+          })
+        )
+      })
+      act(() => {
+        vi.advanceTimersByTime(60_000)
+      })
+      act(() => useConnection.getState().resumed())
+      expect(screen.getByTitle('Costs')).toBe(recovered)
+      expect(recovered).toHaveClass('opacity-100')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('writes the page once the frame is ready and follows its height', () => {
     render(<VisualBubble visual={costs} />)

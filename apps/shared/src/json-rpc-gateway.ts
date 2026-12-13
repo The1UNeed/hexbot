@@ -108,6 +108,10 @@ interface Resume {
   error: Error
   /** Set when trying again cannot help: another daemon process, or a refusal. */
   fatal: boolean
+  /** In the background the phone waits for a foreground probe before redialling. */
+  paused?: boolean
+  /** Only the first new send during a drop gets a fresh window. */
+  extendedForSend?: boolean
   run: number
   /** Settles the attempt waiting for the new socket's `gateway.ready`. */
   settle?: (error?: Error) => void
@@ -150,7 +154,7 @@ export interface GatewayClientOptions {
   reopen?: (attempt: number) => Promise<null | string>
   requestIdPrefix?: string
   requestTimeoutMs?: number
-  /** How long a dropped socket may take to come back. */
+  /** How long to retry a dropped socket. The first new send can restart this window once. */
   resumeWindowMs?: number
   socketFactory?: (url: string) => WebSocketLike
   notConnectedErrorMessage?: string
@@ -190,7 +194,9 @@ const ANTICIPATED_FOR_MS = 30_000
 // text while the rest waits. It learns that rate from these reports: at once
 // after this much, otherwise soon after the last message.
 const ACK_BYTES = 8 * 1024
-const ACK_DELAY_MS = 25
+// Several small token batches can share one report. Large reads still
+// acknowledge immediately, before the smallest send window fills.
+const ACK_DELAY_MS = 100
 
 /** One call, however its params were written. */
 function signature(method: string, params: Record<string, unknown>): string {
@@ -322,6 +328,9 @@ export class JsonRpcGatewayClient {
   private readonly linkHandlers = new Set<(link: LinkState) => void>()
   /** Pieces of large frames still arriving, by stream. */
   private readonly pieces = new Map<number, Uint8Array[]>()
+  private compressionFailed = false
+  /** The full fields of a streamed message, valid on this socket only. */
+  private deltaBase?: GatewayEvent<Record<string, unknown>>
   private backgroundReceived = 0
   private backgroundReported = 0
   /** Answers asked for when the socket opened, each for the app's first matching call. */
@@ -456,8 +465,9 @@ export class JsonRpcGatewayClient {
     const url = new URL(wsUrl)
 
     url.searchParams.set('v', '2')
+    url.searchParams.set('delta', '1')
 
-    if (this.options.inflate && (this.options.compress ?? !isLoopback(url.hostname))) {
+    if (!this.compressionFailed && this.options.inflate && (this.options.compress ?? !isLoopback(url.hostname))) {
       url.searchParams.set('gz', '1')
     }
 
@@ -487,6 +497,7 @@ export class JsonRpcGatewayClient {
     this.sockets += 1
     this.stopHeartbeat()
     this.pieces.clear()
+    this.deltaBase = undefined
     this.backgroundReceived = 0
     this.backgroundReported = 0
     this.received = 0
@@ -658,16 +669,43 @@ export class JsonRpcGatewayClient {
       return
     }
 
+    // Invalidate first. Some native implementations dispatch close synchronously.
+    this.socket = null
     this.endResume()
 
     try {
       socket?.close()
     } finally {
-      this.socket = null
       this.stopHeartbeat()
       this.clearAckTimer()
       this.setState('closed')
       this.rejectAllPending(new Error(this.options.closedErrorMessage))
+    }
+  }
+
+  /** Close the radio link while the phone sleeps, keeping unanswered calls
+   * only for the normal resume window. A deliberate close still forgets them. */
+  suspend(): void {
+    if (this.resume?.paused) {
+      return
+    }
+
+    if (this.resume) {
+      const { deadline, error, extendedForSend, fatal } = this.resume
+
+      if (fatal) {
+        this.close()
+
+        return
+      }
+
+      // Retire an in-flight ticket or handshake. It must never reopen in the background.
+      this.endResume()
+      this.startResume(error, deadline, true, extendedForSend)
+    }
+
+    if (this.socket) {
+      this.socketLost(this.socket, new Error(this.options.closedErrorMessage), undefined, true)
     }
   }
 
@@ -681,9 +719,12 @@ export class JsonRpcGatewayClient {
     const resume = this.resume
 
     if (resume) {
-      if (resume.timer !== undefined) {
+      if (Date.now() >= resume.deadline) {
+        this.close()
+      } else if (resume.timer !== undefined) {
         clearTimeout(resume.timer)
         resume.timer = undefined
+        resume.paused = false
         void this.attemptResume(resume.run)
       }
 
@@ -704,15 +745,17 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    const asked = Date.now()
+    const received = this.received
     const buffered = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
 
     if (!this.ping(socket)) {
+      this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
+
       return
     }
 
     setTimeout(() => {
-      if (this.socket !== socket || this.lastInboundAt >= asked) {
+      if (this.socket !== socket || this.received !== received) {
         return
       }
 
@@ -784,6 +827,12 @@ export class JsonRpcGatewayClient {
   ): Promise<T> {
     const timeoutMs = timeout ?? this.options.requestTimeoutMs
     const socket = this.socket
+
+    // Native sockets can enter CLOSING before their close event reaches JS.
+    if (socket && socket.readyState !== WebSocket.OPEN && this.state === 'open' && !this.resume) {
+      this.socketLost(socket, new Error(this.options.closedErrorMessage))
+    }
+
     // While the link is down the call waits for the next socket.
     const waiting = this.resume !== null && this.state === 'open'
 
@@ -888,15 +937,31 @@ export class JsonRpcGatewayClient {
       this.pending.set(id, pending)
 
       if (waiting || !socket) {
+        // The network can return just before the old deadline. Give a new
+        // message time to finish the handshake, without keeping a dead link
+        // alive indefinitely or reviving a suspended connection.
+        const resume = this.resume
+
+        if (
+          resume &&
+          !resume.paused &&
+          !resume.extendedForSend &&
+          Date.now() < resume.deadline &&
+          (method === 'prompt.submit' || method === 'hexbot.rooms.send')
+        ) {
+          resume.extendedForSend = true
+          resume.deadline = Date.now() + this.options.resumeWindowMs
+          this.probe()
+        }
+
         return
       }
 
       try {
         socket.send(frame)
       } catch (error) {
-        this.clearPending(id)
-        detach()
-        reject(error instanceof Error ? error : new Error(String(error)))
+        // Delivery is ambiguous. Keep the same key, just as for an asynchronous drop.
+        this.socketLost(socket, error instanceof Error ? error : new Error(String(error)))
       }
     })
   }
@@ -975,6 +1040,13 @@ export class JsonRpcGatewayClient {
     try {
       text = decodeUtf8(flags & PIECE_GZIP ? this.inflate(whole) : whole)
     } catch {
+      // Advancing past an unread event would also skip it on every later resume.
+      if (flags & PIECE_GZIP) {
+        this.compressionFailed = true
+      }
+
+      this.invalidate('Cannot read a gateway response')
+
       return
     }
 
@@ -1025,6 +1097,8 @@ export class JsonRpcGatewayClient {
     try {
       frame = JSON.parse(text) as JsonRpcFrame
     } catch {
+      this.invalidate('Cannot read a gateway response')
+
       return
     }
 
@@ -1049,6 +1123,27 @@ export class JsonRpcGatewayClient {
       }
 
       return
+    }
+
+    // The first delta carries the session, message, turn and other fields.
+    // Later ones may carry just their position and text until a field changes.
+    if (frame.method === 'delta') {
+      const base = this.deltaBase
+      const { seq, text } = (frame.params ?? {}) as { seq?: unknown; text?: unknown }
+
+      if (!base || typeof seq !== 'number' || typeof text !== 'string') {
+        this.invalidate('Cannot continue a streamed message')
+
+        return
+      }
+
+      const params = { ...base, seq, payload: { ...base.payload, text } }
+      frame = { method: 'event', params }
+    } else if (frame.method === 'event') {
+      const event = frame.params
+      this.deltaBase = event && (event.type === 'message.delta' || event.type === 'reasoning.delta')
+        ? { ...event, payload: { ...(event.payload as Record<string, unknown>), text: '' } }
+        : undefined
     }
 
     if (frame.method === 'event' && frame.params?.type) {
@@ -1342,6 +1437,12 @@ export class JsonRpcGatewayClient {
         return
       }
 
+      // A stream is its own sign of life. A silent link needs only one
+      // unanswered ping to start the deadline.
+      if (this.awaitingSince !== null || now - this.lastInboundAt < interval) {
+        return
+      }
+
       if (!this.ping(socket)) {
         this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
 
@@ -1417,7 +1518,7 @@ export class JsonRpcGatewayClient {
    * gave a way to reopen, the connection stays open and gets a new socket;
    * otherwise it closes and every waiting call fails, as it always did.
    */
-  private socketLost(socket: WebSocketLike, error: Error, code?: number): void {
+  private socketLost(socket: WebSocketLike, error: Error, code?: number, paused = false): void {
     if (this.socket !== socket) {
       return
     }
@@ -1453,29 +1554,33 @@ export class JsonRpcGatewayClient {
       this.options.resumeWindowMs > 0 &&
       !(code !== undefined && NO_RESUME.has(code))
     ) {
-      this.resume = {
-        attempt: 0,
-        deadline: Date.now() + this.options.resumeWindowMs,
-        error,
-        fatal: false,
-        run: ++this.resumeRuns
-      }
-      this.setLink('down')
-
-      for (const call of this.pending.values()) {
-        if (call.restart && call.timer !== undefined) {
-          clearTimeout(call.timer)
-          call.timer = undefined
-        }
-      }
-
-      void this.attemptResume(this.resume.run)
+      this.startResume(error, Date.now() + this.options.resumeWindowMs, paused)
 
       return
     }
 
     this.setState('closed')
     this.rejectAllPending(error)
+  }
+
+  private startResume(error: Error, deadline: number, paused: boolean, extendedForSend = false): void {
+    const resume: Resume = { attempt: 0, deadline, error, extendedForSend, fatal: false, paused, run: ++this.resumeRuns }
+    this.resume = resume
+
+    for (const call of this.pending.values()) {
+      if (call.restart && call.timer !== undefined) {
+        clearTimeout(call.timer)
+        call.timer = undefined
+      }
+    }
+
+    if (paused) {
+      resume.timer = setTimeout(() => this.close(), Math.max(0, deadline - Date.now()))
+    } else {
+      void this.attemptResume(resume.run)
+    }
+
+    this.setLink('down')
   }
 
   private async attemptResume(run: number): Promise<void> {
@@ -1489,6 +1594,10 @@ export class JsonRpcGatewayClient {
     resume.attempt += 1
 
     try {
+      if (Date.now() >= resume.deadline) {
+        throw new ResumeRefused('Resume window expired')
+      }
+
       const address = await new Promise<null | string>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('reopen timed out')), this.resumeAttemptMs())
 
@@ -1508,7 +1617,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      if (!address) {
+      if (!address || Date.now() >= resume.deadline) {
         throw new ResumeRefused('The connection owner gave up')
       }
 
@@ -1524,7 +1633,7 @@ export class JsonRpcGatewayClient {
       // out, makes this attempt fail like any other.
       const socket = this.socket
 
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (!socket || socket.readyState !== WebSocket.OPEN || Date.now() >= resume.deadline) {
         throw new Error(this.options.closedErrorMessage)
       }
 

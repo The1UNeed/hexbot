@@ -75,6 +75,7 @@ import type {
   UsageSummary
 } from './types'
 import type { AppsList, DaemonCheck } from './update-everything'
+import { uploadParts } from './upload-parts'
 import { VOICE_TIMEOUT_MS, type VoiceStatus, type VoiceUnload } from './voice'
 
 /** Raw history row as projected by Hexbot `session.history`. */
@@ -94,6 +95,8 @@ export interface HistoryRow {
   args?: unknown
   context?: string
   display_kind?: string
+  /** The kept photos sent as image blocks. History omits their bytes. */
+  image_paths?: string[]
   name?: string
   role: string
   row_id?: string
@@ -699,9 +702,10 @@ export const roomsLeave = (id: string, user: string) =>
 export function roomsSend(
   id: string,
   text: string,
-  attachments: unknown[] = []
+  attachments: unknown[] = [],
+  inputId = newInputId()
 ): Promise<{ event: RoomEvent }> {
-  return rpcCall<{ event: RoomEvent }>('hexbot.rooms.send', { attachments, id, text })
+  return rpcCall<{ event: RoomEvent }>('hexbot.rooms.send', { attachments, id, input_id: inputId, text })
 }
 
 /**
@@ -1517,14 +1521,6 @@ export function attachmentKind(mime: string, name: string): 'file' | 'image' | '
   return 'file'
 }
 
-/**
- * How much of a file each `attachments.part` carries. Small enough that one
- * part (about 256 KiB as base64) arrives in about 20 s even at 100 kbit/s: the
- * daemon hears nothing while a message is still arriving, and takes a
- * connection silent for 75 s for dead.
- */
-export const PART_BYTES = 192 * 1024
-
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()
 
@@ -1554,9 +1550,9 @@ async function sendParts(
 ): Promise<null | string> {
   const upload = newInputId()
 
-  for (let offset = 0; offset === 0 || offset < file.size; offset += PART_BYTES) {
+  for (const { offset, size } of uploadParts(file.size)) {
     signal?.throwIfAborted()
-    const data = base64FromDataUrl(await readFileAsDataUrl(file.slice(offset, offset + PART_BYTES)))
+    const data = base64FromDataUrl(await readFileAsDataUrl(file.slice(offset, offset + size)))
     signal?.throwIfAborted()
 
     try {
@@ -1570,7 +1566,7 @@ async function sendParts(
     }
 
     // Whole only once the daemon has staged it, which for a PDF means drawing its pages.
-    onProgress?.(file.size ? Math.min(0.99, (offset + PART_BYTES) / file.size) : 0.99)
+    onProgress?.(file.size ? Math.min(0.99, (offset + size) / file.size) : 0.99)
   }
 
   return upload
@@ -1630,6 +1626,7 @@ export async function attachFile(
   if (!upload && current()) {
     wholeOnly.add(sessionId)
   }
+  signal?.throwIfAborted()
 
   if (!upload && ahead) {
     throw new WholeFilesOnly()
@@ -2137,8 +2134,7 @@ export function messagesFromHistory(
       continue
     }
 
-    // The files you sent are named under your words; each shows as it did live.
-    const attached = role === 'user' ? splitAttached(text) : { files: [], text }
+    const attached = role === 'user' ? splitAttached(text, row.image_paths) : { files: [], text }
 
     const message: Message = {
       attachments: attached.files.map(file => ({ id: file.path, ...file })),

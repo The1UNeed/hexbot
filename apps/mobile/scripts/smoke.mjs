@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium, expect } from '@playwright/test'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const daemonPath = path.join(root, 'backend/hexbot-core/target/debug/hexbot')
+const daemonPath = process.env.HEXBOT_BIN ?? path.join(root, 'backend/hexbot-core/target/debug/hexbot')
 const piPath = path.join(root, 'backend/pi-runtime/node_modules/.bin/pi')
 await Promise.all([access(daemonPath), access(piPath)])
 let appUrl = process.env.HEXBOT_MOBILE_URL || 'http://127.0.0.1:8181'
@@ -24,6 +24,12 @@ const workspace = await mkdtemp(path.join(tmpdir(), 'hexbot-mobile-workspace-'))
 await mkdir(artifacts, { recursive: true })
 const errors = []
 const modelRequests = []
+const connectionCheck = 'Check the mobile connection'
+const firstSentence = 'Your daemon received this from mobile.'
+const firstSentenceShown = Promise.withResolvers()
+const followUp = 'Check the connection again'
+const followUpReply = 'Still connected.'
+const modelTimes = new Map()
 let retainedUploadPath
 let daemon,
   browser,
@@ -161,7 +167,9 @@ const model = createServer(async (req, res) => {
                     ? 'Sent. Ana has your reply.'
                   : prompt.includes('Set up X search')
                     ? 'X search has its token.'
-                  : 'Your daemon received this from mobile. The connection is working.'
+                  : prompt.includes(followUp)
+                    ? followUpReply
+                    : 'Your daemon received this from mobile. The connection is working.'
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     const frame = (delta, finish_reason = null) =>
       JSON.stringify({
@@ -177,8 +185,15 @@ const model = createServer(async (req, res) => {
       )
       res.write(`data: ${frame({}, 'tool_calls')}\n\n`)
     } else {
-      res.write(`data: ${frame({ role: 'assistant', content: answer.slice(0, 20) })}\n\n`)
-      res.write(`data: ${frame({ content: answer.slice(20) })}\n\n`)
+      const checking = prompt.includes(connectionCheck)
+      const split = checking ? firstSentence.length : 20
+      if (checking || prompt.includes(followUp)) {
+        modelTimes.set(checking ? connectionCheck : followUp, Date.now())
+      }
+      res.write(`data: ${frame({ role: 'assistant', content: answer.slice(0, split) })}\n\n`)
+      // A client that waits for completion cannot pass this check.
+      if (checking) await firstSentenceShown.promise
+      res.write(`data: ${frame({ content: answer.slice(split) })}\n\n`)
       res.write(`data: ${frame({}, 'stop')}\n\n`)
     }
     res.end('data: [DONE]\n\n')
@@ -501,8 +516,33 @@ try {
   // The intro reads the level the model runs at, like the picker.
   await expect(page.getByTestId('chat-intro-model')).toHaveText('mobile-test, thinking high')
   await shot('chat-empty')
-  await page.getByTestId('chat-input').fill('Check the mobile connection')
-  await page.getByTestId('chat-send').click()
+  // Time the tap and the first visible frame in the page. Playwright's
+  // button readiness checks and retry intervals can add hundreds of ms.
+  const timeReply = async (prompt, text) => {
+    await page.getByTestId('chat-input').fill(prompt)
+    const sendButton = page.getByTestId('chat-send')
+    await sendButton.evaluate(button => {
+      button.addEventListener('pointerdown', () => performance.mark('chat-send'), { once: true })
+    })
+    await sendButton.click()
+    const firstPaint = await page.waitForFunction(expected => {
+      const visible = [...document.querySelectorAll('[data-testid^="chat-message-"]')].some(
+        node => node.textContent.includes(expected) && node.checkVisibility({ opacityProperty: true })
+      )
+      if (!visible) return false
+      return {
+        at: Date.now(),
+        tapToTextMs: Math.round(performance.measure('reply', 'chat-send').duration)
+      }
+    }, text)
+    const { at, tapToTextMs } = await firstPaint.jsonValue()
+    await expect(message(text, { exact: true })).toBeVisible()
+    assert(modelTimes.has(prompt))
+    return { tapToTextMs, modelToTextMs: at - modelTimes.get(prompt) }
+  }
+  const afterModelChange = await timeReply(connectionCheck, firstSentence)
+  await shot('chat-streaming')
+  firstSentenceShown.resolve()
   await expect(
     message('Your daemon received this from mobile. The connection is working.', {
       exact: true
@@ -513,6 +553,9 @@ try {
     .poll(async () => (await owl()).sections_recent?.[0]?.done_at ?? null, { timeout: 10000 })
     .toBe(null)
   await page.screenshot({ path: path.join(artifacts, 'chat.png') })
+  await expect.poll(async () => (await owl()).status).toBe('idle')
+  const openChat = await timeReply(followUp, followUpReply)
+  await expect.poll(async () => (await owl()).status).toBe('idle')
   await page.getByTestId('chat-input').fill('Ask two questions')
   await page.getByTestId('chat-send').click()
   await expect(page.getByTestId('question-choice-Morning')).toBeVisible({ timeout: 30000 })
@@ -1238,11 +1281,11 @@ try {
   await page.locator('[data-testid^="connection-saved-"]').first().click()
   await expect(page.getByTestId('bot-row-owl')).toBeVisible({ timeout: 30000 })
   await page.getByTestId('bot-row-owl').click()
-  await expect(
+  await scrolledTo(
     message('Your daemon received this from mobile. The connection is working.', {
       exact: true
     })
-  ).toBeVisible({ timeout: 30000 })
+  )
   assert(
     modelRequests.length >= 2,
     'The real Pi process must call the streaming model for chat and room'
@@ -1254,6 +1297,8 @@ try {
     realDaemon: true,
     realPi: true,
     model: 'local streaming fixture',
+    afterModelChange,
+    openChat,
     scenarios: [
       'pairing with device proof',
       'bot chat and streaming',
@@ -1307,6 +1352,7 @@ try {
   )
   throw e
 } finally {
+  firstSentenceShown.resolve()
   await writeFile(
     path.join(artifacts, 'model-requests.json'),
     JSON.stringify(modelRequests, null, 2) + '\n'

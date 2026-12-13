@@ -213,7 +213,7 @@ fn binary_format(path: &Path) -> bool {
         || (mime.starts_with("image/") && mime != "image/svg+xml")
 }
 
-fn mime_of(path: &Path) -> &'static str {
+pub(super) fn mime_of(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

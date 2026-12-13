@@ -542,24 +542,44 @@ pub enum Opens<'a> {
     Section(&'a str),
     Room(&'a str),
 }
+
+/// Match Connect's pushTokenPattern. One bad target rejects the entire batch.
+pub(crate) fn valid_push_token(token: &str) -> bool {
+    token
+        .strip_prefix("ExpoPushToken[")
+        .or_else(|| token.strip_prefix("ExponentPushToken["))
+        .and_then(|id| id.strip_suffix(']'))
+        .is_some_and(|id| {
+            (1..=160).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+#[derive(Default, Deserialize)]
+pub struct PushResult {
+    pub gone: Vec<String>,
+    pub failed: usize,
+    #[serde(default)]
+    pub tickets: Vec<Value>,
+}
 /// Asks Hex Connect to wake the owner's phones about a heartbeat message, an
 /// unread reply or a bot waiting on them. `targets` are
 /// `{token, device}`; the push carries only the section or room and the device
 /// id to open it from, never the message: chat stays off Connect. Without
-/// either it is silent and only sets the number on the app's icon. Returns
-/// the tokens the push service no longer knows, for the caller to forget, and
-/// the receipt ids (`{id, token}`) to ask about once the phones' services have
-/// answered.
+/// either it is silent and only sets the number on the app's icon. A successful
+/// HTTP response may still report failed phones alongside accepted tickets.
 pub async fn push(
     home: &Path,
     targets: &[Value],
     opens: Option<Opens<'_>>,
     badge: i64,
-) -> Result<(Vec<String>, Vec<Value>)> {
+) -> Result<PushResult> {
     let Some(config) = ConnectConfig::load(home)?
         .filter(|c| !c.daemon_id.is_empty() && !c.daemon_token.is_empty())
     else {
-        return Ok((vec![], vec![]));
+        return Ok(PushResult::default());
     };
     // The count of unread messages for the icon: a number, never a name or words.
     let mut body = json!({"targets":targets,"badge":badge.clamp(0, 9999)});
@@ -576,14 +596,8 @@ pub async fn push(
         Some(body),
     )
     .await?;
-    let gone = reply["gone"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t.as_str().map(str::to_owned))
-        .collect();
-    let tickets = reply["tickets"].as_array().cloned().unwrap_or_default();
-    Ok((gone, tickets))
+    serde_json::from_value(reply)
+        .map_err(|_| Error::new(5241, "Hex Connect returned an invalid push result"))
 }
 
 /// Which of these receipt ids say the phone's app is gone (`push`).

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { Pane, TopBar, useKeyboardVisible, useTheme } from '../ui'
+import { Pane, Screen, TopBar, useKeyboardVisible, useTheme } from '../ui'
 
 /**
  * The app as one stack: the chat list draws its own header and dock, and a
@@ -58,11 +58,15 @@ export function Pushed({
   )
 
   if (background === 'background') {
+    // The keyboard reports screen coordinates. Measure from the top of
+    // the window, before the pane insets and chat bar take their space.
     return (
-      <Pane keyboard={keyboard}>
-        {bar}
-        <View style={styles.fill}>{children}</View>
-      </Pane>
+      <Screen avoidKeyboard background="canvas" edges={[]} testID="chat-pane">
+        <Pane keyboard={keyboard}>
+          {bar}
+          <View style={styles.fill}>{children}</View>
+        </Pane>
+      </Screen>
     )
   }
 

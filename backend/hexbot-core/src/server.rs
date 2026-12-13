@@ -876,7 +876,7 @@ impl App {
                 result["bind_host"] = json!(self.address.ip().to_string());
             }
         }
-        if method == "hexbot.rooms.send" {
+        if method == "hexbot.rooms.send" && result["duplicate"] != true {
             let id = common::required(p, "id")?;
             self.events.emit(
                 owner,
@@ -2830,21 +2830,7 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
         return Err(Error::new(4202, "invalid push token"));
     }
     let token = p["token"].as_str();
-    let valid = token.is_none_or(|t| {
-        t.len() <= 200
-            && ["ExponentPushToken[", "ExpoPushToken["]
-                .iter()
-                .any(|prefix| {
-                    t.strip_prefix(prefix)
-                        .and_then(|rest| rest.strip_suffix(']'))
-                        .is_some_and(|id| {
-                            !id.is_empty()
-                                && id
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                        })
-                })
-    });
+    let valid = token.is_none_or(services::valid_push_token);
     let platform = p["platform"].as_str();
     if !valid || (token.is_some() && !matches!(platform, Some("ios" | "android"))) {
         return Err(Error::new(4202, "invalid push token"));

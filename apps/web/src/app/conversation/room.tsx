@@ -7,7 +7,7 @@ import { RoomCluster } from '../../components/ui/room-cluster'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { StatusDot } from '../../components/ui/status-dot'
-import { roomsSend, roomsStop } from '../../lib/api'
+import { newInputId, roomsSend, roomsStop } from '../../lib/api'
 import { asksOf } from '../../lib/asks'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
@@ -457,9 +457,8 @@ export function RoomConversation() {
     return latest
   }, [events])
 
-  // A room message carries no key the daemon could refuse twice. One of yours
-  // with the same text since it was sent is this one, each claimed once, oldest
-  // send first.
+  // A post keeps its key across retries. An older daemon gives us only the
+  // words and time to match against, each event claimed once, oldest first.
   const landedIn = (list: RoomEvent[], items: Unsent[]) => {
     const claimed = new Set(answered.current)
 
@@ -470,9 +469,11 @@ export function RoomConversation() {
             !claimed.has(`${item.roomId}:${event.seq}`) &&
             event.kind === 'message.user' &&
             (!me || event.actor_id === me.id) &&
-            event.payload.text === item.text &&
-            event.seq > item.after &&
-            toMillis(event.created_at) >= item.sentAt - 1000
+            (event.payload.input_id
+              ? event.payload.input_id === item.id
+              : event.payload.text === item.text &&
+                event.seq > item.after &&
+                toMillis(event.created_at) >= item.sentAt - 1000)
         )
 
         return event ? (claimed.add(`${item.roomId}:${event.seq}`), [item.id]) : []
@@ -529,7 +530,7 @@ export function RoomConversation() {
     // stops while the app waits for a new socket.
     patch(item.id, { delivery: 'sending', reason: undefined, since: Date.now() })
 
-    const request = roomsSend(item.roomId, item.text).then(
+    const request = roomsSend(item.roomId, item.text, [], item.id).then(
       ({ event }) => {
         answered.current.add(`${item.roomId}:${event.seq}`)
         // Lands the event now, so the bubble never blinks out before the broadcast.
@@ -569,7 +570,7 @@ export function RoomConversation() {
     const item: Unsent = {
       after: events.reduce((newest, event) => Math.max(newest, event.seq), 0),
       delivery: 'sending',
-      id: crypto.randomUUID(),
+      id: newInputId(),
       roomId,
       sentAt: Date.now(),
       text: text.trim()

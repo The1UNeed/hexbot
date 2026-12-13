@@ -169,9 +169,32 @@ describe('a connection that outlives its socket', () => {
 
     expect(socket.param('ticket')).toBe('t0')
     expect(socket.param('v')).toBe('2')
+    expect(socket.param('delta')).toBe('1')
     expect(socket.param('gz')).toBe('1')
     expect(socket.param('resume')).toBeNull()
     expect(socket.binaryType).toBe('arraybuffer')
+    client.close()
+  })
+
+  it('restores compact text with its full message identity and resumes at the latest delta', async () => {
+    const client = makeClient()
+    const seen: unknown[] = []
+    client.on('message.delta', event => seen.push(event))
+    const first = await connected(client)
+    const fields = { message_id: 'm1', turn_id: 't1' }
+    first.event('message.delta', 11, { ...fields, text: 'first' }, 'chat')
+    first.frame({ jsonrpc: '2.0', id: 'heartbeat-1', result: { pong: true } })
+    first.frame({ jsonrpc: '2.0', method: 'delta', params: { seq: 15, text: ' 你好' } })
+    expect(seen).toEqual([
+      { type: 'message.delta', session_id: 'chat', seq: 11, payload: { ...fields, text: 'first' } },
+      { type: 'message.delta', session_id: 'chat', seq: 15, payload: { ...fields, text: ' 你好' } }
+    ])
+    first.drop()
+    const next = await resumeOn()
+    expect(next.param('resume')).toBe('epoch-1.15')
+    next.frame({ jsonrpc: '2.0', method: 'delta', params: { seq: 16, text: 'no base here' } })
+    expect(client.linkState).toBe('down')
+    expect(seen).toHaveLength(2)
     client.close()
   })
 
@@ -317,15 +340,103 @@ describe('a connection that outlives its socket', () => {
     client.close()
   })
 
+  it.each(['closing', 'throws'])('recovers a socket that %s while sending a message', async failure => {
+    const client = makeClient()
+    const first = await connected(client)
+
+    if (failure === 'closing') {first.readyState = 2}
+    else {first.send = frame => {
+      first.sent.push(frame)
+      throw new Error('lost network')
+    }}
+
+    const pending = client.request('prompt.submit', { text: 'Hello' })
+    expect(client.linkState).toBe('down')
+    const second = await resumeOn()
+    const [request] = second.requests()
+    expect(request?.params).toEqual({ text: 'Hello' })
+
+    if (failure === 'throws') {expect(second.sent).toEqual(first.sent)}
+    second.frame({ id: request!.id, result: 'accepted' })
+    await expect(pending).resolves.toBe('accepted')
+    client.close()
+  })
+
+  it('parks an in-flight resume without redialling until the phone wakes', async () => {
+    vi.useFakeTimers()
+    const client = makeClient()
+    const first = await connected(client)
+    const outcome = client.request('prompt.submit', { text: 'still here' })
+    first.drop()
+    await settle()
+    const connecting = sockets[1]!
+    client.suspend()
+    expect(connecting.readyState).toBe(3)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets).toHaveLength(2)
+    client.probe()
+    const next = await resumeOn()
+    expect(next.sent).toEqual(first.sent)
+    next.frame({ id: next.requests()[0]!.id, result: true })
+    await expect(outcome).resolves.toBe(true)
+    client.close()
+  })
+
+  it('never replays a request after the phone slept past the resume deadline', async () => {
+    vi.useFakeTimers()
+    const client = makeClient()
+    await connected(client)
+    const outcome = client.request('prompt.submit').catch((error: Error) => error.message)
+    client.suspend()
+    vi.setSystemTime(Date.now() + 300_000)
+    client.probe()
+    expect(client.connectionState).toBe('closed')
+    await expect(outcome).resolves.toBe('WebSocket closed')
+    expect(addresses).toEqual([])
+  })
+
+  it('retries unreadable compressed responses without gzip, from the last good event', async () => {
+    const client = makeClient({ inflate: () => { throw new Error('bad gzip') } })
+    const first = await connected(client, { seq: 9 })
+    const call = client.request('hexbot.sections.history')
+    first.bytes(piece(1, new Uint8Array([9]), 3))
+    first.event('message.complete', 11)
+    const second = await resumeOn()
+    expect(second.param('gz')).toBeNull()
+    expect(second.param('resume')).toBe('epoch-1.9')
+    expect(second.sent).toEqual(first.sent)
+    second.frame({ id: second.requests()[0]!.id, result: 'history' })
+    await expect(call).resolves.toBe('history')
+    client.close()
+  })
+
+  it('skips pings during active transfers and while one remains unanswered', async () => {
+    vi.useFakeTimers()
+    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+    const socket = await connected(client)
+
+    for (let i = 1; i <= 20; i++) {
+      await vi.advanceTimersByTimeAsync(1000)
+      socket.event('message.delta', i)
+    }
+
+    expect(socket.sent).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(socket.sent).toHaveLength(1)
+    client.close()
+  })
+
   it("stops a call's time while the link is down, and gives it all again once it goes out", async () => {
     vi.useFakeTimers()
 
     const client = makeClient({ requestTimeoutMs: 30_000 })
     const first = await connected(client)
+
     const outcome = client.request('prompt.submit', { text: 'hi' }).then(
       () => 'answered',
       (error: Error) => error.message
     )
+
     // A timeout the caller chose runs on through a drop, even one as long as the default.
     const own = client.request('hexbot.bots.list', {}, 30_000).catch((error: Error) => error.message)
 
@@ -541,6 +652,22 @@ describe('a connection that outlives its socket', () => {
     client.close()
   })
 
+  it.each(['prompt.submit', 'hexbot.rooms.send'])('gives %s sent near expiry time to reconnect', async method => {
+    vi.useFakeTimers()
+    const client = makeClient({ resumeWindowMs: 4000 })
+    const first = await connected(client)
+    first.drop()
+    await vi.advanceTimersByTimeAsync(3900)
+    const outcome = client.request(method, { input_id: 'keep', text: 'hi' })
+    // The old socket times out while opening. Only a later attempt works.
+    await vi.advanceTimersByTimeAsync(1000)
+    const second = await resumeOn()
+    expect(second.requests()).toMatchObject([{ method, params: { input_id: 'keep' } }])
+    second.frame({ id: second.requests()[0]!.id, result: 'sent' })
+    await expect(outcome).resolves.toBe('sent')
+    client.close()
+  })
+
   it('gives up within the resume window even when a new socket never opens', async () => {
     vi.useFakeTimers()
 
@@ -552,6 +679,22 @@ describe('a connection that outlives its socket', () => {
     await vi.advanceTimersByTimeAsync(4001)
     expect(client.connectionState).toBe('closed')
     client.close()
+  })
+
+  it('never extends the same outage twice, even across a brief sleep', async () => {
+    vi.useFakeTimers()
+    const client = makeClient({ resumeWindowMs: 4000 })
+    const first = await connected(client)
+    first.drop()
+    await vi.advanceTimersByTimeAsync(3000)
+    const one = client.request('prompt.submit').catch(() => 'unconfirmed')
+    client.suspend()
+    await vi.advanceTimersByTimeAsync(2000)
+    client.probe()
+    const two = client.request('hexbot.rooms.send').catch(() => 'unconfirmed')
+    await vi.advanceTimersByTimeAsync(2001)
+    expect(client.connectionState).toBe('closed')
+    await expect(Promise.all([one, two])).resolves.toEqual(['unconfirmed', 'unconfirmed'])
   })
 
   it('never takes a slow clock for a dead socket', async () => {
@@ -837,7 +980,7 @@ describe('reads sent ahead of being asked', () => {
 
       // gateway.ready is the first message; the report waits a moment for more.
       expect(acks(socket)).toEqual([])
-      vi.advanceTimersByTime(25)
+      vi.advanceTimersByTime(100)
       expect(acks(socket).map(ack => ack.params.n)).toEqual([1])
       expect(acks(socket)[0].id).toBeUndefined()
 
@@ -847,7 +990,7 @@ describe('reads sent ahead of being asked', () => {
         socket.bytes(part)
       }
 
-      vi.advanceTimersByTime(25)
+      vi.advanceTimersByTime(100)
       expect(acks(socket).at(-1).params.n).toBe(1 + 1 + 4)
 
       // A burst reports at once, without waiting for the timer.
@@ -876,13 +1019,13 @@ describe('reads sent ahead of being asked', () => {
 
       first.event('message.delta', 1, { text: 'a' })
       first.drop()
-      vi.advanceTimersByTime(25)
+      vi.advanceTimersByTime(100)
       expect(acks(first)).toEqual([])
 
       const second = await resumeOn()
 
       second.ready({ flow: true, resumed: { complete: true, events: 0 } })
-      vi.advanceTimersByTime(25)
+      vi.advanceTimersByTime(100)
       expect(acks(second).at(-1).params.n).toBe(2)
       client.close()
     })

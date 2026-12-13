@@ -1,11 +1,75 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../lib/api'
+import { useConnection } from '../../stores/connection'
 
 import { markupSource, MediaView } from './media'
 
 describe('a picture the daemon streams into the chat', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  const picture = (id: string) => ({
+    mediaUrl: 'https://daemon.test/api/media/' + id.repeat(32),
+    mime: 'image/png',
+    modified: 0,
+    name: 'shot.png',
+    path: '/shot.png',
+    size: 8,
+    version: 'v'
+  })
+
+  const show = (onImage = vi.fn()) =>
+    render(
+      <MediaView
+        fallback={null}
+        kind="image"
+        name="shot.png"
+        onImage={onImage}
+        path="/shot.png"
+        sessionId="s"
+      />
+    )
+
+  it('replaces a broken link after reconnect and leaves a decoded image in place', async () => {
+    const read = vi
+      .spyOn(api, 'filesRead')
+      .mockResolvedValueOnce(picture('a'))
+      .mockResolvedValueOnce(picture('b'))
+      .mockResolvedValueOnce(picture('c'))
+
+    const onImage = vi.fn()
+    show(onImage)
+    fireEvent.error(await screen.findByAltText('shot.png'))
+    await act(async () => useConnection.getState().resumed())
+    const image = screen.getByAltText('shot.png')
+    expect(image).toHaveAttribute('src', picture('b').mediaUrl)
+    fireEvent.load(image)
+    await act(async () => useConnection.getState().resumed())
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByAltText('shot.png')).toBe(image)
+    await act(async () => {
+      fireEvent.click(image)
+    })
+    expect(onImage).toHaveBeenCalledWith(picture('c').mediaUrl, 'shot.png', expect.any(Function))
+  })
+
+  it('retries a lost HTTP download only once on the same socket', async () => {
+    const read = vi.spyOn(api, 'filesRead').mockResolvedValue(picture('a'))
+    show()
+    const image = await screen.findByAltText('shot.png')
+    vi.useFakeTimers()
+    fireEvent.error(image)
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    fireEvent.error(screen.getByAltText('shot.png'))
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Reload shot.png' })).toBeEnabled()
+  })
+
   it('hands Mark up a way to read it whole, as the editor draws bytes', async () => {
     const read = vi
       .spyOn(api, 'filesRead')

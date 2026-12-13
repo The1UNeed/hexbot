@@ -763,9 +763,15 @@ export const useSections = create<SectionsState>((set, get) => ({
           onDisk: true,
           touched: Date.now()
         })
-      } else if (!memory && !disk && daemon?.section_history && !get().liveSessionId[id]) {
-        // Nothing to show: the stored history comes first, without waiting for
-        // the bot to start, and the open after it sends only what is newer.
+      } else if (
+        !memory &&
+        !disk &&
+        daemon?.section_history &&
+        get().byId[id]?.message_count !== 0 &&
+        !get().liveSessionId[id]
+      ) {
+        // Show existing history without waiting for Pi. For an empty chat,
+        // open at once. It also returns anything written since the last list.
         try {
           const first = await sectionsHistory(id, undefined, false, limit)
 

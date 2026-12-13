@@ -6,10 +6,10 @@ import {
   botsCreate,
   botsUpdate,
   messagesFromHistory,
-  PART_BYTES,
   WholeFilesOnly
 } from './api'
 import { activeRpc, rpcCall } from './rpc'
+import { FIRST_PART_BYTES, MAX_PART_BYTES } from './upload-parts'
 
 vi.mock('./rpc', () => {
   const rpcCall = vi.fn()
@@ -31,9 +31,11 @@ describe('attachment size limits', () => {
     expect(rpcCall).not.toHaveBeenCalled()
   })
 
-  it('sends a file in parts, saying how much the daemon has, then attaches it', async () => {
+  it('sends a file in parts, saying how much the daemon has, then attaches it', async ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    onTestFinished(() => clock.mockRestore())
     vi.mocked(rpcCall).mockReset().mockResolvedValue({ attached: true })
-    const bytes = new Uint8Array(PART_BYTES * 2.5).map((_, i) => i % 251)
+    const bytes = new Uint8Array(FIRST_PART_BYTES + MAX_PART_BYTES + 1).map((_, i) => i % 251)
     const progress: (number | undefined)[] = []
     await expect(
       attachFile('session', new File([bytes], 'notes.bin', { type: 'application/octet-stream' }), {
@@ -43,8 +45,8 @@ describe('attachment size limits', () => {
     const calls = vi.mocked(rpcCall).mock.calls as [string, Record<string, unknown>][]
     expect(calls.map(([method, input]) => [method, input.offset])).toEqual([
       ['attachments.part', 0],
-      ['attachments.part', PART_BYTES],
-      ['attachments.part', PART_BYTES * 2],
+      ['attachments.part', FIRST_PART_BYTES],
+      ['attachments.part', FIRST_PART_BYTES + MAX_PART_BYTES],
       ['file.attach', undefined]
     ])
     const upload = calls[0]![1].upload
@@ -59,7 +61,7 @@ describe('attachment size limits', () => {
 
     expect(sent).toEqual([...bytes])
     // Whole only when the daemon answers the attach.
-    expect(progress).toEqual([0.4, 0.8, 0.99])
+    expect(progress).toEqual([FIRST_PART_BYTES / bytes.length, 0.99, 0.99])
   })
 
   it('sends the file whole to a daemon without part uploads', async () => {
@@ -97,7 +99,7 @@ describe('attachment size limits', () => {
   it('stops a screenshot upload between parts if the active daemon changes', async () => {
     vi.mocked(rpcCall).mockReset().mockResolvedValue({})
     const other = vi.fn()
-    const file = new File([new Uint8Array(PART_BYTES + 1)], 'screen.png', { type: 'image/png' })
+    const file = new File([new Uint8Array(FIRST_PART_BYTES + 1)], 'screen.png', { type: 'image/png' })
 
     await expect(
       attachFile('session', file, {
@@ -111,7 +113,7 @@ describe('attachment size limits', () => {
   it('sends nothing more once nobody wants the file', async () => {
     vi.mocked(rpcCall).mockReset().mockResolvedValue({})
     const stop = new AbortController()
-    const file = new File([new Uint8Array(PART_BYTES * 3)], 'big.bin')
+    const file = new File([new Uint8Array(MAX_PART_BYTES * 3)], 'big.bin')
 
     const sent = attachFile('session', file, {
       onProgress: () => stop.abort(),
@@ -219,6 +221,21 @@ describe('history projection', () => {
     ] as Parameters<typeof messagesFromHistory>[0])
 
     expect(message?.toolCalls[0]?.args).toEqual({ html: '<p>1</p>', title: 'Costs' })
+  })
+
+  it('restores sent photos without their bytes or a path in the message text', () => {
+    const photo = '/h/runtime/sessions/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'
+
+    const [mine, theirs] = messagesFromHistory([
+      { role: 'user', text: 'Our trip', image_paths: [photo] },
+      { role: 'assistant', text: 'At the beach.', image_paths: [photo] }
+    ])
+
+    expect(mine?.text).toBe('Our trip')
+    expect(mine?.attachments).toEqual([
+      { id: photo, kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo }
+    ])
+    expect(theirs?.attachments).toEqual([])
   })
 
   it('brings back the files you sent as attachments, not as text', () => {

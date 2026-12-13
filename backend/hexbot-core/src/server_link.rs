@@ -33,6 +33,9 @@ use tokio::sync::watch;
 const PIECE: usize = 16 * 1024;
 /// Frames at least this large go as pieces.
 const LARGE: usize = 32 * 1024;
+/// Most lists, short histories and visuals fit in a single message, but are
+/// already worth compressing over a remote link.
+const COMPRESS_FROM: usize = 1024;
 /// Background bytes sent and not yet reported received. It bounds how long a
 /// background answer can hold up anything else: this much, at the link's speed.
 const BACKGROUND_WINDOW: u64 = 256 * 1024;
@@ -70,8 +73,8 @@ const QUEUE_TIME: Duration = Duration::from_millis(500);
 const RATE_SPAN: Duration = Duration::from_millis(1000);
 /// The shortest round trip is forgotten this often, so a changed route counts.
 const RTT_SPAN: Duration = Duration::from_secs(10);
-/// How long a lone streamed delta waits for the next tokens to join it. A
-/// frame's envelope is fifty times a token; this is too short for a reader to see.
+/// How long a lone streamed delta waits for the next tokens to join it.
+/// On compact links the first text of each message goes immediately.
 const DELTA_HOLD: Duration = Duration::from_millis(50);
 
 /// What the client's read reports (`gateway.ack`) say about the link.
@@ -166,6 +169,8 @@ pub(super) struct Link {
     pub pieces: bool,
     /// Pieces may be gzip (`gz=1`).
     pub gzip: bool,
+    /// Consecutive deltas may reuse the preceding message's fields.
+    compact: bool,
     /// The process and the last event this client saw (`resume=<epoch>.<seq>`).
     pub resume: Option<(String, u64)>,
 }
@@ -175,6 +180,7 @@ impl Link {
         Self {
             pieces,
             gzip: pieces && query.get("gz").is_some_and(|v| v == "1"),
+            compact: pieces && query.get("delta").is_some_and(|v| v == "1"),
             resume: query
                 .get("resume")
                 .filter(|_| pieces)
@@ -198,7 +204,7 @@ impl Encoded {
     }
 }
 fn encode_text(text: String, link: &Link) -> Encoded {
-    if !link.pieces || text.len() < LARGE {
+    if !link.pieces || text.len() < COMPRESS_FROM {
         return Encoded::Text(text);
     }
     if link.gzip {
@@ -210,10 +216,13 @@ fn encode_text(text: String, link: &Link) -> Encoded {
         );
         if gzip.write_all(text.as_bytes()).is_ok()
             && let Ok(bytes) = gzip.finish()
-            && bytes.len() < text.len()
+            && bytes.len() + 6 < text.len()
         {
             return Encoded::Pieces { bytes, gzip: true };
         }
+    }
+    if text.len() < LARGE {
+        return Encoded::Text(text);
     }
     Encoded::Pieces {
         bytes: text.into_bytes(),
@@ -224,8 +233,8 @@ fn encode_text(text: String, link: &Link) -> Encoded {
 /// async threads, since many arrive together when an app starts.
 pub(super) async fn encode(frame: Value, link: Link) -> Encoded {
     let text = format!("{frame}\n");
-    if !link.pieces || text.len() < LARGE {
-        return Encoded::Text(text);
+    if !link.pieces || !link.gzip || text.len() < COMPRESS_FROM {
+        return encode_text(text, &link);
     }
     tokio::task::spawn_blocking(move || encode_text(text, &link))
         .await
@@ -273,6 +282,8 @@ enum Item {
 /// Everything a connection still has to write, in the order it goes.
 pub(super) struct Outbox {
     link: Link,
+    /// Last full delta sent to this socket. Reconnects always start fresh.
+    delta: Option<Value>,
     /// Pings and their answers: before everything, since they carry no order.
     urgent: VecDeque<Message>,
     /// Events and answers, in the order they happened.
@@ -301,6 +312,7 @@ impl Outbox {
     pub fn new(link: Link) -> Self {
         Self {
             link,
+            delta: None,
             urgent: VecDeque::new(),
             main: VecDeque::new(),
             background: VecDeque::new(),
@@ -356,7 +368,8 @@ impl Outbox {
     pub fn held_until(&self) -> Option<Instant> {
         match (self.urgent.is_empty(), self.main.len(), self.main.front()) {
             (true, 1, Some(Item::Event(frame, _, since)))
-                if crate::events::delta_text(frame).is_some() =>
+                if crate::events::delta_text(frame).is_some()
+                    && (!self.link.compact || self.continues_delta(frame)) =>
             {
                 Some(*since + self.hold)
             }
@@ -467,7 +480,8 @@ impl Outbox {
             Some(Item::Event(frame, size, _)) => {
                 self.written(size, true);
                 self.main_sent(size);
-                return match encode_text(format!("{frame}\n"), &self.link) {
+                let text = self.event_text(frame);
+                return match encode_text(text, &self.link) {
                     Encoded::Text(text) => Some(Message::Text(text.into())),
                     // An event with a large payload, such as a tool's output.
                     Encoded::Pieces { bytes, gzip } => {
@@ -490,6 +504,33 @@ impl Outbox {
             None => {}
         }
         self.take_background()
+    }
+    fn continues_delta(&self, frame: &Value) -> bool {
+        self.delta
+            .as_ref()
+            .is_some_and(|base| crate::events::same_message(base, frame))
+    }
+    /// Only the wire form changes. The replay log retains the full event, so
+    /// a replacement socket needs no previous state to continue from a seq.
+    fn event_text(&mut self, frame: Value) -> String {
+        if self.link.compact
+            && let Some(text) = crate::events::delta_text(&frame)
+        {
+            if self.continues_delta(&frame) {
+                let seq = &frame["params"]["seq"];
+                return format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "jsonrpc":"2.0", "method":"delta", "params":{"seq":seq,"text":text}
+                    })
+                );
+            }
+            let full = format!("{frame}\n");
+            self.delta = Some(frame);
+            return full;
+        }
+        self.delta = None;
+        format!("{frame}\n")
     }
     /// Counts what the main lane sent while background answers wait.
     fn main_sent(&mut self, size: usize) {
@@ -749,6 +790,7 @@ mod tests {
         Link {
             pieces,
             gzip,
+            compact: false,
             resume: None,
         }
     }
@@ -846,6 +888,34 @@ mod tests {
         assert_eq!(second[0]["params"]["payload"]["text"], "b");
     }
     #[test]
+    fn compact_text_is_opt_in_and_scoped_to_one_message_on_one_socket() {
+        let link = Link::from_query(&HashMap::from([
+            ("v".into(), "2".into()),
+            ("delta".into(), "1".into()),
+        ]));
+        let mut out = unheld(link.clone());
+        let send = |out: &mut Outbox, event: &Value| {
+            out.event(event);
+            texts(out).pop().unwrap()
+        };
+        let first = delta(1, "First", "m");
+        assert_eq!(send(&mut out, &first), first);
+        let next = delta(2, " 你好", "m");
+        assert_eq!(
+            send(&mut out, &next),
+            json!({"jsonrpc":"2.0","method":"delta","params":{"seq":2,"text":" 你好"}})
+        );
+        let mut other = delta(3, "Other", "m");
+        other["params"]["session_id"] = json!("other");
+        assert_eq!(send(&mut out, &other), other);
+        let mut different = delta(4, "Private", "m");
+        different["params"]["session_id"] = json!("other");
+        different["params"]["type"] = json!("reasoning.delta");
+        assert_eq!(send(&mut out, &different), different);
+        let mut resumed = unheld(link);
+        assert_eq!(send(&mut resumed, &next), next);
+    }
+    #[test]
     fn a_large_answer_goes_as_compressed_pieces_only_to_a_client_that_takes_them() {
         let answer = json!({"jsonrpc":"2.0","id":"r1","result":{"messages":vec!["the bot reads a page and keeps what matters"; 4000]}});
         let text = format!("{answer}\n");
@@ -874,6 +944,48 @@ mod tests {
         };
         assert!(!gzip);
         assert_eq!(bytes.len(), text.len());
+    }
+    #[tokio::test]
+    async fn ordinary_history_and_visual_frames_shrink_and_round_trip() {
+        let rows: Vec<_> = (0..24)
+            .map(|i| {
+                json!({
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "text": format!("Report #{i} for today's tasks — 已完成"),
+                    "row_id": format!("row-{i}"), "timestamp": 1700000000 + i
+                })
+            })
+            .collect();
+        let history = json!({"jsonrpc":"2.0","id":"r1","result":{"messages":rows}});
+        let visual = json!({"jsonrpc":"2.0","method":"event","params":{"type":"tool.start",
+            "payload":{"name":"hexbot_show_html","args":{"title":"Report","html":
+                (0..100).map(|i| format!("<p>Task {i}</p>")).collect::<String>()}}}});
+        let mut out = unheld(link(true, true));
+        let mut raw = 0;
+        for frame in [&history, &visual] {
+            let text = format!("{frame}\n");
+            assert!(text.len() < LARGE);
+            raw += text.len();
+            assert!(matches!(
+                encode_text(text, &link(true, false)),
+                Encoded::Text(_)
+            ));
+        }
+        out.reply(encode(history.clone(), out.link.clone()).await, false);
+        out.event(&visual);
+        let messages: Vec<_> = std::iter::from_fn(|| out.next()).collect();
+        let wire: usize = messages
+            .iter()
+            .map(|m| match m {
+                Message::Binary(bytes) => bytes.len(),
+                _ => panic!("expected a compressed piece"),
+            })
+            .sum();
+        println!(
+            "History and visual: {raw} uncompressed bytes, {wire} compressed bytes including piece headers"
+        );
+        assert!(wire < raw / 2);
+        assert_eq!(assemble(messages), vec![(1, history), (2, visual)]);
     }
     #[test]
     fn a_background_answer_never_holds_back_events_or_other_answers() {
@@ -1234,6 +1346,23 @@ mod tests {
         outbox.set_paused(true);
         while outbox.next().is_some() {}
         assert!(outbox.background.is_empty());
+    }
+    #[test]
+    fn compact_streams_send_the_first_words_now_and_batch_the_rest() {
+        let mut outbox = Outbox::new(Link {
+            compact: true,
+            ..link(true, true)
+        });
+        outbox.event(&delta(1, "one", "m1"));
+        assert_eq!(outbox.held_until(), None);
+        assert_eq!(sendable(&mut outbox)[0]["params"]["payload"]["text"], "one");
+        outbox.event(&delta(2, "two", "m1"));
+        outbox.event(&delta(3, "three", "m1"));
+        assert!(outbox.held_until().is_some());
+        outbox.event(&delta(4, "next", "m2"));
+        let frames = sendable(&mut outbox);
+        assert_eq!(frames[0]["params"]["text"], "twothree");
+        assert_eq!(frames[1]["params"]["payload"]["text"], "next");
     }
     #[test]
     fn a_lone_delta_waits_briefly_for_the_next_tokens() {

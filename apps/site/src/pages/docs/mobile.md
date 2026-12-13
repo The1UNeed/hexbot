@@ -105,6 +105,7 @@ opens settings, models, plugins (connectors, MCP servers, skills and built-in to
 activity, devices, network, Hex Connect and updates. Settings and
 editors open as cards over the screen you came from. One person owns the daemon; paired devices access that person’s bots and rooms.
 
+The message field and Send stay above the keyboard as you type.
 Rooms take messages while bots work. A bot's chat takes one at a time, so Stop
 replaces Send until its bot finishes. Removing a room's last bot deletes the
 room, and the app asks first.
@@ -120,6 +121,22 @@ message carries only the files picked for it, and files picked for a chat you
 leave without sending are removed from the daemon. Older
 daemons show an update notice for unavailable attachment or job controls.
 
+## On a weak connection
+
+You can switch chats while the app reconnects. If a connection drops or
+your phone sleeps briefly, the app picks up where it left off and retries
+pending sends. It tries for 30 seconds. A new message sent during that time
+gets a fresh 30 seconds. If the app cannot confirm a send, retry the
+unchanged message to keep its ID. An up-to-date daemon uses that ID to
+prevent duplicates in chats and rooms. Keep the app running until it
+confirms the send.
+
+The words in a reply appear while its pictures load. You can reopen photos
+you send from another paired app. If a picture or a [visual](/docs/visuals)
+fails to load, the app tries again and then offers a reload button.
+
+## Notifications
+
 When a bot's [heartbeat](/docs/bots-and-sections#heartbeat) writes to you, a
 bot finishes a reply nobody has seen within a few seconds on any device, or a
 bot has waited 30 seconds for your approval or answer, the phone gets a
@@ -134,7 +151,14 @@ bot's Notify me; while they are off, a banner over the chat list offers to
 turn them on. The notification from the daemon only says one of your
 bots has a message;
 the message stays on your daemon until you open it. Tap it to open that bot's
-chat, on the right daemon if you have several. Each bot's checklist is under
+chat, on the right daemon if you have several.
+
+If Hex Connect cannot accept a notification for an unread reply, a heartbeat
+or a scheduled job's message, the daemon retries for up to six hours, even
+after a restart. Reading the reply on any client stops its retries. A chat
+behind a settings page or on a disconnected phone stays unread.
+
+Each bot's checklist is under
 Heartbeat in its profile. The app does not
 provide computer power controls. For development checks and native simulator flows,
 see `AGENTS.md`, Verify, in the repository.

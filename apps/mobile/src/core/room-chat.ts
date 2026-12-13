@@ -198,6 +198,7 @@ export function roomMessage(event: RoomEvent, room: Room): ChatMessage | null {
   return {
     ...base,
     role: event.kind === 'message.user' ? 'user' : 'assistant',
+    ...(event.kind === 'message.user' && event.payload.input_id && { inputId: event.payload.input_id }),
     text: String(event.payload.text ?? ''),
     sender: event.actor_id ?? undefined,
     ...(asks.length ? { tools: asks } : {}),

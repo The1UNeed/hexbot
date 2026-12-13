@@ -6,6 +6,8 @@ description: Configure a Hexbot bot and keep one ongoing chat with it.
 
 A bot has a name, face, model, soul, skills, and memory. You have one chat with each bot, like a contact in a messaging app. It keeps going: there is no new conversation to start and nothing to archive.
 
+You can start reading a reply as the bot writes it. Pictures and visuals load separately. A notification tells you when the bot finishes if you have notifications turned on and you're away from the chat.
+
 ## Give a bot a role
 
 Use Bot settings to configure how it works:

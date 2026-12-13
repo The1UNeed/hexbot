@@ -678,13 +678,16 @@ export const MessageRow = memo(function MessageRow({
     return null
   }
 
-  // A bot's words show one finished message at a time, never mid-sentence:
-  // while the turn runs, what it is still writing stays behind the status.
-  // Each bubble keeps the history row it came from, which a reaction names.
-  const words: { row?: string; text: string }[] = assistant
+  // Show the current words in the same bubble they will settle into. Only
+  // finished bubbles have a history row the person can react to.
+  const words: { row?: string; text: string; streaming?: boolean }[] = assistant
     ? [
         ...(message.parts ?? []).map((text, index) => ({ row: message.partIds?.[index], text })),
-        ...(message.streaming ? [] : [{ row: message.textId, text: message.text }])
+        {
+          row: message.streaming ? undefined : message.textId,
+          text: message.text,
+          streaming: message.streaming
+        }
       ]
     : [{ row: message.id, text: message.text }]
 
@@ -713,13 +716,14 @@ export const MessageRow = memo(function MessageRow({
   const last = bubbles.length - 1
   const name = bot?.display_name ?? 'Bot'
 
-  // Visuals sit above the bot's final reply, under what it said before. They
-  // take the column's full width; bubbles keep theirs.
-  const visuals = assistant ? visualsOf(message) : []
+  // Give the first words a chance to arrive before starting the bot's
+  // downloads. A reply containing only media shows it when the turn ends.
+  const showMedia = assistant && (!message.streaming || bubbles.length > 0)
+  const visuals = showMedia ? visualsOf(message) : []
 
-  const replied = assistant && !message.streaming && Boolean(message.text.trim())
+  const replied = assistant && Boolean(message.text.trim())
 
-  const column = said.map(({ row, text }, index) => (
+  const column = said.map(({ row, streaming, text }, index) => (
     <div
       className={cn(
         'group/bubble flex gap-1',
@@ -739,7 +743,7 @@ export const MessageRow = memo(function MessageRow({
         >
           {text ? (
             <div className="hex-prose">
-              <Markdown text={text} />
+              <Markdown streaming={streaming} text={text} />
             </div>
           ) : null}
         </div>
@@ -821,7 +825,7 @@ export const MessageRow = memo(function MessageRow({
   // Under the reply: the files the bot shared and what its media tools made. A
   // picture, video or audio file shows or plays there; any other is a card.
   const shared: Attachment[] =
-    assistant && onFile
+    showMedia && onFile
       ? [
           ...filesOf(message).map(file => ({
             id: file.path!,

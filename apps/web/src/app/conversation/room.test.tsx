@@ -1016,6 +1016,35 @@ describe('sending in a room', () => {
     expect(sends(call)).toBe(1)
   })
 
+  it('retries under one id even when identical words land from another client', async () => {
+    const { call } = await mount(() => Promise.reject(new Error('connection closed')))
+    expect(await screen.findByText('Not sent')).toBeVisible()
+
+    const ids = () =>
+      call.mock.calls.filter(([name]) => name === 'hexbot.rooms.send').map(([, p]) => p.input_id)
+
+    const id = ids()[0] as string
+    expect(id).toMatch(/^[\da-f-]{36}$/)
+
+    const landed = (seq: number, input: string) =>
+      act(() =>
+        useRooms.getState().handleEvent('r1', {
+          ...stored(seq, 'hi'),
+          created_at: 1, // The daemon's clock is behind this client's.
+          payload: { input_id: input, text: 'hi' }
+        })
+      )
+
+    landed(1, 'another-id')
+    expect(screen.getByText('Not sent')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Not sent')).toBeVisible()
+    expect(ids()).toEqual([id, id])
+    landed(2, id)
+    expect(screen.queryByTestId('room-unsent')).toBeNull()
+    expect(screen.getAllByText('hi')).toHaveLength(2)
+  })
+
   it('keeps a second identical message that failed, and Retry sends it', async () => {
     let tries = 0
 

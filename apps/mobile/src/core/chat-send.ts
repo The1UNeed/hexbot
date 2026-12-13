@@ -1,12 +1,19 @@
+import { uploadParts } from '../../../web/src/lib/upload-parts'
 import type { Rpc } from './types'
 
-/**
- * One part of a file as base64: 192 KiB in whole groups of four, so each part
- * decodes alone. Small enough to arrive in about 20 s even at 100 kbit/s: the
- * daemon takes a connection silent for 75 s for dead, and hears nothing while
- * a message is still arriving.
- */
-export const PART_CHARS = 256 * 1024
+/** A lost acknowledgement leaves the original key with the draft for Retry. */
+export class UnconfirmedSend extends Error {
+  constructor(readonly inputId: string, message: string) {
+    super(message)
+  }
+}
+
+/** The daemon no longer has this upload. Other files can stay where they are. */
+export class MissingAttachment extends Error {
+  constructor(readonly uploadId: string | undefined) {
+    super('A file was removed from the daemon before sending. Send again.')
+  }
+}
 
 /** Sessions whose daemon refused parts once: they are not asked again. */
 const wholeOnly = new Set<string>()
@@ -59,14 +66,15 @@ export async function attachInParts<T>(
     if (ahead) throw new WholeFilesOnly()
     return rpc<T>(method, { ...params, session_id: sessionId })
   }
-  for (let offset = 0; offset === 0 || offset < payload.length; offset += PART_CHARS) {
+  for (const { offset, size } of uploadParts((payload.length / 4) * 3)) {
     if (!wanted()) throw new Error('The file was taken out.')
+    const end = ((offset + size) / 3) * 4
     try {
       await rpc('attachments.part', {
         session_id: sessionId,
         upload,
-        offset: (offset / 4) * 3,
-        data: payload.slice(offset, offset + PART_CHARS)
+        offset,
+        data: payload.slice((offset / 3) * 4, end)
       })
     } catch (e) {
       if (offset === 0 && unknownMethod(e)) {
@@ -77,8 +85,9 @@ export async function attachInParts<T>(
       throw e
     }
     // Whole only once the daemon has staged it, which for a PDF means drawing its pages.
-    onProgress(payload.length ? Math.min(0.99, (offset + PART_CHARS) / payload.length) : 0.99)
+    onProgress(payload.length ? Math.min(0.99, end / payload.length) : 0.99)
   }
+  if (!wanted()) throw new Error('The file was taken out.')
   return rpc<T>(method, { ...rest, session_id: sessionId, upload })
 }
 export { attachmentPrompt } from '../../../web/src/lib/media'

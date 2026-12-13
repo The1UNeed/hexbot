@@ -11,6 +11,7 @@ import {
 import {
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,10 +20,12 @@ import {
   useSyncExternalStore
 } from 'react'
 
+import { Button } from '../../components/ui/button'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { VISUAL_MAX_HEIGHT } from '../../lib/visual-style'
+import { useConnection } from '../../stores/connection'
 import { useUi } from '../../stores/ui'
 import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
 import { RecentPage } from '../panel/files/recent-page'
@@ -36,6 +39,7 @@ import {
   visualDocument,
   type VisualTheme
 } from './visual'
+import { WhenNearby } from './when-nearby'
 
 import { botBubbleStyle } from './index'
 
@@ -83,24 +87,68 @@ function openLink(url: URL) {
   }
 }
 
-/**
- * A visual's page in a frame sandboxed without allow-same-origin, themed like
- * the app. The frame stays invisible until the page reports its height, then
- * fades in at that height, so nothing jumps into place.
- */
-export function VisualPage({
-  onLink,
-  visual
-}: {
+interface VisualPageProps {
   onLink: (url: URL) => void
   visual: Visual
-}) {
+}
+
+/** A failed iframe navigation can fire load without ever running our bootstrap. */
+export function VisualPage(props: VisualPageProps) {
+  const [attempt, setAttempt] = useState(0)
+  const failed = useCallback(() => setAttempt(value => value + 1), [])
+
+  useEffect(() => {
+    if (attempt < 2) {
+      return
+    }
+
+    // A long outage may outlast both attempts. Only a failed visual needs
+    // a new frame when the connection returns.
+    return useConnection.subscribe((state, previous) => {
+      if (state.connects !== previous.connects) {
+        setAttempt(0)
+      }
+    })
+  }, [attempt])
+
+  return (
+    <WhenNearby label={`Loading ${props.visual.title}`} visual>
+      {attempt < 2 ? (
+        <VisualFrame {...props} key={attempt} onFailure={failed} />
+      ) : (
+        <Button onClick={() => setAttempt(0)} variant="pill">
+          Reload visual
+        </Button>
+      )}
+    </WhenNearby>
+  )
+}
+
+/**
+ * A fresh, opaque sandbox per attempt. Only this instance's bootstrap
+ * receives its link port, even if an earlier frame reports ready late.
+ */
+function VisualFrame({
+  onFailure,
+  onLink,
+  visual
+}: VisualPageProps & { onFailure: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState<number>()
   const theme = useVisualTheme()
   const current = useRef(theme)
   const link = useRef(onLink)
   const clicks = useRef<MessagePort | null>(null)
+
+  useEffect(() => {
+    if (height !== undefined) {
+      return
+    }
+
+    const timer = window.setTimeout(onFailure, 12_000)
+
+    return () => window.clearTimeout(timer)
+  }, [height, onFailure])
 
   useEffect(() => {
     link.current = onLink
@@ -173,8 +221,10 @@ export function VisualPage({
         const next = Number(data.params?.height)
 
         // A hidden tab, or a page of only positioned content, measures 0.
-        if (Number.isFinite(next) && next > 0) {
-          setHeight(Math.min(Math.ceil(next), VISUAL_MAX_HEIGHT))
+        if (Number.isFinite(next) && next >= 0) {
+          setHeight(previous =>
+            next > 0 ? Math.min(Math.ceil(next), VISUAL_MAX_HEIGHT) : (previous ?? FIRST_HEIGHT)
+          )
         }
       } else if (data.method === 'ui/open-link') {
         // A link the page's own script asks for only gets offered; opening

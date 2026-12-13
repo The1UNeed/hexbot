@@ -359,8 +359,9 @@ export function ChatTitle(props: ChatScreenProps) {
  * system: `ChatTitle` and `chatActions` give the route what to put there.
  */
 export function ChatScreen(props: ChatScreenProps) {
+  const paned = useContext(InPane)
   return (
-    <Screen avoidKeyboard edges={['left', 'right']} testID="chat-screen">
+    <Screen avoidKeyboard={!paned} edges={paned ? [] : ['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
     </Screen>
   )
@@ -704,6 +705,9 @@ function ChatBody(props: ChatScreenProps) {
               renderItem={renderItem}
               scrollIndicatorInsets={{ bottom: top, top: dockHeight }}
               testID="chat-transcript"
+              // Keep two screens of lookahead in each direction. Mounting
+              // distant rows also starts their full-size image downloads.
+              windowSize={5}
             />
           </SoftEdges>
         )}
@@ -1026,7 +1030,7 @@ function MessageBubble({
               <MediaAttachment
                 card={card}
                 file={file}
-                key={file.id}
+                key={JSON.stringify([file.id, file.path, file.uri])}
                 load={loadMedia}
                 onOpen={
                   file.kind === 'image' && file.path && onOpenFile

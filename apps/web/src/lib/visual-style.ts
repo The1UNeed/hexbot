@@ -10,7 +10,7 @@ export const visualSizeScript = `
     height = next
     post({ method: 'ui/notifications/size-changed', params: { height: next } })
   }
-  new ResizeObserver(measure).observe(document.documentElement)
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measure).observe(document.documentElement)
   addEventListener('load', measure)`
 
 /** Mix two opaque hex colours like CSS color-mix(in srgb). */

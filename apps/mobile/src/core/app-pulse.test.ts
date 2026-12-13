@@ -40,7 +40,7 @@ vi.mock('expo-status-bar', () => ({ StatusBar: () => null }))
 vi.mock('expo-router', () => ({ router: { navigate: state.navigate }, usePathname: () => state.pathname }))
 vi.mock('expo-linking', () => ({ useURL: () => null }))
 vi.mock('expo-web-browser', () => ({ maybeCompleteAuthSession() {} }))
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'message' }))
+vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }))
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {} }))
 vi.mock('./pickFile', () => ({ pickFile: vi.fn(), pickAttachments: vi.fn() }))
 vi.mock('../screens/MediaAttachment', () => ({ MediaAttachment: () => null }))
@@ -476,6 +476,137 @@ it('a file you send carries the path the daemon gave its upload, so its card pre
   expect(state.chat!.items.find(item => item.kind === 'message' && item.attachments?.length)).toMatchObject({
     attachments: [{ name: 'parts.csv', path: '/chat/attachments/parts.csv' }]
   })
+})
+
+it('retries a lost acknowledgement under the same key with no second upload or interruption', async () => {
+  const { pickAttachments } = await import('./pickFile')
+  vi.mocked(pickAttachments).mockResolvedValueOnce({
+    files: [{ name: 'notes.txt', uri: 'file:///notes.txt', base64: 'YQ==', bytes: 1 }],
+    refused: null
+  })
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'hexbot.info') return { one_chat: true, install_id: 'first', transcript_identity: true }
+    if (method === 'file.attach') return { id: 'staged' }
+    if (method === 'prompt.submit' && calls(method).length === 1) throw new Error('Lost reply')
+    return answer(method, params)
+  })
+  await open('Bot')
+  await screen.findByText('owner history')
+  await act(async () => state.chat!.onAttach!('files'))
+  await waitFor(() => expect(state.chat!.attachments?.[0]?.status).toBe('ready'))
+  await act(async () => state.chat!.onSend('Summarize'))
+  expect(state.chat!.draft).toBe('Summarize')
+  expect(state.chat!.error).toBe('Lost reply')
+  await act(async () => state.chat!.onRetry!())
+  const [first, retry] = calls('prompt.submit').map(([, params]) => params)
+  expect(first).toMatchObject({ attachments: ['staged'], input_id: expect.any(String), interrupt: true })
+  expect(retry).toEqual({ ...first, interrupt: false })
+  expect(calls('attachments.part')).toHaveLength(1)
+  expect(calls('attachments.remove')).toHaveLength(0)
+  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.error).toBeNull()
+  expect(state.chat!.attachments).toEqual([])
+})
+
+it('takes a double tap once and preserves typing done while the answer was missing', async () => {
+  const answer = state.request.getMockImplementation()!
+  let lose!: () => void
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+    method === 'prompt.submit'
+      ? new Promise((_, reject) => { lose = () => reject(new Error('Disconnected')) })
+      : answer(method, params)
+  )
+  await open('Bot')
+  await screen.findByText('owner history')
+  act(() => {
+    state.chat!.onSend('First message')
+    state.chat!.onSend('First message')
+  })
+  act(() => state.chat!.onDraftChange!('Second message'))
+  await act(async () => lose())
+  expect(calls('prompt.submit')).toHaveLength(1)
+  expect(state.chat!.draft).toBe('First message\n\nSecond message')
+})
+
+it('restages only the file that is missing from a refused send', async () => {
+  const { pickAttachments } = await import('./pickFile')
+  vi.mocked(pickAttachments).mockResolvedValueOnce({
+    files: ['one.txt', 'two.txt'].map(name => ({ name, uri: `file:///${name}`, base64: 'YQ==', bytes: 1 })),
+    refused: null
+  })
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'file.attach') return { id: `file-${calls(method).length}` }
+    if (method === 'prompt.submit' && calls(method).length === 1)
+      throw Object.assign(new Error('attachment not found: file-2; attach it again'), { code: 4204 })
+    return answer(method, params)
+  })
+  await open('Bot')
+  await screen.findByText('owner history')
+  await act(async () => state.chat!.onAttach!('files'))
+  await waitFor(() => expect(state.chat!.attachments?.[1]?.status).toBe('ready'))
+  await act(async () => state.chat!.onSend('Compare'))
+  await waitFor(() => expect(calls('file.attach')).toHaveLength(3))
+  await act(async () => state.chat!.onSend('Compare'))
+  expect(calls('file.attach').map(([, p]) => p.name)).toEqual(['one.txt', 'two.txt', 'two.txt'])
+  expect(calls('prompt.submit')[1]![1].attachments).toEqual(['file-1', 'file-3'])
+})
+
+it('uses the stored chat message when a retry finds the first send already reserved', async () => {
+  const answer = state.request.getMockImplementation()!
+  let submitted: string | undefined
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'hexbot.info') return { one_chat: true, install_id: 'first', transcript_identity: true }
+    if (method === 'prompt.submit') {
+      if (submitted) throw Object.assign(new Error('input_id is already reserved'), { code: 4202 })
+      submitted = String(params!.input_id)
+      throw new Error('Lost reply')
+    }
+    if (method === 'hexbot.sections.open' && submitted)
+      return { section: owner, busy: true, messages: [{ role: 'user', text: 'Hello', input_id: submitted }] }
+    return answer(method, params)
+  })
+  await open('Bot')
+  await screen.findByText('owner history')
+  await act(async () => state.chat!.onSend('Hello'))
+  await act(async () => state.chat!.onRetry!())
+  expect(calls('prompt.submit').map(([, p]) => p.input_id)).toEqual([submitted, submitted])
+  expect(screen.getAllByText('Hello')).toHaveLength(1)
+  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.busy).toBe(true)
+  expect(state.chat!.error).toBeNull()
+})
+
+it('clears only the failed room draft that a late event confirms', async () => {
+  rooms = [room]
+  bot.status_detail!.room_id = room.id
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'hexbot.rooms.send') throw new Error('Lost reply')
+    return answer(method, params)
+  })
+  await open()
+  await waitFor(() => expect(state.chat!.title).toBe(room.name))
+  await act(async () => state.chat!.onSend('Hi'))
+  const id = calls('hexbot.rooms.send')[0]![1].input_id
+  expect(id).toEqual(expect.any(String))
+  const arrive = (seq: number, input: string) => act(() =>
+    state.event({
+      type: 'hexbot.rooms.event',
+      payload: {
+        room_id: room.id,
+        event: { seq, actor_kind: 'human', kind: 'message.user', payload: { text: 'Hi', input_id: input } }
+      }
+    })
+  )
+  arrive(1, 'another-client')
+  expect(state.chat!.draft).toBe('Hi')
+  arrive(2, id)
+  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.error).toBeNull()
+  await act(async () => state.chat!.onSend('Hi'))
+  expect(calls('hexbot.rooms.send')[1]![1].input_id).not.toBe(id)
 })
 
 it('keeps distinct ask chip keys across turns that reuse call_0 so both remain independently tappable after settling', async () => {
