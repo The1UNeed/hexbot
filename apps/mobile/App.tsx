@@ -2123,6 +2123,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
         onDismissError={() => mobile.setError(null)}
       />
     ) : null
+  const chatStatus = () => {
+    if (route?.kind !== 'section') return
+    const bot = botByName(route.bot.name) ?? route.bot
+    if (stoppedIn(bot, route.section)) return 'stopped'
+    if (mobile.chat.questions.length || mobile.chat.approvals.some(card => !card.decision))
+      return 'needs_you'
+    return bot.status_detail?.section_id === route.section.id ? bot.status : 'idle'
+  }
   const chat = demoBot ? (
     <ChatScreen
       title={demoBot.name}
@@ -2145,7 +2153,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }
       face={chatFace}
       emotion={emotion}
-      status={route.bot.status}
+      status={chatStatus()}
       opening={mobile.opening}
       intro={
         <View style={{ alignItems: 'center', gap: 4, maxWidth: 320 }}>

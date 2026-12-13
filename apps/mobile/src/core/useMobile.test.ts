@@ -388,15 +388,40 @@ const pulse = (mobile: ReturnType<typeof useMobile>, selected: Bot) => {
 const waiting = (id = 'thread') => ({ ...bot, status: 'needs_you', status_detail: { section_id: id, room_id: null } }) as Bot
 
 describe('actual App Pulse callback and mobile conversation', () => {
+  it('keeps Waiting until both approvals in a reopened room have ended', async () => {
+    const turn = { bot: 'owl', live_session_id: 'room-live', pending_requests: ['first', 'second'] }
+    const owl = { ...bot, status: 'needs_you', status_detail: { room_id: room.id, session_id: 'room-live' } }
+    state.request.mockImplementation((method, params) => {
+      if (method === 'hexbot.bots.list') return { bots: [owl] }
+      if (method === 'hexbot.rooms.get') {
+        state.event({ type: 'approval.request', session_id: 'room-live', payload: { request_id: 'first' } })
+        return { room: { ...room, turns: [turn] } }
+      }
+      return reply(method, params)
+    })
+    const hook = await connected()
+    await act(async () => { await hook.result.current.openRoom(room) })
+    expect(hook.result.current.chat.approvals.map(a => a.requestId)).toEqual(['first'])
+    await act(async () => { await hook.result.current.approval('first', 'once') })
+    expect(hook.result.current.bots[0]?.status).toBe('needs_you')
+    act(() => state.event({ type: 'approval.expire', session_id: 'room-live', payload: { request_id: 'second' } }))
+    expect(hook.result.current.bots[0]?.status).toBe('idle')
+  })
+
   it.each(['approval', 'clarify'] as const)('opens the waiting peer thread and responds to its %s card', async kind => {
     const thread = section('thread', { peer_bot: 'yak' })
     sections = [section('owner'), thread]
+    state.request.mockImplementation((method, params) =>
+      method === 'hexbot.bots.list'
+        ? { bots: [{ ...waiting(), status_detail: { section_id: thread.id, session_id: thread.live_session_id } }] }
+        : reply(method, params)
+    )
     const hook = await connected()
     state.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
       if (method === 'hexbot.sections.open') {
         const chosen = sections.find(s => s.id === params.id) ?? section(String(params.id))
         state.event({ type: kind === 'approval' ? 'approval.request' : 'clarify.request', session_id: chosen.live_session_id, payload: { request_id: 'pending', command: 'pwd', question: 'Which file?', qid: 'file', choices: ['once', 'deny'] } })
-        return { section: chosen, messages: [] }
+        return { section: chosen, messages: [], pending_requests: kind === 'approval' ? ['pending', 'other'] : ['pending'] }
       }
       return reply(method, params)
     })
@@ -404,10 +429,16 @@ describe('actual App Pulse callback and mobile conversation', () => {
     expect(hook.result.current.route).toMatchObject({ kind: 'section', section: { id: 'thread', peer_bot: 'yak' }, bot: { name: 'owl' } })
     const cards = kind === 'approval' ? hook.result.current.chat.approvals : hook.result.current.chat.questions
     expect(cards).toMatchObject([{ requestId: 'pending', sessionId: 'live-thread' }])
+    expect(hook.result.current.bots[0]?.status).toBe('needs_you')
     await act(async () => {
       if (kind === 'approval') await hook.result.current.approval('pending', 'once')
       else await hook.result.current.answer('pending', 'file', 'answer')
     })
+    if (kind === 'approval') {
+      expect(hook.result.current.bots[0]?.status).toBe('needs_you')
+      act(() => state.event({ type: 'approval.expire', session_id: 'live-thread', payload: { request_id: 'other' } }))
+    }
+    expect(hook.result.current.bots[0]?.status).toBe('idle')
     expect(state.request).toHaveBeenCalledWith(kind === 'approval' ? 'approval.respond' : 'clarify.respond', expect.objectContaining({ session_id: 'live-thread', request_id: 'pending' }))
     expect(state.request.mock.calls.some(([m]) => m === 'hexbot.sections.create')).toBe(false)
   })
@@ -2104,6 +2135,32 @@ describe('changes shown before the daemon answers', () => {
 })
 
 describe('reading less', () => {
+  it.each([false, true])('clears Waiting with the last card unless another arrives during a list read (new card: %s)', async renewed => {
+    const owl = { ...bot, status: 'needs_you', status_detail: { session_id: 'live' } }
+    state.request.mockImplementation((method, params) =>
+      method === 'hexbot.bots.list' ? { bots: [owl] } : reply(method, params)
+    )
+    const hook = await connected()
+    const card = (type: string, id: string, session_id = 'live') =>
+      act(() => state.event({ type, session_id, payload: { request_id: id } }))
+    card('clarify.request', 'q')
+    card('approval.request', 'a')
+    card('approval.expire', 'a', 'other')
+    card('clarify.resolved', 'q')
+    expect(hook.result.current.bots[0]?.status).toBe('needs_you')
+    const held = pause('hexbot.bots.list')
+    const read = hook.result.current.refresh()
+    await held.called
+    card('approval.expire', 'a')
+    expect(hook.result.current.bots[0]?.status).toBe('idle')
+    if (renewed) card('approval.request', 'new')
+    await act(async () => {
+      held.resolve({ bots: [owl] })
+      await read
+    })
+    expect(hook.result.current.bots[0]?.status).toBe(renewed ? 'needs_you' : 'idle')
+  })
+
   const listCalls = () =>
     state.request.mock.calls
       .map(([method]) => method as string)

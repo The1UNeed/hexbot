@@ -4,16 +4,14 @@ import { cn } from '../../lib/cn'
 import type { BotStatus } from '../../lib/types'
 
 /**
- * One colour per state, everywhere a bot or room shows one: blue while it
- * works, purple (the accent) when it needs you, red when it stopped, green
- * when it finished and you have not looked yet. The first three colours back
- * the transcript banners and the composer border.
+ * Bots and rooms use blue while working, purple while waiting for you,
+ * red when stopped and green for a finished reply you haven't seen.
  */
 export type DotStatus = 'done' | BotStatus
 
 export const STATUS_TONES: Record<Exclude<DotStatus, 'idle'>, { dot: string; label: string }> = {
   done: { dot: 'bg-success', label: 'Done' },
-  needs_you: { dot: 'bg-accent', label: 'Needs you' },
+  needs_you: { dot: 'bg-waiting', label: 'Needs you' },
   stopped: { dot: 'bg-danger', label: 'Stopped' },
   working: { dot: 'bg-info', label: 'Working' }
 }
@@ -54,7 +52,7 @@ export function StatusDot({
 
 /** The two states that get a word beside an icon; the rest only colour a dot. */
 const TAGS: Partial<Record<DotStatus, { icon: LucideIcon; text: string; word: string }>> = {
-  needs_you: { icon: CircleHelp, text: 'text-accent', word: 'Waiting' },
+  needs_you: { icon: CircleHelp, text: 'text-waiting', word: 'Waiting' },
   working: { icon: Wrench, text: 'text-info', word: 'Working' }
 }
 

@@ -42,7 +42,7 @@ export function WaitingThreads({
           <span className="min-w-0 flex-1 truncate text-[length:var(--text-secondary)]">
             {bot.display_name} is waiting for you
           </span>
-          <span className="shrink-0 text-[length:var(--text-secondary)] font-medium text-accent">
+          <span className="shrink-0 text-[length:var(--text-secondary)] font-medium text-waiting">
             Review
           </span>
         </button>

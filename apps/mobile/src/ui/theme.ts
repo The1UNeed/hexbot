@@ -42,6 +42,7 @@ export interface Palette {
   danger: string
   info: string
   success: string
+  waiting: string
   warning: string
   /** Solid stand-in for glass. */
   chrome: string
@@ -77,6 +78,7 @@ const light: Palette = {
   success: '#16a34a',
   surface: '#ffffff',
   text: '#141414',
+  waiting: '#4f46e5',
   warning: '#b54708'
 }
 
@@ -104,6 +106,7 @@ const dark: Palette = {
   success: '#34c759',
   surface: '#1c1c1e',
   text: '#f4f4f4',
+  waiting: '#8b85ff',
   warning: '#f7b24a'
 }
 

@@ -2,10 +2,11 @@ import type { GatewayEvent } from '@hermes/shared'
 
 import { routeEvent } from '../lib/events'
 import { setActiveRpc } from '../lib/rpc'
-import type { DaemonInfo, Section } from '../lib/types'
+import type { Bot, DaemonInfo, Section } from '../lib/types'
 
+import { useBots } from './bots'
 import { useConnection } from './connection'
-import { liveSectionsOf, useSections } from './sections'
+import { botStatusWithLive, liveSectionsOf, sectionStatusOf, useSections } from './sections'
 import { resetTranscriptEffects, setTranscriptEffects, useTranscripts } from './transcripts'
 
 const section = { id: 'chat', bot: 'owl', live_session_id: 'live', title: 'Chat' } as Section
@@ -30,6 +31,7 @@ let opened: Record<string, unknown>
 let held: Promise<void> | null
 
 beforeEach(() => {
+  useBots.getState().reset()
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(1_000)
   useConnection.setState({
@@ -56,6 +58,79 @@ afterEach(() => {
   vi.useRealTimers()
   setActiveRpc(null)
   resetTranscriptEffects()
+})
+
+describe('the waiting indicator while the bot list catches up', () => {
+  const waiting = {
+    name: 'owl',
+    status: 'needs_you',
+    status_detail: { section_id: 'chat', session_id: 'live' }
+  } as Bot
+
+  const indicators = () => {
+    const live = liveSectionsOf(useTranscripts.getState().bySession)
+    const bot = useBots.getState().byName.owl!
+
+    return [sectionStatusOf(bot, 'chat', live), botStatusWithLive(bot, [section], live)]
+  }
+
+  it('clears both indicators even when a slow list first reports Waiting after the answer', async () => {
+    useBots.setState({ byName: { owl: { ...waiting, status: 'idle' } } })
+    event('message.start')
+    event('clarify.request', {
+      request_id: 'batch',
+      questions: [
+        { qid: 'one', question: 'When?' },
+        { qid: 'two', question: 'Where?' }
+      ]
+    })
+    setActiveRpc({ call: async () => ({ bots: [waiting] }) } as never)
+    const read = useBots.getState().refresh()
+    useTranscripts.getState().answerClarify('live', 'batch', 'one', 'Now')
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+    useTranscripts.getState().answerClarify('live', 'batch', 'two', 'Here')
+    expect(indicators()).toEqual(['idle', 'idle'])
+    await read
+    expect(indicators()).toEqual(['idle', 'idle'])
+    event('message.delta', { text: 'Thanks' })
+    expect(indicators()).toEqual(['working', 'working'])
+  })
+
+  it('keeps waiting on another card, then clears on expiry and accepts a new question', async () => {
+    useBots.setState({ byName: { owl: waiting } })
+    approval('a1')
+    question('q1')
+    event('clarify.resolved', { request_id: 'q1', answers: { q1: 'red' } })
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+    setActiveRpc({ call: async () => ({ bots: [waiting] }) } as never)
+    const read = useBots.getState().refresh()
+    event('approval.expire', { request_id: 'a1' })
+    expect(indicators()).toEqual(['idle', 'idle'])
+    useBots.setState({ byName: { owl: { ...waiting, status: 'working' } } })
+    question('q2')
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+    await read
+    expect(useBots.getState().byName.owl?.status).toBe('needs_you')
+  })
+
+  it('keeps waiting for a second approval when only one card was replayed', async () => {
+    useBots.setState({ byName: { owl: waiting } })
+    approval('a1')
+    opened = { ...opened, busy: true, pending_requests: ['a1', 'a2'] }
+    await useSections.getState().open('chat')
+    event('approval.resolved', { request_id: 'a1', choice: 'once' })
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+    event('approval.expire', { request_id: 'a2' })
+    expect(indicators()).toEqual(['idle', 'idle'])
+  })
+
+  it('leaves a wait in another live session alone', () => {
+    const detail = { ...waiting.status_detail!, session_id: 'new' }
+    useBots.setState({ byName: { owl: { ...waiting, status_detail: detail } } })
+    approval('a1')
+    event('approval.resolved', { request_id: 'a1', choice: 'once' })
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+  })
 })
 
 describe('a card answered or dropped on another app', () => {

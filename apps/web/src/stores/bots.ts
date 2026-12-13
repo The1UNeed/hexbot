@@ -8,6 +8,7 @@ import { useShallow } from 'zustand/react/shallow'
 
 import { botsCreate, botsDelete, botsGet, botsList, botsPin, botsUpdate } from '../lib/api'
 import { CatalogAuthority, type CatalogRead, type ReadOutcome } from '../lib/catalog-authority'
+import { ClearedWaits } from '../lib/cleared-waits'
 import type { Bot, BotCreateInput, BotUpdatePatch, Section } from '../lib/types'
 
 import { connectionRead } from './connection'
@@ -42,6 +43,29 @@ function indexBots(bots: Bot[]): Pick<BotsState, 'byName' | 'order'> {
 }
 
 const authority = new CatalogAuthority()
+let cleared = new ClearedWaits()
+
+/** An in-flight list may already see the next question in the same chat. */
+export function resumeWaiting(sessionId: string) {
+  cleared.resume(sessionId)
+}
+
+/** An answer can arrive before the next bot list, or while an older list is in flight. */
+export function clearWaiting(sessionId: string, sectionId?: string) {
+  cleared.add(sessionId, sectionId)
+
+  const { byName } = useBots.getState()
+
+  for (const bot of Object.values(byName)) {
+    const next = cleared.apply(bot)
+
+    if (next !== bot) {
+      useBots.setState({ byName: { ...byName, [bot.name]: next } })
+
+      return
+    }
+  }
+}
 
 export function botCacheRead(): (id: string) => boolean {
   const connected = connectionRead()
@@ -62,6 +86,7 @@ export const useBots = create<BotsState>((set, get) => {
   async function list() {
     const current = connectionRead()
     const ticket = authority.request()
+    cleared = new ClearedWaits()
     set({ error: null, loading: true })
 
     try {
@@ -71,7 +96,8 @@ export const useBots = create<BotsState>((set, get) => {
         return
       }
 
-      const listed = authority.list(ticket, result.bots ?? [], get().byName, bot => bot.name)
+      const bots = (result.bots ?? []).map(cleared.apply)
+      const listed = authority.list(ticket, bots, get().byName, bot => bot.name)
 
       if (listed) {
         set({
@@ -106,6 +132,7 @@ export const useBots = create<BotsState>((set, get) => {
 
     reset() {
       authority.reset()
+      cleared = new ClearedWaits()
       listing = following = null
       set({
         byName: {},
