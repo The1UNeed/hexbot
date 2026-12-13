@@ -164,6 +164,8 @@ Three nouns, each with one page.
 
 - **Bot:** a profile with a soul (`SOUL.md`), memory (`MEMORY.md`), daily
   notes, skills, a model and an approval mode. No cap on bots.
+- **New bot:** the face itself opens and closes the shape and colour picker.
+  A shuffle icon beside it picks another face at random.
 - **Chat:** one ongoing conversation per bot, like a contact. It never
   ends; older messages are summarised. Deleting the bot deletes it.
 - **Prompt caching is sacred.** Each conversation is one persistent Pi

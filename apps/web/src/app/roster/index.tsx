@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from '@tanstack/react-router'
-import { Hexagon, Pin, Plus, Search, Settings, SquarePen } from 'lucide-react'
+import { Hexagon, Pin, Plus, Search, Settings, Shuffle, SquarePen } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Avatar, PersonAvatar } from '../../components/ui/avatar'
@@ -1061,10 +1061,6 @@ export function RosterColumn() {
   )
 }
 
-/**
- * A new bot's face: the one it was given, a shuffle for another, and every
- * shape and colour behind Change face.
- */
 function NewBotFace({
   onChange,
   onShuffle,
@@ -1078,24 +1074,31 @@ function NewBotFace({
 
   return (
     <div className="grid justify-items-center gap-3">
-      <Avatar
-        className="hex-pop-in size-24"
-        key={`${value.shape}-${value.color}`}
-        name="Preview"
-        style={value}
-      />
-      <div className="flex gap-2">
-        <Button onClick={onShuffle} size="sm" type="button">
-          Shuffle
-        </Button>
-        <Button
+      <div className="relative">
+        <button
           aria-expanded={choosing}
+          aria-label="Change face"
+          className="hex-focus flex cursor-pointer rounded-2xl transition-transform duration-[var(--hex-motion-fast)] motion-safe:hover:scale-105"
           onClick={() => setChoosing(open => !open)}
-          size="sm"
+          title="Change face"
           type="button"
-          variant="ghost"
         >
-          Change face
+          <Avatar
+            className="hex-pop-in size-24"
+            key={`${value.shape}-${value.color}`}
+            name="Preview"
+            style={value}
+          />
+        </button>
+        <Button
+          aria-label="Shuffle face"
+          className="absolute bottom-1 left-full cursor-pointer"
+          onClick={onShuffle}
+          size="icon"
+          title="Shuffle face"
+          type="button"
+        >
+          <Shuffle size={15} />
         </Button>
       </div>
       {choosing ? (
