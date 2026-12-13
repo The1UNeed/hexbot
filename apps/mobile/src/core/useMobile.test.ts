@@ -160,6 +160,37 @@ describe('a socket replaced without a new connection', () => {
     expect(hook.result.current.connects).toBe(before + 1)
     expect(state.request.mock.calls.length).toBe(asked)
   })
+
+  it.each(['chat', 'room'])('reads a visible %s on resume when the phone woke before the link', async kind => {
+    const hook = await connected()
+    await act(async () => {
+      if (kind === 'chat') await hook.result.current.openSection(bot)
+      else await hook.result.current.openRoom(room)
+    })
+    state.request.mockClear()
+    act(() => appState.emit('inactive'))
+    // This event arrived on the old socket, so the daemon won't replay it.
+    const event = {
+      room_id: room.id, seq: 4, kind: 'message.bot', actor_kind: 'bot', actor_id: 'owl', payload: { text: 'Done.' }
+    }
+    act(() => state.event(kind === 'chat'
+      ? { type: 'message.complete', session_id: 'live-owl-chat', payload: { text: 'Done.', done_at: 7 } }
+      : { type: 'hexbot.rooms.event', payload: { room_id: room.id, event } }
+    ))
+    act(() => state.link('down'))
+    act(() => appState.emit('active'))
+    expect(state.request).not.toHaveBeenCalled()
+    expect(hook.result.current.chat.messages.at(-1)?.text).toBe('Done.')
+    act(() => state.link('up'))
+    if (kind === 'room') expect(hook.result.current.rooms[0]?.unread_count).toBe(0)
+    const receipt = kind === 'chat'
+      ? ['hexbot.sections.mark_read', { id: 'owl-chat', done_at: 7 }]
+      : ['hexbot.rooms.mark_read', { id: room.id, seq: 4 }]
+    expect(state.request.mock.calls).toEqual([receipt])
+    act(() => state.link('down'))
+    act(() => state.link('up'))
+    expect(state.request.mock.calls).toEqual([receipt])
+  })
 })
 
 describe('mobile navigation while a bot lookup waits', () => {

@@ -672,6 +672,32 @@ export function useMobile() {
       pendingCards.current.set(sessionId, pending)
     } else pendingCards.current.delete(sessionId)
   }, [])
+  const observedFinish = useRef<Section['done_at']>(null)
+  const readOnResume = useRef(false)
+  /** A phone can wake before the socket resumes. Recheck visibility then,
+   * using only the latest message actually shown in the open chat or room. */
+  const readOpenChat = useCallback(() => {
+    const target = routeRef.current
+    readOnResume.current = session.current?.client.linkState === 'down'
+    if (!target || !canSeeChat()) return
+    if (target.kind === 'room') {
+      const id = target.room.id
+      const seq = roomEvents.current.at(-1)?.seq
+      if (!seq) return
+      void rpc('hexbot.rooms.mark_read', { id, seq }).catch(() => {})
+      setRooms(list => {
+        const room = list.find(r => r.id === id)
+        if (!room?.unread_count || (room.unread_seq ?? 0) > seq) return list
+        return list.map(r => r === room ? { ...r, unread_count: 0 } : r)
+      })
+      return
+    }
+    if (target.section.id !== readIdRef.current) return
+    // A reconnect can replay this request after a different reply has arrived.
+    const done_at = observedFinish.current
+    if (done_at !== null)
+      void rpc('hexbot.sections.mark_read', { id: target.section.id, done_at: done_at ?? null }).catch(() => {})
+  }, [rpc])
   const syncRoom = useCallback(
     async (id: string) => {
       const sequence = ++openSequence.current
@@ -777,10 +803,7 @@ export function useMobile() {
         const updated = { kind: 'room' as const, room }
         routeRef.current = updated
         setRoute(updated)
-        if (events.length && canSeeChat()) {
-          void rpc('hexbot.rooms.mark_read', { id, seq: events.at(-1)!.seq }).catch(() => {})
-          setRooms(list => list.map(r => (r.id === id && r.unread_count ? { ...r, unread_count: 0 } : r)))
-        }
+        readOpenChat()
       } finally {
         if (sequence === openSequence.current) {
           loadingEvents.current = null
@@ -789,7 +812,7 @@ export function useMobile() {
         }
       }
     },
-    [rpc, restorePending]
+    [rpc, readOpenChat, restorePending]
   )
   type SectionOpenResult = HistoryRead & {
     section: Section
@@ -803,18 +826,7 @@ export function useMobile() {
     cursor?: string
     result?: SectionOpenResult
   }
-  const observedFinish = useRef<Section['done_at']>(null)
   const retryHistory = useRef<(() => void) | null>(null)
-  /** Marks the open chat read while it is on screen: the app in front, no page over it. */
-  const readOpenChat = useCallback(() => {
-    const target = routeRef.current
-    if (target?.kind !== 'section' || target.section.id !== readIdRef.current || !canSeeChat())
-      return
-    // A reconnect can replay this request after a different reply has arrived.
-    const done_at = observedFinish.current
-    if (done_at !== null)
-      void rpc('hexbot.sections.mark_read', { id: target.section.id, done_at: done_at ?? null }).catch(() => {})
-  }, [rpc])
   const syncChat = useCallback(
     async (initialFailure: string | null = null, preloaded?: PreloadedSection) => {
       const target = routeRef.current
@@ -1173,17 +1185,10 @@ export function useMobile() {
       if (chatCovered.current === covered) return
       chatCovered.current = covered
       setOnScreen(onScreenId())
-      if (covered) return
-      readOpenChat()
-      const target = routeRef.current
-      const seq = roomEvents.current.at(-1)?.seq
-      if (target?.kind === 'room' && seq && canSeeChat())
-        void rpc('hexbot.rooms.mark_read', { id: target.room.id, seq }).catch(() => {})
+      if (!covered) readOpenChat()
     },
-    [readOpenChat, rpc]
+    [readOpenChat]
   )
-  const readRef = useRef(readOpenChat)
-  readRef.current = readOpenChat
   // Clear the dot with the last card, before the batched list refresh.
   const finishCard = useCallback((sessionId: string, requestId: string, sectionId?: string) => {
     const pending = pendingCards.current.get(sessionId)
@@ -1368,11 +1373,8 @@ export function useMobile() {
           const incoming = p.event as RoomEvent
           if (!incoming || roomEvents.current.some(e => e.seq === incoming.seq)) return
           roomEvents.current.push(incoming)
-          // Read as it lands, unless a page or another chat covers the room.
-          if (canSeeChat())
-            void rpc('hexbot.rooms.mark_read', { id: target.room.id, seq: incoming.seq }).catch(
-              () => {}
-            )
+          // A log refresh acknowledges its buffered events together.
+          if (!replayingRoom.current) readOpenChat()
         }
         setChat(c =>
           reduceRoom(
@@ -1679,6 +1681,7 @@ export function useMobile() {
           if (link === 'up') {
             setConnects(count => count + 1)
             retryHistory.current?.()
+            if (readOnResume.current) readOpenChat()
             void offerSharesRef.current()
           }
         }
@@ -1688,7 +1691,7 @@ export function useMobile() {
       await selectDaemon(daemon.id)
       await next.connect()
     },
-    [onEvent, releaseStaged, clearModels, cancelNavigation, leave, setReturn]
+    [onEvent, releaseStaged, clearModels, cancelNavigation, leave, setReturn, readOpenChat]
   )
   useEffect(() => {
     mounted.current = true
@@ -1706,7 +1709,7 @@ export function useMobile() {
         const alreadyOpen = session.current?.client.connectionState === 'open'
         void session.current?.connect().catch(e => setError(errorText(e)))
         setOnScreen(onScreenId())
-        if (alreadyOpen) readRef.current()
+        if (alreadyOpen) readOpenChat()
         if (alreadyOpen && botsRef.current.some(b => b.status === 'stopped')) {
           void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)
         }
@@ -1724,7 +1727,7 @@ export function useMobile() {
       session.current?.stop()
       if (refreshTimer.current) clearTimeout(refreshTimer.current)
     }
-  }, [activate])
+  }, [activate, readOpenChat])
   const accept = useCallback(
     async (result: { daemon: SavedDaemon; token: string }) => {
       await saveDaemon(result.daemon, result.token)
