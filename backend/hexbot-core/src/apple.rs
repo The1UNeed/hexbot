@@ -7,7 +7,7 @@
 //!   in config.yaml, set by the owner from any app;
 //! - a user's Mac: its desktop app keeps the switches, asks natively before
 //!   turning one on, and offers them with its computer
-//!   (`hexbot.computers.attach`, `mac_apps`). They sit on Let bots work here.
+//!   (`hexbot.computers.attach`, `mac_apps`). They sit on Share terminal.
 //!
 //! A bot needs both: the connector, and a Mac that shares the app. It never
 //! needs the Mac as one of its environments: reaching a calendar is not a

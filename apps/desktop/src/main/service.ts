@@ -66,7 +66,7 @@ export async function uninstallService(
 export async function serviceStatus(
   file = servicePath(), targetPlatform = process.platform,
   run: (command: string, args: string[]) => Promise<unknown> = exec
-): Promise<{ installed: boolean; running: boolean }> {
+): Promise<{ installed: boolean; running: boolean; pid?: number }> {
   if (targetPlatform === 'darwin') {
     const content = await readFile(file, 'utf8').catch(() => '')
     const homes = [...content.matchAll(/<key>HEXBOT_HOME<\/key>\s*<string>([^<]*)<\/string>/g)]
@@ -76,8 +76,10 @@ export async function serviceStatus(
     for (const domain of launchdDomains()) {
       try {
         const output = await run('launchctl', ['print', `${domain}/app.hexbot.daemon`]) as { stdout?: string }
-        if (output?.stdout?.split('\n').some(line => line.trim() === 'state = running'))
-          return { installed: true, running: true }
+        if (output?.stdout?.split('\n').some(line => line.trim() === 'state = running')) {
+          const pid = Number(output.stdout.match(/^\s*pid = (\d+)\s*$/m)?.[1])
+          return { installed: true, running: true, ...(pid > 0 && { pid }) }
+        }
       } catch {}
     }
   } else if (targetPlatform === 'linux') {

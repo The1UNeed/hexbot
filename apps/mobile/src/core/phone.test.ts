@@ -36,6 +36,8 @@ vi.mock('expo-calendar/legacy', () => ({
   updateEventAsync: async (...args: unknown[]) => void native.updated.push(args),
   deleteEventAsync: async (...args: unknown[]) => void native.deleted.push(args)
 }))
+const health = vi.hoisted(() => ({ requestAccess: vi.fn(), today: vi.fn() }))
+vi.mock('expo', () => ({ requireNativeModule: () => health }))
 vi.mock('expo-location', () => ({
   Accuracy: { Balanced: 3 },
   requestForegroundPermissionsAsync: async () => ({ granted: native.granted }),
@@ -157,6 +159,31 @@ describe('what this phone shares', () => {
     })
   })
 
+  it('scopes Health to this pairing and discards a reading revoked in flight', async () => {
+    const on = await setShare('health', true, { calendar: false, location: false }, 'one')
+    expect(health.requestAccess).toHaveBeenCalledOnce()
+    expect((await loadShares('one')).health).toBe(true)
+    expect((await loadShares('two')).health).toBeFalsy()
+    await offerPhone(rpc, on)
+    expect(rpc).toHaveBeenCalledWith(
+      'hexbot.computers.attach',
+      expect.objectContaining({ phone_health: true })
+    )
+    const request = { app: 'health', action: 'today', kind: 'phone', request_id: 'r' }
+    await answerPhone(rpc, request, await loadShares('two'))
+    expect(health.today).not.toHaveBeenCalled()
+    health.today.mockResolvedValueOnce({ steps: 860 })
+    await answerPhone(rpc, request, on)
+    expect(replies.at(-1)?.result).toMatchObject({ steps: 860 })
+    let current = on
+    health.today.mockImplementationOnce(async () => {
+      current = { ...on, health: false }
+      return { steps: 1000 }
+    })
+    await answerPhone(rpc, request, on, () => current)
+    expect(replies.at(-1)).toEqual({ request_id: 'r', error: 'Apple Health sharing stopped.' })
+  })
+
   it('answers calendar work on the phone', async () => {
     const listed = await ask('calendar', 'list', { from: '2026-12-08', to: '2026-12-08' })
     expect(listed.request_id).toBe('r1')
@@ -198,7 +225,7 @@ describe('what this phone shares', () => {
     await answerPhone(rpc, { action: 'list', app: 'calendar', kind: 'phone', request_id: 'r3' }, { calendar: false, location: true })
     expect(replies.at(-1)!.error).toMatch(/does not share its calendar/)
     await answerPhone(rpc, { action: 'search', app: 'mail', kind: 'phone', request_id: 'r4' }, { calendar: true, location: true })
-    expect(replies.at(-1)!.error).toMatch(/only its calendar and where it is/)
+    expect(replies.at(-1)!.error).toMatch(/does not share/)
     // Work for a computer is not the phone's.
     rpc.mockClear()
     await answerPhone(rpc, { command: 'ls', kind: 'terminal', request_id: 'r5' }, { calendar: true, location: true })

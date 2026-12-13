@@ -1154,6 +1154,7 @@ fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
     }
     let phone_app = match id {
         "phone_calendar" => Some("calendar"),
+        "phone_health" => Some("health"),
         "location" => Some("location"),
         _ => None,
     };

@@ -11,6 +11,7 @@ import {
   ipcMain,
   nativeTheme,
   powerMonitor,
+  session,
   shell,
   type Rectangle,
   type Tray
@@ -39,6 +40,7 @@ import { setBadge, showOverlay, validBadge } from './badge'
 import { OAuthReturns } from './oauth-return'
 import { pair, pairingReply, pairWithGrant, type GrantPairOptions, type PairOptions } from './pair'
 import { installService, serviceStatus, uninstallService } from './service'
+import { installScreenTools } from './screen'
 import { ThisComputer, type ComputerShare } from './computer'
 import { createTray, setComputerActivity } from './tray'
 import { crashReportsAvailable, setCrashReports, startCrashReports } from './crash-reports'
@@ -449,6 +451,7 @@ function registerIpc(): void {
     if (!url) throw new Error('This system has no notification settings to open')
     await shell.openExternal(url)
   })
+  handle('hexbot:screen:show', showWindow)
   handle('hexbot:computer:state', () => thisComputer.state())
   handle('hexbot:computer:allow', (_event, value: unknown) =>
     thisComputer.allow(value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
@@ -542,6 +545,14 @@ else {
     installAppProtocol(rendererDirectory, existsSync)
     daemon = new DaemonManager(undefined, async () => (await serviceStatus()).installed)
     registerIpc()
+    installAppProtocol(rendererDirectory, existsSync, session.fromPartition('hexbot-screen').protocol)
+    installScreenTools(
+      () => mainWindow,
+      join(currentDirectory, '../preload/index.js'),
+      webDevUrl,
+      appId,
+      () => daemon.status().state
+    )
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(
         applicationMenuTemplate(

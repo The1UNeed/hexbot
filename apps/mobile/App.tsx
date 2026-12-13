@@ -26,6 +26,8 @@ import { router, usePathname } from 'expo-router'
 import * as ExpoLinking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
+import { composerTools } from '../web/src/lib/composer-tools'
+import type { SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
 import { offersComputer } from './src/core/computer'
 import { waitingStatus } from './src/core/status'
@@ -2175,6 +2177,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
         ) : undefined
       }
       onAttach={source => act(() => attach(source))}
+      loadTools={async () => {
+        const bot = route.bot.name
+        const [plugins, { skills }] = await Promise.all([
+          mobile.rpc<PluginsList>('hexbot.plugins.list'),
+          mobile.rpc<{ skills: SkillInfo[] }>('hexbot.skills.list', { bot })
+        ])
+        return composerTools(bot, plugins, skills)
+      }}
       onOpenComputer={
         offersComputer(mobile.computersListed, route.bot) ? () => setComputerOpen(true) : undefined
       }
@@ -2219,7 +2229,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     canSharePhone() && !demo
       ? {
           ...mobile.phoneShares,
-          onChange: (what: 'calendar' | 'location', on: boolean) =>
+          onChange: (what: 'calendar' | 'location' | 'health', on: boolean) =>
             void mobile
               .setPhoneShare(what, on)
               .catch(error =>

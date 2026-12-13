@@ -6,7 +6,7 @@
 
 import type { PairingReply } from '@hermes/shared'
 
-import type { ComputerRequest } from './types'
+import type { Bot, ComputerRequest } from './types'
 
 export interface DaemonProgress {
   message: string
@@ -68,7 +68,28 @@ export interface ComputerShare {
   terminal: boolean
 }
 
+export type ScreenBot = Pick<Bot, 'avatar' | 'display_name' | 'face' | 'name'>
+export interface ScreenResult {
+  bot?: string
+  text: string
+  images: string[]
+}
+export interface ScreenSettings {
+  driver: boolean
+  failure: string
+  granted: boolean
+  shortcut: string
+}
 export interface HexbotBridge {
+  pickScreen?(bots: ScreenBot[]): Promise<ScreenResult | null>
+  /** The macOS keyboard shortcut and System Settings guides. */
+  screen?: {
+    showChat(): Promise<void>
+    state(): Promise<ScreenSettings>
+    register(value: string): Promise<ScreenSettings>
+    permissions(target: 'driver' | 'screen' | 'disk' | 'host-disk'): Promise<void>
+    onShortcut(callback: () => void): () => void
+  }
   /** This computer as one of the user's computers; apps from before computers leave it out. */
   computer?: {
     /** Turn the terminal or desktop on (asks first) or off. */

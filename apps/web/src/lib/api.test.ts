@@ -9,9 +9,14 @@ import {
   PART_BYTES,
   WholeFilesOnly
 } from './api'
-import { rpcCall } from './rpc'
+import { activeRpc, rpcCall } from './rpc'
 
-vi.mock('./rpc', () => ({ rpcCall: vi.fn() }))
+vi.mock('./rpc', () => {
+  const rpcCall = vi.fn()
+  const client = { call: rpcCall }
+
+  return { activeRpc: vi.fn(() => client), rpcCall }
+})
 
 describe('attachment size limits', () => {
   it.each([
@@ -87,6 +92,20 @@ describe('attachment size limits', () => {
       attachFile('older-chat', new File(['hello'], 'small.txt'), { ahead: true })
     ).rejects.toBeInstanceOf(WholeFilesOnly)
     expect(vi.mocked(rpcCall).mock.calls.map(([method]) => method)).toEqual(['attachments.part'])
+  })
+
+  it('stops a screenshot upload between parts if the active daemon changes', async () => {
+    vi.mocked(rpcCall).mockReset().mockResolvedValue({})
+    const other = vi.fn()
+    const file = new File([new Uint8Array(PART_BYTES + 1)], 'screen.png', { type: 'image/png' })
+
+    await expect(
+      attachFile('session', file, {
+        onProgress: () => vi.mocked(activeRpc).mockReturnValueOnce({ call: other } as never)
+      })
+    ).rejects.toThrow('connection changed')
+    expect(rpcCall).toHaveBeenCalledTimes(1)
+    expect(other).not.toHaveBeenCalled()
   })
 
   it('sends nothing more once nobody wants the file', async () => {

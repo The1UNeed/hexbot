@@ -20,6 +20,7 @@ import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 import { useVisuals } from '../../stores/visuals'
 import { ChatChooser } from '../chat-chooser'
+import { QuickAsk } from '../quick-ask'
 
 import { ConversationColumn } from './index'
 
@@ -91,11 +92,12 @@ function Roster() {
   return null
 }
 
-async function mount(initial = '/b/owl/s/old') {
+async function mount(initial = '/b/owl/s/old', shortcut = false) {
   const root = createRootRoute({
     component: () => (
       <>
         <Roster />
+        {shortcut && <QuickAsk />}
         <ChatChooser />
         <Outlet />
       </>
@@ -553,7 +555,7 @@ it('retains legacy chat input, attachments and the failed draft for manual resen
   const view = await mount('/b/owl/s/canonical')
   expect(await screen.findByText('canonical history')).toBeVisible()
   expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled()
-  expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Add files, screenshots, skills or plugins' })).toBeEnabled()
   expect(view.container.querySelector('input[type=file]')).not.toBeNull()
   const composer = screen.getByRole('textbox', { name: 'Message' })
   fireEvent.change(composer, { target: { value: 'Healthy owner reply' } })
@@ -1235,4 +1237,34 @@ it('direct peer Close Chat does not navigate to / when superseded by a newer bot
     chosen = await yakPromise
   })
   expect((chosen as null | Section)?.id).toBe('yak-chat')
+})
+
+it('refuses the shortcut before capture if the daemon could send the existing draft attachments', async () => {
+  const pickScreen = vi.fn()
+  const showChat = vi.fn()
+  let trigger!: () => Promise<void>
+
+  vi.stubGlobal('hexbot', {
+    pickScreen,
+    screen: {
+      showChat,
+      onShortcut: (run: typeof trigger) => {
+        trigger = run
+
+        return () => {}
+      }
+    }
+  })
+
+  try {
+    useBots.setState({ order: ['owl'] })
+    useConnection.setState({ status: 'connected' })
+    await mount('/search', true)
+    await act(() => trigger())
+    expect(screen.getByText('Update the daemon to use the screenshot shortcut.')).toBeVisible()
+    expect(pickScreen).not.toHaveBeenCalled()
+    expect(calls('prompt.submit')).toHaveLength(0)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

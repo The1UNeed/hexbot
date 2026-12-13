@@ -31,6 +31,8 @@ mod attachments;
 mod connector_tool;
 #[path = "runtime_delegation.rs"]
 mod delegation;
+#[path = "runtime_health.rs"]
+mod health_tool;
 #[path = "runtime_identity.rs"]
 mod identity;
 #[path = "runtime_location.rs"]
@@ -2182,6 +2184,9 @@ impl Runtime {
             }
             if mail_tool::messages_offered(&self.home, bot)? {
                 tools.push(mail_tool::messages_descriptor());
+            }
+            if own && overrides.is_none() && health_tool::offered(&self.home, bot)? {
+                tools.push(health_tool::descriptor());
             }
             if location_tool::offered(&self.home, bot)? {
                 tools.push(location_tool::descriptor());
@@ -6867,6 +6872,7 @@ impl Runtime {
             vault_tool::RELEASE => self.vault_release(s, args),
             mail_tool::NAME => self.mail_tool(s, args).await,
             mail_tool::MESSAGES => self.messages_tool(s, args).await,
+            health_tool::NAME => self.health_tool(s, args).await,
             location_tool::NAME => self.location_tool(s, args).await,
             name if workspace_tool::tool(name).is_some() => {
                 self.workspace_tool(s, name, args).await
@@ -9258,7 +9264,8 @@ fn tool_context(name: &str, args: &Value) -> String {
         "hexbot_react" => "emoji",
         "hexbot_bots" | "hexbot_rooms" | "hexbot_jobs" | "hexbot_settings" | "hexbot_heartbeat"
         | "hexbot_plugins" | "hexbot_vault" | "hexbot_passwords" | "hexbot_mail"
-        | "computer_use" | "hexbot_discord" | "hexbot_messages" | "hexbot_location" => "action",
+        | "computer_use" | "hexbot_discord" | "hexbot_messages" | "hexbot_location"
+        | "hexbot_health" => "action",
         // The action, as the app words the step: "Reading a document".
         name if workspace_tool::tool(name).is_some() => "action",
         "hexbot_notify" => "message",

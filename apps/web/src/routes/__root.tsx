@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react'
 import { ChatChooser } from '../app/chat-chooser'
 import { ConnectionLost, useConnectionLost } from '../app/connection-lost'
 import { ConnectionNotice, useConnectionNotice } from '../app/connection-notice'
+import { QuickAsk } from '../app/quick-ask'
 import { RestartCountdown } from '../app/update-everything'
 import { UpdateInstalling, useUpdateInstalling } from '../app/update-installing'
 import { cancelConfirm, ConfirmHost } from '../components/ui/confirm'
@@ -267,6 +268,7 @@ function RootLayout() {
       <div className="contents" inert={lost || installing}>
         {needsConnection ? null : <Outlet />}
         <ChatChooser />
+        <QuickAsk />
         {/* A question asked of a daemon that is gone is not answered: the
             page stays, but nothing destructive is confirmed until it is back. */}
         <ConfirmHost blocked={lost || installing || notice === 'lost'} />

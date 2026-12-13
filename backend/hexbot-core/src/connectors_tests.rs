@@ -188,6 +188,7 @@ async fn catalog_shapes_and_errors_match_clients() {
             "notion",
             "github",
             "x_search",
+            "phone_health",
             "phone_calendar",
             "location",
             "apple_calendar",
@@ -1856,6 +1857,7 @@ async fn connectors_on_your_devices_are_ready_to_give_to_a_bot() {
     let h = home.path();
     for id in [
         "phone_calendar",
+        "phone_health",
         "location",
         "apple_calendar",
         "apple_reminders",

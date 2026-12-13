@@ -763,7 +763,7 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
         .execute_batch(
             "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
                ('mac','MacBook','desktop','h1','alice',0),
-               ('phone','Pixel','mobile','h2','alice',1);",
+               ('phone','iPhone','mobile','h2','alice',1);",
         )
         .unwrap();
     let asked = Arc::new(Mutex::new(vec![]));
@@ -774,7 +774,7 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
         ),
         (
             "phone",
-            json!({"phone_location":true,"os":"Android","name":"Pixel"}),
+            json!({"phone_location":true,"phone_health":true,"os":"iOS","name":"iPhone"}),
         ),
     ] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -817,6 +817,7 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
                         json!({"messages": [{"id": "42", "subject": "Lunch", "from": "Ana <ana@example.com>"}]})
                     }
                     (Some("mail"), Some("deliver")) => json!({"sent": p["args"]["send"], "id": ""}),
+                    (Some("health"), Some("today")) => json!({"steps":1250}),
                     (Some("location"), Some("where")) => {
                         json!({"latitude": -36.85, "longitude": 174.76, "accuracy_m": 12, "place": {"city": "Auckland"}})
                     }
@@ -1019,4 +1020,65 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
         "{}",
         mac.message
     );
+}
+
+#[tokio::test]
+async fn health_requires_a_live_grant_even_in_an_open_chat() {
+    let (home, runtime, _hub) = setup();
+    let h = home.path();
+    crate::connectors::set_enabled(h, "owl", "phone_health", true).unwrap();
+    let requests = paired_devices(h);
+    let _id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let args = json!({"action":"today"});
+    assert!(
+        runtime
+            .tool(&s, "hexbot_health", &json!({"action":"write"}))
+            .await
+            .is_err()
+    );
+    let result = runtime.tool(&s, "hexbot_health", &args).await.unwrap();
+    assert_eq!(result["summary"]["steps"], 1250);
+    crate::connectors::set_enabled(h, "owl", "phone_health", false).unwrap();
+    assert!(runtime.tool(&s, "hexbot_health", &args).await.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn revoking_location_before_the_phone_replies_withholds_the_position() {
+    let (home, runtime, _hub) = setup();
+    let h = home.path();
+    crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
+    let _id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    paired_devices(h);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::machines::attach(
+        h,
+        "alice",
+        "phone",
+        crate::machines::connection_id(),
+        tx,
+        &json!({"phone_location": true, "os": "iOS"}),
+    )
+    .unwrap();
+    let args = json!({"action":"where"});
+    let (answer, ()) = tokio::join!(runtime.tool(&s, "hexbot_location", &args), async {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = &frame["params"]["payload"];
+        assert_eq!(request["app"], "location");
+        crate::connectors::set_enabled(h, "owl", "location", false).unwrap();
+        crate::machines::reply(
+            h,
+            "phone",
+            &json!({
+                "request_id": request["request_id"], "result":{"latitude":1}
+            }),
+        )
+        .unwrap();
+    });
+    assert_eq!(answer.unwrap_err().code, 4210);
 }

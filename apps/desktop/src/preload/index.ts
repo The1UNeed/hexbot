@@ -1,7 +1,8 @@
 import type { PairingReply } from '@hermes/shared'
 import { contextBridge, ipcRenderer } from 'electron'
 
-const metadata = ipcRenderer.sendSync('hexbot:metadata') as {
+const panel = process.argv.includes('--hexbot-screen-panel')
+const metadata = panel ? null : ipcRenderer.sendSync('hexbot:metadata') as {
   e2eTarget?: string
   platform: NodeJS.Platform
   version: string
@@ -40,6 +41,16 @@ function validUpdateState(value: unknown): boolean {
 }
 const hexbot = Object.freeze({
   ...metadata,
+  pickScreen: (bots: unknown) => ipcRenderer.invoke('hexbot:screen:pick', bots),
+  ...(metadata?.platform === 'darwin' && {
+    screen: Object.freeze({
+      state: () => ipcRenderer.invoke('hexbot:screen:state'),
+      showChat: () => ipcRenderer.invoke('hexbot:screen:show'),
+      register: (value: string) => ipcRenderer.invoke('hexbot:screen:register', value),
+      permissions: (target: string) => ipcRenderer.invoke('hexbot:screen:permissions', target),
+      onShortcut: (callback: () => void) => listen('hexbot:screen:shortcut', callback)
+    })
+  }),
   // This computer as one of the user's computers (src/main/computer.ts).
   computer: Object.freeze({
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
@@ -139,4 +150,13 @@ const hexbot = Object.freeze({
       if (typeof value === 'boolean') callback(value)
     })
 })
-contextBridge.exposeInMainWorld('hexbot', hexbot)
+if (panel) {
+  contextBridge.exposeInMainWorld('hexbotPanel', {
+    mount: (callback: (data: unknown) => void) => {
+      const off = listen('hexbot:panel:data', callback)
+      ipcRenderer.send('hexbot:panel', 'ready')
+      return off
+    },
+    action: (kind: string, value: unknown) => ipcRenderer.send('hexbot:panel', kind, value)
+  })
+} else contextBridge.exposeInMainWorld('hexbot', hexbot)

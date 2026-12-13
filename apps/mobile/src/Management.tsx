@@ -2,7 +2,7 @@ import { USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Linking, StyleSheet, View } from 'react-native'
+import { Linking, Platform, StyleSheet, View } from 'react-native'
 import {
   Banner,
   BotFace,
@@ -469,13 +469,16 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
   const host = list.find(c => c.kind === 'host')
   const devices = list.filter(c => c.kind === 'device')
   const label = (c: Computer) => (c.kind === 'vm' ? "The bots' computer" : c.name)
-  // One switch per bot: the computer as one of its environments, where its
-  // terminal works. Its screen comes with the Computer Use plugin.
+  // Older clients share the terminal grant with Computer Use.
   const bots = (c: Computer) =>
     c.terminal.available || c.terminal.bots.length ? (
       <Group
-        footer="With the Computer Use plugin, a bot also sees and uses this computer's screen where it is shared."
-        title={`${label(c)} · Works here`}
+        footer={
+          c.desktop.assigned
+            ? 'Commands run as you, outside the sandbox.'
+            : "With the Computer Use plugin, a bot also sees and uses this computer's screen where it is shared."
+        }
+        title={`${label(c)} · ${c.desktop.assigned ? 'Terminal' : 'Works here'}`}
       >
         {mobile.bots.map(b => {
           const on = c.terminal.bots.includes(b.name)
@@ -484,9 +487,16 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
               disabled={offline || (!on && !c.terminal.available)}
               key={b.name}
               onValueChange={next =>
-                call('hexbot.computers.grant', { computer: c.id, capability: 'terminal', bot: b.name, on: next })
+                call('hexbot.computers.grant', {
+                  computer: c.id,
+                  capability: 'terminal',
+                  bot: b.name,
+                  on: next
+                })
               }
-              subtitle={c.desktop.bots.includes(b.name) ? 'Computer Use' : undefined}
+              subtitle={
+                !c.desktop.assigned && c.desktop.bots.includes(b.name) ? 'Computer Use' : undefined
+              }
               testID={`computers-${c.id}-terminal-${b.name}`}
               title={b.display_name}
               value={on}
@@ -644,6 +654,43 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
       </Group>
       {devices.map(d => (
         <View key={d.id}>
+          {d.desktop.assigned && (d.desktop.available || d.desktop.assigned.length > 0) ? (
+            <Group
+              title={`${label(d)} · Screen`}
+              footer="Screen access also needs Computer Use in Plugins. You can grant it without terminal access."
+            >
+              {mobile.bots.map(b => {
+                const on = d.desktop.assigned!.includes(b.name)
+                return (
+                  <SwitchRow
+                    disabled={offline || (!on && !d.desktop.available)}
+                    key={b.name}
+                    onValueChange={next => {
+                      const grant = { computer: d.id, capability: 'screen', bot: b.name, on: next }
+                      if (next && d.desktop.computer_use?.includes(b.name) === false) {
+                        const current = mobile.sameSession()
+                        confirm(
+                          'Turn on Computer Use',
+                          `${b.display_name} will have access to ${d.name} and any other shared screens already assigned to this bot. Terminal access stays unchanged.`,
+                          () => {
+                            if (current()) call('hexbot.computers.grant', { ...grant, enable_computer_use: true })
+                          }
+                        )
+                      } else call('hexbot.computers.grant', grant)
+                    }}
+                    subtitle={
+                      d.desktop.available && on && !d.desktop.bots.includes(b.name)
+                        ? 'Computer Use is off'
+                        : undefined
+                    }
+                    testID={`computers-${d.id}-screen-${b.name}`}
+                    title={b.display_name}
+                    value={on}
+                  />
+                )
+              })}
+            </Group>
+          ) : null}
           {bots(d)}
           {apps(d)}
         </View>
@@ -651,6 +698,74 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
     </>
   )
 }
+function PhoneBots({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
+  const { calendar, location, health } = mobile.phoneShares
+  const [plugins, setPlugins] = useState<PluginsList['connectors']>([])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const { connection, connects, rpc } = mobile
+  const sharing = !!(calendar || location || health)
+  useEffect(() => {
+    if (!sharing || connection !== 'connected') return
+    let current = true
+    void rpc<PluginsList>('hexbot.plugins.list').then(
+      result => {
+        if (current) setPlugins(result.connectors)
+      },
+      () => {
+        if (current) setError('Could not load bot access. Reopen Environments to try again.')
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [connects, connection, rpc, sharing])
+
+  const toggle = async (id: string, bot: string, enabled: boolean) => {
+    setBusy(true)
+    setError('')
+    try {
+      await rpc('hexbot.connectors.set_for_bot', { id, bot, enabled })
+      setPlugins((await rpc<PluginsList>('hexbot.plugins.list')).connectors)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const shared = new Set([
+    calendar && 'phone_calendar',
+    location && 'location',
+    health && 'phone_health'
+  ])
+  if (!sharing) return null
+  return (
+    <>
+      {error ? <Banner message={error} tone="danger" testID="phone-bot-error" /> : null}
+      {plugins
+        .filter(p => shared.has(p.id))
+        .map(p => (
+          <Group
+            key={p.id}
+            title={`Bots with ${p.name}`}
+            footer="These plugin switches apply to every device sharing this information with this daemon."
+          >
+            {mobile.bots.map(bot => (
+              <SwitchRow
+                disabled={busy || connection !== 'connected'}
+                key={bot.name}
+                onValueChange={on => void toggle(p.id, bot.name, on)}
+                title={bot.display_name}
+                testID={`phone-${p.id}-${bot.name}`}
+                value={p.bots.includes(bot.name)}
+              />
+            ))}
+          </Group>
+        ))}
+    </>
+  )
+}
+
 export function Management({
   panel: requested,
   onClose,
@@ -676,8 +791,9 @@ export function Management({
   /** What this phone shares with bots; leave out where it can't share. */
   phoneShares?: {
     calendar: boolean
+    health?: boolean
     location: boolean
-    onChange: (what: 'calendar' | 'location', on: boolean) => void
+    onChange: (what: 'calendar' | 'location' | 'health', on: boolean) => void
   }
   /** This phone's own anonymous usage data switch; leave out where it can't send. */
   phoneUsage?: { available: boolean; on: boolean; setOn: (on: boolean) => void }
@@ -1629,7 +1745,7 @@ export function Management({
         <>
           {phoneShares ? (
             <Group
-              footer="This phone becomes one of your environments: bots you give Phone calendar or Location in Plugins reach them while Hexbot is open here. Where it is is read only when a bot asks."
+              footer="Only while Hexbot is open here. Readings go to your daemon and the chosen bot’s model provider. Turn sharing off at any time."
               title="This phone"
             >
               <SwitchRow
@@ -1641,11 +1757,22 @@ export function Management({
               <SwitchRow
                 onValueChange={on => phoneShares.onChange('location', on)}
                 testID="settings-phone-location"
-                title="Share where it is with bots"
+                title="Location"
+                subtitle="Find this phone’s location on request."
                 value={phoneShares.location}
               />
+              {Platform.OS === 'ios' ? (
+                <SwitchRow
+                  onValueChange={on => phoneShares.onChange('health', on)}
+                  testID="settings-phone-health"
+                  title="Apple Health"
+                  subtitle="Today’s steps, active energy and average heart rate, including synced Apple Watch data."
+                  value={!!phoneShares.health}
+                />
+              ) : null}
             </Group>
           ) : null}
+          {phoneShares ? <PhoneBots key={mobile.active?.deviceId} mobile={mobile} /> : null}
           <Computers mobile={mobile} />
         </>
       )

@@ -78,9 +78,9 @@ it('finds an SSH-installed launchd service in the user domain', async () => {
     const status = await serviceStatus(file, 'darwin', async (command, args) => {
       calls.push([command, ...args])
       if (args[1]?.startsWith('gui/')) throw new Error('No GUI session')
-      return { stdout: '\tstate = running\n' }
+      return { stdout: '\tstate = running\n\tpid = 1234\n' }
     })
-    expect(status).toEqual({ installed: true, running: true })
+    expect(status).toEqual({ installed: true, running: true, pid: 1234 })
     expect(calls).toEqual([
       ['launchctl', 'print', `gui/${process.getuid!()}/app.hexbot.daemon`],
       ['launchctl', 'print', `user/${process.getuid!()}/app.hexbot.daemon`]

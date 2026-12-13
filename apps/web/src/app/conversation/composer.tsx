@@ -1,4 +1,4 @@
-import { ArrowUp, Plus, Square } from 'lucide-react'
+import { ArrowUp, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
 import { Spinner } from '../../components/ui/spinner'
@@ -26,7 +26,7 @@ export interface ComposerShellProps {
   className?: string
   /** The chat's notices (`NoticeDock`), floating just above the field. */
   dock?: ReactNode
-  onAttach?: () => void
+  addMenu?: ReactNode
   /** Without it the pill has no Send, as in a room that is a Discord channel. */
   onSend?: () => void
   /** A room's Stop. A bot's chat has none: Recall takes a message back. */
@@ -58,7 +58,7 @@ export function ComposerShell({
   children,
   className,
   dock,
-  onAttach,
+  addMenu,
   onSend,
   onStop,
   sending = false,
@@ -96,16 +96,7 @@ export function ComposerShell({
       >
         {speaking ? (
           <VoiceBar voice={voice!} />
-        ) : onAttach ? (
-          <button
-            aria-label="Attach files"
-            className="hex-glass-press hex-focus grid size-[30px] shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-foreground hover:bg-foreground/10"
-            onClick={onAttach}
-            type="button"
-          >
-            <Plus size={16} />
-          </button>
-        ) : (
+        ) : addMenu ?? (
           <span className="w-2" />
         )}
         {/* Always here, so the draft, its cursor and the file picker stay. */}

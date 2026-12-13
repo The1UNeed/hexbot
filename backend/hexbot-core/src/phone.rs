@@ -1,5 +1,5 @@
-//! What the user's phone shares with bots: its calendar, for
-//! `hexbot_calendar`, and where it is, for `hexbot_location`. The mobile app
+//! The phone can share its calendar, location and, on iPhone, today's
+//! Apple Health summary. The mobile app
 //! shares each once the user turns it on in its own settings and the phone
 //! allows it, and offers them on its connection to the daemon
 //! (`hexbot.computers.attach`); the daemon sends it each request there
@@ -20,17 +20,20 @@ pub(crate) const CONNECTOR: &str = "phone_calendar";
 /// allow Hexbot in the phone's settings, and a position takes a moment.
 const WAIT: Duration = Duration::from_secs(90);
 
-/// What a request names (`calendar`, `location`) as what the phone shares.
+/// What a request names (`calendar`, `location`, `health`) as what the phone shares.
 pub(crate) fn share_of(app: &str) -> Option<&'static str> {
     match app {
         "calendar" => Some(machines::PHONE_CALENDAR),
+        "health" => Some(machines::PHONE_HEALTH),
         "location" => Some(machines::PHONE_LOCATION),
         _ => None,
     }
 }
 
-fn what(app: &str) -> &'static str {
-    if app == "location" {
+pub(crate) fn what(app: &str) -> &'static str {
+    if app == "health" {
+        "Apple Health summary"
+    } else if app == "location" {
         "its location"
     } else {
         "its calendar"
@@ -77,7 +80,7 @@ pub(crate) fn pick(
     }
 }
 
-/// Runs one action (`app` is `calendar` or `location`) on the phone
+/// Runs one action (`calendar`, `location` or `health`) on the phone
 /// `device` (`device:<id>`) for `bot`.
 pub(crate) async fn call(
     home: &Path,

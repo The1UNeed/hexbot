@@ -36,12 +36,17 @@ impl Runtime {
         if !s.tools.iter().any(|t| t["name"] == NAME) {
             return Err(Error::new(4210, "This tool is disabled for this section."));
         }
-        if !offered(&self.home, &s.bot)? {
-            return Err(Error::new(
-                4210,
-                "Location isn't on for you. The user turns it on for you in Settings, Plugins.",
-            ));
-        }
+        let check = || {
+            if offered(&self.home, &s.bot)? {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    4210,
+                    "Location isn't on for you. The user turns it on for you in Settings, Plugins.",
+                ))
+            }
+        };
+        check()?;
         let action = required(args, "action")?;
         if action != "where" {
             return Err(Error::new(
@@ -106,6 +111,7 @@ impl Runtime {
             .await?;
             (device, name, out)
         };
+        check()?;
         if !out.is_object() {
             out = json!({"position": out});
         }

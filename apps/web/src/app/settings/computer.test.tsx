@@ -2,6 +2,7 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, vi } from 'vitest'
 
+import { confirm } from '../../components/ui/confirm'
 import {
   computersForget,
   computersGrant,
@@ -207,7 +208,57 @@ describe('Settings, Environments', () => {
     }
   })
 
-  it('offers Computer Use here only once bots may work on this computer', async () => {
+  it('grants a paired screen independently and keeps offline grants revocable', async () => {
+    vi.mocked(computersList)
+      .mockResolvedValueOnce({
+        computers: computers({
+          device: {
+            desktop: { ...cap([]), assigned: [] },
+            terminal: cap([], false),
+            online: true
+          }
+        })
+      })
+      .mockResolvedValue({
+        computers: computers({
+          device: {
+            desktop: { ...cap([], false), assigned: ['owl'] },
+            terminal: cap([], false)
+          }
+        })
+      })
+    render(<ComputerSettings />)
+    const name = 'Owl can use the screen on MacBook'
+    fireEvent.click(await screen.findByRole('switch', { name }))
+    await waitFor(() =>
+      expect(computersGrant).toHaveBeenCalledWith('device:mac', 'screen', 'owl', true)
+    )
+    await waitFor(() => expect(screen.getByRole('switch', { name })).toBeChecked())
+    fireEvent.click(screen.getByRole('switch', { name }))
+    await waitFor(() =>
+      expect(computersGrant).toHaveBeenLastCalledWith('device:mac', 'screen', 'owl', false)
+    )
+  })
+
+  it('asks before also turning on Computer Use for a screen', async () => {
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers({ device: { desktop: { ...cap([]), assigned: [], computer_use: [] } } })
+    })
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    render(<ComputerSettings />)
+    const toggle = await screen.findByRole('switch', { name: 'Owl can use the screen on MacBook' })
+    await act(async () => {
+      fireEvent.click(toggle)
+    })
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(computersGrant).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(computersGrant).toHaveBeenCalledWith('device:mac', 'screen', 'owl', true, true)
+    )
+  })
+
+  it('offers Computer Use without terminal access', async () => {
     const off = {
       desktop: false,
       desktopNote: null,
@@ -217,7 +268,7 @@ describe('Settings, Environments', () => {
       terminal: false
     }
 
-    const allow = vi.fn(async () => ({ ...off, terminal: true }))
+    const allow = vi.fn(async (change: Partial<typeof off>) => ({ ...off, ...change }))
 
     ;(window as unknown as { hexbot: unknown }).hexbot = {
       computer: { allow, state: async () => off }
@@ -233,8 +284,9 @@ describe('Settings, Environments', () => {
         name: "Let Computer Use reach this computer's screen"
       })
 
-      expect(screenSwitch).toBeDisabled()
-      expect(screen.getByText(/Turn on Let bots work here first/)).toBeInTheDocument()
+      expect(screenSwitch).toBeEnabled()
+      fireEvent.click(screenSwitch)
+      await waitFor(() => expect(allow).toHaveBeenCalledWith({ desktop: true }))
       fireEvent.click(screen.getByRole('switch', { name: 'Let bots work on this computer' }))
       await waitFor(() => expect(allow).toHaveBeenCalledWith({ terminal: true }))
       await waitFor(() =>
@@ -353,10 +405,9 @@ describe('Settings, Environments', () => {
     })
     render(<ComputerSettings />)
     expect(await screen.findByText('Mac apps on studio')).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: 'Share Calendar on studio with bots' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
+    expect(
+      screen.getByRole('switch', { name: 'Share Calendar on studio with bots' })
+    ).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('switch', { name: 'Share Mail on studio with bots' }))
     await waitFor(() =>
       expect(computersSet).toHaveBeenCalledWith('host', { mac_apps: ['calendar', 'mail'] })

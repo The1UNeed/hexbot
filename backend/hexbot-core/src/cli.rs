@@ -29,7 +29,7 @@ pub const USAGE: &str = concat!(
     "hexbot bots primary [NAME]\n",
     "hexbot heartbeat on | off | status BOT | now BOT | set BOT TEXT\n",
     "hexbot computer [on | off | restart | reset | pause | resume | size small|medium|large]\n",
-    "hexbot computers [list] | give|take COMPUTER BOT | vm on|off | host desktop on|off | forget COMPUTER\n",
+    "hexbot computers [list] | give|take COMPUTER [screen] BOT | vm on|off | host desktop on|off | forget COMPUTER\n",
     "hexbot rooms list\n",
     "hexbot plugins [list [--bot NAME]] | assign connector|skill|package ID [BOT ...]\n",
     "hexbot devices list | revoke ID\n",
@@ -87,6 +87,16 @@ fn command(args: &[String]) -> Result<(&'static str, Value)> {
         ["computers", verb @ ("give" | "take"), computer, bot] => Ok((
             "hexbot.computers.grant",
             json!({"computer":computer,"capability":"terminal","bot":bot,"on":*verb == "give"}),
+        )),
+        [
+            "computers",
+            verb @ ("give" | "take"),
+            computer,
+            "screen",
+            bot,
+        ] => Ok((
+            "hexbot.computers.grant",
+            json!({"computer":computer,"capability":"screen","bot":bot,"on":*verb == "give"}),
         )),
         ["computers", "vm", toggle @ ("on" | "off")] => Ok((
             "hexbot.computers.set",
@@ -694,6 +704,13 @@ mod usage_data_tests {
             (
                 "hexbot.computers.grant",
                 json!({"computer":"device:mac","capability":"terminal","bot":"owl","on":false})
+            )
+        );
+        assert_eq!(
+            command(&args(&["computers", "give", "device:mac", "screen", "owl"])).unwrap(),
+            (
+                "hexbot.computers.grant",
+                json!({"computer":"device:mac","capability":"screen","bot":"owl","on":true})
             )
         );
         assert_eq!(

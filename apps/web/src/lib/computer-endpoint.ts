@@ -57,6 +57,7 @@ async function offerNow(): Promise<void> {
       mac_apps: current.macApps ?? [],
       name: current.name,
       os: current.os,
+      screen_grants: true,
       terminal: current.terminal
     })
     offered = current.terminal || current.desktop ? current : null

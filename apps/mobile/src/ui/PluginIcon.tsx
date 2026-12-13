@@ -32,6 +32,7 @@ const GLYPHS: Record<string, IconName> = {
   'folder-search': 'folder-open-outline',
   'git-pull-request': 'git-pull-request-outline',
   globe: 'globe-outline',
+  heart: 'heart-outline',
   hexagon: 'cube-outline',
   image: 'image-outline',
   inbox: 'file-tray-outline',

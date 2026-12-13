@@ -272,14 +272,6 @@ export function useMobile() {
   const phoneSharesRef = useRef(phoneShares)
   phoneSharesRef.current = phoneShares
   const phoneLoaded = useRef<Promise<PhoneShares> | null>(null)
-  if (!phoneLoaded.current) phoneLoaded.current = loadShares()
-  // Settings shows what was saved before any daemon answers, offline too.
-  useEffect(() => {
-    const loading = phoneLoaded.current
-    void loading?.then(shares => {
-      if (phoneLoaded.current === loading) setPhoneShares(shares)
-    })
-  }, [])
   /**
    * Files uploaded here for a message that was not sent, by session: their
    * ids, or `all` on a daemon from before `attachments.remove`.
@@ -394,19 +386,28 @@ export function useMobile() {
   // before phones refuses, and the phone simply shares nothing there.
   const offerSharesRef = useRef(async () => {})
   offerSharesRef.current = async () => {
-    const shares = await (phoneLoaded.current ?? loadShares())
+    const loading = phoneLoaded.current
+    const connection = session.current
+    if (!loading) return
+    const shares = await loading
+    if (loading !== phoneLoaded.current || connection !== session.current) return
+    phoneSharesRef.current = shares
     setPhoneShares(shares)
-    if (!shares.calendar && !shares.location) return
+    if (!shares.calendar && !shares.location && !shares.health) return
     await offerPhone(rpc, shares).catch(() => undefined)
   }
   const setPhoneShare = useCallback(
     async (what: keyof PhoneShares, on: boolean) => {
       // From what was saved, even before it reached the screen, and after
       // any change still being made, so two quick ones both count.
-      const before = phoneLoaded.current ?? loadShares()
-      const change = before.then(saved => setShare(what, on, saved))
+      const connection = session.current
+      const pairing = connection?.daemon.deviceId
+      if (!pairing || !connection) throw new Error('Connect this phone first.')
+      const before = phoneLoaded.current ?? loadShares(pairing)
+      const change = before.then(saved => setShare(what, on, saved, pairing))
       phoneLoaded.current = change.catch(() => before)
       const next = await change
+      if (connection !== session.current) return
       phoneSharesRef.current = next
       setPhoneShares(next)
       if (session.current?.client.connectionState === 'open')
@@ -1111,7 +1112,13 @@ export function useMobile() {
           session.current === asked
             ? rpc(method, params, timeoutMs, options)
             : Promise.reject(new Error('The selected daemon changed.'))
-        if (p.kind === 'phone') void answerPhone(reply, p, phoneSharesRef.current).catch(() => undefined)
+        if (p.kind === 'phone') {
+          const current = (): PhoneShares =>
+            AppState.currentState === 'active' && session.current === asked
+              ? phoneSharesRef.current
+              : { calendar: false, location: false }
+          void answerPhone(reply, p, current(), current).catch(() => undefined)
+        }
         return
       }
       // A message for a conversation not on screen pops up now, while the app is
@@ -1414,6 +1421,14 @@ export function useMobile() {
       session.current?.stop()
       setError(null)
       setActive(daemon)
+      // Each pairing needs its own consent, including after a re-pair.
+      phoneSharesRef.current = { calendar: false, location: false }
+      setPhoneShares(phoneSharesRef.current)
+      const loading = loadShares(daemon.deviceId)
+      phoneLoaded.current = loading
+      void loading.then(shares => {
+        if (phoneLoaded.current === loading) setPhoneShares(shares)
+      })
       setComputer(null)
       setComputersState(null)
       setComputerNotices([])
