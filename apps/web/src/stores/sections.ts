@@ -1524,10 +1524,7 @@ export type LiveSections = Record<string, BotStatus>
 export function liveSectionsOf(
   bySession: Record<
     string,
-    Pick<
-      Transcript,
-      'approvals' | 'clarifies' | 'pending' | 'settled' | 'sectionId' | 'streamingMessageId'
-    >
+    Pick<Transcript, 'approvals' | 'clarifies' | 'pending' | 'sectionId' | 'streamingMessageId'>
   >
 ): LiveSections {
   const live: LiveSections = {}

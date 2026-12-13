@@ -112,7 +112,7 @@ export interface Transcript {
    * names one is older than that event and cannot bring the card back.
    */
   settled?: string[]
-  /** A read lists every pending request, even when only one card is replayed. */
+  /** Still-open requests from the last read, including cards that weren't replayed. */
   pending?: string[]
   /**
    * Cards history rebuilt that already stood in for a live copy, as
@@ -538,15 +538,12 @@ export const clarifyWaiting = (clarify: ClarifyRequest) =>
 export function needsAnswer({
   approvals,
   clarifies,
-  pending,
-  settled
-}: Pick<Transcript, 'approvals' | 'clarifies' | 'pending' | 'settled'>) {
+  pending
+}: Pick<Transcript, 'approvals' | 'clarifies' | 'pending'>) {
   return (
     clarifies.some(clarifyWaiting) ||
     approvals.some(item => !item.decision) ||
-    Boolean(
-      pending?.some(id => !settled?.includes(id) && !clarifies.some(card => card.requestId === id))
-    )
+    Boolean(pending?.some(id => !clarifies.some(card => card.requestId === id)))
   )
 }
 
@@ -557,7 +554,11 @@ export function needsAnswer({
 function settledCard(transcript: Transcript, requestId: string): Transcript {
   return transcript.settled?.includes(requestId)
     ? transcript
-    : { ...transcript, settled: [...(transcript.settled ?? []), requestId].slice(-100) }
+    : {
+        ...transcript,
+        pending: transcript.pending?.filter(id => id !== requestId),
+        settled: [...(transcript.settled ?? []), requestId].slice(-100)
+      }
 }
 
 /**
@@ -639,7 +640,12 @@ function names(card: ApprovalRequest) {
  * longer waits on goes, and a turn it says is over ends. Answered cards stay,
  * and so does anything that arrived during the read, which is newer.
  */
-function reconcile(transcript: Transcript, { busy, pending, readAt }: OpenSnapshot): Transcript {
+function reconcile(
+  transcript: Transcript,
+  { busy, pending: listed, readAt }: OpenSnapshot
+): Transcript {
+  const pending = listed?.filter(id => !transcript.settled?.includes(id))
+
   const stale = (card: { receivedAt: number; requestId: string }) =>
     pending !== undefined && card.receivedAt < readAt && !pending.includes(card.requestId)
 
@@ -1026,7 +1032,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
               ),
               clarifies: (existing?.clarifies ?? []).filter(clarifyWaiting),
               settled: existing?.settled,
-              pending: snapshot?.pending,
+              pending: snapshot && (existing?.pending ?? snapshot.pending),
               context: existing?.context ?? null,
               messages,
               status: existing?.status ?? null
@@ -1093,7 +1099,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
                 ...(roomTurnId ? { roomTurnId } : {}),
                 clarifies: (existing?.clarifies ?? []).filter(clarifyWaiting),
                 settled: existing?.settled,
-                pending: snapshot?.pending,
+                pending: snapshot && (existing?.pending ?? snapshot.pending),
                 context: existing?.context ?? null,
                 messages: initial,
                 status: existing?.status ?? null

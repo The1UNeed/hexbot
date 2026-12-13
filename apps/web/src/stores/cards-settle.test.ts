@@ -122,6 +122,15 @@ describe('the waiting indicator while the bot list catches up', () => {
     expect(indicators()).toEqual(['needs_you', 'needs_you'])
     event('approval.expire', { request_id: 'a2' })
     expect(indicators()).toEqual(['idle', 'idle'])
+
+    // The original requests must stay gone once they fall out of the replay history.
+    for (let i = 0; i < 100; i++) {
+      const id = `later-${i}`
+      approval(id)
+      event('approval.resolved', { request_id: id, choice: 'once' })
+    }
+
+    expect(indicators()).toEqual(['idle', 'idle'])
   })
 
   it('keeps the list status when another client answers a card we never saw', async () => {
@@ -255,6 +264,7 @@ describe('reading a section again', () => {
       release()
       await read
       expect(transcript().clarifies.filter(card => !card.expired && !card.answers.q1)).toEqual([])
+      expect(transcript().pending).toEqual([])
       expect(status()).toBeUndefined()
     }
   )
