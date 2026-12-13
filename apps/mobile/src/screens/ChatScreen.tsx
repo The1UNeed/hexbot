@@ -176,7 +176,7 @@ export interface ChatScreenProps {
   opening?: boolean
   hasEarlier?: boolean
   loadingEarlier?: boolean
-  onLoadEarlier?: () => void
+  onLoadEarlier?: () => Promise<void>
 
   error?: string | null
   /**
@@ -371,22 +371,42 @@ function ChatBody(props: ChatScreenProps) {
   const {
     archived,
     busy,
-    error,
     face,
     hasEarlier,
     items,
     loadingEarlier,
     members,
     onLoadEarlier,
-    onDismissError,
-    onRetry,
     opening,
     title,
     waiting
   } = props
   const room = !!members
+  // A failed page belongs to its place in the conversation. Retry that page
+  // without reconnecting and reopening the chat at the newest message.
+  const first = items[0]?.id
+  const [failedBefore, setFailedBefore] = useState<string>()
+  const history = useRef({ offset: 0, height: 0, content: Infinity, touch: Infinity, pending: false })
+  const loadEarlier = async () => {
+    // Another scroll event can arrive before loadingEarlier renders.
+    if (!onLoadEarlier || history.current.pending) return
+    history.current.pending = true
+    setFailedBefore(undefined)
+    try {
+      await onLoadEarlier()
+    } catch {
+      setFailedBefore(first)
+    } finally {
+      history.current.pending = false
+    }
+  }
+  const canLoadEarlier = hasEarlier && !loadingEarlier && failedBefore !== first
+  const retryEarlier = !props.error && hasEarlier && failedBefore && failedBefore === first
+  const error = retryEarlier ? 'Couldn’t load earlier messages' : props.error
+  const onRetry = retryEarlier ? loadEarlier : props.onRetry
+  const onDismissError = retryEarlier ? () => setFailedBefore(undefined) : props.onDismissError
   // A stopped turn's error, in plain words and with where its fix is.
-  const explained = error && props.errorBot ? explainError(error, props.errorBot) : null
+  const explained = props.error && props.errorBot ? explainError(props.error, props.errorBot) : null
   const theme = useTheme()
   const keyboard = useKeyboardVisible()
   const insets = useSafeAreaInsets()
@@ -617,16 +637,11 @@ function ChatBody(props: ChatScreenProps) {
           <SoftEdges key="transcript">
             <FlatList
               ListFooterComponent={
-                hasEarlier && onLoadEarlier ? (
+                hasEarlier ? (
                   <View style={styles.earlier}>
-                    <Button
-                      busy={loadingEarlier}
-                      busyLabel="Loading…"
-                      label="Show earlier messages"
-                      onPress={onLoadEarlier}
-                      testID="chat-load-earlier"
-                      variant="plain"
-                    />
+                    <Text accessibilityLiveRegion="polite" tone="muted" variant="caption">
+                      {loadingEarlier ? 'Loading earlier messages…' : ''}
+                    </Text>
                   </View>
                 ) : undefined
               }
@@ -641,6 +656,34 @@ function ChatBody(props: ChatScreenProps) {
               keyExtractor={entryKey}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
+              // The inverted list moves toward older messages as its offset grows.
+              // A layout change alone (including the Retry notice) must never fetch.
+              onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+                const up = contentOffset.y > Math.max(0, history.current.offset)
+                history.current.offset = contentOffset.y
+                const end = contentSize.height - layoutMeasurement.height
+                if (canLoadEarlier && up && end > 0 && end - contentOffset.y <= layoutMeasurement.height * 0.2) {
+                  loadEarlier()
+                }
+              }}
+              // A short page can't scroll. Let a pull down reveal its earlier messages.
+              onLayout={event => {
+                history.current.height = event.nativeEvent.layout.height
+              }}
+              onContentSizeChange={(_, height) => {
+                history.current.content = height
+              }}
+              onTouchStart={event => {
+                history.current.touch = event.nativeEvent.touches[0]?.pageY ?? Infinity
+              }}
+              onTouchMove={event => {
+                const { content, height, touch } = history.current
+                const finger = event.nativeEvent.touches[0]
+                if (canLoadEarlier && content <= height && finger && finger.pageY > touch + 10) {
+                  history.current.touch = Infinity
+                  loadEarlier()
+                }
+              }}
               onScrollToIndexFailed={info => {
                 // Rows far up are not measured yet: get near, then try again.
                 list.current?.scrollToOffset({

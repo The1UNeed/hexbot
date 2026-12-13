@@ -31,6 +31,7 @@ import { useUi } from '../../stores/ui'
 import { AskRows } from './asking-row'
 import { ClarifyCard } from './clarify-card'
 import { composerFieldClass, ComposerShell, fitField } from './composer'
+import { useHistoryScroll } from './history-scroll'
 import { useNotificationsNotice, useToolsNotice, waitingNotice } from './notices/chat-notices'
 import { NoticeDock } from './notices/notice-dock'
 import { useSearchJump } from './search-jump'
@@ -46,7 +47,6 @@ import {
   bubbleClass,
   CardRow,
   DaySeparator,
-  LoadEarlierMessages,
   Markdown,
   separates,
   transcriptClass,
@@ -338,7 +338,6 @@ export function RoomConversation() {
   const viewport = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
   const [composerBox, composerHeight] = useHeight<HTMLDivElement>()
-  const earlierAnchor = useRef<{ height: number; top: number } | null>(null)
   // Keep the first shown event while live events append, so reading older messages stays put.
   const [historyWindow, setWindow] = useState({ room: roomId, first: events.at(-60)?.seq })
   const first = historyWindow.room === roomId ? historyWindow.first : events.at(-60)?.seq
@@ -375,28 +374,13 @@ export function RoomConversation() {
   useSearchJump(viewport, start)
 
   const loadEarlier = () => {
-    const node = viewport.current
-
-    if (node) {
-      earlierAnchor.current = { height: node.scrollHeight, top: node.scrollTop }
-    }
-
     setWindow({ room: roomId, first: events[Math.max(0, start - 60)]?.seq })
   }
 
-  useLayoutEffect(() => {
-    const node = viewport.current
-    const anchor = earlierAnchor.current
+  const history = useHistoryScroll(viewport, roomId, first, start > 0 ? loadEarlier : undefined)
 
-    if (node && anchor) {
-      node.scrollTop = anchor.top + node.scrollHeight - anchor.height
-    }
-
-    earlierAnchor.current = null
-  }, [first, roomId])
   useLayoutEffect(() => {
     atBottom.current = true
-    earlierAnchor.current = null
   }, [roomId])
   // Messages that arrive after the room opened spring in; history is drawn still.
   const opened = useRef({ at: Date.now(), id: roomId })
@@ -726,6 +710,7 @@ export function RoomConversation() {
         onScroll={event => {
           const node = event.currentTarget
           atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80
+          history.onScroll(node)
         }}
         top={
           <>
@@ -763,10 +748,10 @@ export function RoomConversation() {
             </div>
           </>
         }
+        viewportProps={history.edgeProps}
         viewportRef={viewport}
       >
         <div className={transcriptClass}>
-          {start > 0 ? <LoadEarlierMessages onClick={loadEarlier} /> : null}
           {[
             ...shown.flatMap((event, index) => {
               const previous = shown[index - 1]

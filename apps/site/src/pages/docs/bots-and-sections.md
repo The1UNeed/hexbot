@@ -74,6 +74,8 @@ Right-click a bot or a room in the sidebar to pin it, mark it as read, rename it
 
 Select a bot in the sidebar to open its chat and carry on where you left off. Closing the app or restarting the daemon does not end it. Behind the chat is one persistent Pi conversation.
 
+Chats and rooms open on the newest messages. As you scroll up, earlier messages load automatically above the ones you're reading.
+
 Changes reach the chat at different times:
 
 | Change                                         | When the chat has it                                                                                                              |
@@ -136,7 +138,7 @@ In the web and desktop apps, choose the panel button at the top right of a bot's
 
 ## Search a chat
 
-In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (show earlier ones to search further back on the phone).
+In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (scroll up in the room to search further back on the phone).
 
 ## Recall a message
 

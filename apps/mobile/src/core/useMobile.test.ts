@@ -2195,6 +2195,7 @@ describe('reading less', () => {
     expect(state.request).toHaveBeenCalledWith('hexbot.sections.history', {
       id: 'owl-chat',
       history_before: 'b1:page',
+      history_bytes: 192 * 1024,
       history_limit: 100
     })
     expect(hook.result.current.chat.messages.map(m => m.text)).toEqual([

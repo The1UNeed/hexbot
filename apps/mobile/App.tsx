@@ -1878,6 +1878,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
 
   const conversation = {
     items,
+    hasEarlier: mobile.hasEarlier,
+    loadingEarlier: mobile.loadingEarlier,
+    onLoadEarlier: mobile.loadEarlier,
     onOpenSearch: () => setSearchOpen(true),
     focus,
     renderMessageText,
@@ -2208,9 +2211,6 @@ function MobileApp({ children }: { children?: ReactNode }) {
             }
           : null
       }
-      hasEarlier={mobile.hasEarlier}
-      loadingEarlier={mobile.loadingEarlier}
-      onLoadEarlier={() => act(mobile.loadEarlier)}
       onOpenSettings={() => {
         if (!uploading) setPanels([{ kind: 'room', room: route.room }])
       }}

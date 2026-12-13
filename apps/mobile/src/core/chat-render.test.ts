@@ -16,6 +16,7 @@ const nativeAnim = vi.hoisted(() => ({
   loopStops: 0
 }))
 
+const renderedList = vi.hoisted(() => vi.fn())
 // FlatList's native windowing is irrelevant here; exercise every production row.
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
@@ -79,8 +80,11 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Platform: { OS: 'ios' },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    FlatList: ({ data, renderItem }: { data: { id: string }[]; renderItem: (input: unknown) => ReactNode }) =>
-      createElement('div', null, data.map((item, index) => createElement('div', { key: item.id }, renderItem({ item, index }))))
+    FlatList: (props: { data: { id: string }[]; renderItem: (input: unknown) => ReactNode }) => {
+      renderedList(props)
+      return createElement('div', null, props.data.map((item, index) =>
+        createElement('div', { key: item.id }, props.renderItem({ item, index }))))
+    }
   }
 })
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
@@ -130,6 +134,9 @@ vi.mock('../ui', async () => {
     Button: ({ accessibilityLabel, onPress, disabled, busy }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; busy?: boolean }) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress, disabled: disabled || busy }),
     IconButton: () => null, Banner: () => null,
+    NoticeStack: ({ notices }: { notices: { title: string; actions: { label: string; onPress: () => void }[] }[] }) =>
+      createElement('div', null, notices[0].title,
+        ...notices[0].actions.map(action => createElement('button', { onClick: action.onPress }, action.label))),
     useKeyboardVisible: () => false, useTheme: () => ({ fill: '#eeeeee', hairline: '#dddddd' }),
     bubbleFill: () => 'grey', faceColor: () => null, faceWash: () => 'grey', withAlpha: () => 'grey', radius: {}, mono: 'monospace',
     Field: () => null, HIT: 44, useCover: () => {},
@@ -138,6 +145,49 @@ vi.mock('../ui', async () => {
   }
 })
 afterEach(cleanup)
+
+it('requests one page when two scroll events arrive before the loading state renders', async () => {
+  const load = vi.fn(async () => {})
+  render(createElement(ChatScreen, {
+    title: 'Owl', items: [{ kind: 'message', id: 'one', role: 'bot', text: 'Hello' }],
+    hasEarlier: true, onLoadEarlier: load, onSend: vi.fn(), onApprove: vi.fn()
+  }))
+  const { onScroll } = renderedList.mock.lastCall![0]
+  const scroll = (y: number) =>
+    onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1000 }, layoutMeasurement: { height: 500 } } })
+  await act(async () => {
+    scroll(450)
+    scroll(500)
+  })
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
+it('waits for a pull on a short transcript and retries a failed page without reopening the chat', async () => {
+  const load = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(undefined)
+  const reconnect = vi.fn()
+  render(createElement(ChatScreen, {
+    title: 'Owl', items: [{ kind: 'message', id: 'one', role: 'bot', text: 'Hello' }],
+    hasEarlier: true, onLoadEarlier: load, onRetry: reconnect, onSend: vi.fn(), onApprove: vi.fn()
+  }))
+  const list = () => renderedList.mock.lastCall![0]
+  const pull = () => {
+    list().onTouchStart({ nativeEvent: { touches: [{ pageY: 30 }] } })
+    list().onTouchMove({ nativeEvent: { touches: [{ pageY: 60 }] } })
+  }
+  list().onLayout({ nativeEvent: { layout: { height: 500 } } })
+  list().onContentSizeChange(390, 250)
+  list().onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 250 }, layoutMeasurement: { height: 500 } } })
+  expect(load).not.toHaveBeenCalled()
+  act(pull)
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  list().onContentSizeChange(390, 350)
+  act(pull)
+  expect(load).toHaveBeenCalledTimes(1)
+  fireEvent.click(retry)
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(reconnect).not.toHaveBeenCalled()
+  expect(screen.queryByText('Couldn’t load earlier messages')).toBeNull()
+})
 
 it('renders only the streaming row per delta, and refreshes historical rows when the bot face changes', () => {
   const history: ChatItem[] = Array.from({ length: 60 }, (_, i) => ({

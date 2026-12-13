@@ -92,8 +92,8 @@ Bots lists each bot with its role and description. Tap a bot to open your chat
 with it; each bot has one, which keeps going. Long-press a chat in the list to
 pin it, mark it as read, rename it, or open its settings. A chat or room with
 messages you have not seen shows how many beside its last line. Pinned chats sit above
-the list as large faces; the primary bot starts pinned. A long chat opens on its
-newest messages; scroll up and tap Load earlier messages for the rest. Chats you
+the list as large faces; the primary bot starts pinned. Chats and rooms open on
+the newest messages. Scroll up to load earlier messages automatically. Chats you
 opened before show at once, even right after the phone closed the app, and only
 what is new comes from the daemon. The button at the top
 right of a chat also opens its settings, where you pick its model and thinking
@@ -105,7 +105,6 @@ opens settings, models, plugins (connectors, MCP servers, skills and built-in to
 activity, devices, network, Hex Connect and updates. Settings and
 editors open as cards over the screen you came from. One person owns the daemon; paired devices access that person’s bots and rooms.
 
-A room opens at its latest messages; Show earlier messages loads older ones.
 Rooms take messages while bots work. A bot's chat takes one at a time, so Stop
 replaces Send until its bot finishes. Removing a room's last bot deletes the
 room, and the app asks first.

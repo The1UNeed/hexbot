@@ -102,6 +102,7 @@ import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './dra
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { filesOf, type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
+import { useHistoryScroll } from './history-scroll'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
 import {
@@ -248,27 +249,6 @@ export function botBubbleStyle(color: null | string): CSSProperties {
 
 /** The transcript column: centred and capped so lines stay readable on wide windows. */
 export const transcriptClass = 'mx-auto max-w-[52rem] px-5 py-2'
-
-export function LoadEarlierMessages({
-  onClick,
-  pending = false
-}: {
-  onClick: () => void
-  /** Older messages are on their way from the daemon. */
-  pending?: boolean
-}) {
-  return (
-    <button
-      aria-busy={pending || undefined}
-      className="hex-focus mx-auto mb-3 block rounded-full px-3 py-1 text-[length:var(--text-secondary)] text-muted transition-colors duration-[var(--hex-motion-fast)] hover:bg-surface-2 hover:text-foreground disabled:hover:bg-transparent"
-      disabled={pending}
-      onClick={onClick}
-      type="button"
-    >
-      {pending ? 'Loading earlier messages…' : 'Load earlier messages'}
-    </button>
-  )
-}
 
 /**
  * What a message carries, above its bubble: the files you sent, or the ones the
@@ -2034,7 +2014,7 @@ const botBefore = (timeline: TimelineItem[], position: number) => {
   return false
 }
 
-/** Messages drawn when a chat opens, and how many more each Load earlier adds. */
+/** Messages drawn when a chat opens, and how many more each page adds. */
 const FIRST_PAINT = 10
 const PAGE = 60
 
@@ -2215,20 +2195,6 @@ function BotConversation() {
     }
   }, [params.section, visible])
 
-  const loadEarlier = () => {
-    const node = viewport.current
-
-    if (node) {
-      earlierAnchor.current = {
-        height: node.scrollHeight,
-        section: params.section,
-        top: node.scrollTop
-      }
-    }
-
-    setWindow({ section: params.section, count: Math.max(visible, PAGE) + PAGE })
-  }
-
   const [atBottom, setAtBottom] = useState(true)
   const viewport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -2304,39 +2270,21 @@ function BotConversation() {
 
   const [fetchingEarlier, setFetchingEarlier] = useState<string | null>(null)
 
-  const fetchedAnchor = useRef<{
-    first?: string
-    height: number
-    section: string
-    top: number
-  } | null>(null)
+  const fetching = fetchingEarlier === params.section
+  const more = messages.length > visible || (earlierOnDaemon && messages.length > 0)
 
   const showEarlier = () => {
     const id = params.section
+    setWindow({ section: id, count: Math.min(visible, messages.length) + PAGE })
 
     if (messages.length > visible || !id) {
-      loadEarlier()
-
       return
     }
 
-    // Everything held shows. The window grows now, which changes nothing on
-    // screen, so the older messages come in above in one go, where the reader is kept.
-    const node = viewport.current
-
-    fetchedAnchor.current = node
-      ? { first: messages[0]?.id, height: node.scrollHeight, section: id, top: node.scrollTop }
-      : null
-    setWindow({ section: id, count: Math.max(visible, PAGE) + PAGE })
     setFetchingEarlier(id)
     void useSections
       .getState()
       .loadEarlier(id)
-      .then(loaded => {
-        if (!loaded && fetchedAnchor.current?.section === id) {
-          fetchedAnchor.current = null
-        }
-      })
       .catch(() => undefined)
       .finally(() => setFetchingEarlier(current => (current === id ? null : current)))
   }
@@ -2601,17 +2549,14 @@ function BotConversation() {
       clarifies.filter(card => !card.expired && !Object.keys(card.answers).length).length
   })
   const shown = messages.slice(-visible)
-  const firstShown = shown[0]?.id
 
-  useLayoutEffect(() => {
-    const node = viewport.current
-    const anchor = fetchedAnchor.current
-
-    if (node && anchor && anchor.section === params.section && anchor.first !== firstShown) {
-      node.scrollTop = anchor.top + node.scrollHeight - anchor.height
-      fetchedAnchor.current = null
-    }
-  }, [firstShown, params.section])
+  const history = useHistoryScroll(
+    viewport,
+    params.section,
+    shown[0]?.id,
+    visible >= PAGE && more ? showEarlier : undefined,
+    fetching
+  )
 
   // Messages, question cards and approval cards in the order they happened.
   // Restored history (createdAt 0) stays first, each question it asked and
@@ -3325,10 +3270,12 @@ function BotConversation() {
       {/* Messages fade out under the header and the composer, as every
           scroller does (`.hex-fade-mask`), and are whole where they end. */}
       <div
+        {...history.edgeProps}
         className="hex-fade-mask absolute inset-0 overflow-y-auto"
         onScroll={event => {
           const node = event.currentTarget
           setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80)
+          history.onScroll(node)
         }}
         ref={viewport}
         style={{
@@ -3383,13 +3330,13 @@ function BotConversation() {
           </div>
         ) : (
           <div className={transcriptClass} key={params.section}>
-            {/* Not while the first page fills in, or it flashes at the top. */}
-            {messages.length > Math.max(visible, PAGE) ||
-            (earlierOnDaemon && visible >= PAGE && messages.length > 0) ? (
-              <LoadEarlierMessages
-                onClick={showEarlier}
-                pending={fetchingEarlier === params.section}
-              />
+            {earlierOnDaemon ? (
+              <div
+                className="h-6 text-center text-[length:var(--text-secondary)] text-muted"
+                role="status"
+              >
+                {fetching ? 'Loading earlier messages…' : null}
+              </div>
             ) : null}
             {timeline.map((item, position) => {
               if (item.kind === 'clarify') {
