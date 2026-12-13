@@ -1292,7 +1292,12 @@ export function VisualCard({
   const theme = useTheme()
   const wash = face ? faceWash(face, theme.fill, theme.scheme) : theme.fill
   const [height, setHeight] = useState(120)
-  const page = useMemo(() => visualDocument(html, palettes[theme.scheme], true), [html, theme.scheme])
+  // Let the transcript lay out before building the page and mounting a WebView.
+  const [laidOut, setLaidOut] = useState(false)
+  const page = useMemo(
+    () => (laidOut ? visualDocument(html, palettes[theme.scheme], true) : null),
+    [html, laidOut, theme.scheme]
+  )
 
   return (
     <View style={[styles.visual, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
@@ -1311,14 +1316,19 @@ export function VisualCard({
           testID="visual-expand"
         />
       </View>
-      <View style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}>
-        <VisualFrame
-          background={theme.surface}
-          document={page}
-          onHeight={setHeight}
-          nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
-          title={title}
-        />
+      <View
+        onLayout={laidOut ? undefined : () => setLaidOut(true)}
+        style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}
+      >
+        {page && (
+          <VisualFrame
+            background={theme.surface}
+            document={page}
+            onHeight={setHeight}
+            nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
+            title={title}
+          />
+        )}
       </View>
     </View>
   )
