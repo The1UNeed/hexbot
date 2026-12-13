@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 import { MobileSession, type MobileConnectionState } from './session'
 import {
   activeDaemonId,
@@ -2025,7 +2025,8 @@ export function useMobile() {
         page = await rpc<HistoryRead>('hexbot.sections.history', {
           id,
           history_before: before,
-          history_limit: rows
+          history_limit: rows,
+          ...(rows === OPEN_ROWS && { history_bytes: SCROLL_HISTORY_BYTES })
         })
       } catch (e) {
         // The chat changed under it, such as a message taken back: read it again.

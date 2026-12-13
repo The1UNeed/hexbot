@@ -5,7 +5,7 @@
  * a call before the connection is up rejects with `NotConnectedError`.
  */
 
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 
 import { connectionRead, useConnection } from '../stores/connection'
 
@@ -1015,7 +1015,7 @@ export interface SectionOpened {
 
 /**
  * How many rows a chat's first read asks for. Most of a long chat's bytes are
- * tool output nobody scrolls back to; Load earlier messages asks for the rest.
+ * tool output nobody scrolls back to. Scrolling up asks for the rest.
  */
 export const HISTORY_PAGE = 100
 
@@ -1073,7 +1073,12 @@ export function sectionsEarlier(
   before: string,
   limit = HISTORY_PAGE
 ): Promise<{ history_before?: null | string; messages: HistoryRow[] }> {
-  return rpcCall('hexbot.sections.history', { id, history_before: before, history_limit: limit })
+  return rpcCall('hexbot.sections.history', {
+    id,
+    history_before: before,
+    history_limit: limit,
+    ...(limit === HISTORY_PAGE && { history_bytes: SCROLL_HISTORY_BYTES })
+  })
 }
 
 /** A full durable read; cache synchronization remains compatible with older daemons. */

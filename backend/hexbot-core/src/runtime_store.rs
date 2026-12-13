@@ -242,7 +242,8 @@ const PAGE_REACH: usize = 2000;
 /// still appends, unless more than the limit came since: then it sends the
 /// newest rows the same way. `history_before` in `p` reads the page before
 /// that point instead: `{messages, history_before}`, oldest first, to put in
-/// front of the rows held. 4247 when the chat changed since that point.
+/// front of the rows held. A backward read can also set a soft `history_bytes`
+/// target for large tool results. 4247 when the chat changed since that point.
 pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
     let limit = p["history_limit"]
         .as_i64()
@@ -260,7 +261,8 @@ pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
             .ok_or_else(|| {
                 crate::Error::new(4247, "The chat changed since it was read; read it again.")
             })?;
-        let (messages, earlier) = newest_rows(&tx, stored, 0, seq, limit.unwrap_or(200))?;
+        let bytes = p["history_bytes"].as_u64();
+        let (messages, earlier) = newest_rows(&tx, stored, 0, seq, limit.unwrap_or(200), bytes)?;
         return Ok(json!({
             "messages": messages,
             "history_before": earlier.map(|seq| format!("b1:{stored}:{rewrites}:{seq}")),
@@ -282,13 +284,13 @@ pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
     )?;
     let next = format!("v1:{stored}:{rewrites}:{last}");
     if let Some(after) = valid_cursor(cursor, stored, rewrites, last) {
-        let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit)?;
+        let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit, None)?;
         // Within the limit since the cursor: the rows after it, to append.
         if more.is_none() {
             return Ok(json!({"messages":messages,"history_cursor":next,"history_delta":true}));
         }
     }
-    let (messages, earlier) = newest_rows(&tx, stored, 0, i64::MAX, limit)?;
+    let (messages, earlier) = newest_rows(&tx, stored, 0, i64::MAX, limit, None)?;
     Ok(json!({
         "messages": messages,
         "history_cursor": next,
@@ -317,8 +319,8 @@ fn valid_cursor(cursor: Option<&str>, stored: &str, rewrites: i64, last: i64) ->
         .map(|(_, seq)| seq)
 }
 
-/// The newest shown rows after `after` and before `before`, oldest first: at
-/// least `limit` of them, then on back to the start of an exchange (a user
+/// The newest shown rows after `after` and before `before`, oldest first.
+/// Read to either target, then on back to the start of an exchange (a user
 /// row), so no tool result is parted from the call that made it. Also the seq
 /// the rows start at when older rows remain there.
 fn newest_rows(
@@ -327,6 +329,7 @@ fn newest_rows(
     after: i64,
     before: i64,
     limit: usize,
+    byte_limit: Option<u64>,
 ) -> Result<(Vec<Value>, Option<i64>)> {
     let mut stmt = conn.prepare(
         "SELECT m.seq,m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq WHERE m.session_id=? AND m.seq>? AND m.seq<? AND (p.active IS NULL OR p.active=1) ORDER BY m.seq DESC",
@@ -334,16 +337,18 @@ fn newest_rows(
     let mut rows = stmt.query(params![stored, after, before])?;
     let mut kept: Vec<Value> = vec![];
     let mut first = None;
+    let mut bytes = 0;
     while let Some(row) = rows.next()? {
-        let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
-        // Enough rows, and the last one kept starts an exchange: the rest stay.
-        if kept.len() >= limit
+        if (kept.len() >= limit || byte_limit.is_some_and(|max| bytes >= max))
             && (kept.last().is_some_and(|m| m["role"] == "user")
                 || kept.len() >= limit + PAGE_REACH)
         {
             kept.reverse();
             return Ok((kept, first));
         }
+        let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
+        // Use the stored size so we don't have to serialize the rows twice.
+        bytes += json.len() as u64;
         let message =
             serde_json::from_str(&json).map_err(|e| crate::Error::new(5200, e.to_string()))?;
         kept.push(for_apps(message));

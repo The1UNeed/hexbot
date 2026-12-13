@@ -573,6 +573,7 @@ it('reads one earlier page at a time and keeps the latest scroll position while 
   expect(reads()).toHaveLength(0)
   fireEvent.scroll(viewport, { target: { scrollTop: 50 } })
   expect(await screen.findByText('Loading earlier messages…')).toBeVisible()
+  expect(reads()[0]?.[1]).toMatchObject({ history_before: 'page-1', history_bytes: 192 * 1024 })
   fireEvent.scroll(viewport, { target: { scrollTop: 0 } })
   fireEvent.wheel(viewport, { deltaY: -10 })
   fireEvent.scroll(viewport, { target: { scrollTop: 200 } })

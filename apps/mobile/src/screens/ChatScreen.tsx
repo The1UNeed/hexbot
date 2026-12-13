@@ -176,7 +176,7 @@ export interface ChatScreenProps {
   opening?: boolean
   hasEarlier?: boolean
   loadingEarlier?: boolean
-  onLoadEarlier?: () => void
+  onLoadEarlier?: () => Promise<void>
 
   error?: string | null
   /**
@@ -371,22 +371,31 @@ function ChatBody(props: ChatScreenProps) {
   const {
     archived,
     busy,
-    error,
     face,
     hasEarlier,
     items,
     loadingEarlier,
     members,
     onLoadEarlier,
-    onDismissError,
-    onRetry,
     opening,
     title,
     waiting
   } = props
   const room = !!members
+  // A failed page belongs to its place in the conversation. Retry that page
+  // without reconnecting and reopening the chat at the newest message.
+  const first = items[0]?.id
+  const [failedBefore, setFailedBefore] = useState<string>()
+  const loadEarlier = () => {
+    setFailedBefore(undefined)
+    void onLoadEarlier?.().catch(() => setFailedBefore(first))
+  }
+  const retryEarlier = !props.error && hasEarlier && failedBefore && failedBefore === first
+  const error = retryEarlier ? 'Couldn’t load earlier messages' : props.error
+  const onRetry = retryEarlier ? loadEarlier : props.onRetry
+  const onDismissError = retryEarlier ? () => setFailedBefore(undefined) : props.onDismissError
   // A stopped turn's error, in plain words and with where its fix is.
-  const explained = error && props.errorBot ? explainError(error, props.errorBot) : null
+  const explained = props.error && props.errorBot ? explainError(props.error, props.errorBot) : null
   const theme = useTheme()
   const keyboard = useKeyboardVisible()
   const insets = useSafeAreaInsets()
@@ -637,7 +646,7 @@ function ChatBody(props: ChatScreenProps) {
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               // The end of the inverted list is the oldest message.
-              onEndReached={hasEarlier && !loadingEarlier ? onLoadEarlier : undefined}
+              onEndReached={hasEarlier && !loadingEarlier ? loadEarlier : undefined}
               onEndReachedThreshold={0.2}
               onScrollToIndexFailed={info => {
                 // Rows far up are not measured yet: get near, then try again.

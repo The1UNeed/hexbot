@@ -2275,7 +2275,7 @@ function BotConversation() {
 
   const showEarlier = () => {
     const id = params.section
-    setWindow({ section: id, count: visible + PAGE })
+    setWindow({ section: id, count: Math.min(visible, messages.length) + PAGE })
 
     if (messages.length > visible || !id) {
       return

@@ -1880,7 +1880,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     items,
     hasEarlier: mobile.hasEarlier,
     loadingEarlier: mobile.loadingEarlier,
-    onLoadEarlier: () => act(mobile.loadEarlier),
+    onLoadEarlier: mobile.loadEarlier,
     onOpenSearch: () => setSearchOpen(true),
     focus,
     renderMessageText,

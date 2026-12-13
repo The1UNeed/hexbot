@@ -1209,6 +1209,7 @@ try {
   assert.equal(earlierReads().length, 0)
   await scrolledTo(message('Inbox update 1', { exact: true }))
   assert.equal(earlierReads().length, 1)
+  assert.equal(earlierReads()[0].params.history_bytes, 192 * 1024)
   // A reload keeps metadata, but the browser preview intentionally has no persistent secrets.
   // Reconnect the same client by disconnecting and selecting its saved target.
   await back()

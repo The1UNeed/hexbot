@@ -294,6 +294,32 @@ fn history_limit_sends_the_newest_exchanges_and_pages_back_to_the_start() {
 }
 
 #[test]
+fn history_bytes_stops_after_a_large_exchange_and_keeps_the_rest_reachable() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    exchanges(h, "chat", 1);
+    append(h, "chat", json!({"role":"user","text":"large ask"})).unwrap();
+    append(h, "chat", json!({"role":"tool","text":"x".repeat(4096)})).unwrap();
+    exchanges(h, "chat", 7);
+    let tail = history_page(h, "chat", &json!({"history_limit":20})).unwrap();
+    let page = history_page(
+        h,
+        "chat",
+        &json!({"history_before":tail["history_before"],"history_limit":100,"history_bytes":2048}),
+    )
+    .unwrap();
+    assert_eq!(texts(&page), ["large ask", &"x".repeat(4096)]);
+    let rest = history_page(
+        h,
+        "chat",
+        &json!({"history_before":page["history_before"],"history_bytes":2048}),
+    )
+    .unwrap();
+    assert_eq!(texts(&rest), ["ask 1", "call 1", "result 1"]);
+    assert!(rest["history_before"].is_null());
+}
+
+#[test]
 fn a_page_at_the_most_rows_still_reaches_back_to_its_exchange() {
     let home = common::TestHome::new();
     let h = home.path();
