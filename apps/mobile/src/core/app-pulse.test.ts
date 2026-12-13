@@ -403,11 +403,13 @@ it('keeps historical items, the face and row callbacks stable while a reply stre
   expect(after.items.at(-2)).toMatchObject({ streaming: true, text: 'tokentokentokentokentoken' })
 })
 
-it.each(['idle', 'busy'])('keeps a live visual through completion and history when opened %s', async status => {
+it.each(['idle', 'busy', 'reloading'])('keeps a live visual through completion and history when the chat is %s', async status => {
   let release = () => {}
   const history = new Promise<void>(resolve => { release = resolve })
+  let saved = status !== 'reloading'
   const visual = { html: '<p>42 tasks</p>', title: 'Today' }
-  const tool = { tool_id: 'call_0', occurrence_id: 'first', name: 'hexbot_show_html', args: visual }
+  const identity = status === 'idle' ? { message_id: 'row' } : { occurrence_id: 'first' }
+  const tool = { tool_id: 'call_0', ...identity, name: 'hexbot_show_html', args: visual }
   const answer = state.request.getMockImplementation()!
   state.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
     if (method !== 'hexbot.sections.open') return answer(method, params)
@@ -416,6 +418,8 @@ it.each(['idle', 'busy'])('keeps a live visual through completion and history wh
       return status === 'busy' ? answer(method, params) : { section: owner, messages: [] }
     }
     await history
+    // The retry after a buffered completion still lacks the tool result.
+    if (!saved) return { section: owner, messages: [{ role: 'assistant', text: 'Saving reply' }] }
     return { section: owner, messages: [
       { role: 'tool', turn_id: 'a', ...tool },
       { role: 'assistant', text: 'Saved reply' }
@@ -428,14 +432,22 @@ it.each(['idle', 'busy'])('keeps a live visual through completion and history wh
   emit('message.start')
   emit('tool.start', tool)
   expect(pages()).toHaveLength(0)
-  emit('tool.complete', { tool_id: tool.tool_id, occurrence_id: tool.occurrence_id, result: 'Shown' })
+  emit('tool.complete', { tool_id: tool.tool_id, ...identity, result: 'Shown' })
   emit('message.delta', { text: 'You' })
   const live = pages()
   expect(live).toMatchObject([{ visual }])
+  const reload = () => emit('hexbot.sections.changed', { id: owner.id, reload: true })
+  if (status === 'reloading') reload()
   emit('message.complete', { text: 'You finished them all.' })
   expect(pages()).toEqual(live)
-  if (status === 'busy') {
+  if (status !== 'idle') {
     await act(async () => release())
+    if (status === 'reloading') {
+      await screen.findByText('Saving reply')
+      expect(pages()).toEqual(live)
+      saved = true
+      reload()
+    }
     await screen.findByText('Saved reply')
     expect(pages()).toEqual(live)
   }

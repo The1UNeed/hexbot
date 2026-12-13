@@ -22,6 +22,7 @@ import {
   emptyChat,
   heartbeatMessage,
   historyMessages,
+  isChatVisual,
   isFailedCompletion,
   latestRunEvents,
   mergeTurnTools,
@@ -237,8 +238,8 @@ export function useMobile() {
   const loadingEvents = useRef<GatewayEvent[] | null>(null)
   const loadingForSection = useRef<string | null>(null)
   const pendingSectionEvents = useRef<{ sectionId: string; events: GatewayEvent[] } | null>(null)
-  // Completed asks awaiting stored history confirmation, scoped by section so superseding reloads keep them.
-  const pendingAsksBySection = useRef(new Map<string, ChatTool[]>())
+  // Keep completed asks and visuals across superseding reads until history confirms them.
+  const pendingToolsBySection = useRef(new Map<string, ChatTool[]>())
   // Live turns and completing asks for any room behind an open peer thread, kept current while away so Back preserves them.
   const roomLiveByRoom = useRef(
     new Map<string, { lastSeq: number; room: Room; state: ChatState }>()
@@ -877,12 +878,15 @@ export function useMobile() {
             return events
           }
           const replay = replayChat(snapshot, sessionEvents)
-          const replayedAsks = Object.values(replay.state.completingAsks ?? {}).flat()
-          if (replayedAsks.length) {
-            const existing = pendingAsksBySection.current.get(target.section.id) ?? []
-            pendingAsksBySection.current.set(
+          const replayedTools = [
+            ...Object.values(replay.state.completingAsks ?? {}).flat(),
+            ...(replay.state.completingVisuals ?? [])
+          ]
+          if (replayedTools.length) {
+            const existing = pendingToolsBySection.current.get(target.section.id) ?? []
+            pendingToolsBySection.current.set(
               target.section.id,
-              mergeTurnTools(existing, replayedAsks)
+              mergeTurnTools(existing, replayedTools)
             )
           }
           failure = replay.state.error
@@ -932,25 +936,25 @@ export function useMobile() {
         liveId.current = restoredLiveId
         setChat(previous => {
           const sameSection = readIdRef.current === target.section.id || sameLive === restoredLiveId
-          const priorAsks = sameSection
+          const priorTools = sameSection
             ? [
                 ...(previous.completingAsks?.[target.section.bot] ?? []),
-                ...(previous.completingAsks?.[''] ?? [])
+                ...(previous.completingAsks?.[''] ?? []),
+                ...(previous.completingVisuals ?? [])
               ]
             : []
-          const sectionPending = pendingAsksBySection.current.get(target.section.id) ?? []
+          const sectionPending = pendingToolsBySection.current.get(target.section.id) ?? []
           const remaining = unconfirmedTurnTools(
-            mergeTurnTools(priorAsks, sectionPending),
+            mergeTurnTools(priorTools, sectionPending),
             restored.messages
           )
-          if (remaining.length) pendingAsksBySection.current.set(target.section.id, remaining)
-          else pendingAsksBySection.current.delete(target.section.id)
+          if (remaining.length) pendingToolsBySection.current.set(target.section.id, remaining)
+          else pendingToolsBySection.current.delete(target.section.id)
+          const asks = remaining.filter(t => t.name === 'message_bot')
           return {
             ...restored,
-            completingVisuals: sameSection
-              ? unconfirmedTurnTools(previous.completingVisuals ?? [], restored.messages)
-              : [],
-            completingAsks: remaining.length ? { [target.section.bot]: remaining } : {}
+            completingVisuals: remaining.filter(isChatVisual),
+            completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
         })
         setReadId(target.section.id)
@@ -1317,20 +1321,21 @@ export function useMobile() {
               !turnId && c.startedFresh && c.turnAt !== undefined ? c.turnAt : undefined
             const freshExchange = !turnId && c.startedFresh ? c.freshExchange : undefined
             const failedTurn = isFailedCompletion(p, c.error)
-            const finishedAsks = settleTurnTools(
-              c.tools.filter(t => t.name === 'message_bot'),
+            const finishedTools = settleTurnTools(
+              c.tools.filter(t => t.name === 'message_bot' || isChatVisual(t)),
               failedTurn,
               turnId,
               freshAfter,
               freshExchange
             )
-            if (finishedAsks.length) {
-              const sectionPending = pendingAsksBySection.current.get(target.section.id) ?? []
-              pendingAsksBySection.current.set(
+            if (finishedTools.length) {
+              const sectionPending = pendingToolsBySection.current.get(target.section.id) ?? []
+              pendingToolsBySection.current.set(
                 target.section.id,
-                mergeTurnTools(sectionPending, finishedAsks)
+                mergeTurnTools(sectionPending, finishedTools)
               )
             }
+            const finishedAsks = finishedTools.filter(t => t.name === 'message_bot')
             const existingAsks = c.completingAsks?.[target.section.bot] ?? []
             const completingAsks = finishedAsks.length
               ? {
@@ -1341,10 +1346,7 @@ export function useMobile() {
             return {
               ...reduceChat(c, event),
               messages: c.messages,
-              completingVisuals: [
-                ...(c.completingVisuals ?? []),
-                ...c.tools.filter(t => t.name === 'hexbot_show_html' && t.status === 'ok')
-              ],
+              completingVisuals: mergeTurnTools(c.completingVisuals ?? [], finishedTools.filter(isChatVisual)),
               ...(completingAsks && { completingAsks })
             }
           })
@@ -1458,7 +1460,7 @@ export function useMobile() {
       onDisk.current = new Set()
       disk.current = { daemon: daemon.id, index: loadIndex(daemon.id) }
       prefetched.current.clear()
-      pendingAsksBySection.current.clear()
+      pendingToolsBySection.current.clear()
       roomLiveByRoom.current.clear()
       sectionLiveBySection.current.clear()
       openSequence.current++

@@ -56,15 +56,23 @@ export const parseArgs = (value: unknown): unknown => {
     return value
   }
 }
+export const isChatVisual = (tool: ChatTool) =>
+  tool.name === 'hexbot_show_html' && tool.status === 'ok'
+
 /** The same successful pages appear in live chat, restored messages and search. */
 export function chatVisuals(group: string, tools: ChatTool[] = []) {
   return tools
-    .filter(tool => tool.name === 'hexbot_show_html' && tool.status === 'ok')
-    .flatMap((tool, index) => {
+    .filter(isChatVisual)
+    .flatMap((tool, index, pages) => {
       const args = parseArgs(tool.args) as { html?: unknown; title?: unknown } | null
       if (typeof args?.html !== 'string' || !args.html.trim()) return []
-      // Keep the frame mounted when a live call moves into history.
-      const key = tool.occurrenceId ? `${tool.turnId ?? ''}-${tool.occurrenceId}` : `${group}-${index}`
+      // A provider can reuse call IDs across rows of a turn. Keep the frame
+      // mounted if the daemon identifies the occurrence or its assistant row.
+      const key = tool.occurrenceId
+        ? `${tool.turnId ?? ''}-${tool.occurrenceId}`
+        : tool.row && !pages.some(t => t !== tool && t.row === tool.row && t.id === tool.id)
+          ? `row-${tool.row}-${tool.id}`
+          : `${group}-${index}`
       return [
         {
           html: args.html,
@@ -208,6 +216,7 @@ export function prependHistory(state: ChatState, older: ChatMessage[]): ChatStat
     ...state,
     messages: [...added, ...state.messages],
     tools: moved(state.tools),
+    ...(state.completingVisuals && { completingVisuals: moved(state.completingVisuals) }),
     ...(state.turnAt !== undefined && { turnAt: state.turnAt + n }),
     ...(state.completingAsks && {
       completingAsks: Object.fromEntries(
@@ -1943,8 +1952,8 @@ export function replayChat(
         !turnId && state.startedFresh && state.turnAt !== undefined ? state.turnAt : undefined
       const freshExchange = !turnId && state.startedFresh ? state.freshExchange : undefined
       const failed = isFailedCompletion(p, state.error)
-      const finishedAsks = settleTurnTools(
-        withoutAlreadyShown(state.tools).filter(t => t.name === 'message_bot'),
+      const finishedTools = settleTurnTools(
+        withoutAlreadyShown(state.tools).filter(t => t.name === 'message_bot' || isChatVisual(t)),
         failed,
         turnId,
         freshAfter,
@@ -1965,10 +1974,15 @@ export function replayChat(
           ? { ...t, afterHistoryCount: state.messages.length }
           : t
       )
+      const finishedAsks = finishedTools.filter(t => t.name === 'message_bot')
+      const visuals = finishedTools.filter(isChatVisual)
       reservedPending = []
       state = {
         ...reduceChat(state, event),
         messages: state.messages,
+        ...(visuals.length && {
+          completingVisuals: mergeTurnTools(state.completingVisuals ?? [], visuals)
+        }),
         ...(finishedAsks.length && {
           completingAsks: {
             ...(state.completingAsks ?? {}),
@@ -2061,7 +2075,7 @@ export function mergeTurnTools(stored: readonly ChatTool[], extra: readonly Chat
 }
 
 /**
- * Retains held `completingAsks` tools that have not yet appeared in stored
+ * Retains completed asks and visuals that have not yet appeared in stored
  * history (for example while a daemon write retry is still queued), clearing
  * each one only once history contains an unambiguous 1-to-1 matching occurrence.
  */
