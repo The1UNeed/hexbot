@@ -873,10 +873,8 @@ describe('room history window', () => {
       get: () => screen.getAllByTestId('room-event').length * 20
     })
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 })
-    viewport.scrollTop = 100
-    fireEvent.scroll(viewport)
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockClear()
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+    fireEvent.scroll(viewport, { target: { scrollTop: 100 } })
     expect(screen.getAllByTestId('room-event')).toHaveLength(120)
     expect(viewport.scrollTop).toBe(1300)
     act(() =>

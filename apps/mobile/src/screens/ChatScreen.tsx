@@ -617,16 +617,11 @@ function ChatBody(props: ChatScreenProps) {
           <SoftEdges key="transcript">
             <FlatList
               ListFooterComponent={
-                hasEarlier && onLoadEarlier ? (
+                hasEarlier ? (
                   <View style={styles.earlier}>
-                    <Button
-                      busy={loadingEarlier}
-                      busyLabel="Loading…"
-                      label="Show earlier messages"
-                      onPress={onLoadEarlier}
-                      testID="chat-load-earlier"
-                      variant="plain"
-                    />
+                    <Text accessibilityLiveRegion="polite" tone="muted" variant="caption">
+                      {loadingEarlier ? 'Loading earlier messages…' : ''}
+                    </Text>
                   </View>
                 ) : undefined
               }
@@ -641,6 +636,9 @@ function ChatBody(props: ChatScreenProps) {
               keyExtractor={entryKey}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
+              // The end of the inverted list is the oldest message.
+              onEndReached={hasEarlier && !loadingEarlier ? onLoadEarlier : undefined}
+              onEndReachedThreshold={0.2}
               onScrollToIndexFailed={info => {
                 // Rows far up are not measured yet: get near, then try again.
                 list.current?.scrollToOffset({

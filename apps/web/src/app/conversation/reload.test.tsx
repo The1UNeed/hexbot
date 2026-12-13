@@ -353,7 +353,8 @@ it('keeps pagination, equal interims and an HTML tool through hydration and the 
   render(<ConversationColumn />)
   expect(await screen.findByText('Older message 64')).toBeVisible()
   expect(screen.queryByText('Older message 0')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+  const viewport = (await screen.findByText('Older message 5')).closest('.overflow-y-auto')!
+  fireEvent.wheel(viewport, { deltaY: -10 })
   expect(screen.getByText('Older message 0')).toBeVisible()
   let inputId: string | undefined
   await act(async () => {

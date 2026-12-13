@@ -96,6 +96,8 @@ own comes later; until then, consistency beats novelty.
   initials at the top left open Settings. The dock at the bottom holds + (new
   bot, new room) and Search. Search also finds bots, rooms and scheduled
   jobs. There are no tabs and no other home buttons.
+- **Chats and rooms** open on the newest messages. Scrolling up
+  loads earlier messages a page at a time and keeps the reader's place.
 - **Status** is shown where it happens: a face's mood, "Waiting for you" in
   the list, and notices stacked above the composer. There is no separate
   status page.

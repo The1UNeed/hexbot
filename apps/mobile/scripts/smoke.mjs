@@ -6,6 +6,7 @@ import { access, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promise
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium, expect } from '@playwright/test'
@@ -362,6 +363,21 @@ try {
     )
   }
   const section = bots.owl.section.id
+  // Give Fern more than one page without making the model run 60 turns.
+  const db = new DatabaseSync(path.join(home, 'hexbot-runtime.db'))
+  const insert = db.prepare(
+    'INSERT INTO native_messages(session_id, seq, message_json) VALUES (?, ?, ?)'
+  )
+  for (let seq = 1; seq <= 120; seq++) {
+    const row = {
+      row_id: `fern-${seq}`,
+      turn_id: `turn-${Math.ceil(seq / 2)}`,
+      role: seq % 2 ? 'user' : 'assistant',
+      text: `Inbox update ${seq}`
+    }
+    insert.run(bots.fern.section.id, seq, JSON.stringify(row))
+  }
+  db.close()
   // A bot has one chat: asking for another returns it.
   assert.equal((await rpc('hexbot.sections.create', { bot: 'owl' })).section.id, section)
   const room = (
@@ -1185,6 +1201,14 @@ try {
   await scrolledTo(page.getByRole('button', { name: 'Expand visual' }))
   await expect(chart.getByText('42 completed tasks')).toBeVisible()
   await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
+  await back()
+  await page.getByTestId('bot-row-fern').click()
+  await expect(message('Inbox update 120', { exact: true })).toBeVisible({ timeout: 30000 })
+  const earlierReads = () =>
+    sent.filter(m => m.params?.id === bots.fern.section.id && m.params.history_before)
+  assert.equal(earlierReads().length, 0)
+  await scrolledTo(message('Inbox update 1', { exact: true }))
+  assert.equal(earlierReads().length, 1)
   // A reload keeps metadata, but the browser preview intentionally has no persistent secrets.
   // Reconnect the same client by disconnecting and selecting its saved target.
   await back()
@@ -1222,6 +1246,7 @@ try {
       'email draft card the user edits and sends, with a comma in a name',
       'Gmail and Outlook account panels: disconnect, connect with others, and a code before the page',
       'chat list, and one chat per bot opened from its row',
+      'scrolling up in a long chat loads the earlier page once',
       'a long press pins a chat and renames it from its face',
       'model menu lists connected providers from their live lists and shows the level the model runs at',
       'tool card',
