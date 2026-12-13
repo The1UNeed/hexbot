@@ -89,6 +89,7 @@ import type {
   SavedDaemon,
   Rpc
 } from './types'
+import { ClearedWaits } from '../../../web/src/lib/cleared-waits'
 import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
 import { voiceInstalled, voiceOn, type VoiceStatus } from '../../../web/src/lib/voice'
@@ -96,6 +97,10 @@ export type { ChatRoute }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** A room opens at its latest events and pages back this many at a time. */
 const ROOM_PAGE = 200
+const startsCard = (type: string) => type === 'approval.request' || type === 'clarify.request'
+const endsCard = (type: string) =>
+  type === 'approval.resolved' || type === 'approval.expire' ||
+  type === 'clarify.resolved' || type === 'clarify.expire'
 /** A bot posted on its own: its heartbeat, or a check-in on a daemon from before it. */
 const postedOnItsOwn = (type: string) =>
   type === 'hexbot.heartbeat.message' || type === 'hexbot.checkins.message'
@@ -230,6 +235,9 @@ export function useMobile() {
   /** A profile or settings page is over the open chat, so what lands there is unseen. */
   const chatCovered = useRef(false)
   const liveId = useRef<string | null>(null)
+  // The home list can be on screen while another client answers a card.
+  const pendingCards = useRef(new Map<string, Set<string>>())
+  const cleared = useRef(new ClearedWaits())
   // Live events for the open session's current in-flight turn, preserved across same-section reloads.
   const liveTurnEvents = useRef<{ sessionId: string; events: GatewayEvent[] } | null>(null)
   // A reconnect cannot restore an old owner row until canonical lookup succeeds.
@@ -484,6 +492,7 @@ export function useMobile() {
       const want = (part: ListPart | 'info') =>
         part === 'info' ? !parts : !parts || parts.has(part)
       if (want('bots') || want('settings')) clearModels()
+      if (want('bots')) cleared.current = new ClearedWaits()
       const sequence = ++refreshSequence.current
       if (!parts) infoRead.current = sequence
       const asked = (parts ?? new Set(ALL_LISTS)) as ReadonlySet<ListPart>
@@ -549,7 +558,7 @@ export function useMobile() {
         return change ? { ...row, ...change.patch } : row
       }
       if (fresh.bots) {
-        const next = fresh.bots.map(bot => overlay(`bot:${bot.name}`, bot))
+        const next = fresh.bots.map(bot => overlay(`bot:${bot.name}`, cleared.current.apply(bot)))
         botsRef.current = next
         setBots(next)
         prefetchRef.current(next)
@@ -643,6 +652,21 @@ export function useMobile() {
     },
     []
   )
+  // A read lists all pending IDs but replays only one approval. Events during the read win.
+  const restorePending = useCallback((sessionId: string, ids: string[], events: GatewayEvent[]) => {
+    const pending = new Set(ids)
+    for (const event of events) {
+      if (event.session_id !== sessionId) continue
+      const id = (event.payload as { request_id?: string } | undefined)?.request_id
+      if (!id) continue
+      if (startsCard(event.type)) pending.add(id)
+      else if (endsCard(event.type)) pending.delete(id)
+    }
+    if (pending.size) {
+      cleared.current.resume(sessionId)
+      pendingCards.current.set(sessionId, pending)
+    } else pendingCards.current.delete(sessionId)
+  }, [])
   const syncRoom = useCallback(
     async (id: string) => {
       const sequence = ++openSequence.current
@@ -679,6 +703,10 @@ export function useMobile() {
         setHasEarlier((events[0]?.seq ?? 1) > 1)
         const buffered = loadingEvents.current ?? []
         loadingEvents.current = null
+        for (const turn of room.turns ?? []) {
+          if (turn.live_session_id && turn.pending_requests)
+            restorePending(turn.live_session_id, turn.pending_requests, buffered)
+        }
         const base = restoreRoom(room, events)
         const cached = roomLiveByRoom.current.get(id)
         roomLiveByRoom.current.delete(id)
@@ -755,13 +783,14 @@ export function useMobile() {
         }
       }
     },
-    [rpc]
+    [rpc, restorePending]
   )
   type SectionOpenResult = HistoryRead & {
     section: Section
     busy?: boolean
     asks?: import('./types').RoomTurnAsk[]
     pending_clarify?: Record<string, unknown>
+    pending_requests?: string[]
   }
   type PreloadedSection = {
     capture: { events: GatewayEvent[] }
@@ -927,6 +956,17 @@ export function useMobile() {
             (postedOnItsOwn(event.type) &&
               (event.payload as Record<string, unknown> | undefined)?.section_id === target.section.id)
         )
+        const pending =
+          result.pending_requests ??
+          [...restored.questions, ...restored.approvals.filter(card => !card.decision)].map(
+            card => card.requestId
+          )
+        const buffered = loadingEvents.current ?? []
+        restorePending(
+          restoredLiveId,
+          pending,
+          attempt === 0 && preloaded?.result ? [...preloadedEvents, ...buffered] : buffered
+        )
         loadingEvents.current = null
         loadingForSection.current = null
         pendingSectionEvents.current = null
@@ -976,7 +1016,7 @@ export function useMobile() {
           }
         }
     }
-  }, [rpc, syncRoom])
+  }, [rpc, syncRoom, restorePending])
   const syncChatRef = useRef(syncChat)
   syncChatRef.current = syncChat
   /**
@@ -1104,6 +1144,16 @@ export function useMobile() {
   )
   const readRef = useRef(readOpenChat)
   readRef.current = readOpenChat
+  // Clear the dot with the last card, before the batched list refresh.
+  const finishCard = useCallback((sessionId: string, requestId: string, sectionId?: string) => {
+    const pending = pendingCards.current.get(sessionId)
+    // A new connection can see an answer without knowing the other requests.
+    if (!pending?.delete(requestId) || pending.size) return
+    pendingCards.current.delete(sessionId)
+    const waits = cleared.current
+    waits.add(sessionId, sectionId)
+    setBots(list => list.map(waits.apply))
+  }, [])
   const onEvent = useCallback(
     (event: GatewayEvent) => {
       if (threadLookupCapture.current && !replayingRoom.current)
@@ -1162,6 +1212,17 @@ export function useMobile() {
                 : r
             )
           )
+      }
+      const sessionId = event.session_id
+      if (!replayingRoom.current && sessionId && typeof p.request_id === 'string') {
+        if (startsCard(event.type)) {
+          cleared.current.resume(sessionId)
+          const pending = pendingCards.current.get(sessionId) ?? new Set<string>()
+          pending.add(p.request_id)
+          pendingCards.current.set(sessionId, pending)
+        } else if (endsCard(event.type)) {
+          finishCard(sessionId, p.request_id, typeof p.section_id === 'string' ? p.section_id : undefined)
+        }
       }
       // A card settled anywhere drops its kept edits, whatever is on screen.
       if (
@@ -1356,7 +1417,7 @@ export function useMobile() {
         setChat(c => reduceChat(c, event))
       }
     },
-    [rpc, readOpenChat]
+    [rpc, readOpenChat, finishCard]
   )
   // A bot's own chat keeps reactions, on a daemon that has them. Read once its
   // history shows and after every reconnect; another chat starts with none.
@@ -1445,6 +1506,7 @@ export function useMobile() {
       setComputersListed('loading')
       computersShown.current = false
       setBots([])
+      pendingCards.current.clear()
       setRooms([])
       setSections([])
       setInfo(null)
@@ -1505,6 +1567,7 @@ export function useMobile() {
           cancelNavigation()
           roomLiveByRoom.current.clear()
           sectionLiveBySection.current.clear()
+          pendingCards.current.clear()
           named.current.clear()
           prefetched.current.clear()
           const generation = navigation.current
@@ -2151,6 +2214,7 @@ export function useMobile() {
       throw new Error(draftAnswerError(errorText(e), answer.mail_action, pending.form.service_name))
     })
     // The card stays with its answer, as the daemon's approval.resolved says too.
+    finishCard(pending.sessionId, requestId)
     const answered = (a: PendingApproval) =>
       a.requestId === requestId ? answeredApproval(a, { choice, ...answer }) : a
     setChat(c => {
@@ -2168,12 +2232,17 @@ export function useMobile() {
   const answer = async (requestId: string, questionId: string, answer: string) => {
     const pending = chat.questions.find(q => q.requestId === requestId)
     if (!pending) return
-    await rpc('clarify.respond', {
+    const result = await rpc('clarify.respond', {
       session_id: pending.sessionId,
       request_id: requestId,
       question_id: questionId,
       answer
     })
+    if (
+      result?.status === 'answered' ||
+      (result?.status !== 'waiting' && pending.questions.length === 1)
+    )
+      finishCard(pending.sessionId, requestId)
     setChat(c => {
       const turn = c.turns[pending.sessionId]
       const questions = (turn ?? c).questions

@@ -126,13 +126,13 @@ export const listConversations = (conversations: ConversationSummary[], query: s
  */
 export const conversationLine = (
   c: ConversationSummary,
-  theme: Pick<Theme, 'accent' | 'danger' | 'info'>
+  theme: Pick<Theme, 'danger' | 'info' | 'waiting'>
 ) => {
   const live =
     c.status === 'working'
       ? { color: theme.info, text: c.activity || 'Working…' }
       : c.status === 'needs_you'
-        ? { color: theme.accent, text: 'Waiting for you' }
+        ? { color: theme.waiting, text: 'Waiting for you' }
         : c.status === 'stopped'
           ? { color: theme.danger, text: 'Stopped' }
           : null
@@ -1020,7 +1020,7 @@ function WaitingStrip({ bots, onOpen }: { bots: BotSummary[]; onOpen?: (id: stri
           <Text numberOfLines={1} style={styles.fill} variant="callout">
             {`${bot.name} is waiting for you`}
           </Text>
-          <Text style={{ color: theme.accent }} variant="subhead">
+          <Text style={{ color: theme.waiting }} variant="subhead">
             Review
           </Text>
         </Pressable>

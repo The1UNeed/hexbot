@@ -10,7 +10,7 @@ describe('status dot', () => {
     const { rerender } = render(<StatusDot status="working" />)
     expect(screen.getByRole('img', { name: 'Working' })).toHaveClass('bg-info', 'hex-pulse')
     rerender(<StatusDot status="needs_you" />)
-    expect(screen.getByRole('img', { name: 'Needs you' })).toHaveClass('bg-accent')
+    expect(screen.getByRole('img', { name: 'Needs you' })).toHaveClass('bg-waiting')
     rerender(<StatusDot status="stopped" />)
     expect(screen.getByRole('img', { name: 'Stopped' })).toHaveClass('bg-danger')
     rerender(<StatusDot status="done" />)
@@ -24,7 +24,7 @@ describe('status tag', () => {
   it('writes Waiting and Working and nothing for the other states', () => {
     const { rerender } = render(<StatusTag status="needs_you" />)
     expect(screen.getByTestId('status-tag')).toHaveTextContent('Waiting')
-    expect(screen.getByTestId('status-tag')).toHaveClass('text-accent')
+    expect(screen.getByTestId('status-tag')).toHaveClass('text-waiting')
 
     rerender(<StatusTag status="working" />)
     expect(screen.getByTestId('status-tag')).toHaveTextContent('Working')

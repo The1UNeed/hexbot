@@ -130,7 +130,9 @@ A failed send or upload keeps the bot's current answer running, including with a
 
 Close a Stopped card with its **×** once you have read it. If the bot shows Stopped for this chat, that clears too. On the phone, the card has the same button. Once the chat moves past a failure, it stays in the history as one short line.
 
-Everything a chat wants you to know that is not a message, such as a stopped turn, "Waiting on you", tools that did not connect or the offer to turn on notifications, shows as a card above the message box. When there are several, the most urgent is in front and the others peek out behind it; choose **N more** to see them all.
+When a bot needs an answer or approval, a purple **Waiting** indicator appears in the chat list. It clears as soon as you answer the last request or the bot stops waiting, even if the bot is still writing.
+
+Notices such as "Waiting on you", a stopped turn, tools that did not connect or the offer to turn on notifications appear above the message box. When there are several, the most urgent is in front and the others peek out behind it. Choose **N more** to see them all.
 
 ## Files beside the chat
 

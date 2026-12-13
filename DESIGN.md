@@ -34,7 +34,8 @@ own comes later; until then, consistency beats novelty.
 
 - **Neutral.** The chrome is greys, black and white. There is no signature
   colour. Unread dots, links, focus rings and selection use the text
-  colour. Red, green and amber appear only for status: error, ok, warning.
+  colour. Purple marks a bot waiting for you. Red, green and amber signal
+  errors, success and warnings.
 - **The faces are the colour.** Each bot's face and colour is its identity.
   Motion is allowed in two places only: the faces, and the bars that show
   the user's voice while Voice records.
@@ -51,7 +52,7 @@ own comes later; until then, consistency beats novelty.
   button, the field and send. Switches are black when on, never tinted.
 - **Notices** sit in one card just above the composer, never as a toast
   over the screen. The card is flat: solid surface, hairline, no tint, no
-  timestamp; only its icon is red, amber or blue. The title says what
+  timestamp; only its icon carries the status colour. The title says what
   happened, the detail says what to change, and the first button goes to
   the fix ("Change model"); Retry is plain text. Provider errors are put
   in plain words (`apps/web/src/lib/explain-error.ts`). Why you can't send
@@ -99,8 +100,9 @@ own comes later; until then, consistency beats novelty.
 - **Chats and rooms** open on the newest messages. Scrolling up
   loads earlier messages a page at a time and keeps the reader's place.
 - **Status** is shown where it happens: a face's mood, "Waiting for you" in
-  the list, and notices stacked above the composer. There is no separate
-  status page.
+  the list, and notices stacked above the composer. Waiting clears as soon
+  as the last question or approval is answered or expires, even if the bot
+  is still working. There is no separate status page.
 - **A running turn is the normal state.** Every element renders correctly
   mid-turn. One line at the foot of a turn says what the bot is doing
   ("Searching the web for CER dates"), built in the app from the running

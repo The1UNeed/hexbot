@@ -42,6 +42,7 @@ import type {
   VaultSecretForm
 } from '../lib/types'
 
+import { clearWaiting, resumeWaiting } from './bots'
 import { useConnection } from './connection'
 import type { ConnectionState } from './connection'
 import { hydrateHistory } from './transcript-history'
@@ -111,6 +112,8 @@ export interface Transcript {
    * names one is older than that event and cannot bring the card back.
    */
   settled?: string[]
+  /** Still-open requests from the last read, including cards that weren't replayed. */
+  pending?: string[]
   /**
    * Cards history rebuilt that already stood in for a live copy, as
    * `messageId:requestId`, so a later read never lets one stand in for
@@ -532,6 +535,18 @@ const SPINNER_LINE = /^[^a-z]*[a-z]+\.\.\.$/i
 export const clarifyWaiting = (clarify: ClarifyRequest) =>
   !clarify.expired && !clarifyAnswered(clarify)
 
+export function needsAnswer({
+  approvals,
+  clarifies,
+  pending
+}: Pick<Transcript, 'approvals' | 'clarifies' | 'pending'>) {
+  return (
+    clarifies.some(clarifyWaiting) ||
+    approvals.some(item => !item.decision) ||
+    Boolean(pending?.some(id => !clarifies.some(card => card.requestId === id)))
+  )
+}
+
 /**
  * Remembers a settled card, the most recent hundred per session. It only has
  * to outlast one read or re-send in flight, so a hundred is plenty.
@@ -539,7 +554,11 @@ export const clarifyWaiting = (clarify: ClarifyRequest) =>
 function settledCard(transcript: Transcript, requestId: string): Transcript {
   return transcript.settled?.includes(requestId)
     ? transcript
-    : { ...transcript, settled: [...(transcript.settled ?? []), requestId].slice(-100) }
+    : {
+        ...transcript,
+        pending: transcript.pending?.filter(id => id !== requestId),
+        settled: [...(transcript.settled ?? []), requestId].slice(-100)
+      }
 }
 
 /**
@@ -621,7 +640,12 @@ function names(card: ApprovalRequest) {
  * longer waits on goes, and a turn it says is over ends. Answered cards stay,
  * and so does anything that arrived during the read, which is newer.
  */
-function reconcile(transcript: Transcript, { busy, pending, readAt }: OpenSnapshot): Transcript {
+function reconcile(
+  transcript: Transcript,
+  { busy, pending: listed, readAt }: OpenSnapshot
+): Transcript {
+  const pending = listed?.filter(id => !transcript.settled?.includes(id))
+
   const stale = (card: { receivedAt: number; requestId: string }) =>
     pending !== undefined && card.receivedAt < readAt && !pending.includes(card.requestId)
 
@@ -635,7 +659,7 @@ function reconcile(transcript: Transcript, { busy, pending, readAt }: OpenSnapsh
     [...approvals, ...clarifies].some(card => card.receivedAt >= readAt)
 
   if (busy !== false || newer || !(transcript.turnActive || stream)) {
-    return { ...transcript, approvals, clarifies }
+    return { ...transcript, approvals, clarifies, pending }
   }
 
   return {
@@ -643,6 +667,7 @@ function reconcile(transcript: Transcript, { busy, pending, readAt }: OpenSnapsh
     approvals,
     checking: undefined,
     clarifies,
+    pending,
     messages: transcript.messages.map(message =>
       message === stream ? { ...message, checking: undefined, streaming: false } : message
     ),
@@ -915,6 +940,17 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     })
   }
 
+  const updateAnswer = (sessionId: string, patch: (transcript: Transcript) => Transcript) => {
+    const before = get().bySession[sessionId]
+    update(sessionId, patch)
+    const transcript = get().bySession[sessionId]!
+
+    // An answer to a card we never saw cannot settle the whole chat.
+    if (before && needsAnswer(before) && !needsAnswer(transcript)) {
+      clearWaiting(sessionId, transcript.sectionId)
+    }
+  }
+
   return {
     eventIdentity(sessionId, identity) {
       const previous = get().bySession[sessionId]?.identity
@@ -996,6 +1032,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
               ),
               clarifies: (existing?.clarifies ?? []).filter(clarifyWaiting),
               settled: existing?.settled,
+              pending: snapshot && (existing?.pending ?? snapshot.pending),
               context: existing?.context ?? null,
               messages,
               status: existing?.status ?? null
@@ -1062,6 +1099,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
                 ...(roomTurnId ? { roomTurnId } : {}),
                 clarifies: (existing?.clarifies ?? []).filter(clarifyWaiting),
                 settled: existing?.settled,
+                pending: snapshot && (existing?.pending ?? snapshot.pending),
                 context: existing?.context ?? null,
                 messages: initial,
                 status: existing?.status ?? null
@@ -2214,6 +2252,10 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
       const transcript = get().bySession[sessionId]
 
+      if (added) {
+        resumeWaiting(sessionId)
+      }
+
       effects.ackApproval(sessionId, requestId)
 
       if (!added || options.notify === false) {
@@ -2267,6 +2309,10 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         return { ...closeForCard(transcript), clarifies: [...transcript.clarifies, clarify] }
       })
 
+      if (added) {
+        resumeWaiting(sessionId)
+      }
+
       if (!added || options.notify === false) {
         return
       }
@@ -2281,7 +2327,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     },
 
     answerClarify(sessionId, requestId, questionId, answer) {
-      update(sessionId, transcript => ({
+      updateAnswer(sessionId, transcript => ({
         ...transcript,
         clarifies: transcript.clarifies.map(item =>
           item.requestId === requestId
@@ -2292,7 +2338,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     },
 
     clarifyExpire(sessionId, requestId) {
-      update(sessionId, transcript => ({
+      updateAnswer(sessionId, transcript => ({
         ...settledCard(transcript, requestId),
         clarifies: transcript.clarifies.map(item =>
           item.requestId === requestId ? { ...item, expired: true } : item
@@ -2301,7 +2347,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     },
 
     clarifyResolved(sessionId, requestId, answers) {
-      update(sessionId, transcript => ({
+      updateAnswer(sessionId, transcript => ({
         ...settledCard(transcript, requestId),
         clarifies: transcript.clarifies.map(item =>
           item.requestId === requestId
@@ -2312,7 +2358,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     },
 
     approvalExpire(sessionId, requestId) {
-      update(sessionId, transcript => ({
+      updateAnswer(sessionId, transcript => ({
         ...settledCard(transcript, requestId),
         approvals: transcript.approvals.filter(
           approval => approval.requestId !== requestId || approval.decision
@@ -2321,7 +2367,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
     },
 
     resolveApproval(sessionId, requestId, choice, outcome) {
-      update(sessionId, transcript => ({
+      updateAnswer(sessionId, transcript => ({
         ...settledCard(transcript, requestId),
         approvals: transcript.approvals.map(approval =>
           approval.requestId === requestId

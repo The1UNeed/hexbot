@@ -204,6 +204,7 @@ it.each(['working', 'stopped', 'needs_you'] as const)('rendered Pulse opens the 
   expect(screen.getByText('Conversation between bots')).toBeTruthy()
   expect(calls('hexbot.sections.create')).toHaveLength(0)
   expect(state.chat!.items.find(item => item.kind === 'approval')).toMatchObject({ request: { sessionId: 'live-thread' } })
+  expect(state.chat!.status).toBe(status === 'stopped' ? 'stopped' : 'needs_you')
   await act(async () => state.chat!.onSend('Forced owner reply'))
   expect(calls('prompt.submit')).toHaveLength(0)
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
@@ -241,6 +242,8 @@ it.each(['wrong-bot', 'live-mismatch', 'ordinary-section', 'missing', 'no-detail
   expect(state.request).toHaveBeenCalledWith('hexbot.sections.create', { bot: 'owl' })
   expect(state.request).toHaveBeenCalledWith('hexbot.sections.open', { id: 'owner' })
   expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false)
+  act(() => state.event({ type: 'approval.expire', session_id: 'live-owner', payload: { request_id: 'pending' } }))
+  expect(state.chat!.status).not.toBe('needs_you')
 })
 
 it.each(['archived', 'missing'] as const)('an unavailable %s room gives way to the peer thread', async kind => {

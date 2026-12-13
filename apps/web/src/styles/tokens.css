@@ -25,6 +25,7 @@
   --hex-danger: #d92d20;
   --hex-info: #2f7cf6;
   --hex-success: #16a34a;
+  --hex-waiting: #4f46e5;
   --hex-warning: #b54708;
 
   /* Series colours for charts in bot visuals: accent first, then apart in hue. */
@@ -119,6 +120,7 @@
     --hex-danger: #f4645b;
     --hex-info: #4c9aff;
     --hex-success: #34c759;
+    --hex-waiting: #8b85ff;
     --hex-warning: #f7b24a;
 
     --hex-chart-1: #8b85ff;
@@ -162,6 +164,7 @@
   --hex-danger: #d92d20;
   --hex-info: #2f7cf6;
   --hex-success: #16a34a;
+  --hex-waiting: #4f46e5;
   --hex-warning: #b54708;
 
   --hex-chart-1: #4f46e5;
@@ -207,6 +210,7 @@
   --hex-danger: #f4645b;
   --hex-info: #4c9aff;
   --hex-success: #34c759;
+  --hex-waiting: #8b85ff;
   --hex-warning: #f7b24a;
 
   --hex-chart-1: #8b85ff;
@@ -249,6 +253,7 @@
   --color-danger: var(--hex-danger);
   --color-info: var(--hex-info);
   --color-success: var(--hex-success);
+  --color-waiting: var(--hex-waiting);
   --color-warning: var(--hex-warning);
 
   --radius-control: var(--hex-radius-control);

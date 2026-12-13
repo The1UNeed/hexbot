@@ -16,7 +16,7 @@ import { cn } from '../../../lib/cn'
 import { type Notice, type NoticeTone, sortNotices } from './notice'
 
 const TONES: Record<NoticeTone, { icon: LucideIcon; text: string }> = {
-  accent: { icon: CircleHelp, text: 'text-accent' },
+  waiting: { icon: CircleHelp, text: 'text-waiting' },
   danger: { icon: CircleAlert, text: 'text-danger' },
   info: { icon: Bell, text: 'text-foreground' },
   warning: { icon: TriangleAlert, text: 'text-warning' }
