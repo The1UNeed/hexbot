@@ -935,10 +935,12 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
   }
 
   const updateAnswer = (sessionId: string, patch: (transcript: Transcript) => Transcript) => {
+    const before = get().bySession[sessionId]
     update(sessionId, patch)
     const transcript = get().bySession[sessionId]!
 
-    if (!needsAnswer(transcript)) {
+    // An answer to a card we never saw cannot settle the whole chat.
+    if (before && needsAnswer(before) && !needsAnswer(transcript)) {
       clearWaiting(sessionId, transcript.sectionId)
     }
   }

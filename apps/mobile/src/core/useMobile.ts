@@ -1147,8 +1147,8 @@ export function useMobile() {
   // Clear the dot with the last card, before the batched list refresh.
   const finishCard = useCallback((sessionId: string, requestId: string, sectionId?: string) => {
     const pending = pendingCards.current.get(sessionId)
-    pending?.delete(requestId)
-    if (pending?.size) return
+    // A new connection can see an answer without knowing the other requests.
+    if (!pending?.delete(requestId) || pending.size) return
     pendingCards.current.delete(sessionId)
     const waits = cleared.current
     waits.add(sessionId, sectionId)
@@ -2214,8 +2214,7 @@ export function useMobile() {
       throw new Error(draftAnswerError(errorText(e), answer.mail_action, pending.form.service_name))
     })
     // The card stays with its answer, as the daemon's approval.resolved says too.
-    if (pendingCards.current.get(pending.sessionId)?.has(requestId))
-      finishCard(pending.sessionId, requestId)
+    finishCard(pending.sessionId, requestId)
     const answered = (a: PendingApproval) =>
       a.requestId === requestId ? answeredApproval(a, { choice, ...answer }) : a
     setChat(c => {
@@ -2240,8 +2239,8 @@ export function useMobile() {
       answer
     })
     if (
-      (result?.status === 'answered' || (result?.status !== 'waiting' && pending.questions.length === 1)) &&
-      pendingCards.current.get(pending.sessionId)?.has(requestId)
+      result?.status === 'answered' ||
+      (result?.status !== 'waiting' && pending.questions.length === 1)
     )
       finishCard(pending.sessionId, requestId)
     setChat(c => {

@@ -124,6 +124,16 @@ describe('the waiting indicator while the bot list catches up', () => {
     expect(indicators()).toEqual(['idle', 'idle'])
   })
 
+  it('keeps the list status when another client answers a card we never saw', async () => {
+    useBots.setState({ byName: { owl: waiting } })
+    setActiveRpc({ call: async () => ({ bots: [waiting] }) } as never)
+    const read = useBots.getState().refresh()
+    event('approval.resolved', { request_id: 'unseen', choice: 'once' })
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+    await read
+    expect(indicators()).toEqual(['needs_you', 'needs_you'])
+  })
+
   it('leaves a wait in another live session alone', () => {
     const detail = { ...waiting.status_detail!, session_id: 'new' }
     useBots.setState({ byName: { owl: { ...waiting, status_detail: detail } } })

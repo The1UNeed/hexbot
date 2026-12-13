@@ -2135,6 +2135,24 @@ describe('changes shown before the daemon answers', () => {
 })
 
 describe('reading less', () => {
+  it('keeps Waiting on a fresh connection when a card it never saw ends', async () => {
+    const owl = { ...bot, status: 'needs_you', status_detail: { session_id: 'live' } }
+    state.request.mockImplementation((method, params) =>
+      method === 'hexbot.bots.list' ? { bots: [owl] } : reply(method, params)
+    )
+    const hook = await connected()
+    const held = pause('hexbot.bots.list')
+    const read = hook.result.current.refresh()
+    await held.called
+    act(() => state.event({ type: 'approval.resolved', session_id: 'live', payload: { request_id: 'first', choice: 'once' } }))
+    expect(hook.result.current.bots[0]?.status).toBe('needs_you')
+    await act(async () => {
+      held.resolve({ bots: [owl] })
+      await read
+    })
+    expect(hook.result.current.bots[0]?.status).toBe('needs_you')
+  })
+
   it.each([false, true])('clears Waiting with the last card unless another arrives during a list read (new card: %s)', async renewed => {
     const owl = { ...bot, status: 'needs_you', status_detail: { session_id: 'live' } }
     state.request.mockImplementation((method, params) =>
