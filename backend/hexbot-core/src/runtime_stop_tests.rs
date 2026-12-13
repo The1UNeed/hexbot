@@ -3,7 +3,7 @@ use super::*;
 #[path = "runtime_stop_boundary_tests.rs"]
 mod boundary;
 
-fn install_stop_pi(home: &Path) {
+pub(super) fn install_stop_pi(home: &Path) {
     fs::write(
         home.join("pi.cjs"),
         r#"#!/usr/bin/env node

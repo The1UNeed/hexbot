@@ -3831,8 +3831,9 @@ async fn room_stop_reaches_background_result_turn_and_skips_newer_background_tur
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_agent_settled_preserves_room_generation_until_end_turn() {
-    let (home, runtime, _hub) = setup();
+    let (home, runtime, hub) = setup();
     let h = home.path();
+    stop_tests::install_stop_pi(h);
     let room_id = crate::rooms::call(
         h,
         "alice",
@@ -3860,7 +3861,9 @@ async fn partial_agent_settled_preserves_room_generation_until_end_turn() {
     assert_eq!(fence.advance_stopped(h), 2);
     fence.resume();
 
-    // Start a real gen-2 room turn and wait for Pi to enter it.
+    // Wait until Pi has projected the first input. A pending display entry
+    // would keep the turn busy on its own and mask a premature settlement.
+    let mut events = hub.subscribe();
     let run = {
         let runtime = runtime.clone();
         let fence = fence.clone();
@@ -3879,19 +3882,20 @@ async fn partial_agent_settled_preserves_room_generation_until_end_turn() {
                 .await
         })
     };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while s.room_generation_atomic.load(Ordering::Acquire) != 2 || !s.state.lock().unwrap().busy
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("generation 2 turn did not become busy");
+    stop_tests::stop_event(&mut events, |e| e["payload"]["text"] == "prompt ready").await;
+    assert_eq!(s.room_generation_atomic.load(Ordering::Acquire), 2);
+    assert!(s.state.lock().unwrap().busy);
+    assert!(s.state.lock().unwrap().display.is_empty());
 
-    // 1. `!latest` early return in `agent_settled`: close turn 1 with `agent_end`
-    //    and start a continuation `agent_start` (turn 2) before `agent_settled`
-    //    arrives for turn 1. The turn remains busy and MUST keep generation 2.
+    // 1. Start a second prompt before the first settles. Without a started
+    //    preflight Pi would be continuing the first prompt, sharing its settlement.
     runtime.event(&s, json!({"type": "agent_end"})).unwrap();
+    runtime
+        .event(
+            &s,
+            json!({"type":"hexbot_input_preflight","intent":"second","disposition":"started"}),
+        )
+        .unwrap();
     runtime.event(&s, json!({"type": "agent_start"})).unwrap();
     runtime.event(&s, json!({"type": "agent_settled"})).unwrap();
     assert!(s.state.lock().unwrap().busy);
