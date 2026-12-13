@@ -89,7 +89,7 @@ import {
 import { MarkdownText, type ResolveTag } from './src/MarkdownText'
 import { VisualFrame } from './src/VisualFrame'
 import { visualDocument } from './src/core/visual'
-import { askItemId, mergeTurnTools, parseArgs, sharedFiles, turnAskGroups } from './src/core/chat'
+import { askItemId, chatVisuals, mergeTurnTools, sharedFiles, turnAskGroups } from './src/core/chat'
 import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
@@ -118,7 +118,7 @@ import { settledCard } from '../web/src/lib/settled-cards'
 import { namedPlugin, pluginRows } from '../web/src/lib/plugin-rows'
 import { mediaUri } from './src/core/media'
 import type { OpenedFile } from './src/core/files'
-import { mixHex } from '../web/src/app/conversation/visual'
+import { mixHex } from '../web/src/lib/visual-style'
 import { CONNECT_ORIGIN, parseConnectCallback } from './src/core/links'
 import {
   clearConnectSession,
@@ -1123,10 +1123,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       ]
   // The bot whose chat this is; a room's messages name their own.
   const chatBot = route?.kind === 'section' ? route.bot.name : undefined
-  const { botTurnTotal, items: historyItems, trailingAsk, trailingUntaggedSpeaker, visuals } =
+  const { botTurnTotal, items: historyItems, trailingAsk, trailingUntaggedSpeaker } =
     useMemo(() => {
       const botByName = (name: string) => mobile.bots.find(b => b.name === name)
-      const visuals = new Map<string, { title: string; html: string }>()
       const messages = mobile.chat.messages
       const isRoom = route?.kind === 'room'
       const { botTurnTotal, groups: askGroups, trailingUntaggedSpeaker } = turnAskGroups(messages, {
@@ -1143,22 +1142,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [
             // A conversation shows what bots say, the visuals they draw and the files they
             // share, not their steps.
-            ...(m.tools ?? [])
-              .filter(t => t.name === 'hexbot_show_html' && t.status === 'ok')
-              .flatMap((t, i) => {
-                const args = parseArgs(t.args) as { title?: string; html?: string } | null
-                if (typeof args?.html !== 'string') return []
-                const id = `visual-${m.id}-${i}`
-                visuals.set(id, { title: args.title || 'Visual', html: args.html })
-                return [
-                  {
-                    kind: 'visual' as const,
-                    id,
-                    title: args.title || 'Visual',
-                    index: visuals.size - 1
-                  }
-                ]
-              }),
+            ...(m.role === 'assistant' ? chatVisuals(m.id, m.tools) : []).map(visual => ({
+              kind: 'visual' as const,
+              id: visual.toolId,
+              visual
+            })),
             {
               kind: 'message',
               id: m.id,
@@ -1297,8 +1285,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       botTurnTotal,
       items,
       trailingAsk: trailingGroup ? { group: trailingGroup, itemIds: trailingAskIds } : undefined,
-      trailingUntaggedSpeaker,
-      visuals
+      trailingUntaggedSpeaker
     }
   }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot])
   const items = [...historyItems]
@@ -1447,6 +1434,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
         speaker: turn.bot || undefined
       })
     )
+    if (route?.kind === 'section') {
+      const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
+      for (const visual of chatVisuals(turn.sessionId, tools)) {
+        items.push({ kind: 'visual', id: visual.toolId, visual })
+      }
+    }
     if (turn.streaming)
       items.push({
         kind: 'message',
@@ -1826,7 +1819,6 @@ function MobileApp({ children }: { children?: ReactNode }) {
     },
     [act]
   )
-  const openVisual = useCallback((id: string) => setVisual(visuals.get(id) ?? null), [visuals])
   const chatFace = useMemo(
     () => (route?.kind === 'section' ? faceOf(route.bot) : undefined),
     [route?.kind === 'section' ? route.bot : null]
@@ -1934,7 +1926,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             scope: `${mobile.active.id}:${route.kind === 'room' ? `room:${route.room.id}` : route.section.id}`
           }
         : undefined,
-    onOpenVisual: openVisual,
+    onOpenVisual: setVisual,
     onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
     onReact: mobile.react,
     onOpenThread: openThread,
@@ -2514,30 +2506,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               <VisualFrame
                 background={theme.surface}
                 title={visual.title}
-                document={visualDocument(visual.html, {
-                  '--background': theme.surface,
-                  '--foreground': theme.text,
-                  '--muted': theme.muted,
-                  // Steps of text over the card, as the desktop steps them over a bubble.
-                  '--surface': mixHex(theme.surface, theme.text, 0.04) ?? theme.fill,
-                  '--surface-2': mixHex(theme.surface, theme.text, 0.1) ?? theme.fill,
-                  '--border': mixHex(theme.surface, theme.text, 0.12) ?? theme.hairline,
-                  '--accent': theme.accent,
-                  '--accent-foreground': theme.onAccent,
-                  '--success': theme.success,
-                  '--danger': theme.danger,
-                  '--warning': theme.warning,
-                  '--info': theme.info,
-                  '--chart-1': theme.accent,
-                  '--chart-2': theme.info,
-                  '--chart-3': theme.success,
-                  '--chart-4': theme.warning,
-                  '--chart-5': theme.danger,
-                  '--chart-6': theme.muted,
-                  '--radius': '12px',
-                  '--font-sans': 'system-ui, -apple-system, sans-serif',
-                  '--font-mono': 'ui-monospace, Menlo, monospace'
-                })}
+                document={visualDocument(visual.html, theme)}
               />
             </View>
           ) : null}
@@ -2593,7 +2562,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             ])
           }}
           onMessage={id => setFocus(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }))}
-          onVisual={openVisual}
+          onVisual={setVisual}
           visible={searchOpen && !!route}
         />
         <Layer

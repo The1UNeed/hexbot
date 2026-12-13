@@ -1,15 +1,20 @@
+import { useMemo } from 'react'
 import { Alert, Linking } from 'react-native'
-import { WebView } from 'react-native-webview'
+import { WebView, type WebViewMessageEvent } from 'react-native-webview'
+import { type VisualFrameProps, visualHeight } from './core/visual'
+
 export function VisualFrame({
   background,
   document,
-  title
-}: {
-  /** The page's background, painted before it loads so nothing flashes. */
-  background?: string
-  document: string
-  title: string
-}) {
+  title,
+  onHeight,
+  nestedScrollEnabled
+}: VisualFrameProps) {
+  const source = useMemo(() => ({ html: document }), [document])
+  const receive = (event: WebViewMessageEvent) => {
+    const height = visualHeight(event.nativeEvent.data)
+    if (height) onHeight?.(height)
+  }
   const open = (href: string) => {
     if (!/^https?:\/\//i.test(href)) return
     Alert.alert('Open link', href, [
@@ -25,7 +30,10 @@ export function VisualFrame({
   return (
     <WebView
       accessibilityLabel={title}
-      source={{ html: document }}
+      source={source}
+      onMessage={onHeight ? receive : undefined}
+      bounces={!onHeight}
+      nestedScrollEnabled={nestedScrollEnabled}
       originWhitelist={['*']}
       incognito
       allowFileAccess={false}

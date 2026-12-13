@@ -1,3 +1,4 @@
+import { hostContext, readVisualTheme } from '../app/conversation/visual'
 import { AVATAR_COLORS } from '../lib/avatar-builder'
 import tokens from '../styles/tokens.css?raw'
 
@@ -47,6 +48,30 @@ function contrast(a: number[], b: number[]): number {
 }
 
 describe('bot bubble contrast', () => {
+  it('keeps visual labels readable on the page and both surfaces in both themes', () => {
+    const labels = ['foreground', 'muted', 'success', 'warning', 'danger', 'info']
+    const charts = Array.from({ length: 6 }, (_, i) => `chart-${i + 1}`)
+
+    for (const [name, block] of Object.entries(blocks())) {
+      const root = document.createElement('div')
+      root.style.cssText = block
+      root.dataset.theme = name.endsWith('dark') ? 'dark' : 'light'
+
+      const { variables } = hostContext(readVisualTheme(root)).styles
+
+      for (const surface of ['background', 'surface', 'surface-2']) {
+        const fill = rgb(variables[`--${surface}`]!)
+
+        for (const label of [...labels, ...charts]) {
+          const ratio = contrast(rgb(variables[`--${label}`]!), fill)
+          expect(ratio, `${label} on ${surface}, ${name}`).toBeGreaterThanOrEqual(
+            label === 'muted' ? 7 : 4.5
+          )
+        }
+      }
+    }
+  })
+
   it('keeps text and secondary text at 4.5:1 on every face colour, light and dark', () => {
     for (const [theme, block] of Object.entries(blocks())) {
       const bubble = rgb(token(block, 'bubble'))

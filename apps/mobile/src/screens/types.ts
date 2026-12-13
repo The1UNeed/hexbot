@@ -4,6 +4,7 @@
  * network. Times are epoch milliseconds.
  */
 
+import type { SearchVisual } from '../../../web/src/lib/search'
 import type { BotStatus, FaceSource } from '../ui'
 
 export type { BotStatus, FaceSource } from '../ui'
@@ -197,7 +198,7 @@ export type ChatItem =
       running?: boolean
     }
   /** A bot's interactive visual, shown as its own card. */
-  | { kind: 'visual'; id: string; title: string; index: number }
+  | { kind: 'visual'; id: string; visual: SearchVisual }
   | { kind: 'approval'; id: string; request: ApprovalRequestView }
   | { kind: 'notice'; id: string; text: string; tone?: 'danger' | 'neutral' }
   | { kind: 'day'; id: string; at: number }

@@ -105,7 +105,7 @@ const model = createServer(async (req, res) => {
               name: 'hexbot_show_html',
               args: {
                 title: 'Mobile chart',
-                html: '<!doctype html><html><body><h1>42 completed tasks</h1></body></html>'
+                html: '<!doctype html><h2>42 completed tasks</h2><details><summary>Breakdown</summary><p>28 at home, 14 at work</p></details>'
               }
             }
           : !toolAnswered && prompt.includes('Ask for approval')
@@ -544,8 +544,22 @@ try {
   await expect(message('The mobile visual is ready.', { exact: true })).toBeVisible({
     timeout: 30000
   })
-  await page.locator('[data-testid^="visual-open-"]').first().click()
-  await expect(page.frameLocator('iframe').getByText('42 completed tasks')).toBeVisible()
+  // The page is live before any tap. Its frame grows and shrinks with it.
+  const inline = page.getByTestId('chat-transcript').locator('iframe')
+  const chart = inline.contentFrame()
+  await expect(chart.getByText('42 completed tasks')).toBeVisible()
+  await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
+  const frameHeight = () => inline.evaluate(el => el.clientHeight)
+  await expect.poll(frameHeight).toBeLessThan(120)
+  const collapsed = await frameHeight()
+  await chart.getByText('Breakdown').click()
+  await expect.poll(frameHeight).toBeGreaterThan(collapsed)
+  await chart.getByText('Breakdown').click()
+  await expect.poll(frameHeight).toBe(collapsed)
+  await page.getByRole('button', { name: 'Expand visual' }).click()
+  await expect(
+    page.getByTestId('visual-sheet').frameLocator('iframe').getByText('42 completed tasks')
+  ).toBeVisible()
   await settle()
   await page.screenshot({ path: path.join(artifacts, 'visual.png') })
   await page.getByTestId('visual-sheet-close').click()
@@ -1168,10 +1182,9 @@ try {
       exact: true
     })
   )
-  await scrolledTo(page.locator('[data-testid^="visual-open-"]').first())
-  await page.locator('[data-testid^="visual-open-"]').first().click()
-  await expect(page.frameLocator('iframe').getByText('42 completed tasks')).toBeVisible()
-  await page.getByTestId('visual-sheet-close').click()
+  await scrolledTo(page.getByRole('button', { name: 'Expand visual' }))
+  await expect(chart.getByText('42 completed tasks')).toBeVisible()
+  await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
   // A reload keeps metadata, but the browser preview intentionally has no persistent secrets.
   // Reconnect the same client by disconnecting and selecting its saved target.
   await back()

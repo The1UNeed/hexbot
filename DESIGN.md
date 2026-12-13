@@ -213,6 +213,14 @@ Three nouns, each with one page.
 - **Reactions, tags, visuals, shared files:** a chat shows what bots say,
   not how they got there. Files a bot touches while working stay out of
   the chat; it shares the ones the user asked for.
+- **Visuals** run directly in the chat on every client. They fill the chat
+  column and grow with the page up to 2,000 pixels, then scroll inside it.
+  Expand opens a second view beside the chat or in a sheet on the phone.
+  Both views use a neutral page in light and dark mode. The bot's colour
+  appears only behind the icon next to the title. The title appears once.
+  The app supplies CSS variables for readable text and labelled charts.
+  Secondary text has at least 7:1 contrast and status and series colours
+  at least 4.5:1 on the page and both raised surfaces.
 
 ## 5. Architecture
 

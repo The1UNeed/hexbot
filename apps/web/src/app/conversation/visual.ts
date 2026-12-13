@@ -1,13 +1,11 @@
 import type { Message } from '../../lib/types'
+import { readableVisualColors, visualBaseCss, visualSizeScript } from '../../lib/visual-style'
 
 /** The tool a bot calls to show a visual; its arguments carry the page. */
 export const SHOW_HTML_TOOL = 'hexbot_show_html'
 
 /** The static page every visual runs in; it carries the frame's own CSP. */
 export const VISUAL_FRAME_SRC = '/visual-frame.html'
-
-/** The frame follows the page's height up to this; taller pages scroll inside it. */
-export const VISUAL_MAX_HEIGHT = 2000
 
 export interface Visual {
   html: string
@@ -106,63 +104,6 @@ export function readVisualTheme(root: HTMLElement = document.documentElement): V
 }
 
 /**
- * The theme for a page drawn on `color` (a bubble) instead of the app
- * background. The surface and border tokens are steps of text over the app
- * background, so they are stepped again over `color`; otherwise a table
- * striped with `--surface` shows dark slabs in a bubble.
- */
-export function themeOnSurface(theme: VisualTheme, color: string): VisualTheme {
-  const text = theme.variables['--foreground'] ?? ''
-  const step = (amount: number) => mixHex(color, text, amount)
-  const [border, surface, surface2] = [step(0.12), step(0.04), step(0.1)]
-  const variables = { ...theme.variables, '--background': color }
-
-  if (border && surface && surface2) {
-    Object.assign(variables, { '--border': border, '--surface': surface, '--surface-2': surface2 })
-  }
-
-  return { ...theme, variables }
-}
-
-/** `from` moved `amount` (0 to 1) of the way to `to`, as CSS `color-mix(in srgb)` does; null unless both are #rrggbb. */
-export function mixHex(from: string, to: string, amount: number): null | string {
-  const a = rgb(from)
-  const b = rgb(to)
-
-  if (!a || !b) {
-    return null
-  }
-
-  return `#${a
-    .map((value, i) =>
-      Math.round(value + ((b[i] ?? value) - value) * amount)
-        .toString(16)
-        .padStart(2, '0')
-    )
-    .join('')}`
-}
-
-function rgb(hex: string): null | number[] {
-  const digits = /^#([0-9a-f]{6})$/i.exec(hex)?.[1]
-
-  return digits ? [0, 2, 4].map(i => parseInt(digits.slice(i, i + 2), 16)) : null
-}
-
-/**
- * Page defaults, before the page's own CSS: theme background, text and font,
- * no body margin, and scrollbars that stay visible. The frame grows with the
- * page, so a scroll area inside it is the only place content can hide; with
- * overlay scrollbars, a list capped by max-height spills sideways out of view
- * with nothing to show it is there. The frame's own scrollbar keeps the
- * system style, so it never takes width from the page it measures.
- */
-const BASE_CSS =
-  'html{background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}body{margin:0}' +
-  ':not(:root)::-webkit-scrollbar{width:8px;height:8px}' +
-  ':not(:root)::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--foreground) 30%,transparent);border-radius:4px}' +
-  ':not(:root)::-webkit-scrollbar-track,:not(:root)::-webkit-scrollbar-corner{background:transparent}'
-
-/**
  * Runs first inside the frame. It applies the theme before the page paints and
  * again on every `ui/notifications/host-context-changed`, reports the page's
  * height with `ui/notifications/size-changed`, and hands http(s) links to the
@@ -183,15 +124,7 @@ const BOOTSTRAP = `(function (theme) {
     parent.postMessage(message, '*')
   }
   apply(theme)
-  var height = -1
-  var measure = function () {
-    var next = Math.ceil(document.documentElement.getBoundingClientRect().height)
-    if (next === height) return
-    height = next
-    post({ method: 'ui/notifications/size-changed', params: { height: next } })
-  }
-  new ResizeObserver(measure).observe(document.documentElement)
-  addEventListener('load', measure)
+  ${visualSizeScript}
   addEventListener('message', function (event) {
     var data = event.data
     if (event.source !== parent || !data || data.method !== 'ui/notifications/host-context-changed') return
@@ -216,7 +149,7 @@ const BOOTSTRAP = `(function (theme) {
 
 /** The host context a visual receives: MCP Apps' `{ theme, styles: { variables } }`. */
 export function hostContext(theme: VisualTheme) {
-  return { styles: { variables: theme.variables }, theme: theme.appearance }
+  return { styles: { variables: readableVisualColors(theme.variables) }, theme: theme.appearance }
 }
 
 /**
@@ -228,5 +161,5 @@ export function visualDocument(html: string, theme: VisualTheme): string {
   const page = html.replace(/^\s*<!doctype[^>]*>/i, '')
   const context = JSON.stringify(hostContext(theme)).replace(/</g, '\\u003c')
 
-  return `<!doctype html><style id="hexbot-theme"></style><style>${BASE_CSS}</style><script>${BOOTSTRAP}(${context})</script>${page}`
+  return `<!doctype html><style id="hexbot-theme"></style><style>${visualBaseCss}</style><script>${BOOTSTRAP}(${context})</script>${page}`
 }

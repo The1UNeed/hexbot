@@ -1,15 +1,23 @@
+import { useLayoutEffect, useRef } from 'react'
+import { type VisualFrameProps, visualHeight } from './core/visual'
+
 // Metro selects VisualFrame.native on iOS and Android. Web uses an opaque sandbox.
-export function VisualFrame({
-  background,
-  document,
-  title
-}: {
-  background?: string
-  document: string
-  title: string
-}) {
+export function VisualFrame({ background, document, title, onHeight }: VisualFrameProps) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  useLayoutEffect(() => {
+    if (!onHeight) return
+    const receive = (event: MessageEvent) => {
+      if (!frame.current || event.source !== frame.current.contentWindow) return
+      const height = visualHeight(event.data)
+      if (height) onHeight(height)
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [onHeight])
+
   return (
     <iframe
+      ref={frame}
       title={title}
       srcDoc={document}
       sandbox="allow-scripts"
