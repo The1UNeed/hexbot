@@ -86,7 +86,23 @@ async function sendSelection(result: ScreenResult, current: () => boolean) {
   )
 
   sectionsActions().markTouched(section.id, text)
-  void submitOrReopen(session, section.id, text, { current, files, pending, uploads })
+  void submitOrReopen(session, section.id, text, {
+    current,
+    draft: {
+      comments: [],
+      files: files.map((file, index) => ({
+        file,
+        id: uploads[index]!,
+        preview: result.images[index],
+        upload: { state: 'waiting' }
+      })),
+      // A shortcut owns no saved chat draft, even if the words match.
+      section: null,
+      text: result.text
+    },
+    pending,
+    uploads
+  })
 
   return { bot, section: section.id }
 }

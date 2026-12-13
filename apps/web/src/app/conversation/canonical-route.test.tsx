@@ -1239,15 +1239,13 @@ it('direct peer Close Chat does not navigate to / when superseded by a newer bot
   expect((chosen as null | Section)?.id).toBe('yak-chat')
 })
 
-it('refuses the shortcut before capture if the daemon could send the existing draft attachments', async () => {
-  const pickScreen = vi.fn()
-  const showChat = vi.fn()
+function shortcut(pickScreen: ReturnType<typeof vi.fn>) {
   let trigger!: () => Promise<void>
 
   vi.stubGlobal('hexbot', {
     pickScreen,
     screen: {
-      showChat,
+      showChat: vi.fn(),
       onShortcut: (run: typeof trigger) => {
         trigger = run
 
@@ -1255,12 +1253,19 @@ it('refuses the shortcut before capture if the daemon could send the existing dr
       }
     }
   })
+  useBots.setState({ order: ['owl'] })
+  useConnection.setState({ status: 'connected' })
+
+  return () => act(() => trigger())
+}
+
+it('refuses the shortcut before capture if the daemon could send the existing draft attachments', async () => {
+  const pickScreen = vi.fn()
+  const trigger = shortcut(pickScreen)
 
   try {
-    useBots.setState({ order: ['owl'] })
-    useConnection.setState({ status: 'connected' })
     await mount('/search', true)
-    await act(() => trigger())
+    await trigger()
     expect(screen.getByText('Update the daemon to use the screenshot shortcut.')).toBeVisible()
     expect(pickScreen).not.toHaveBeenCalled()
     expect(calls('prompt.submit')).toHaveLength(0)
@@ -1268,3 +1273,63 @@ it('refuses the shortcut before capture if the daemon could send the existing dr
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['canonical', 'replacement'])(
+  'recovers shortcut text and screenshots after reopening session %s without replacing the chat draft',
+  async live => {
+    const image = 'data:image/png;base64,AQID'
+
+    const trigger = shortcut(
+      vi.fn().mockResolvedValue({ bot: 'owl', images: [image], text: 'Read this' })
+    )
+
+    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    let uploads = 0
+
+    call.mockImplementation(async (method, input) => {
+      if (method === 'hexbot.info') {
+        return daemon
+      }
+
+      if (method === 'prompt.submit') {
+        throw new JsonRpcGatewayError('session not found', { code: 4001 })
+      }
+
+      if (method === 'hexbot.sections.open' && uploads) {
+        return { section: section('canonical', { live_session_id: live }), messages: [] }
+      }
+
+      if (method === 'image.attach_bytes') {
+        if (++uploads === 2) {
+          throw new Error('Could not restage screenshot')
+        }
+
+        return { id: 'shot-' + uploads }
+      }
+
+      return reply(method, input)
+    })
+
+    try {
+      await mount('/b/owl/s/canonical', true)
+      const field = await screen.findByRole('textbox', { name: 'Message' })
+      fireEvent.change(field, { target: { value: 'Keep my draft' } })
+      await trigger()
+      await waitFor(() =>
+        expect(screen.getByTestId('stopped-card')).toHaveTextContent('Could not restage screenshot')
+      )
+      expect(field).toHaveValue('Keep my draft')
+      expect(screen.queryByTestId('draft-files')).toBeNull()
+      fireEvent.change(field, { target: { value: '' } })
+      await waitFor(() => expect(field).toHaveValue('Read this'))
+      expect(await screen.findByRole('button', { name: 'Remove Screenshot 1.png' })).toBeVisible()
+      await waitFor(() => expect(uploads).toBe(3))
+      expect(calls('image.attach_bytes').at(-1)?.[1].session_id).toBe(live)
+      expect(calls('attachments.part').at(-1)?.[1].data).toBe('AQID')
+      expect(calls('prompt.submit')).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+)

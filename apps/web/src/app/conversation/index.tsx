@@ -1235,13 +1235,14 @@ export async function submitOrReopen(
   text: string,
   retry: {
     current: () => boolean
-    files: File[]
+    draft?: SentDraft
     pending: TranscriptMessage
     uploads: string[]
     resend?: boolean
   }
 ): Promise<boolean> {
-  const { current, files, uploads } = retry
+  const { current, draft, uploads } = retry
+  const files = draft?.files ?? []
   let pending = retry.pending
   const identified = useConnection.getState().daemon?.transcript_identity === true
   // A message sent while the bot works cuts its reply off and goes next. A
@@ -1250,6 +1251,10 @@ export async function submitOrReopen(
 
   if (!current()) {
     return false
+  }
+
+  if (identified && draft && pending.inputId) {
+    sentDrafts.set(pending.inputId, draft)
   }
 
   const { target, epoch } = useConnection.getState()
@@ -1327,6 +1332,7 @@ export async function submitOrReopen(
               .bySession[active]?.messages.some(message => message.id === pending.id)
           ) {
             pending = transcriptActions().appendUserMessage(active, text, pending.attachments)
+            rekeyDraft(retry.pending.inputId, pending.inputId!)
           }
 
           // Closing a process can discard its staged uploads. Send the
@@ -1334,7 +1340,7 @@ export async function submitOrReopen(
           begin()
           const attachments: string[] = []
 
-          for (const file of files) {
+          for (const { file } of files) {
             const upload = await attachFile(active, file)
 
             if (!current()) {
@@ -1351,7 +1357,7 @@ export async function submitOrReopen(
           if (identified) {
             const inputId = newInputId()
             transcriptActions().setInputId(active, pending.id, inputId)
-            rekeyDraft(retry.pending.inputId, inputId)
+            rekeyDraft(pending.inputId, inputId)
             pending = { ...pending, inputId }
           }
 
@@ -1442,10 +1448,14 @@ export async function submitOrReopen(
  * stays until the bot takes the message, so a reload never loses one that did
  * not send.
  */
-const sentDrafts = new Map<
-  string,
-  { comments: FileComment[]; files: DraftAttachment[]; section: null | string; text: string }
->()
+type SentDraft = {
+  comments: FileComment[]
+  files: DraftAttachment[]
+  section: null | string
+  text: string
+}
+
+const sentDrafts = new Map<string, SentDraft>()
 
 /** The bot took it: its saved draft goes, unless something new was typed since. */
 function settleDraft(key: string) {
@@ -1689,12 +1699,6 @@ function Composer({
       // with Retry if it does not, so the field clears at once. Older daemons
       // cannot say which send failed and keep the draft until one is taken.
       if (identified) {
-        sentDrafts.set(pending.inputId!, {
-          comments: sentComments,
-          files,
-          section: sectionId,
-          text
-        })
         setText('')
         draft.take()
         setSending(false)
@@ -1703,7 +1707,7 @@ function Composer({
       if (
         !(await submitOrReopen(sessionId, sectionId, said, {
           current,
-          files: files.map(item => item.file),
+          draft: { comments: sentComments, files, section: sectionId, text },
           pending,
           uploads
         }))
@@ -2935,7 +2939,6 @@ function BotConversation() {
       rekeyDraft(pending.inputId, inputId)
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: { ...pending, inputId },
         uploads: source.uploads ?? []
       })
@@ -2961,7 +2964,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: input,
         resend: true,
         uploads: source.uploads ?? []
@@ -3038,7 +3040,6 @@ function BotConversation() {
         if (pending && canPrompt()) {
           void submitOrReopen(liveId, sectionId, input.text, {
             current: canPrompt,
-            files: [],
             pending,
             uploads: []
           })
@@ -3124,7 +3125,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, section.id, prompt, {
         current: canPrompt,
-        files: [],
         pending,
         uploads: []
       }).finally(() => void sectionsActions().settleTitle(section.id))
