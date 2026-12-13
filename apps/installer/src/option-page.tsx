@@ -114,14 +114,14 @@ export function OptionPage({
         {optionItems(option, locations, macos).map(item => (
           <div className="flex items-baseline justify-between gap-6 py-2.5" key={item.label}>
             <dt>{item.label}</dt>
-            <dd className="selectable shrink-0 font-mono text-[length:var(--text-secondary)] text-muted">
+            <dd className="selectable max-w-1/2 shrink-0 font-mono text-[length:var(--text-secondary)] text-muted max-sm:text-right">
               {item.where}
             </dd>
           </div>
         ))}
         <div className="flex items-baseline justify-between gap-6 py-2.5">
-          <dt>Download</dt>
-          <dd className="shrink-0 text-muted" role="status">
+          <dt className="shrink-0">Download</dt>
+          <dd className="text-muted max-sm:text-right" role="status">
             {release.state === 'loading' ? (
               'Checking the latest release'
             ) : release.state === 'error' ? (
@@ -145,8 +145,8 @@ export function OptionPage({
         </div>
         {release.state === 'ready' && offer ? (
           <div className="flex items-baseline justify-between gap-6 py-2.5">
-            <dt>Release</dt>
-            <dd className="selectable shrink-0 text-muted">
+            <dt className="shrink-0">Release</dt>
+            <dd className="selectable text-muted max-sm:text-right">
               {TRACK_NAME[release.manifest.track]} {release.manifest.version}
             </dd>
           </div>
