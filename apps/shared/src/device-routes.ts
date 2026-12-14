@@ -1,3 +1,5 @@
+import { DeviceAuthError } from './device-proof-error'
+
 export interface RouteHints {
   id: string
   identity_key: string
@@ -131,22 +133,42 @@ export class DeviceRoutes {
         .filter(p => p.row.state === 'standby')
         .sort((a, b) => a.row.latency_ms! - b.row.latency_ms!)
 
-    let issuer =
-      probes.find(p => p.origin === original && p.row.state === 'standby')?.origin ??
-      eligible()[0]?.origin ??
-      original
+    // Prefer the paired address for refreshing hints. If its probe failed,
+    // leave it last so a new key can still be learned after a daemon restart.
+    const verified = eligible()
+    const issuers = verified.map(p => p.origin).filter(origin => origin !== original)
 
+    if (verified.some(p => p.origin === original)) {
+      issuers.unshift(original)
+    } else {
+      issuers.push(original)
+    }
+
+    let issuer: string
     let result: SocketTicket
 
-    try {
-      result = await mint(issuer)
-    } catch (error) {
-      if (issuer === original) {
-        throw error
-      }
+    for (;;) {
+      issuer = issuers.shift()!
 
-      issuer = original
-      result = await mint(original)
+      try {
+        result = await mint(issuer)
+
+        if (!result.ticket) {
+          throw new Error('The daemon did not return a connection ticket.')
+        }
+
+        break
+      } catch (error) {
+        if (error instanceof DeviceAuthError || !issuers.length) {
+          throw error
+        }
+
+        const failed = verified.find(p => p.origin === issuer)
+
+        if (failed) {
+          failed.row.state = 'unavailable'
+        }
+      }
     }
 
     // Only the paired origin may rotate the verification key, opt-in or

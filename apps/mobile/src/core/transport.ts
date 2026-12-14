@@ -1,12 +1,12 @@
 import type { DeviceRoutes, SocketTicket } from '@hermes/shared'
-import { JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
+import { DeviceAuthError, JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
 import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
 import { createProof, thumbprint, base64url, verifyIdentity } from './proof'
 import { proofKey } from './storage'
 import { daemonAddress, CONNECT_ORIGIN } from './links'
 import type { SavedDaemon, ConnectDaemon } from './types'
-export class RevokedError extends Error {
+export class RevokedError extends DeviceAuthError {
   constructor() {
     super('This device was revoked. Pair it again to connect.')
     this.name = 'RevokedError'

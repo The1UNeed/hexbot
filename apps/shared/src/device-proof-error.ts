@@ -1,5 +1,8 @@
+/** A different route cannot fix a rejected device credential or proof. */
+export class DeviceAuthError extends Error {}
+
 /** Proof failures are recoverable authentication problems, not device revocation. */
-export class DeviceProofError extends Error {
+export class DeviceProofError extends DeviceAuthError {
   constructor(
     public readonly code: string,
     public readonly serverTime?: number,

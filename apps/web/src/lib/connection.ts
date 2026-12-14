@@ -20,6 +20,7 @@
 
 import {
   buildHermesWebSocketUrl,
+  DeviceAuthError,
   DeviceProofError,
   DeviceRoutes,
   isDeviceProofCode,
@@ -106,7 +107,7 @@ function onThisComputer(origin: string): boolean {
  */
 const REOPEN_TIMEOUTS_MS = [2_500, 4_000, 8_000]
 
-export class UnauthorizedError extends Error {
+export class UnauthorizedError extends DeviceAuthError {
   constructor(message = 'This device is not authorised by the daemon.') {
     super(message)
     this.name = 'UnauthorizedError'

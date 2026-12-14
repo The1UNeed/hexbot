@@ -1,5 +1,7 @@
-import { DeviceRoutes } from '@hermes/shared'
+import { DeviceProofError, DeviceRoutes } from '@hermes/shared'
 import { expect, it, vi } from 'vitest'
+
+import { UnauthorizedError } from './connection'
 
 const paired = 'https://owl.hexbot.app'
 const lan = 'http://192.168.7.30:9119'
@@ -120,4 +122,51 @@ it('uses a fresh identity proof for failover and forgets withdrawn routes', asyn
     ticket: 'original'
   })
   expect(verify).not.toHaveBeenCalled()
+})
+
+async function pairedOffline(origin: string) {
+  if (origin === paired) {
+    throw Error('Offline')
+  }
+}
+
+it('uses the next verified route for both ticket and socket after a ticket failure', async () => {
+  const picker = new DeviceRoutes()
+  await picker.dial(
+    paired,
+    async () => ticket(true),
+    async () => {}
+  )
+
+  const mint = vi.fn(async (origin: string) => {
+    if (origin !== other) {
+      throw Error('Ticket service unavailable')
+    }
+
+    return { ticket: 'working' }
+  })
+
+  await expect(picker.dial(paired, mint, pairedOffline)).resolves.toEqual({
+    origin: other,
+    ticket: 'working'
+  })
+  expect(mint.mock.calls).toEqual([[lan], [other]])
+})
+
+it('stops trying ticket issuers on revocation or proof failure', async () => {
+  const picker = new DeviceRoutes()
+  await picker.dial(
+    paired,
+    async () => ticket(true),
+    async () => {}
+  )
+
+  for (const error of [new UnauthorizedError(), new DeviceProofError('dpop_key_mismatch')]) {
+    const mint = vi.fn(async () => {
+      throw error
+    })
+
+    await expect(picker.dial(paired, mint, pairedOffline)).rejects.toBe(error)
+    expect(mint).toHaveBeenCalledTimes(1)
+  }
 })
