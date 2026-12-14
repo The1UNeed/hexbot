@@ -460,6 +460,27 @@ fn publish_options(root: &Path, engine: &Installer) {
 }
 
 #[test]
+fn only_a_fresh_install_can_choose_the_host() {
+    for option in ["--full", "--headless"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = engine(root.path());
+        engine.target = Target::detect().unwrap();
+        let server = Server::new(root.path());
+        engine.base_url = server.base.clone();
+        publish_options(root.path(), &engine);
+        let choice = engine.paths.hexbot_home.join("first-computer");
+        let install = || cli(&engine.paths, &server.base, &[option, "--no-vm"]);
+        success(install());
+        assert_eq!(fs::read_to_string(&choice).unwrap(), "host");
+
+        fs::remove_file(&choice).unwrap();
+        assert!(!install().status.success());
+        success(cli(&engine.paths, &server.base, &["--repair"]));
+        assert!(!choice.exists());
+    }
+}
+
+#[test]
 fn foreign_and_legacy_services_do_not_block_apps_or_become_headless() {
     for executable in [
         "runtime/native-executable",

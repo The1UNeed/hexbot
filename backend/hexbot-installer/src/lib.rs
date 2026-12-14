@@ -179,6 +179,21 @@ fn done_message(option: InstallOption) -> String {
     format!("Hexbot {option} is installed.")
 }
 
+struct InstallRequest {
+    option: InstallOption,
+    use_host: bool,
+}
+
+// Changing or repairing an installation keeps its existing computer.
+impl From<InstallOption> for InstallRequest {
+    fn from(option: InstallOption) -> Self {
+        Self {
+            option,
+            use_host: false,
+        }
+    }
+}
+
 /// Blocking engine. Front ends can run it on a worker and forward progress events.
 /// Configuration is captured once; callbacks and subprocess output never print here.
 pub struct Installer {
@@ -221,10 +236,11 @@ impl Installer {
                 "Choose the bots' computer during a new Full or Headless install. On existing installs, use Settings, Devices.",
             );
         }
+        let option = InstallRequest { option, use_host };
         let manifest = fetch_manifest(&self.base_url, track)?;
-        let (result, _install_lock) = self.install(option, &manifest, use_host, progress)?;
+        let (result, _install_lock) = self.install(option, &manifest, progress)?;
         self.write_receipt(&result.receipt)?;
-        progress(Progress::new("done", done_message(option)));
+        progress(Progress::new("done", done_message(result.receipt.option)));
         Ok(result)
     }
 
@@ -255,7 +271,7 @@ impl Installer {
             return fail("Change cancelled.");
         }
         let manifest = fetch_manifest(&self.base_url, track)?;
-        let (mut result, _install_lock) = self.install(to, &manifest, false, progress)?;
+        let (mut result, _install_lock) = self.install(to, &manifest, progress)?;
         // Another installer may have changed the old option during the download.
         let installed = self.detect()?;
         let old_apps: Vec<_> = installed.apps.iter().filter(|a| a.option == from).collect();
@@ -409,11 +425,11 @@ impl Installer {
 
     fn install(
         &self,
-        option: InstallOption,
+        request: impl Into<InstallRequest>,
         manifest: &Manifest,
-        use_host: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(InstallResult, fs::File)> {
+        let InstallRequest { option, use_host } = request.into();
         self.paths.validate()?;
         manifest.validate(&version())?;
         validate_artifacts(&self.base_url, manifest)?;
