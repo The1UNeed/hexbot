@@ -163,6 +163,22 @@ describe('a connection that outlives its socket', () => {
     vi.useRealTimers()
   })
 
+  it('moves HTTP links only when a replacement socket confirms the resume', async () => {
+    const client = makeClient({ reopen: async () => 'wss://relay.test:8443/api/ws?ticket=secret' })
+    const first = await connected(client)
+    expect(client.httpOrigin).toBe('http://daemon.test')
+    first.drop()
+    await settle()
+    const replacement = sockets.at(-1)!
+    replacement.open()
+    expect(client.httpOrigin).toBe('http://daemon.test')
+    replacement.ready({ resumed: { complete: true, events: 0 } })
+    await settle()
+    expect(client.httpOrigin).toBe('https://relay.test:8443')
+    client.close()
+    expect(client.httpOrigin).toBeUndefined()
+  })
+
   it('says what it understands in the address', async () => {
     const client = makeClient()
     const socket = await connected(client)

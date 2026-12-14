@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { approvalRespond, vaultList, vaultSave } from './api'
+import { approvalRespond, filesRead, vaultList, vaultSave } from './api'
 import { HexbotRpcClient, NotConnectedError, setActiveRpc } from './rpc'
 
 class FakeWebSocket extends EventTarget {
@@ -59,6 +59,29 @@ describe('HexbotRpcClient', () => {
 })
 
 describe('calls between connections', () => {
+  it('resolves a media read on the route that answered after reconnecting', async () => {
+    const media_path = '/api/media/' + 'a'.repeat(32)
+
+    const client = {
+      httpOrigin: 'https://offline.test',
+      call: async () => ({ media_path })
+    }
+
+    setActiveRpc(client as unknown as HexbotRpcClient)
+
+    try {
+      const read = filesRead('session', 'song.mp3')
+      client.httpOrigin = 'https://relay.test:8443'
+      expect((await read).mediaUrl).toBe(client.httpOrigin + media_path)
+
+      const stale = filesRead('session', 'song.mp3')
+      setActiveRpc({ httpOrigin: 'https://other.test' } as HexbotRpcClient)
+      await expect(stale).rejects.toThrow('selected daemon changed')
+    } finally {
+      setActiveRpc(null)
+    }
+  })
+
   it('never hold a secret for the next daemon', async () => {
     setActiveRpc(null)
     const call = vi.fn().mockResolvedValue({})

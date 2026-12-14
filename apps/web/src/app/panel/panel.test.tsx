@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 
 import { clearPersonalState } from '../../lib/roster-cache'
+import { type HexbotRpcClient, setActiveRpc } from '../../lib/rpc'
 import type { Bot, Computer, Section, ToolCall } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useComputer } from '../../stores/computer'
@@ -436,7 +437,7 @@ describe('ProfilePanel', () => {
     useUi.setState({ computerQuality: 'auto' })
   })
 
-  it('says why the screen cannot play over a plain HTTP connection', async () => {
+  it('blocks a plain HTTP screen and plays it after resuming over HTTPS', async () => {
     api.computerStatus.mockResolvedValue(running)
     api.computerView.mockReset()
     useComputer.setState({ error: null, status: null })
@@ -453,6 +454,21 @@ describe('ProfilePanel', () => {
     )
     expect(screen.queryByTitle("Your bots' screen")).toBeNull()
     expect(api.computerView).not.toHaveBeenCalled()
+
+    const path = '/hexbot/computer/t/viewer/#ticket=v'
+    api.computerView.mockResolvedValue({ path })
+    const httpOrigin = 'https://relay.test:8443'
+    setActiveRpc({ httpOrigin } as HexbotRpcClient)
+
+    try {
+      act(() => useConnection.getState().resumed())
+      expect(await screen.findByTitle("Your bots' screen")).toHaveAttribute(
+        'src',
+        httpOrigin + path + '&audio=none'
+      )
+    } finally {
+      setActiveRpc(null)
+    }
   })
 
   it('still pauses and resumes the bots over a plain HTTP connection', async () => {

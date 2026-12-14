@@ -1466,13 +1466,22 @@ export async function filesRead(
   stream = true
 ): Promise<OpenedFile> {
   const target = useConnection.getState().target
-  const origin = targetOrigin(target ?? { kind: 'local' })
+  const client = activeRpc()
 
   const file = await rpcCall<OpenedFile & { media_path?: string }>('hexbot.files.read', {
     path,
     session_id: sessionId,
     ...(stream ? { stream_media: true } : {})
   })
+
+  // A read may have waited for a replacement socket, or the user may have switched daemons.
+  const current = activeRpc()
+
+  if (file.media_path && (target !== useConnection.getState().target || (client && client !== current))) {
+    throw new Error('The selected daemon changed. Open the file again.')
+  }
+
+  const origin = current?.httpOrigin ?? targetOrigin(target ?? { kind: 'local' })
 
   return { ...file, mediaUrl: mediaSource(origin, file.media_path) }
 }

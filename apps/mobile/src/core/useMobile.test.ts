@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   link: (_link: 'up' | 'down') => {},
   ready: async () => {},
   connectionState: 'open' as 'open' | 'closed',
-  session: null as null | { client: { connectionState: string } }
+  session: null as null | { client: { connectionState: string; httpOrigin?: string } }
 }))
 const appState = vi.hoisted(() => ({
   currentState: 'active',
@@ -91,7 +91,7 @@ const other = { name: 'yak', display_name: 'Yak' } as Bot
 const room = { id: 'room', name: 'Room', members: [] } as unknown as Room
 const section = (id = 'chat', extra: Partial<Section> = {}) =>
   ({ id, bot: 'owl', live_session_id: `live-${id}`, archived_at: null, ...extra }) as Section
-const daemon = { id: 'first', name: 'First' } as SavedDaemon
+const daemon = { id: 'first', name: 'First', origin: 'https://saved.test' } as SavedDaemon
 const deferred = <T = unknown>() => {
   let resolve!: (value: T) => void
   let reject!: (error: Error) => void
@@ -153,11 +153,15 @@ describe('a socket replaced without a new connection', () => {
     const hook = await connected()
     const before = hook.result.current.connects
     const asked = state.request.mock.calls.length
+    expect(hook.result.current.activeOrigin()).toBe(daemon.origin)
 
     act(() => state.link('down'))
+    state.session!.client.httpOrigin = 'https://relay.test:8443'
     act(() => state.link('up'))
     // The daemon let go of the old socket's media links; the chat stays as it is.
     expect(hook.result.current.connects).toBe(before + 1)
+    expect(hook.result.current.activeOrigin()).toBe('https://relay.test:8443')
+    expect(hook.result.current.active?.origin).toBe(daemon.origin)
     expect(state.request.mock.calls.length).toBe(asked)
   })
 
