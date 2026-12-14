@@ -51,6 +51,7 @@ import {
   findDevices,
   fullWarning,
   modeNote,
+  routeDetail,
   scopeWarning,
   sharedServices,
   watchActivity
@@ -193,6 +194,7 @@ function Routes({
       style={{ gridRow: row, gridColumn: 2 }}
     >
       {(routes.length ? routes : [null]).map((route, index) => {
+        const active = entry.online && (!route?.state || route.state === 'active')
         const middle = height / 2
         const end = middle + (index - (Math.max(1, routes.length) - 1) / 2) * 28
 
@@ -202,7 +204,7 @@ function Routes({
               aria-hidden="true"
               className={cn(
                 'pointer-events-none absolute inset-0 h-full w-full overflow-visible',
-                entry.online ? 'text-success' : 'text-muted/45'
+                active ? 'text-success' : 'text-muted/45'
               )}
               preserveAspectRatio="none"
               viewBox={'0 0 100 ' + height}
@@ -211,7 +213,7 @@ function Routes({
                 d={`M 0 ${start} C 30 ${start}, 20 ${end}, 50 ${end} S 80 ${middle}, 100 ${middle}`}
                 fill="none"
                 stroke="currentColor"
-                strokeDasharray={entry.online ? undefined : '4 4'}
+                strokeDasharray={active ? undefined : '4 4'}
                 strokeWidth="1.3"
                 vectorEffect="non-scaling-stroke"
               />
@@ -219,10 +221,11 @@ function Routes({
             <span
               className={cn(
                 'relative z-[1] max-w-full truncate rounded-full border bg-background px-2 py-0.5 text-[11px] text-muted',
-                entry.online ? 'border-success/40' : 'border-foreground/15'
+                active ? 'border-success/40' : 'border-foreground/15'
               )}
+              title={route ? connectionLabel(route) + ' · ' + routeDetail(route) : undefined}
             >
-              {route ? connectionLabel(route) : deviceStatus(entry)}
+              {route ? (active ? connectionLabel(route) : route.route) : deviceStatus(entry)}
             </span>
           </div>
         )
@@ -283,7 +286,7 @@ function Directory({
       }}
     >
       <div
-        className="grid min-h-[290px] min-w-[360px] grid-cols-[1fr_24%_1fr] content-center items-center px-3 py-5 @min-[540px]:grid-cols-[1fr_30%_1fr] @min-[540px]:px-6"
+        className="grid min-h-[290px] min-w-[360px] grid-cols-[minmax(0,1fr)_104px_minmax(0,1fr)] content-center items-center px-3 py-5 @min-[540px]:grid-cols-[1fr_30%_1fr] @min-[540px]:px-6"
         style={{ gridTemplateRows: heights.map(h => h + 'px').join(' ') || 'auto' }}
       >
         <div className="relative z-[2]" style={{ gridColumn: 1, gridRow: '1 / -1' }}>
@@ -329,7 +332,8 @@ const serviceIcons: Record<string, typeof CalendarDays> = {
 function BotAccess({ entry }: { entry: DeviceEntry }) {
   const byName = useBots(s => s.byName)
   const order = useBots(s => s.order)
-  const { setAccess, error } = useComputers()
+  const { setAccess, error, refresh } = useComputers()
+  const [transferError, setTransferError] = useState('')
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -413,6 +417,49 @@ function BotAccess({ entry }: { entry: DeviceEntry }) {
         Choose Custom to use the permissions set in Sharing. Switching back to Custom restores those
         choices.
       </p>
+      {entry.access?.transfers?.length ? (
+        <Group
+          description="Only the sending bot can start a read. It still needs access to the service."
+          title="Sharing between bots"
+        >
+          {entry.access.transfers.map(grant => (
+            <Row
+              control={
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true)
+                    setTransferError('')
+                    void rpcCall('hexbot.computers.revoke_transfer', {
+                      computer: entry.id,
+                      id: grant.id
+                    })
+                      .then(() => refresh())
+                      .catch(e => setTransferError(errorText(e)))
+                      .finally(() => setBusy(false))
+                  }}
+                  size="sm"
+                  variant="secondary"
+                >
+                  Revoke
+                </Button>
+              }
+              description={
+                (byName[grant.from]?.display_name ?? grant.from) +
+                ' → ' +
+                (byName[grant.to]?.display_name ?? grant.to)
+              }
+              key={grant.id}
+              title={grant.name}
+            />
+          ))}
+        </Group>
+      ) : null}
+      {transferError && (
+        <p className="text-danger" role="alert">
+          {transferError}
+        </p>
+      )}
     </div>
   )
 }
@@ -721,8 +768,26 @@ function ConnectionDetails({ entry }: { entry: DeviceEntry }) {
     <Group>
       <Row description={deviceStatus(entry)} title={entry.os || 'Device'} />
       {client?.connections?.map((route, i) => (
-        <Row description="Connected" key={i} title={connectionLabel(route)} />
+        <Row description={routeDetail(route)} key={i} title={connectionLabel(route)} />
       ))}
+      {client && entry.id !== 'host' && client.direct_lan !== undefined && (
+        <Row
+          control={
+            <Switch
+              aria-label="Allow direct LAN from Hex Connect"
+              checked={client.direct_lan}
+              onCheckedChange={on => {
+                setError('')
+                void rpcCall('hexbot.computers.direct_lan', { computer: entry.id, on })
+                  .then(() => refresh())
+                  .catch(e => setError(errorText(e)))
+              }}
+            />
+          }
+          description="Use the fastest verified route on the next connection. Only enable this on trusted networks. Local traffic may be unencrypted."
+          title="Allow direct LAN from Hex Connect"
+        />
+      )}
       {last ? (
         <Row
           description={new Date(last * (last < 10000000000 ? 1000 : 1)).toLocaleString()}
@@ -1023,7 +1088,7 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
   )
 }
 
-export function SharedFolders({ bot }: { bot?: string }) {
+export function SharedFolders({ bot, computer }: { bot?: string; computer?: string }) {
   const { computers, refresh } = useComputers()
   const connects = useConnection(s => s.connects)
   const target = useConnection(s => s.target)
@@ -1033,66 +1098,74 @@ export function SharedFolders({ bot }: { bot?: string }) {
       void refresh()
     }
   }, [bot, refresh, connects])
-  const host = computers?.find(c => c.id === 'host')
-
-  if (!host?.folders) {
-    return null
-  }
-
-  const entries = Object.entries(host.folders).flatMap(([id, folder]) => {
-    const inherited = bot && accessMode(host.access, bot) === 'full' && !folder.bots.includes(bot)
-    const names = bot ? (inherited || folder.bots.includes(bot) ? [bot] : []) : folder.bots
-
-    return names.map(name => ({ id, path: folder.path, name, inherited }))
-  })
-
-  if (!entries.length) {
-    return null
-  }
-
-  const revoke = async (id: string, name: string) => {
-    if (useConnection.getState().target !== target) {
-      return
-    }
-
-    try {
-      setError('')
-      await rpcCall(
-        'hexbot.computers.folder',
-        { computer: 'host', action: 'revoke', folder: id, bot: name },
-        0
-      )
-      await refresh()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
 
   return (
-    <Group
-      description="Changes affect the originals. Bots with Full Access can use all shared files and folders until you switch them to Custom or No access."
-      title={'Shared files and folders on ' + host.name}
-    >
-      {entries.map(({ id, path, name, inherited }) => (
-        <Row
-          control={
-            inherited ? null : (
-              <Button onClick={() => void revoke(id, name)} size="sm" variant="secondary">
-                Revoke
-              </Button>
-            )
+    <>
+      {computers?.map(host => {
+        if ((computer && host.id !== computer) || !host?.folders) {
+          return null
+        }
+
+        const entries = Object.entries(host.folders).flatMap(([id, folder]) => {
+          const inherited =
+            bot && accessMode(host.access, bot) === 'full' && !folder.bots.includes(bot)
+
+          const names = bot ? (inherited || folder.bots.includes(bot) ? [bot] : []) : folder.bots
+
+          return names.map(name => ({ id, path: folder.path, name, inherited }))
+        })
+
+        if (!entries.length) {
+          return null
+        }
+
+        const revoke = async (id: string, name: string) => {
+          if (useConnection.getState().target !== target) {
+            return
           }
-          description={inherited ? 'Included in Full Access' : name + ' · Read and write'}
-          key={id + name}
-          title={<span className="break-all">{path}</span>}
-        />
-      ))}
-      {error && (
-        <p className="p-3 text-danger" role="alert">
-          {error}
-        </p>
-      )}
-    </Group>
+
+          try {
+            setError('')
+            await rpcCall(
+              'hexbot.computers.folder',
+              { computer: host.id, action: 'revoke', folder: id, bot: name },
+              0
+            )
+            await refresh()
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
+          }
+        }
+
+        return (
+          <Group
+            description="Changes affect the originals. Bots with Full Access can use all shared files and folders until you switch them to Custom or No access."
+            key={host.id}
+            title={'Shared files and folders on ' + host.name}
+          >
+            {entries.map(({ id, path, name, inherited }) => (
+              <Row
+                control={
+                  inherited ? null : (
+                    <Button onClick={() => void revoke(id, name)} size="sm" variant="secondary">
+                      Revoke
+                    </Button>
+                  )
+                }
+                description={inherited ? 'Included in Full Access' : name + ' · Read and write'}
+                key={id + name}
+                title={<span className="break-all">{path}</span>}
+              />
+            ))}
+            {error && (
+              <p className="p-3 text-danger" role="alert">
+                {error}
+              </p>
+            )}
+          </Group>
+        )
+      })}
+    </>
   )
 }
 

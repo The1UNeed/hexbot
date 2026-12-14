@@ -179,6 +179,21 @@ fn done_message(option: InstallOption) -> String {
     format!("Hexbot {option} is installed.")
 }
 
+struct InstallRequest {
+    option: InstallOption,
+    use_host: bool,
+}
+
+// Changing or repairing an installation keeps its existing computer.
+impl From<InstallOption> for InstallRequest {
+    fn from(option: InstallOption) -> Self {
+        Self {
+            option,
+            use_host: false,
+        }
+    }
+}
+
 /// Blocking engine. Front ends can run it on a worker and forward progress events.
 /// Configuration is captured once; callbacks and subprocess output never print here.
 pub struct Installer {
@@ -206,10 +221,26 @@ impl Installer {
         track: Track,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<InstallResult> {
+        self.apply_with_home(option, track, false, progress)
+    }
+
+    pub fn apply_with_home(
+        &self,
+        option: InstallOption,
+        track: Track,
+        use_host: bool,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<InstallResult> {
+        if use_host && (option == InstallOption::Client || self.detect()?.option().is_some()) {
+            return fail(
+                "Choose the bots' computer during a new Full or Headless install. On existing installs, use Settings, Devices.",
+            );
+        }
+        let option = InstallRequest { option, use_host };
         let manifest = fetch_manifest(&self.base_url, track)?;
         let (result, _install_lock) = self.install(option, &manifest, progress)?;
         self.write_receipt(&result.receipt)?;
-        progress(Progress::new("done", done_message(option)));
+        progress(Progress::new("done", done_message(result.receipt.option)));
         Ok(result)
     }
 
@@ -377,12 +408,28 @@ impl Installer {
         archive::write_atomic(&self.paths.receipt(), &serde_json::to_vec_pretty(receipt)?)
     }
 
+    // Read once by the first daemon setup. Existing grants always take precedence.
+    fn choose_host(&self) -> Result<()> {
+        let home = &self.paths.hexbot_home;
+        fs::create_dir_all(home)?;
+        if fs::symlink_metadata(home)?.file_type().is_symlink() {
+            return fail(
+                "Choose the bots' computer in Settings, Devices for a linked data folder.",
+            );
+        }
+        let mut choice = tempfile::NamedTempFile::new_in(home)?;
+        choice.write_all(b"host")?;
+        choice.persist(home.join("first-computer"))?;
+        Ok(())
+    }
+
     fn install(
         &self,
-        option: InstallOption,
+        request: impl Into<InstallRequest>,
         manifest: &Manifest,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(InstallResult, fs::File)> {
+        let InstallRequest { option, use_host } = request.into();
         self.paths.validate()?;
         manifest.validate(&version())?;
         validate_artifacts(&self.base_url, manifest)?;
@@ -443,6 +490,9 @@ impl Installer {
                 progress,
             )?;
             drop(activation);
+            if use_host {
+                self.choose_host()?;
+            }
             if enable_lan {
                 self.run(&self.paths.executable(), &["lan", "on"], false, progress)?;
                 progress(Progress::new(
@@ -479,6 +529,9 @@ impl Installer {
         } else {
             self.install_linux(&download, artifact, identity.unwrap(), progress)?
         };
+        if use_host && option == InstallOption::Full {
+            self.choose_host()?;
+        }
         for warning in &warnings {
             progress(Progress::new("warning", warning));
         }

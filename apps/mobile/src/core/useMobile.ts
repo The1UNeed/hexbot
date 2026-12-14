@@ -2393,6 +2393,7 @@ export function useMobile() {
     setPhoneShare,
     saved,
     active,
+    activeOrigin: () => session.current?.client.httpOrigin ?? active?.origin,
     connection,
     /** True while a connected session waits for a new socket; calls made then wait with it. */
     reconnecting: connection === 'connected' && linkDown,

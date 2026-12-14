@@ -379,8 +379,14 @@ async fn a_command_signs_with_an_ssh_key_it_never_reads() {
         "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [terminal]\n",
     )
     .unwrap();
-    let id = open(&runtime).await;
-    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    // The process-wide lease registry releases by chat ID. A parallel test
+    // stopping its own "first" chat must not terminate this fixture's agent.
+    let stored = common::id();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE sections SET id=? WHERE id='first'", [&stored])
+        .unwrap();
+    let s = runtime.open_session("alice", "owl", &stored).await.unwrap();
     let made = runtime
         .tool(
             &s,
@@ -443,7 +449,7 @@ async fn a_command_signs_with_an_ssh_key_it_never_reads() {
     let held = stopped["lease"].as_str().unwrap().to_owned();
     assert!(super::vault_tool::lease_held(&held));
     runtime
-        .call_inner("alice", "session.interrupt", &json!({"session_id":id}))
+        .call_inner("alice", "session.interrupt", &json!({"session_id":s.id}))
         .await
         .unwrap();
     assert!(!super::vault_tool::lease_held(&held));
@@ -4162,22 +4168,47 @@ async fn late_started_event_restores_room_generation_for_room_stop() {
     let _ = tokio::time::timeout(Duration::from_secs(5), run1)
         .await
         .expect("gen 1 turn did not settle after first Stop");
-    let mut ended = s.run_ended.subscribe();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let idle = !s.state.lock().unwrap().busy
-                && s.room_generation_atomic.load(Ordering::Acquire) == 0
-                && s.stops_atomic.load(Ordering::Acquire) == 0
-                && s.stop_pending_atomic.load(Ordering::Acquire) == 0;
-            if idle {
-                break;
+    let wait_idle = || {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut ended = s.run_ended.subscribe();
+            loop {
+                let idle = {
+                    let state = s.state.lock().unwrap();
+                    !state.busy
+                        && !state.recovering
+                        && s.room_generation_atomic.load(Ordering::Acquire) == 0
+                        && s.stops_atomic.load(Ordering::Acquire) == 0
+                        && s.stop_pending_atomic.load(Ordering::Acquire) == 0
+                };
+                if idle {
+                    break;
+                }
+                ended.changed().await.unwrap();
             }
-            let _ = ended.changed().await;
-        }
-    })
-    .await
-    .expect("session did not settle idle after first Stop");
+        })
+    };
+    wait_idle()
+        .await
+        .expect("session did not settle idle after first Stop");
     assert!(runtime.sessions.lock().unwrap().contains_key("room-late"));
+
+    // Pi projects a started input before its abort settles. Hold the fixture's
+    // reply until we have supplied that projection for each synthetic start.
+    let hold = h.join("hold-abort");
+    fs::write(&hold, "").unwrap();
+    let mut events = hub.subscribe();
+    let mut project_then_release = async || {
+        stop_tests::stop_event(&mut events, |e| e["payload"]["text"] == "abort waiting").await;
+        runtime
+            .event(
+                &s,
+                json!({"type": "message_end", "message": {"role": "user", "content": "wait"}}),
+            )
+            .unwrap();
+        Runtime::command(&s, json!({"type":"release_abort"}))
+            .await
+            .unwrap();
+    };
 
     // 3. Now a late `"started"` event arrives for the ALREADY-STOPPED pre-Stop
     //    follow-up input (admitted under `stop_epoch_gen1` with `room_generation == 1`,
@@ -4226,30 +4257,10 @@ async fn late_started_event_restores_room_generation_for_room_stop() {
             "restored pre-Stop generation (1) must stay stopped against fence generation 2"
         );
     }
-    // Pi projects the user message for the started run before abort settles.
-    runtime
-        .event(
-            &s,
-            json!({"type": "message_end", "message": {"role": "user", "content": "wait"}}),
-        )
-        .unwrap();
-    // The spawned `finish_stop` aborts Pi and settles the session idle on its
-    // own without needing a second Room Stop!
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let _ = ended.borrow_and_update();
-            let idle = !s.state.lock().unwrap().busy
-                && !s.state.lock().unwrap().recovering
-                && s.stops_atomic.load(Ordering::Acquire) == 0
-                && s.stop_pending_atomic.load(Ordering::Acquire) == 0;
-            if idle {
-                break;
-            }
-            let _ = ended.changed().await;
-        }
-    })
-    .await
-    .expect("auto-claimed StopGuard for stale late started event did not settle Pi idle");
+    project_then_release().await;
+    wait_idle()
+        .await
+        .expect("auto-claimed StopGuard for stale late started event did not settle Pi idle");
     assert!(!s.state.lock().unwrap().closed);
     assert_eq!(s.room_generation_atomic.load(Ordering::Acquire), 0);
 
@@ -4315,29 +4326,11 @@ async fn late_started_event_restores_room_generation_for_room_stop() {
         .await
         .unwrap()
         .unwrap();
-    // Emit the user projection matching Pi's real event sequence so Stop's
-    // `reclaim_pi_queue` keeps Pi open and settles idle cleanly.
-    runtime
-        .event(
-            &s,
-            json!({"type": "message_end", "message": {"role": "user", "content": "wait"}}),
-        )
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let _ = ended.borrow_and_update();
-            let idle = !s.state.lock().unwrap().busy
-                && !s.state.lock().unwrap().recovering
-                && s.stops_atomic.load(Ordering::Acquire) == 0
-                && s.stop_pending_atomic.load(Ordering::Acquire) == 0;
-            if idle {
-                break;
-            }
-            let _ = ended.changed().await;
-        }
-    })
-    .await
-    .expect("concurrent Room Stop during accept_input did not auto-abort Pi idle");
+    project_then_release().await;
+    fs::remove_file(hold).unwrap();
+    wait_idle()
+        .await
+        .expect("concurrent Room Stop during accept_input did not auto-abort Pi idle");
     assert!(!s.state.lock().unwrap().closed);
     assert_eq!(s.room_generation_atomic.load(Ordering::Acquire), 0);
 

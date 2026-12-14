@@ -11,6 +11,7 @@ import { computersGrant, connectorsSetForBot } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
 import { targetOrigin } from '../../lib/connection'
+import { activeRpc } from '../../lib/rpc'
 import type { Bot, ComputerCursor, ComputerQuality, ComputerStatus } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useComputer } from '../../stores/computer'
@@ -64,8 +65,10 @@ const TYPING = new Set(['key', 'type'])
  * expires. With `control` the screen takes clicks and keys; without, it
  * only shows them.
  */
-function useScreen(live: boolean, control: boolean): null | string {
+function useScreen(live: boolean, control: boolean) {
   const target = useConnection(state => state.target)
+  const origin = target && (activeRpc()?.httpOrigin ?? targetOrigin(target))
+  const plays = !origin || screenPlays(origin)
   // After a reconnect the old link may be gone (a restart, a reset meanwhile);
   // a new one waits for fresh status.
   const connects = useConnection(state => state.connects)
@@ -78,7 +81,7 @@ function useScreen(live: boolean, control: boolean): null | string {
   useEffect(() => {
     // A new link for the same screen, as a new quality asks for, leaves the
     // old one up until it arrives.
-    if (!live || !target || read !== connects || !screenPlays(targetOrigin(target))) {
+    if (!live || !origin || read !== connects || !plays) {
       setScreen(null)
 
       return
@@ -92,7 +95,7 @@ function useScreen(live: boolean, control: boolean): null | string {
         const extra = control ? '' : '&audio=none'
         setScreen({
           expires: Date.now() + 55 * 60_000,
-          src: `${targetOrigin(target)}${path}${extra}`
+          src: `${origin}${path}${extra}`
         })
       }
     })
@@ -100,7 +103,7 @@ function useScreen(live: boolean, control: boolean): null | string {
     return () => {
       current = false
     }
-  }, [connects, control, live, quality, read, renewals, target, view])
+  }, [connects, control, live, origin, plays, quality, read, renewals, view])
 
   useEffect(() => {
     if (!screen) {
@@ -112,7 +115,7 @@ function useScreen(live: boolean, control: boolean): null | string {
     return () => clearTimeout(timer)
   }, [screen])
 
-  return screen?.src ?? null
+  return { plays, src: screen?.src ?? null }
 }
 
 /** Seconds since the epoch, moving on every few seconds while it matters. */
@@ -349,7 +352,7 @@ function PauseButton({ paused, variant }: { paused: boolean; variant: 'pill' | '
  */
 function ComputerWindow({ onClose, status }: { onClose: () => void; status: ComputerStatus }) {
   const paused = status.control === 'user'
-  const src = useScreen(status.state === 'running', true)
+  const { src } = useScreen(status.state === 'running', true)
   const actor = useActorName(status.actor)
 
   return (
@@ -421,10 +424,8 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
 
   const running = status?.state === 'running'
   // It keeps playing while the window is open, so it is there when it closes.
-  const src = useScreen(running && enabled, false)
+  const { plays, src } = useScreen(running && enabled, false)
   const actor = useActorName(status?.actor)
-  const target = useConnection(state => state.target)
-  const plays = !target || screenPlays(targetOrigin(target))
   const quality = useUi(state => state.computerQuality)
   const setQuality = useUi(state => state.setComputerQuality)
 
@@ -489,7 +490,7 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
       <Placeholder>
         <Monitor className="text-muted" size={20} />
         <p className="max-w-64 text-[length:var(--text-secondary)] text-muted">
-          To give your bots a computer, install Cua on the daemon's computer and start Docker.
+          To give your bots a computer, install Cua on the daemon's computer and install QEMU.
         </p>
         <code className="rounded-[8px] bg-background px-2 py-1 text-[length:var(--text-meta)] shadow-card">
           uv tool install cua

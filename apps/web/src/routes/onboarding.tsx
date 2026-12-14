@@ -37,6 +37,7 @@ import {
   computersDefaults,
   computersList,
   computersSet,
+  computerStep,
   connectorsList,
   connectorsSetForBot,
   connectorsSetup,
@@ -1343,7 +1344,7 @@ export function ToolsStep({
     const pending = computersList()
       .then(({ computers }) =>
         Array.isArray(computers)
-          ? Boolean(computers.find(computer => computer.kind === 'vm')?.available)
+          ? computers.some(c => c.kind === 'vm' && c.available && c.on !== false)
           : null
       )
       .catch(reason => {
@@ -1532,9 +1533,9 @@ export function ComputersStep({
     computersList()
       .then(({ computers }) => {
         setComputers(computers)
-        // The bots' computer is suggested when it can run; this computer is
-        // never chosen for the user.
-        setVm(Boolean(computers.find(computer => computer.kind === 'vm')?.available))
+        // Keep the installer's choice, including explicit host-only setup.
+        setVm(computers.some(c => c.kind === 'vm' && c.available && c.on !== false))
+        setTerminal(computers.some(c => c.kind === 'host' && c.default_terminal === true))
       })
       .catch(reason => {
         // A daemon from before computers: nothing to choose here.
@@ -1558,6 +1559,10 @@ export function ComputersStep({
       // computer stays as it was, ready once Cua is installed.
       if (own?.available) {
         await computersSet('vm', { on: vm })
+
+        if (vm) {
+          await computerStep('start')
+        }
       }
 
       // This computer's screen is shared only for Computer Use, and only
@@ -1620,8 +1625,8 @@ export function ComputersStep({
             The bots' computer <Chip tone="accent">Suggested</Chip>
           </>,
           own.available
-            ? 'A Linux desktop for your bots, separate from yours. They run code, install programs and browse there. Easy to reset.'
-            : `Needs Cua and Docker on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Devices.`,
+            ? 'One shared Linux virtual machine for all bots. Setup starts the download when you continue. Allow several GB and install QEMU first.'
+            : `Needs Cua and QEMU on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Devices.`,
           vm,
           setVm,
           !own.available
@@ -1633,7 +1638,7 @@ export function ComputersStep({
           `${host.name}, where Hexbot runs`,
           `${host.name}, where Hexbot runs`,
           host.terminal.sandboxed
-            ? `Bots run commands on ${host.name}, in a sandbox in Auto and Manual.`
+            ? `Bots run commands on ${host.name} in a restricted terminal in Auto and Manual. With the virtual machine off, each bot starts in its own folder under ~/Hexbot.`
             : `Bots run commands on ${host.name}. Hexbot has no sandbox on Windows yet, so this works only in Bypass.`,
           terminal,
           setTerminal

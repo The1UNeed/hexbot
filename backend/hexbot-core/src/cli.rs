@@ -650,6 +650,7 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
             // The CLI keeps the Python CLI's fields; apps read `push`.
             if let Some(d) = device.as_object_mut() {
                 d.remove("connections");
+                d.remove("direct_lan");
                 d.remove("access");
                 d.remove("current");
                 d.remove("push");

@@ -295,6 +295,7 @@ export class JsonRpcGatewayClient {
   private nextId = 0
   private pending = new Map<GatewayRequestId, PendingCall>()
   private socket: WebSocketLike | null = null
+  private socketOrigin?: string
   private state: ConnectionState = 'idle'
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatSequence = 0
@@ -404,6 +405,11 @@ export class JsonRpcGatewayClient {
   /** `down` while an open connection waits for a new socket. */
   get linkState(): LinkState {
     return this.link
+  }
+
+  /** Media and screen links belong to the last socket that successfully connected. */
+  get httpOrigin(): string | undefined {
+    return this.state === 'open' ? this.socketOrigin : undefined
   }
 
   /** Which socket this connection is on now: it moves on each time one is replaced. */
@@ -566,6 +572,20 @@ export class JsonRpcGatewayClient {
         reject(error)
       }
 
+      const opened = () => {
+        settled = true
+        cleanup()
+        const url = new URL(wsUrl)
+        this.socketOrigin = (url.protocol === 'wss:' ? 'https://' : 'http://') + url.host
+
+        if (!resuming) {
+          this.setState('open')
+          this.askAhead()
+        }
+
+        resolve()
+      }
+
       const onOpen = () => {
         if (settled || this.socket !== socket) {
           return
@@ -578,11 +598,7 @@ export class JsonRpcGatewayClient {
           return
         }
 
-        settled = true
-        cleanup()
-        this.setState('open')
-        this.askAhead()
-        resolve()
+        opened()
         // Events missed while disconnected are fetched once `gateway.ready`
         // says where this socket's live events begin.
       }
@@ -616,9 +632,7 @@ export class JsonRpcGatewayClient {
             return
           }
 
-          settled = true
-          cleanup()
-          resolve()
+          opened()
         }
       }
 

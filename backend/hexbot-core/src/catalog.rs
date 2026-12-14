@@ -1653,7 +1653,12 @@ fn shape_bot(
             });
         }
     }
-    let enabled = crate::connectors::toolsets(home, name)?;
+    let mut enabled = crate::connectors::toolsets(home, name)?;
+    if !enabled.iter().any(|t| t == "terminal")
+        && crate::machines::selected_vm_terminal(home, name)?
+    {
+        enabled.push("terminal".into());
+    }
     let missing = crate::native_tools::not_set_up(home, name)?;
     let available = TOOLS
         .iter()

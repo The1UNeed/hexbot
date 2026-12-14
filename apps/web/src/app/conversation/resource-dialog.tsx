@@ -5,6 +5,8 @@ import { Button } from '../../components/ui/button'
 import { Dialog } from '../../components/ui/dialog'
 import { Input } from '../../components/ui/input'
 import { computersList } from '../../lib/api'
+import { getBridge } from '../../lib/bridge'
+import { canOfferComputer, offerThisComputer } from '../../lib/computer-endpoint'
 import {
   deviceCaption,
   deviceDirectory,
@@ -15,7 +17,8 @@ import {
   folderHint,
   folderNotice,
   type FolderPage,
-  folderPath
+  folderPath,
+  offeredFolders
 } from '../../lib/device-directory'
 import { rpcCall } from '../../lib/rpc'
 import type { Bot } from '../../lib/types'
@@ -34,7 +37,11 @@ export function ResourceDialog({
   insert: (hint: string) => void
 }) {
   const [target] = useState(() => useConnection.getState().target)
-  const [page, setPage] = useState<FolderPage>()
+  const [host, setPage] = useState<FolderPage>()
+  const [roots, setRoots] = useState<FolderPage[]>([])
+  const [remote, setRemote] = useState<FolderPage>()
+  const page = remote ?? host
+  const picker = getBridge()?.computer?.pickFolder
   const [devices, setDevices] = useState<DeviceEntry[]>([])
   const [path, setPath] = useState<string>()
   const [query, setQuery] = useState('')
@@ -51,6 +58,14 @@ export function ResourceDialog({
 
     const load = async () => {
       if (folder) {
+        void computersList()
+          .then(r => {
+            if (live) {
+              setRoots(offeredFolders(r.computers))
+            }
+          })
+          .catch(() => {})
+
         const result = await rpcCall<FolderPage>('hexbot.computers.folder', {
           computer: 'host',
           action: 'browse',
@@ -89,6 +104,43 @@ export function ResourceDialog({
     setPage(undefined)
     setQuery('')
     setPath(next)
+  }
+
+  const pick = async () => {
+    if (!picker || target?.kind !== 'remote' || current !== target) {
+      return
+    }
+
+    setSaving(true)
+    setError('')
+
+    try {
+      const id = await picker(target.deviceToken)
+
+      if (!id || useConnection.getState().target !== target) {
+        return
+      }
+
+      await offerThisComputer()
+
+      if (useConnection.getState().target !== target) {
+        return
+      }
+
+      const choices = offeredFolders((await computersList()).computers)
+      setRoots(choices)
+      const choice = choices.find(item => item.root === id)
+
+      if (!choice) {
+        throw new Error('Could not share this folder. Check the connection and try again.')
+      }
+
+      setRemote(choice)
+    } catch (cause) {
+      setError(String(cause))
+    } finally {
+      setSaving(false)
+    }
   }
 
   const share = async () => {
@@ -138,12 +190,39 @@ export function ResourceDialog({
               {error}
             </p>
           )}
+          {folder && !remote && (roots.length > 0 || (picker && canOfferComputer())) && (
+            <div className="max-h-[22vh] overflow-y-auto border-b border-border pb-2">
+              {picker && canOfferComputer() && (
+                <button className={row} disabled={saving} onClick={() => void pick()} type="button">
+                  <Folder size={17} />
+                  Choose a folder on this computer…
+                </button>
+              )}
+              {roots.map(item => (
+                <button
+                  className={row}
+                  disabled={saving}
+                  key={item.root}
+                  onClick={() => {
+                    setRemote(item)
+                    setError('')
+                  }}
+                  type="button"
+                >
+                  <Folder size={17} />
+                  <span className="flex-1 truncate">{item.path}</span>
+                  <span className="text-muted">{item.name}</span>
+                  <ChevronRight size={14} />
+                </button>
+              ))}
+            </div>
+          )}
           {folder && page && (
             <div className="flex items-center gap-2">
               <Button
                 aria-label="Parent folder"
-                disabled={!page.parent || saving}
-                onClick={() => page.parent && open(page.parent)}
+                disabled={(!remote && !page.parent) || saving}
+                onClick={() => (remote ? setRemote(undefined) : page.parent && open(page.parent))}
                 size="icon"
                 variant="secondary"
               >
@@ -152,45 +231,49 @@ export function ResourceDialog({
               <p className="break-all font-medium">{page.path}</p>
             </div>
           )}
-          <Input
-            aria-label={folder ? 'Find a folder' : 'Find a device'}
-            onChange={e => setQuery(e.target.value)}
-            placeholder={folder ? 'Find a folder' : 'Find a device'}
-            value={query}
-          />
-          <div className="max-h-[35vh] overflow-y-auto">
-            {folder
-              ? page?.entries
-                  .filter(name => name.toLowerCase().includes(query.trim().toLowerCase()))
-                  .map(name => (
-                    <button
-                      className={row}
-                      disabled={saving}
-                      key={name}
-                      onClick={() => open(folderPath(page, name))}
-                      type="button"
-                    >
-                      <Folder className="shrink-0 text-muted" size={17} />
-                      <span className="flex-1 truncate">{name.slice(0, -1)}</span>
-                      <ChevronRight size={14} />
-                    </button>
-                  ))
-              : findDevices(devices, query).map(device => (
-                  <button
-                    className={row}
-                    key={device.id}
-                    onClick={() => insert(deviceHint(device))}
-                    type="button"
-                  >
-                    <Monitor size={16} />
-                    <span className="flex-1 truncate">{device.name}</span>
-                    <span className="text-muted">{deviceCaption(device, devices)}</span>
-                  </button>
-                ))}
-            {folder && page && !page.entries.length && (
-              <p className="px-3 py-4 text-muted">No subfolders</p>
-            )}
-          </div>
+          {!remote && (
+            <>
+              <Input
+                aria-label={folder ? 'Find a folder' : 'Find a device'}
+                onChange={e => setQuery(e.target.value)}
+                placeholder={folder ? 'Find a folder' : 'Find a device'}
+                value={query}
+              />
+              <div className="max-h-[35vh] overflow-y-auto">
+                {folder
+                  ? page?.entries
+                      .filter(name => name.toLowerCase().includes(query.trim().toLowerCase()))
+                      .map(name => (
+                        <button
+                          className={row}
+                          disabled={saving}
+                          key={name}
+                          onClick={() => open(folderPath(page, name))}
+                          type="button"
+                        >
+                          <Folder className="shrink-0 text-muted" size={17} />
+                          <span className="flex-1 truncate">{name.slice(0, -1)}</span>
+                          <ChevronRight size={14} />
+                        </button>
+                      ))
+                  : findDevices(devices, query).map(device => (
+                      <button
+                        className={row}
+                        key={device.id}
+                        onClick={() => insert(deviceHint(device))}
+                        type="button"
+                      >
+                        <Monitor size={16} />
+                        <span className="flex-1 truncate">{device.name}</span>
+                        <span className="text-muted">{deviceCaption(device, devices)}</span>
+                      </button>
+                    ))}
+                {folder && page && !page.entries.length && (
+                  <p className="px-3 py-4 text-muted">No subfolders</p>
+                )}
+              </div>
+            </>
+          )}
           {folder && page && (
             <p className="text-[length:var(--text-secondary)] text-muted">
               {page.shareable

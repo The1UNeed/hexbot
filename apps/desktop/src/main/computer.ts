@@ -24,11 +24,13 @@ import {
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 
+import { folderAction, scopeOf, selectedRoot, type SharedRoot } from './shared-folders'
 import MAC_SCRIPT from '../../../../backend/hexbot-core/assets/mac.js?raw'
 
 export interface ComputerShare {
+  sharingFolders?: boolean
   desktop: boolean
   desktopReady: boolean
   desktopNote?: null | string
@@ -50,6 +52,7 @@ export interface ComputerRequest {
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
   kind?: string
+  token?: string
   request_id?: string
   timeout?: number
   tool?: string
@@ -110,6 +113,7 @@ export const MAC_APPS: Record<string, string> = {
 const MAC_WAIT_MS = 140_000
 
 export interface Allowed {
+  folders?: SharedRoot[]
   desktop: boolean
   macApps: string[]
   terminal: boolean
@@ -146,6 +150,7 @@ export function readAllowed(
     // Older builds ignored stale Mac grants with the terminal off. Only
     // restore independent grants explicitly saved by a supporting build.
     return {
+      ...(Array.isArray(saved.folders) && saved.folders.length ? { folders: saved.folders } : {}),
       desktop: (terminal || saved.screen_only === true) && saved.desktop === true,
       macApps:
         (terminal || saved.independent_mac_apps === true) && platform === 'darwin'
@@ -164,6 +169,14 @@ export function refusal(
   allowed: Allowed,
   platform: NodeJS.Platform = process.platform
 ): null | string {
+  if (request.kind === 'folder') {
+    return request.token &&
+      allowed.folders?.some(
+        root => root.id === request.args?.root && root.scope === scopeOf(request.token!)
+      )
+      ? null
+      : 'This folder is no longer shared.'
+  }
   if (request.kind === 'mac') {
     const name = typeof request.app === 'string' ? MAC_APPS[request.app] : undefined
     if (platform !== 'darwin') return 'Mac apps are only on a Mac.'
@@ -773,11 +786,41 @@ export class ThisComputer {
     return found
   }
 
+  folders(token: string) {
+    const scope = scopeOf(token)
+    return (this.allowed.folders ?? [])
+      .filter(f => f.scope === scope)
+      .map(f => ({ id: f.id, name: basename(f.path) }))
+  }
+
+  async pickFolder(token: string, pick: () => Promise<string | undefined>, privatePaths: string[]) {
+    const generation = this.generations.terminal
+    const path = await pick()
+    if (!path) return
+    const root = await selectedRoot(path, token, privatePaths)
+    if (generation !== this.generations.terminal) return
+    const roots = this.allowed.folders ?? []
+    const existing = roots.find(
+      f => f.scope === root.scope && f.path === root.path && f.identity === root.identity
+    )
+    if (existing) return existing.id
+    this.allowed.folders = [...roots, root]
+    await this.save()
+    return root.id
+  }
+
+  async removeFolder(token: string, id: string) {
+    const scope = scopeOf(token)
+    this.allowed.folders = this.allowed.folders?.filter(f => f.scope !== scope || f.id !== id)
+    await this.save()
+  }
+
   async state(): Promise<ComputerShare> {
     const { note, target } = await this.desktopTarget()
     return {
       // The user's choice: a Cua that isn't up yet fails each request
       // clearly, and the offer needn't wait for it to start.
+      ...(this.allowed.folders?.length ? { sharingFolders: true } : {}),
       desktop: this.allowed.desktop,
       desktopNote: note,
       desktopReady: Boolean(target),
@@ -830,7 +873,7 @@ export class ThisComputer {
     // finishes, as a command does when the screen alone is turned off.
     this.on = { ...this.allowed }
     if (off.terminal || off.desktop) this.end(off.terminal, off.desktop)
-    const { desktop, macApps, terminal } = this.allowed
+    const { desktop, macApps, terminal, folders } = this.allowed
     this.saving = this.saving
       .catch(() => {})
       .then(() =>
@@ -838,6 +881,7 @@ export class ThisComputer {
           this.file,
           JSON.stringify({
             desktop,
+            ...(folders?.length ? { folders } : {}),
             mac_apps: macApps,
             terminal,
             ...(!terminal && desktop ? { screen_only: true } : {}),
@@ -973,6 +1017,16 @@ export class ThisComputer {
     this.active++
     this.host.acting(true)
     try {
+      if (request.kind === 'folder') {
+        const root = this.allowed.folders!.find(f => f.id === request.args!.root)!
+        try {
+          return await folderAction(root, request.args!, still)
+        } catch (e) {
+          if (e instanceof Error && 'code' in e)
+            throw new Error('Could not access this shared file.')
+          throw e
+        }
+      }
       if (request.kind === 'mac') {
         const control = new AbortController()
         this.macRuns.set(control, id)

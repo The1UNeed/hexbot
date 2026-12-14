@@ -436,6 +436,7 @@ async fn bots_share_one_computer_and_take_turns() {
     assert!(name.starts_with("hexbot-computer-"));
     assert_eq!(create[2], "linux");
     for pair in [
+        ["--kind", "vm"],
         ["--name", name.as_str()],
         ["--cpu", "2"],
         ["--memory", "4GB"],

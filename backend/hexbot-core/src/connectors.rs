@@ -1327,9 +1327,9 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         let vm_note = match (on, cua) {
             (false, true) => "The bots' computer is off; turn it on in Settings, Devices.",
             (false, false) => {
-                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Devices."
+                "The bots' computer is off and needs Cua (uv tool install cua) and QEMU here; then turn it on in Settings, Devices."
             }
-            _ => "The bots' computer needs Cua (uv tool install cua) and Docker here.",
+            _ => "The bots' computer needs Cua (uv tool install cua) and QEMU here.",
         };
         return Ok(match (vm, host) {
             (true, true) => {

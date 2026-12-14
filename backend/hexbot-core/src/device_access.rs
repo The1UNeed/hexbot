@@ -34,11 +34,84 @@ pub(crate) fn summary(home: &Path, target: &str) -> Result<Value> {
 }
 
 fn summary_for(entry: &Value) -> Value {
-    json!({
+    let mut access = json!({
         "paused": entry["paused"] == true,
         "full": machines::names(&entry["full"]),
         "blocked": machines::names(&entry["blocked"])
-    })
+    });
+    if let Some(rows) = entry["transfers"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    {
+        access["transfers"] = json!(rows);
+    }
+    access
+}
+
+// Only an approval in the sending bot's chat can create a transfer.
+// The recipient never gets a tool or the authority to initiate a read.
+pub(crate) fn transfer(
+    home: &Path,
+    target: &str,
+    from: &str,
+    to: &str,
+    service: &str,
+) -> Result<Option<String>> {
+    let config = common::read_config_cached(home)?;
+    let entry = &config["computers"][target];
+    if mode(entry, to) == "blocked" {
+        return Err(Error::new(4302, "Sharing with this bot is disabled."));
+    }
+    Ok(entry["transfers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["from"] == from && v["to"] == to && v["service"] == service)
+        .and_then(|v| v["id"].as_str())
+        .map(str::to_owned))
+}
+
+pub(crate) fn save_transfer(
+    home: &Path,
+    owner: &str,
+    target: &str,
+    from: &str,
+    to: &str,
+    service: &str,
+) -> Result<String> {
+    common::bot_owner(home, owner, from)?;
+    common::bot_owner(home, owner, to)?;
+    check(home, from, service, target)?;
+    if let Some(id) = transfer(home, target, from, to, service)? {
+        return Ok(id);
+    }
+    let id = common::id();
+    common::update_config(home, |config| {
+        let rows = &mut config["computers"][target]["transfers"];
+        if rows.is_null() {
+            *rows = json!([]);
+        }
+        rows.as_array_mut().ok_or_else(||Error::new(4202,"Invalid sharing settings."))?.push(
+            json!({"id":id,"from":from,"to":to,"service":service,"name":connectors::name(service)}));
+        Ok(())
+    })?;
+    machines::changed(home, owner);
+    Ok(id)
+}
+
+pub(crate) async fn revoke_transfer(home: &Path, owner: &str, p: &Value) -> Result<Value> {
+    let target = common::required(p, "computer")?;
+    let id = common::required(p, "id")?;
+    let _gate = crate::computers::dispatch_gate(home).lock_owned().await;
+    validate_target(&crate::auth::devices(home, owner)?, target)?;
+    common::update_config(home, |config| {
+        if let Some(rows) = config["computers"][target]["transfers"].as_array_mut() {
+            rows.retain(|row| row["id"] != id);
+        }
+        Ok(())
+    })?;
+    machines::changed(home, owner);
+    Ok(json!({"ok":true}))
 }
 
 fn mode(entry: &Value, bot: &str) -> &'static str {
@@ -68,6 +141,25 @@ pub(crate) fn require_custom(home: &Path, bot: &str, target: &str) -> Result<()>
         ));
     }
     Ok(())
+}
+
+pub(crate) fn direct_lan(home: &Path, owner: &str, p: &Value) -> Result<Value> {
+    let target = common::required(p, "computer")?;
+    let on = p["on"]
+        .as_bool()
+        .ok_or_else(|| Error::new(4202, "Expected on to be true or false."))?;
+    let device =
+        machines::device_id(target).ok_or_else(|| Error::new(4202, "Choose a paired device."))?;
+    if machines::device_row(home, owner, device)?.is_none() {
+        return Err(Error::new(4204, "Device not found."));
+    }
+    machines::migrate(home)?;
+    common::update_config(home, |config| {
+        config["computers"][target]["direct_lan"] = json!(on);
+        Ok(())
+    })?;
+    machines::changed(home, owner);
+    Ok(json!({"ok":true}))
 }
 
 pub(crate) async fn sharing(home: &Path, owner: &str, p: &Value) -> Result<Value> {

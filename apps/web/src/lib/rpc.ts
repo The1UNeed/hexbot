@@ -26,6 +26,10 @@ export class HexbotRpcClient {
     return this.wsUrl
   }
 
+  get httpOrigin(): string | undefined {
+    return this.client.httpOrigin
+  }
+
   connect(): Promise<void> {
     return this.client.connect(this.wsUrl)
   }

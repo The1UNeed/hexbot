@@ -1721,7 +1721,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const file = await mobileRef.current.rpc<OpenedFile & { media_path?: string }>(
       'hexbot.files.read', { session_id: liveChat, path, ...(stream ? { stream_media: true } : {}) }
     )
-    return { ...file, mediaUrl: mediaSource(mobile.active.origin, file.media_path) }
+    return { ...file, mediaUrl: mediaSource(mobileRef.current.activeOrigin(), file.media_path) }
   }, [liveChat, mobile.active, mobile.connects])
   const loadMedia = useCallback((path: string, id: string) => {
     const key = JSON.stringify([mobile.active?.id, liveChat, id, path])
@@ -2797,7 +2797,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 setPanels([{ kind: 'computer' }])
               }}
               vm={vmComputer}
-              origin={mobile.active?.origin ?? null}
+              origin={mobile.activeOrigin() ?? null}
               status={mobile.computer}
               view={mobile.computerView}
             />

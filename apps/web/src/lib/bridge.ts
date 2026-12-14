@@ -93,7 +93,14 @@ export interface HexbotBridge {
   /** This computer as one of the user's computers; apps from before computers leave it out. */
   computer?: {
     /** Turn the terminal or desktop on (asks first) or off. */
-    allow(change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }): Promise<ComputerShare>
+    folders?(token: string): Promise<{ id: string; name: string }[]>
+    pickFolder?(token: string): Promise<string | undefined>
+    removeFolder?(token: string, id: string): Promise<void>
+    allow(change: {
+      desktop?: boolean
+      mac_apps?: string[]
+      terminal?: boolean
+    }): Promise<ComputerShare>
     onState?(callback: (share: ComputerShare) => void): () => void
     /** The connection ended: stop what bots started here; the switch stays. */
     release?(): Promise<void>

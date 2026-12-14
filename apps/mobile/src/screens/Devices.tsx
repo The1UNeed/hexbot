@@ -15,6 +15,7 @@ import {
   fullWarning,
   modeNote,
   connectionLabel,
+  routeDetail,
   DEVICE_VIEW_KEY,
   deviceCaption,
   deviceDirectory,
@@ -259,6 +260,41 @@ export function BotAccess({ mobile, entry }: { mobile: Mobile; entry: DeviceEntr
         ))}
         {!bots.length && <Row title="No bots found" testID="access-empty" />}
       </Group>
+      {entry.access?.transfers?.length ? (
+        <Group
+          title="Sharing between bots"
+          footer="Only the sending bot can start a read. It still needs access to the service."
+        >
+          {entry.access.transfers.map(grant => (
+            <Row
+              key={grant.id}
+              testID={'transfer-' + grant.id}
+              title={grant.name}
+              subtitle={grant.from + ' → ' + grant.to}
+              trailing={
+                <Button
+                  size="small"
+                  variant="secondary"
+                  label="Revoke"
+                  disabled={busy}
+                  testID={'revoke-transfer-' + grant.id}
+                  onPress={() => {
+                    setBusy(true)
+                    setError('')
+                    void mobile
+                      .computersCall('hexbot.computers.revoke_transfer', {
+                        computer: entry.id,
+                        id: grant.id
+                      })
+                      .catch(e => setError(String(e)))
+                      .finally(() => setBusy(false))
+                  }}
+                />
+              }
+            />
+          ))}
+        </Group>
+      ) : null}
     </>
   )
 }
@@ -552,9 +588,11 @@ export function Activity({ entry, mobile }: { entry: DeviceEntry; mobile: Mobile
 
 export function DeviceConnection({
   entry,
+  directLan,
   revoke
 }: {
   entry: DeviceEntry
+  directLan: (on: boolean) => void
   revoke: (id: string) => void
 }) {
   const client = entry.client
@@ -566,10 +604,19 @@ export function DeviceConnection({
         <Row
           key={i}
           title={connectionLabel(route)}
-          subtitle="Connected"
+          subtitle={routeDetail(route)}
           testID={'device-route-' + i}
         />
       ))}
+      {client && entry.id !== 'host' && client.direct_lan !== undefined ? (
+        <SwitchRow
+          title="Allow direct LAN from Hex Connect"
+          subtitle="Use the fastest verified route on the next connection. Only enable this on trusted networks. Local traffic may be unencrypted."
+          testID="device-direct-lan"
+          value={client.direct_lan}
+          onValueChange={directLan}
+        />
+      ) : null}
       {last ? (
         <Row
           title="Last seen"

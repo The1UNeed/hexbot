@@ -630,6 +630,7 @@ pub(super) fn connection_scoped(method: &str) -> bool {
     matches!(
         method,
         "hexbot.files.read"
+            | "hexbot.devices.routes"
             | "hexbot.computers.attach"
             | "hexbot.computers.reply"
             | "hexbot.apps.report"

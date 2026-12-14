@@ -1514,9 +1514,15 @@ impl Dreaming {
             // This ID was just generated for this dream. It has no legacy
             // conversation to import, even when the bot has an older store.
             runtime_store::mark_fresh(&self.home, stored)?;
+            // Only private dreams can consult this bot's existing device grants.
+            let tools: &[&str] = if room.is_some() {
+                &["memory"]
+            } else {
+                &["memory", "hexbot_devices"]
+            };
             let text = self
                 .runtime
-                .run_hidden_restricted(owner, bot, stored, &prompt, &["memory"])
+                .run_hidden_restricted(owner, bot, stored, &prompt, tools)
                 .await?;
             #[cfg(test)]
             snapshot_tests::before_cutoff(&self.home);

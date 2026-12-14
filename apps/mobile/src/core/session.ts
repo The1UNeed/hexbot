@@ -1,5 +1,6 @@
 import {
   DeviceProofError,
+  DeviceRoutes,
   JsonRpcGatewayClient,
   type GatewayEvent,
   type LinkState
@@ -31,6 +32,10 @@ export class MobileSession {
     inflate: gunzipSync,
     reopen: attempt => this.reopen(attempt)
   })
+  private routes = new DeviceRoutes()
+  private reportRoutes() {
+    this.routes.report(params => this.client.request('hexbot.devices.routes', params))
+  }
   private stopped = false
   private suspended = false
   private connecting = false
@@ -48,8 +53,10 @@ export class MobileSession {
   ) {
     this.client.onEvent(onEvent)
     this.client.onLink(link => {
-      if (link === 'up') this.startPush()
-      else this.stopPush?.()
+      if (link === 'up') {
+        this.reportRoutes()
+        this.startPush()
+      } else this.stopPush?.()
       if (!this.stopped && !this.suspended) onLink?.(link)
     })
     this.client.onState(state => {
@@ -61,7 +68,10 @@ export class MobileSession {
   private startPush(): void {
     if (this.stopped || this.suspended) return
     this.stopPush?.()
-    this.stopPush = watchPush((method, params) => this.client.request(method, params), this.daemon.deviceId)
+    this.stopPush = watchPush(
+      (method, params) => this.client.request(method, params),
+      this.daemon.deviceId
+    )
   }
   async connect(): Promise<void> {
     this.suspended = false
@@ -81,11 +91,12 @@ export class MobileSession {
     this.connecting = true
     this.onState('connecting')
     try {
-      await openGateway(this.client, this.daemon, this.token)
+      await openGateway(this.client, this.daemon, this.token, this.routes, this.failures > 0)
       if (this.stopped || this.suspended) {
         this.client.close()
         return
       }
+      this.reportRoutes()
       this.connectedAt = Date.now()
       this.startPush()
       await this.onReady()
@@ -116,7 +127,9 @@ export class MobileSession {
       return await gatewayAddress(
         this.daemon,
         this.token,
-        REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10000
+        REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10000,
+        this.routes,
+        attempt > 1
       )
     } catch (error) {
       if (error instanceof RevokedError || error instanceof DeviceProofError) return null
