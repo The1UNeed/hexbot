@@ -912,11 +912,33 @@ describe('ComputersStep', () => {
     fireEvent.click(screen.getByTestId('onboarding-computers-continue'))
     await waitFor(() => expect(onContinue).toHaveBeenCalledOnce())
     expect(call).toHaveBeenCalledWith('hexbot.computers.set', { computer: 'vm', on: true })
+    expect(call).toHaveBeenCalledWith('hexbot.computer.start', {})
     expect(call).toHaveBeenCalledWith('hexbot.computers.defaults', { host_terminal: false })
     expect(call).not.toHaveBeenCalledWith(
       'hexbot.computers.set',
       expect.objectContaining({ computer: 'host' })
     )
+  })
+
+  it('keeps the host choice from installation even with Cua installed', async () => {
+    const setup = list(true)
+    setup.computers[0]!.on = false
+    Object.assign(setup.computers[1]!, { default_terminal: true })
+
+    const call = vi.fn((method: string) =>
+      Promise.resolve(method === 'hexbot.computers.list' ? setup : {})
+    )
+
+    setActiveRpc({ call } as never)
+    const done = vi.fn()
+    render(<ComputersStep computerUse={false} onContinue={done} onError={vi.fn()} />)
+    expect(
+      await screen.findByRole('switch', { name: 'studio, where Hexbot runs' })
+    ).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByTestId('onboarding-computers-continue'))
+    await waitFor(() => expect(done).toHaveBeenCalledOnce())
+    expect(call).not.toHaveBeenCalledWith('hexbot.computer.start', {})
+    expect(call).toHaveBeenCalledWith('hexbot.computers.defaults', { host_terminal: true })
   })
 
   it('saves a no for this computer even when their own computer cannot run', async () => {
@@ -926,7 +948,7 @@ describe('ComputersStep', () => {
 
     setActiveRpc({ call } as never)
     render(<ComputersStep computerUse={false} onContinue={vi.fn()} onError={vi.fn()} />)
-    expect(await screen.findByText(/Needs Cua and Docker on studio/)).toBeVisible()
+    expect(await screen.findByText(/Needs Cua and QEMU on studio/)).toBeVisible()
     expect(screen.getByText(/bots chat and use your plugins only/)).toBeVisible()
     fireEvent.click(screen.getByTestId('onboarding-computers-continue'))
     await waitFor(() =>

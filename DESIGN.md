@@ -149,7 +149,11 @@ the same on both apps.
   and every paired client, including those sharing nothing. Map and List
   show the same devices. Each installation has its own identity, so two
   operating systems on one laptop appear separately. A device can have
-  several live connections. Its Connection tab lists the observed routes.
+  several live connections. Its Connection tab shows the current route,
+  latency, standby routes and failed probes. Paired apps check only addresses
+  advertised by the daemon. Verify a signed challenge before using a new
+  route. Prefer the lowest latency at connection time and preserve a live
+  chat. Switching from HTTPS to a direct HTTP route requires opt-in.
 - **Sharing** has two decisions. The owner offers a capability on a device,
   then chooses which bots may use it. The same grants appear under the
   device, the plugin and the bot. A Mac can share Notes with one bot
@@ -166,7 +170,11 @@ the same on both apps.
   Full Access follows every service the device shares now or later. No
   access suspends the bot's permissions without deleting them. The device
   switch pauses all bots. Neither changes approval mode or OS consent.
-- **Environments** are the computers a bot can work on. A paired desktop
+- **Environments** are the computers a bot can work on. A new Full or
+  Headless install defaults to one shared Linux VM. Without a VM, an
+  explicit installer choice enables the host terminal with Auto checks.
+  Give each bot a working folder and keep screen access separate. Missing
+  VM dependencies never grant host access. A paired desktop
   can share its screen independently of its terminal. Custom screen
   access requires the Computer Use plugin. Ask before enabling it for
   a bot with other assigned screens. Phones
@@ -175,7 +183,11 @@ the same on both apps.
   Keep only time, bot, action and outcome. Stop can cancel a pending
   request to a paired device. Do not store arguments or results here.
 - The chat **+** menu uploads copies, shares live folders on supported
-  daemon computers, or names a device in the draft. Shared folders include
+  daemon computers and paired desktops, or names a device in the draft.
+  On a paired computer, use the native picker to offer a folder to this
+  pairing. The owner can assign that folder from any client. Keep the
+  absolute path on the source. Sharing a folder grants no terminal or
+  screen access. Shared folders include
   existing and future subfolders and allow changes to the originals.
   Existing file protections still apply. A device selection includes its
   stable ID so two computers with the same name remain distinct.
@@ -186,6 +198,12 @@ the same on both apps.
   Allow once covers the requested read, Always allow saves a grant to the
   named source, and Deny refuses the request. The device tool only waits
   for an offline service before sending work, never after dispatch.
+- Heartbeat and private Dreaming may use the bot’s standing read grants.
+  Preserve job restrictions and keep private device reads out of room dreams.
+  For a teammate, ask the owner in the sending bot’s private chat. Consent
+  covers one result or future reads of the named service on that device
+  in that direction. The recipient gains no independent device access.
+  Let the owner revoke the transfer in Devices, Bot access.
 - Health sharing on iOS is read-only, per category and per pairing. A bot
   reads on demand while the app is open. Keep device switches separate
   from HealthKit authorization and never infer consent from an empty result.

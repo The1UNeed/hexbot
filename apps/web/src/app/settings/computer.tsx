@@ -87,7 +87,7 @@ function VmControls(): React.JSX.Element {
           <Row
             description={
               <>
-                Install Cua on the daemon&apos;s computer and start Docker. Run{' '}
+                Install Cua and QEMU on the computer running Hexbot. Run{' '}
                 <code className="rounded-[6px] bg-foreground/[0.07] px-1.5 py-0.5 font-mono text-[length:var(--text-meta)]">
                   uv tool install cua
                 </code>
@@ -421,6 +421,8 @@ function HostMacApps({ computer }: { computer: Computer }) {
 
 /** This app's own computer, when it runs on another computer than the daemon. */
 function ThisComputerShare() {
+  const target = useConnection(s => s.target)
+  const [roots, setRoots] = useState<{ id: string; name: string }[]>([])
   const computer = getBridge()?.computer
   const [share, setShare] = useState<ComputerShare | null>(null)
   const [busy, setBusy] = useState(false)
@@ -435,6 +437,25 @@ function ThisComputerShare() {
 
     return computer.onState?.(setShare)
   }, [computer])
+
+  useEffect(() => {
+    let current = true
+
+    if (target?.kind === 'remote') {
+      void computer
+        ?.folders?.(target.deviceToken)
+        .then(rows => {
+          if (current) {
+            setRoots(rows)
+          }
+        })
+        .catch(() => {})
+    }
+
+    return () => {
+      current = false
+    }
+  }, [target, computer, share])
 
   if (!computer || !share) {
     return null
@@ -471,6 +492,29 @@ function ThisComputerShare() {
         description="Choose which bots can run commands here under Devices. Commands run outside any sandbox. Computer Use and Mac apps have their own switches."
         title="Share terminal"
       />
+      {target?.kind === 'remote' &&
+        roots.map(folder => (
+          <Row
+            control={
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void change(async () => {
+                    await computer.removeFolder?.(target.deviceToken, folder.id)
+
+                    return computer.state()
+                  })
+                }
+                variant="secondary"
+              >
+                Stop sharing
+              </Button>
+            }
+            description="Available in chat under + → Share a folder."
+            key={folder.id}
+            title={folder.name}
+          />
+        ))}
       <Row
         control={
           // Kept while it is on, so it can always be turned off here.
@@ -757,7 +801,7 @@ function ComputerControls({ computers, entry }: { computers: Computer[]; entry?:
             <HostDesktop computer={host} />
           </Group>
           {host.mac_apps?.available ? <HostMacApps computer={host} /> : null}
-          <SharedFolders />
+          <SharedFolders computer="host" />
           <BotGrid computer={host} />
           <AllowedApps computer={host} />
         </section>
@@ -765,6 +809,9 @@ function ComputerControls({ computers, entry }: { computers: Computer[]; entry?:
       {!entry || (!host && !vm) ? (
         <section className="space-y-4">
           {here ? <ThisComputerShare /> : null}
+          {devices.map(d => (
+            <SharedFolders computer={d.id} key={d.id} />
+          ))}
           {devices.length || !entry ? (
             <Group
               description={

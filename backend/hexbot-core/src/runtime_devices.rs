@@ -36,6 +36,7 @@ pub(super) fn device_name(home: &Path, owner: &str, target: &str) -> Result<Stri
 fn operations(id: &str) -> &'static [&'static str] {
     match id {
         "location" => &["where"],
+        machines::PHONE_HEALTH => &["today"],
         id if phone::health(id).is_some() => &["samples"],
         "apple_calendar" | phone::CONNECTOR => &["calendars", "list"],
         "apple_reminders" => &["lists", "list"],
@@ -145,6 +146,41 @@ pub(super) fn check_service(s: &Live, service: &str) -> Result<()> {
 }
 
 impl Runtime {
+    /// The parent asks in its private chat. Only the sender may initiate a read.
+    pub(super) async fn share_device_read(
+        &self,
+        s: &Live,
+        to: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        if to == s.bot
+            || !shows_visuals(&self.home, &s.stored)?
+            || !s.tools.iter().any(|t| t["name"] == NAME)
+        {
+            return Err(denied());
+        }
+        let epoch = crate::computers::bot_delete_epoch(&self.home, to);
+        let target = required(input, "device")?;
+        let check = || {
+            common::bot_owner(&self.home, &s.owner, to)?;
+            let permissions = access::summary(&self.home, target)?;
+            if machines::names(&permissions["blocked"])
+                .iter()
+                .any(|bot| bot == to)
+                || permissions["paused"] == true
+                || crate::computers::bot_delete_epoch(&self.home, to) != epoch
+                || s.state.lock().unwrap().dialogs_cancelled()
+            {
+                return Err(denied());
+            }
+            Ok(())
+        };
+        check()?;
+        let result = self.read_service(s, input, Some((to, epoch))).await?;
+        check()?;
+        Ok(result)
+    }
+
     fn device_directory(&self, s: &Live) -> Result<Value> {
         let devices = auth::devices(&self.home, &s.owner)?;
         let services = access::list(&self.home, &devices, std::slice::from_ref(&s.bot))?;
@@ -244,20 +280,26 @@ impl Runtime {
             "list" => return self.device_directory(s),
             #[cfg(unix)]
             op @ ("list_folder" | "read_file" | "write_file") => {
-                let label = match op {
-                    "list_folder" => "Browse folder",
-                    "read_file" => "Read file",
-                    _ => "Write file",
-                };
-                let activity =
-                    machines::activity::start(&self.home, machines::HOST, &s.bot, label, None);
-                let result = self.folder_tool(s, op, args).await;
-                activity.complete(&result);
-                return result;
+                let settings = self.session_settings(s)?;
+                if (settings["heartbeat"].is_string() || settings["restricted"].is_array())
+                    && (op == "write_file" || !args["folder"].is_string())
+                {
+                    return Err(denied());
+                }
+                return self.folder_tool(s, op, args).await;
             }
             "read" => {}
             _ => return Err(Error::new(4202, "Expected list or read.")),
         }
+        self.read_service(s, args, None).await
+    }
+
+    async fn read_service(
+        &self,
+        s: &Live,
+        args: &Value,
+        recipient: Option<(&str, u64)>,
+    ) -> Result<Value> {
         let service = required(args, "service")?;
         let target = required(args, "device")?;
         let op = required(args, "operation")?;
@@ -273,8 +315,20 @@ impl Runtime {
             .await?;
         let mut data = read_input(op, &args["input"])?;
         let mut once = false;
-        if access::check(&self.home, &s.bot, service, target).is_err() {
-            access::require_custom(&self.home, &s.bot, target)?;
+        let needs_grant = access::check(&self.home, &s.bot, service, target).is_err();
+        let mut standing = match recipient {
+            Some((to, _)) if !needs_grant => {
+                access::transfer(&self.home, target, &s.bot, to, service)?
+            }
+            _ => None,
+        };
+        if needs_grant || (recipient.is_some() && standing.is_none()) {
+            if !shows_visuals(&self.home, &s.stored)? {
+                return Err(denied());
+            }
+            if needs_grant {
+                access::require_custom(&self.home, &s.bot, target)?;
+            }
             let reason = required(args, "reason")?.trim();
             if reason.is_empty() || reason.len() > 500 {
                 return Err(Error::new(4202, "Give a short reason for this request."));
@@ -286,6 +340,7 @@ impl Runtime {
                     required(&data, "end")?
                 ),
                 "where" => "Read the current location.".to_owned(),
+                "today" => "Read today's steps, active energy and average heart rate.".to_owned(),
                 "calendars" => "List calendars.".to_owned(),
                 _ => {
                     let calendar = category(service) == "calendar" && op == "list";
@@ -306,21 +361,50 @@ impl Runtime {
                     detail
                 }
             };
-            let title = format!(
-                "Allow {} to use {} on {}?",
-                s.bot,
-                connectors::name(service),
-                name
-            );
+            let service_name = connectors::name(service);
+            let (title, notice, choices) = if let Some((bot, _)) = recipient {
+                (
+                    format!("Let {} share {service_name} from {name} with {bot}?", s.bot),
+                    if needs_grant {
+                        "Allow once shares only this result in their private chat. Enable the service for the sending bot in Devices before allowing future transfers."
+                    } else {
+                        "Allow once shares only this result in their private chat. Always allow also lets this sender share future reads of this service from this device with this bot. Revoke in Devices, Bot access."
+                    },
+                    if needs_grant {
+                        json!(["once", "deny"])
+                    } else {
+                        json!(["once", "always", "deny"])
+                    },
+                )
+            } else {
+                (
+                    format!("Allow {} to use {service_name} on {name}?", s.bot),
+                    "Allow once covers this read. Always allow gives this bot the service on this device until revoked.",
+                    json!(["once", "always", "deny"]),
+                )
+            };
             let card = json!({
                 "tool": NAME, "toolCall": {"title":title},
-                "reason":format!("{scope}\n{reason}\nAllow once covers this read. Always allow gives this bot the service on this device until revoked."),
-                "choices": ["once","always","deny"]
+                "reason":format!("{scope}\n{reason}\n{notice}"), "choices":choices
             });
             let answer = self.ask_native(s, card, true).await?;
             match answer.as_deref() {
-                Some("once") => once = true,
-                Some("always") => {
+                Some("once") => once = needs_grant,
+                Some("always") if !needs_grant && recipient.is_some() => {
+                    let (to, epoch) = recipient.unwrap();
+                    let _gate = crate::computers::dispatch_gate(&self.home)
+                        .lock_owned()
+                        .await;
+                    if crate::computers::bot_delete_epoch(&self.home, to) != epoch
+                        || s.state.lock().unwrap().dialogs_cancelled()
+                    {
+                        return Err(denied());
+                    }
+                    standing = Some(access::save_transfer(
+                        &self.home, &s.owner, target, &s.bot, to, service,
+                    )?);
+                }
+                Some("always") if recipient.is_none() => {
                     access::grant(
                         &self.home,
                         &s.owner,
@@ -346,6 +430,8 @@ impl Runtime {
         }
         let phone_app = if let Some(id) = phone::health(service) {
             Some(id)
+        } else if service == machines::PHONE_HEALTH {
+            Some("health")
         } else if service == phone::CONNECTOR {
             Some("calendar")
         } else if service == "location"
@@ -381,6 +467,16 @@ impl Runtime {
         } else {
             read.await?
         };
+        if let (Some((to, _)), Some(id)) = (recipient, standing) {
+            let _gate = crate::computers::dispatch_gate(&self.home)
+                .lock_owned()
+                .await;
+            access::check(&self.home, &s.bot, service, target)?;
+            if access::transfer(&self.home, target, &s.bot, to, service)? != Some(id) {
+                return Err(denied());
+            }
+        }
+        check_service(s, service)?;
         Ok(json!({"device":target,"device_name":name,"service":service,"result":result}))
     }
 }

@@ -206,8 +206,23 @@ impl Installer {
         track: Track,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<InstallResult> {
+        self.apply_with_home(option, track, false, progress)
+    }
+
+    pub fn apply_with_home(
+        &self,
+        option: InstallOption,
+        track: Track,
+        use_host: bool,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<InstallResult> {
+        if use_host && (option == InstallOption::Client || self.detect()?.option().is_some()) {
+            return fail(
+                "Choose the bots' computer during a new Full or Headless install. On existing installs, use Settings, Devices.",
+            );
+        }
         let manifest = fetch_manifest(&self.base_url, track)?;
-        let (result, _install_lock) = self.install(option, &manifest, progress)?;
+        let (result, _install_lock) = self.install(option, &manifest, use_host, progress)?;
         self.write_receipt(&result.receipt)?;
         progress(Progress::new("done", done_message(option)));
         Ok(result)
@@ -240,7 +255,7 @@ impl Installer {
             return fail("Change cancelled.");
         }
         let manifest = fetch_manifest(&self.base_url, track)?;
-        let (mut result, _install_lock) = self.install(to, &manifest, progress)?;
+        let (mut result, _install_lock) = self.install(to, &manifest, false, progress)?;
         // Another installer may have changed the old option during the download.
         let installed = self.detect()?;
         let old_apps: Vec<_> = installed.apps.iter().filter(|a| a.option == from).collect();
@@ -377,10 +392,26 @@ impl Installer {
         archive::write_atomic(&self.paths.receipt(), &serde_json::to_vec_pretty(receipt)?)
     }
 
+    // Read once by the first daemon setup. Existing grants always take precedence.
+    fn choose_host(&self) -> Result<()> {
+        let home = &self.paths.hexbot_home;
+        fs::create_dir_all(home)?;
+        if fs::symlink_metadata(home)?.file_type().is_symlink() {
+            return fail(
+                "Choose the bots' computer in Settings, Devices for a linked data folder.",
+            );
+        }
+        let mut choice = tempfile::NamedTempFile::new_in(home)?;
+        choice.write_all(b"host")?;
+        choice.persist(home.join("first-computer"))?;
+        Ok(())
+    }
+
     fn install(
         &self,
         option: InstallOption,
         manifest: &Manifest,
+        use_host: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(InstallResult, fs::File)> {
         self.paths.validate()?;
@@ -443,6 +474,9 @@ impl Installer {
                 progress,
             )?;
             drop(activation);
+            if use_host {
+                self.choose_host()?;
+            }
             if enable_lan {
                 self.run(&self.paths.executable(), &["lan", "on"], false, progress)?;
                 progress(Progress::new(
@@ -479,6 +513,9 @@ impl Installer {
         } else {
             self.install_linux(&download, artifact, identity.unwrap(), progress)?
         };
+        if use_host && option == InstallOption::Full {
+            self.choose_host()?;
+        }
         for warning in &warnings {
             progress(Progress::new("warning", warning));
         }

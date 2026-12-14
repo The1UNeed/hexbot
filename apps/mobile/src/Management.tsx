@@ -318,7 +318,7 @@ function ComputerUse({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
         <Group title="Set up">
           <Row
             title="Your bots need Cua for their computer"
-            subtitle="Install Cua on the daemon's computer with uv tool install cua, and start Docker."
+            subtitle="Install QEMU and run uv tool install cua on the computer running Hexbot."
             subtitleLines={4}
             testID="computer-setup"
           />
@@ -631,7 +631,11 @@ function Computers({
       ) : entry && tab === 'access' ? (
         <BotAccess entry={entry} mobile={mobile} />
       ) : entry && tab === 'connection' ? (
-        <DeviceConnection entry={entry} revoke={revoke} />
+        <DeviceConnection
+          entry={entry}
+          revoke={revoke}
+          directLan={on => call('hexbot.computers.direct_lan', { computer: entry.id, on })}
+        />
       ) : (
         <>
           {!entries ? (
@@ -751,11 +755,14 @@ function Computers({
                   ))}
                 </Group>
               ) : null}
-              <SharedFolders mobile={mobile} />
+              <SharedFolders mobile={mobile} computer="host" />
               {bots(host)}
               {apps(host)}
             </>
           ) : null}
+          {devices.map(device => (
+            <SharedFolders mobile={mobile} computer={device.id} key={device.id} />
+          ))}
           {devices.length || !entry ? (
             <Group
               title="Your computers"

@@ -98,15 +98,30 @@ const unsupported = (error: unknown) => errorName(error) === 'NotSupportedError'
 
 export async function verifyDaemonIdentity(
   origin: string,
-  daemon: { id: string; name?: string; daemon_name?: string; tunnel_hostname?: string; identity_key?: string | null }
+  daemon: {
+    id: string
+    name?: string
+    daemon_name?: string
+    tunnel_hostname?: string
+    identity_key?: string | null
+  },
+  routeFetch?: typeof fetch
 ): Promise<void> {
   if (daemon.identity_key == null) {
+    if (routeFetch) {
+      throw new Error('Missing route proof key')
+    }
+
     skip('no key known')
 
     return
   }
 
   if (!crypto.subtle) {
+    if (routeFetch) {
+      throw new Error('Cannot verify route')
+    }
+
     skip('Ed25519 unavailable')
 
     return
@@ -121,6 +136,10 @@ export async function verifyDaemonIdentity(
     ])
   } catch (error) {
     if (unsupported(error)) {
+      if (routeFetch) {
+        throw new Error('Cannot verify route')
+      }
+
       skip('Ed25519 unavailable')
 
       return
@@ -137,12 +156,15 @@ export async function verifyDaemonIdentity(
   let response: Response
 
   try {
-    response = await fetch(`${origin}/api/connect/identity?nonce=${nonce}`, {
-      credentials: 'omit',
-      redirect: 'error',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(3000)
-    })
+    response = await (routeFetch ?? fetch)(
+      `${origin}/api/connect/identity?nonce=${nonce}` + (routeFetch ? '&route=1' : ''),
+      {
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(routeFetch ? 950 : 3000)
+      }
+    )
   } catch {
     throw new DaemonUnreachableError(name)
   }
@@ -151,7 +173,10 @@ export async function verifyDaemonIdentity(
     if (response.status === 503) {
       const body = await readIdentity(response).catch(() => null)
 
-      if (body?.code === 'identity_unavailable' || body?.error === 'Daemon identity is unavailable') {
+      if (
+        body?.code === 'identity_unavailable' ||
+        body?.error === 'Daemon identity is unavailable'
+      ) {
         throw new DaemonIdentityUnavailableError(name)
       }
     }
@@ -194,6 +219,10 @@ export async function verifyDaemonIdentity(
     }
   } catch (error) {
     if (unsupported(error)) {
+      if (routeFetch) {
+        throw new Error('Cannot verify route')
+      }
+
       skip('Ed25519 unavailable')
 
       return

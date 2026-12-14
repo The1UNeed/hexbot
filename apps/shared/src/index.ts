@@ -1,3 +1,4 @@
+export { DeviceRoutes, type RouteHints, type SocketTicket } from './device-routes'
 export { DeviceProofError, isDeviceProofCode, type PairingReply, readDeviceProofError } from './device-proof-error'
 export {
   type ConnectionState,

@@ -481,6 +481,8 @@ export interface ComputerCapability {
  * online while Hexbot is open there and allowed.
  */
 export interface Computer {
+  default_terminal?: boolean | null
+  offered_folders?: Record<string, string> | null
   can_share_folders?: boolean
   folders?: Record<string, { path: string; bots: string[] }> | null
   access?: DeviceAccess
@@ -516,7 +518,8 @@ export interface ComputerRequest {
   command?: string
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
-  kind: 'desktop' | 'mac' | 'terminal'
+  kind: 'desktop' | 'mac' | 'terminal' | 'folder'
+  token?: string
   request_id: string
   timeout?: number
   tool?: string
@@ -868,7 +871,12 @@ export interface DaemonUpdateStatus {
 
 /** A service is granted per bot and source. Saved grants survive a disconnect. */
 export type AccessMode = 'blocked' | 'custom' | 'full'
-export type DeviceAccess = { paused?: boolean; blocked: string[]; full: string[] }
+export type DeviceAccess = {
+  transfers?: { id: string; from: string; to: string; service: string; name: string }[]
+  paused?: boolean
+  blocked: string[]
+  full: string[]
+}
 
 export interface DeviceService {
   assigned?: string[]
@@ -893,7 +901,13 @@ export interface ComputerList {
 
 export interface Device {
   access?: DeviceAccess
-  connections?: { route: string; latency_ms: number | null }[]
+  direct_lan?: boolean
+  connections?: {
+    route: string
+    latency_ms: number | null
+    address?: string
+    state?: 'active' | 'disabled' | 'standby' | 'unavailable'
+  }[]
   created_at: null | number
   current: boolean
   id: string

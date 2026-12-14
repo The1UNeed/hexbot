@@ -276,6 +276,8 @@ pub(crate) fn devices(home: &Path, owner: &str) -> Result<Vec<Value>> {
         let id = crate::machines::device_computer(required(device, "id")?);
         device["access"] = crate::device_access::summary(home, &id)?;
         device["current"] = json!(false);
+        device["direct_lan"] =
+            json!(common::read_config_cached(home)?["computers"][&id]["direct_lan"] == true);
         device["push"] = json!(device["push"] == 1);
         device["connections"] =
             crate::machines::connections(home, device["id"].as_str().unwrap_or_default());

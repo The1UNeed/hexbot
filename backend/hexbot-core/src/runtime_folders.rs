@@ -1,4 +1,4 @@
-//! Live shares on the daemon's computer. Only user RPCs can browse unshared
+//! Live shares on the daemon and paired computers. Only user RPCs can browse unshared
 //! folders. Bots receive opaque IDs and paths relative to a pinned directory.
 use super::{files::FileAccess, *};
 use crate::{device_access, machines};
@@ -51,11 +51,13 @@ fn browse(home: &Path, p: &Value) -> Result<Value> {
 }
 
 pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value> {
-    if p["computer"] != machines::HOST {
-        return Err(Error::new(4202, "Choose the computer running Hexbot."));
+    let computer = required(p, "computer")?;
+    let device = machines::device_id(computer);
+    if computer != machines::HOST && device.is_none() {
+        return Err(Error::new(4202, "Choose a paired computer."));
     }
     let action = required(p, "action")?;
-    if action == "browse" {
+    if action == "browse" && device.is_none() {
         return browse(home, p);
     }
     let bot = required(p, "bot")?;
@@ -67,7 +69,39 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
     }
     machines::migrate(home)?;
     let mut id = String::new();
+    let access = device_access::summary(home, computer)?;
+    if action != "revoke" {
+        if p["full"] != access["full"] {
+            return Err(Error::new(
+                4302,
+                "Full Access changed. Review the bots and try again.",
+            ));
+        }
+        if access["paused"] == true || machines::names(&access["blocked"]).iter().any(|b| b == bot)
+        {
+            return Err(Error::new(4302, "This bot has No access to this device."));
+        }
+    }
+    let mut removed = None;
     let new = match action {
+        "share" if device.is_some() => {
+            let device = device.unwrap();
+            let root = required(p, "root")?;
+            let offered = machines::offered_folders(home, device);
+            if machines::device_row(home, owner, device)?.is_none()
+                || !offered[root].is_string()
+                || offered[root] != p["path"]
+            {
+                return Err(Error::new(
+                    4302,
+                    "Choose a folder currently shared by that computer.",
+                ));
+            }
+            Some(json!({"path":offered[root],"root":root,"bots":[]}))
+        }
+        "share_file" if device.is_some() => {
+            return Err(Error::new(4202, "Choose a folder on that computer."));
+        }
         "share" | "share_file" => {
             let file = action == "share_file";
             let path = checked_path(p)?;
@@ -83,20 +117,6 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
             if p["identity"] != json!(identity) {
                 return Err(Error::new(4302, "The folder changed. Choose it again."));
             }
-            let access = device_access::summary(home, machines::HOST)?;
-            if p["full"] != access["full"] {
-                return Err(Error::new(
-                    4302,
-                    "Full Access changed. Review the bots and try again.",
-                ));
-            }
-            if access["paused"] == true
-                || access["blocked"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v == bot))
-            {
-                return Err(Error::new(4302, "This bot has No access to this device."));
-            }
             Some(json!({"path":path,"identity":identity,"file":file,"bots":[]}))
         }
         "revoke" => {
@@ -106,7 +126,7 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
         _ => return Err(Error::new(4202, "Unknown folder action.")),
     };
     common::update_config(home, |config| {
-        let folders = &mut config["computers"][machines::HOST]["folders"];
+        let folders = &mut config["computers"][computer]["folders"];
         if folders.is_null() {
             *folders = json!({})
         }
@@ -117,7 +137,8 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
             id = shares
                 .iter()
                 .find(|(_, row)| {
-                    row["file"] == new["file"]
+                    row["root"] == new["root"]
+                        && row["file"] == new["file"]
                         && row["identity"] == new["identity"]
                         && row["path"] == new["path"]
                 })
@@ -133,6 +154,11 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
         if action != "revoke" {
             names.push(bot.to_owned())
         }
+        if action == "revoke"
+            && let Some(root) = row["root"].as_str()
+        {
+            removed = Some((root.to_owned(), names.is_empty()));
+        }
         if names.is_empty() {
             shares.remove(&id);
         } else {
@@ -140,6 +166,9 @@ pub(crate) async fn manage(home: &Path, owner: &str, p: &Value) -> Result<Value>
         }
         Ok(())
     })?;
+    if let (Some(device), Some((root, last))) = (device, removed) {
+        machines::cancel_folder(home, device, &root, (!last).then_some(bot));
+    }
     machines::changed(home, owner);
     Ok(json!({"folder":id}))
 }
@@ -153,14 +182,15 @@ fn allowed(host: &Value, share: &Value, bot: &str) -> bool {
 
 pub(super) fn visible(home: &Path, bot: &str) -> Result<Value> {
     let config = common::read_config_cached(home)?;
-    let host = &config["computers"][machines::HOST];
     let mut rows = vec![];
-    for (id, share) in host["folders"].as_object().into_iter().flatten() {
-        if allowed(host, share, bot) {
-            rows.push(json!({
-                "folder": id, "device": machines::HOST, "path": share["path"],
-                "single_file": share["file"] == true, "access": "read/write"
-            }));
+    for (computer, host) in config["computers"].as_object().into_iter().flatten() {
+        for (id, share) in host["folders"].as_object().into_iter().flatten() {
+            if allowed(host, share, bot) {
+                rows.push(json!({
+                    "folder": id, "device": computer, "path": share["path"],
+                    "single_file": share["file"] == true, "access": "read/write"
+                }));
+            }
         }
     }
     Ok(json!(rows))
@@ -321,7 +351,100 @@ impl Runtime {
         Ok(result)
     }
 
+    async fn paired_folder(
+        &self,
+        s: &Live,
+        computer: &str,
+        id: &str,
+        op: &str,
+        args: &Value,
+    ) -> Result<Value> {
+        let home = &self.home;
+        let device =
+            machines::device_id(computer).ok_or_else(|| Error::new(4202, "Unknown computer."))?;
+        let label = machines::device_row(home, &s.owner, device)?
+            .ok_or_else(|| Error::new(4302, "Pair the computer again."))?;
+        let mode = approval_mode_at(home, &s.owner, &s.stored)?;
+        let config = common::read_config_cached(home)?;
+        let share = &config["computers"][computer]["folders"][id];
+        let root = required(share, "root")?;
+        let check = || {
+            let config = common::read_config_cached(home)?;
+            let entry = &config["computers"][computer];
+            let now = &entry["folders"][id];
+            if now["root"] != root
+                || !allowed(entry, now, &s.bot)
+                || approval_mode_at(home, &s.owner, &s.stored)? != mode
+                || s.state.lock().unwrap().dialogs_cancelled()
+            {
+                return Err(Error::new(4302, "Folder access changed or stopped."));
+            }
+            Ok(())
+        };
+        check()?;
+        let path = args["path"].as_str().unwrap_or("").trim_end_matches('/');
+        if (!path.is_empty() && path.split('/').any(|part| matches!(part, "" | "." | "..")))
+            || path.contains(['\\', ':'])
+            || path.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+        {
+            return Err(Error::new(4202, "Use a relative path inside the folder."));
+        }
+        let mut request = json!({"root":root,"path":path,"operation":op,"bypass":mode == "off"});
+        if op == "write_file" {
+            let content = args["content"]
+                .as_str()
+                .filter(|v| v.len() <= 256 * 1024)
+                .ok_or_else(|| Error::new(4202, "Provide up to 256 KiB of text."))?;
+            let title = format!("Write {}/{path} on {label}?", required(share, "path")?);
+            let card = json!({"tool":"write_file","toolCall":{"title":title},
+                "reason":"This changes the original file on this computer.","bytes":content.len()});
+            if mode != "off" && !self.ask_approval(s, card, true).await? {
+                return Err(Error::new(4302, "Write denied."));
+            }
+            request["content"] = json!(content);
+        }
+        let room = session_room_id(home, &s.owner, &s.stored)?;
+        let result = machines::device_call_checked(
+            home,
+            &s.owner,
+            Some(&s.bot),
+            room.as_deref(),
+            device,
+            machines::FOLDER,
+            json!({"args":request}),
+            std::time::Duration::from_secs(30),
+            None,
+            false,
+            Some(check),
+            None::<fn() -> Result<()>>,
+            None,
+        )
+        .await?;
+        check()?;
+        Ok(result)
+    }
+
     pub(super) async fn folder_tool(&self, s: &Live, op: &str, args: &Value) -> Result<Value> {
+        let id = args["folder"].as_str().unwrap_or_default();
+        let config = common::read_config_cached(&self.home)?;
+        for (computer, entry) in config["computers"].as_object().into_iter().flatten() {
+            if machines::device_id(computer).is_some() && entry["folders"][id].is_object() {
+                return self.paired_folder(s, computer, id, op, args).await;
+            }
+        }
+        let label = match op {
+            "read_file" => "Read file",
+            "write_file" => "Write file",
+            _ => "Browse folder",
+        };
+        let activity = machines::activity::start(&self.home, machines::HOST, &s.bot, label, None);
+        let result = self.host_folder(s, op, args).await;
+        activity.complete(&result);
+        result
+    }
+    async fn host_folder(&self, s: &Live, op: &str, args: &Value) -> Result<Value> {
         if op == "read_file" && !args["folder"].is_string() {
             return self.request_file(s, args).await;
         }

@@ -33,9 +33,11 @@ export function OptionPage({
   api: InstallerApi
   detection: Detection
   onBack: () => void
-  onInstall: (track: Track) => void
+  onInstall: (track: Track, useHost: boolean) => void
   option: InstallOption
 }) {
+  const [vm, setVm] = useState(true)
+  const chooseHome = !detection.installed && !detection.daemonFiles && option !== 'client'
   const locations = detection.locations!
   const from = detection.installed?.option ?? null
   const changing = from !== null && from !== option
@@ -92,7 +94,7 @@ export function OptionPage({
           <Button
             data-primary
             disabled={!offer || !track}
-            onClick={() => track && onInstall(track)}
+            onClick={() => track && onInstall(track, chooseHome && !vm)}
             variant="primary"
           >
             {changing ? `Change to ${name}` : `Install ${name}`}
@@ -152,6 +154,16 @@ export function OptionPage({
           </div>
         ) : null}
       </dl>
+      {chooseHome ? (
+        <div className="mt-4 space-y-1">
+          <Switch checked={vm} label="Shared Linux virtual machine" onChange={setVm} />
+          <p className="text-[length:var(--text-secondary)] text-muted">
+            {vm
+              ? 'All bots use one Linux desktop. The first start needs Cua and QEMU and downloads the image.'
+              : 'Bots use this computer’s terminal in Auto mode, starting in ~/Hexbot. Screen access stays off.'}
+          </p>
+        </div>
+      ) : null}
       {changing ? (
         <div className="mt-5">
           <Notice>{changeNotice(from, option, data)}</Notice>

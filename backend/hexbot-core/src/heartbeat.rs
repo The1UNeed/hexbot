@@ -66,6 +66,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "hexbot_notify",
     "hexbot_heartbeat",
     "hexbot_connector_read",
+    "hexbot_devices",
     "web_search",
     "web_extract",
 ];

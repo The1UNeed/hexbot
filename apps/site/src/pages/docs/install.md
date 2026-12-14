@@ -16,6 +16,12 @@ Options and tracks are separate choices: Full, Client, and Headless describe wha
 
 Hexbot runs on macOS 12 or later (Apple Silicon or Intel), on x86-64 Linux with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12, and on Windows 10 or later, 64-bit only. Windows daemons remain unsupported because Windows has no tool sandbox yet; use Client on Windows to connect to a macOS or Linux daemon (see [Approvals](/docs/approvals/)). If the daemon cannot run on your system, the installer or first launch says so.
 
+## Choose where bots work
+
+On a new Full or Headless installation, **Shared Linux virtual machine** is on by default. Install QEMU and Cua (with `uv tool install cua`) on the computer running Hexbot. The first start downloads the desktop image. All bots share that VM, including its files and installed software.
+
+Turn the switch off to use the computer running the daemon as the bots’ home. The terminal installer accepts `hexbot-install --headless --no-vm` or `hexbot-install --full --no-vm`. Each bot starts in its own folder under the workspace, normally `~/Hexbot`, alongside a Shared folder. Terminal actions follow the approval mode. Computer Use stays off until you enable it. Windows hosts require Bypass for local terminal commands. Existing installations keep their device settings.
+
 ## Two ways to install
 
 Both ways offer the same three options and download only the files for the option you choose.

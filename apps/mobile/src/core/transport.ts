@@ -1,3 +1,4 @@
+import type { DeviceRoutes, SocketTicket } from '@hermes/shared'
 import { JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
 import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
@@ -160,16 +161,36 @@ export async function connectGrant(
 export async function gatewayAddress(
   daemon: SavedDaemon,
   token: string,
-  timeoutMs?: number
+  timeoutMs?: number,
+  routes?: DeviceRoutes,
+  retry = false
 ): Promise<string> {
-  const url = `${daemon.origin}/api/auth/ws-ticket`
-  const { ticket } = await request<{ ticket: string }>(
-    url,
-    { method: 'POST', headers: await proofHeaders('POST', url, token) },
-    timeoutMs
-  )
+  const mint = async (address: string) => {
+    const url = address + '/api/auth/ws-ticket'
+    return request<SocketTicket>(
+      url,
+      { method: 'POST', headers: await proofHeaders('POST', url, token) },
+      timeoutMs
+    )
+  }
+  const { origin, ticket } = routes
+    ? await routes.dial(
+        daemon.origin,
+        mint,
+        async (address, hints) => {
+          const nonce = base64url(Crypto.getRandomBytes(32))
+          const body = await request<Record<string, unknown>>(
+            address + '/api/connect/identity?route=1&nonce=' + nonce,
+            { credentials: 'omit' },
+            950
+          )
+          verifyIdentity(address, hints.id, hints.identity_key, nonce, body)
+        },
+        retry
+      )
+    : { origin: daemon.origin, ...(await mint(daemon.origin)) }
   if (!ticket) throw new Error('The daemon did not return a connection ticket.')
-  const ws = new URL('/api/ws', daemon.origin)
+  const ws = new URL('/api/ws', origin)
   ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:'
   ws.searchParams.set('ticket', ticket)
   return ws.href
@@ -177,9 +198,11 @@ export async function gatewayAddress(
 export async function openGateway(
   client: JsonRpcGatewayClient,
   daemon: SavedDaemon,
-  token: string
+  token: string,
+  routes?: DeviceRoutes,
+  retry = false
 ): Promise<void> {
-  const address = await gatewayAddress(daemon, token)
+  const address = await gatewayAddress(daemon, token, undefined, routes, retry)
   let unsubscribe = () => {}
   let timer: ReturnType<typeof setTimeout> | undefined
   const ready = new Promise<void>((resolve, reject) => {

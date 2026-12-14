@@ -652,6 +652,58 @@ fn command_output_keeps_its_end_and_says_how_it_ended() {
 }
 
 #[test]
+fn fresh_vm_install_waits_for_cua_without_granting_the_host() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    db::migrate(h).unwrap();
+    common::update_config(h, |c| {
+        c["computer_use"]["command"] = json!("/nonexistent/cua");
+        Ok(())
+    })
+    .unwrap();
+    migrate(h).unwrap();
+    db::open(h).unwrap().execute_batch("INSERT INTO users(id,display_name,role,created_at) VALUES('alice','Alice','admin',0); INSERT INTO bots(name,owner_id) VALUES('owl','alice');").unwrap();
+    new_bot(h, "owl").unwrap();
+    assert!(!has(h, "owl", HOST, TERMINAL).unwrap());
+    assert!(has(h, "owl", VM, TERMINAL).unwrap());
+    assert!(!vm_usable(h).unwrap());
+    fake_cua(h);
+    assert!(vm_usable(h).unwrap());
+}
+
+#[test]
+fn fresh_host_install_skips_the_vm_even_when_cua_is_available() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    db::migrate(h).unwrap();
+    fs::write(h.join("first-computer"), "host").unwrap();
+    fake_cua(h);
+    migrate(h).unwrap();
+    let conn = db::open(h).unwrap();
+    conn.execute_batch("INSERT INTO users(id,display_name,role,created_at) VALUES('alice','Alice','admin',0); INSERT INTO bots(name,owner_id) VALUES('owl','alice');").unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('workspace_dir',?)",
+        [json!(home.workspace()).to_string()],
+    )
+    .unwrap();
+    new_bot(h, "owl").unwrap();
+    assert!(!vm_on(h).unwrap());
+    assert!(has(h, "owl", HOST, TERMINAL).unwrap());
+    assert!(!has(h, "owl", HOST, DESKTOP).unwrap());
+    assert!(!has(h, "owl", VM, TERMINAL).unwrap());
+    assert!(home.workspace().join("Shared").is_dir());
+    let path: String = conn
+        .query_row("SELECT workdir FROM bots WHERE name='owl'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        Path::new(&path),
+        fs::canonicalize(home.workspace().join("owl")).unwrap()
+    );
+}
+
+#[test]
 fn new_bots_get_the_bots_computer_or_this_computers_terminal() {
     let home = setup();
     let h = home.path();

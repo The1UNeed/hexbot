@@ -146,6 +146,10 @@ export function sharedServices(entry: DeviceEntry) {
   const names = entry.services.filter(s => s.available).map(s => s.name)
   const c = entry.computer
 
+  if (Object.keys(c?.offered_folders ?? {}).length || Object.keys(c?.folders ?? {}).length) {
+    names.push('Folders')
+  }
+
   if (c?.terminal.available && c.on) {
     names.unshift('Terminal')
   }
@@ -171,6 +175,17 @@ export function connectionLabel(connection: NonNullable<Device['connections']>[n
     : connection.route + ' · ' + connection.latency_ms + ' ms'
 }
 
+export function routeDetail(route: NonNullable<Device['connections']>[number]) {
+  const state = {
+    active: 'Connected',
+    standby: 'Standby',
+    unavailable: 'Unreachable',
+    disabled: 'Direct LAN off'
+  }[route.state ?? 'active']
+
+  return route.address ? state + ' · ' + route.address : state
+}
+
 export function deviceHint(entry: DeviceEntry) {
   return 'Use ' + JSON.stringify(entry.name) + ' (' + entry.id + ') for this message. '
 }
@@ -180,7 +195,11 @@ export function deviceCaption(entry: DeviceEntry, devices?: DeviceEntry[]) {
 
   const duplicate = devices?.some(other => other.id !== entry.id && other.name === entry.name)
 
-  return [role, entry.current ? 'This device' : deviceStatus(entry), duplicate && entry.id.slice(-6)]
+  return [
+    role,
+    entry.current ? 'This device' : deviceStatus(entry),
+    duplicate && entry.id.slice(-6)
+  ]
     .filter(Boolean)
     .join(' · ')
 }
@@ -275,7 +294,25 @@ export function modeNote(mode: AccessMode) {
   return undefined
 }
 
+export function offeredFolders(computers: Computer[]): FolderPage[] {
+  return computers.flatMap(computer =>
+    Object.entries(computer.offered_folders ?? {}).map(([root, path]) => ({
+      computer: computer.id,
+      name: computer.name,
+      root,
+      path,
+      parent: null,
+      entries: [],
+      full: computer.access?.full ?? [],
+      shareable: true,
+      identity: []
+    }))
+  )
+}
+
 export interface FolderPage {
+  computer?: string
+  root?: string
   name: string
   path: string
   parent: string | null
@@ -298,7 +335,14 @@ export function folderNotice(page: FolderPage, bot: string, displayName: string)
 }
 
 export function folderHint(page: FolderPage) {
-  return 'Shared folder on ' + page.name + ' ' + JSON.stringify(page.path) + ' '
+  return (
+    'Shared folder on ' +
+    page.name +
+    ' ' +
+    JSON.stringify(page.path) +
+    (page.computer ? ' (' + page.computer + ')' : '') +
+    ' '
+  )
 }
 
 export function folderPath(page: FolderPage, name: string) {
@@ -307,7 +351,8 @@ export function folderPath(page: FolderPage, name: string) {
 
 export function folderGrant(page: FolderPage, bot: string) {
   return {
-    computer: 'host',
+    computer: page.computer ?? 'host',
+    ...(page.root ? { root: page.root } : {}),
     action: 'share',
     path: page.path,
     identity: page.identity,

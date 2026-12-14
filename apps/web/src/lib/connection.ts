@@ -21,9 +21,11 @@
 import {
   buildHermesWebSocketUrl,
   DeviceProofError,
+  DeviceRoutes,
   isDeviceProofCode,
   type PairingReply,
-  readDeviceProofError
+  readDeviceProofError,
+  type SocketTicket
 } from '@hermes/shared'
 import { gunzipSync } from 'fflate'
 
@@ -41,6 +43,7 @@ import { useUpdateRun } from '../stores/update-run'
 import { connectionOpened, watchThisApp } from './app-reporter'
 import { getBridge, type HexbotBridge } from './bridge'
 import { connectionClosed, offerThisComputer, watchThisComputer } from './computer-endpoint'
+import { verifyDaemonIdentity } from './daemon-identity'
 import { DaemonIdentityError, DaemonUnreachableError } from './daemon-identity'
 import { targetOrigin } from './daemon-origin'
 import { authorizeCache, cacheScope, revokeCache, suspendCache } from './device-cache'
@@ -260,7 +263,7 @@ async function mintTicket(
   remote: boolean,
   deps: ConnectionDeps,
   timeoutMs?: number
-): Promise<string> {
+): Promise<SocketTicket> {
   const doFetch = deps.fetch ?? defaultFetch(deps)
   const url = `${origin}/api/auth/ws-ticket`
   const crossOrigin = origin !== window.location.origin
@@ -303,32 +306,42 @@ async function mintTicket(
     throw new UnreachableError(`The daemon refused a WebSocket ticket (HTTP ${response.status}).`)
   }
 
-  const body = (await response.json()) as { ticket?: string }
+  const body = (await response.json()) as SocketTicket
 
   if (!body.ticket) {
     throw new UnreachableError('The daemon returned an empty WebSocket ticket.')
   }
 
-  return body.ticket
+  return body
 }
 
 /** The `/api/ws` URL with a single-use ticket from the device credential. */
 export async function resolveWsUrl(
   target: ConnectionTarget,
   deps: ConnectionDeps = {},
-  timeoutMs?: number
+  timeoutMs?: number,
+  routes?: DeviceRoutes,
+  retry = false
 ): Promise<string> {
-  const origin = targetOrigin(target)
+  const saved = targetOrigin(target)
+  const bearer = await bearerToken(target, deps)
+
+  const mint = (address: string) =>
+    mintTicket(address, bearer, target.kind === 'remote', deps, timeoutMs)
+
+  const { origin, ticket } =
+    routes && target.kind === 'remote' && bearer
+      ? await routes.dial(
+          saved,
+          mint,
+          (address, hints) =>
+            verifyDaemonIdentity(address, hints, deps.fetch ?? defaultFetch(deps)),
+          retry
+        )
+      : { origin: saved, ...(await mint(saved)) }
+
   const url = new URL(origin)
   const base = { host: url.host, path: '/api/ws', protocol: url.protocol }
-
-  const ticket = await mintTicket(
-    origin,
-    await bearerToken(target, deps),
-    target.kind === 'remote',
-    deps,
-    timeoutMs
-  )
 
   return buildHermesWebSocketUrl({ ...base, authParam: ['ticket', ticket] })
 }
@@ -425,6 +438,7 @@ export async function pairWithDaemon(
  * the `connection` store.
  */
 export class ConnectionSupervisor {
+  private routes = new DeviceRoutes()
   private rosterDaemon: string | null = null
   private attempt = 0
   private client: HexbotRpcClient | null = null
@@ -460,6 +474,7 @@ export class ConnectionSupervisor {
     this.attempt = 0
     this.connectedAt = 0
     this.target = target
+    this.routes = new DeviceRoutes()
     clearPersonalState()
 
     this.starting = this.attemptConnect()
@@ -584,7 +599,7 @@ export class ConnectionSupervisor {
     // The ticket is the first thing asked of the daemon: every round trip
     // before the socket is one more wait on a far link.
     const wsUrl = await withDeadline(
-      resolveWsUrl(target, this.deps),
+      resolveWsUrl(target, this.deps, undefined, this.routes, this.attempt > 0),
       READY_TIMEOUT_MS,
       'The daemon did not answer.'
     )
@@ -636,6 +651,8 @@ export class ConnectionSupervisor {
     }
 
     this.client = client
+    const report = () => this.routes.report(params => client.call('hexbot.devices.routes', params))
+    report()
     this.detach = attachEventRouting(client)
     setActiveRpc(client)
     // The handshake is done. A drop while hydrating must start a new one,
@@ -671,6 +688,7 @@ export class ConnectionSupervisor {
       // The same connection on a new socket. Only what the daemon ties to
       // one socket starts again: this computer, this app's report, and
       // links to media (anything that reads `connects`).
+      report()
       connectionActions().resumed()
       void offerThisComputer()
       connectionOpened()
@@ -715,7 +733,7 @@ export class ConnectionSupervisor {
       // ticket nobody uses expires by itself.
       return await firstTicket(
         Array.from({ length: attempt === 1 ? 1 : 2 }, () =>
-          resolveWsUrl(target, this.deps, timeoutMs)
+          resolveWsUrl(target, this.deps, timeoutMs, this.routes, attempt > 1)
         )
       )
     } catch (error) {

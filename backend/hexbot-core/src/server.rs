@@ -53,6 +53,7 @@ pub struct App {
     replies: Arc<link::Replies>,
     media: media::Links,
     proofs: Arc<dpop::Proofs>,
+    route_key: Arc<ring::signature::Ed25519KeyPair>,
     logins: Mutex<HashMap<String, BrowserLogin>>,
     auth_connection: Mutex<rusqlite::Connection>,
     bot_lifecycle: Arc<tokio::sync::Mutex<()>>,
@@ -166,6 +167,7 @@ impl App {
             dreaming,
             discord,
             tickets: Mutex::new(HashMap::new()),
+            route_key: services::route_key()?,
             replies: Arc::default(),
             media: Default::default(),
             proofs: Arc::new(dpop::Proofs::default()),
@@ -204,6 +206,7 @@ impl App {
             replies: self.replies.clone(),
             media: Default::default(),
             proofs: self.proofs.clone(),
+            route_key: self.route_key.clone(),
             logins: Mutex::new(std::mem::take(&mut *self.logins.lock().unwrap())),
             address,
             _network_guard: common::DaemonListener::register(address),
@@ -1881,6 +1884,11 @@ async fn connect_identity(
     if let Some(port) = host.port_u16().filter(|p| !matches!(p, 80 | 443)) {
         normalized.push_str(&format!(":{port}"));
     }
+    if query.get("route").is_some_and(|s| s == "1") {
+        let proof =
+            services::signed_identity(&app.route_key, app.events.epoch(), &normalized, nonce);
+        return ([("cache-control", "no-store")], Json(proof)).into_response();
+    }
     match services::identity_response(&app.home, &normalized, nonce).await {
         Ok(Some(value)) => ([("cache-control", "no-store")], Json(value)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
@@ -1976,13 +1984,62 @@ async fn session(
     );
     response
 }
+fn overlay_ip(ip: std::net::Ipv4Addr) -> bool {
+    matches!(ip.octets(), [100, 64..=127, _, _])
+}
+
+// These are addresses of this listener, never a scan of the client's network.
+// Session-only proof keys work on a private LAN without a Connect registration.
+fn route_hints(app: &App, device: &Value) -> Option<Value> {
+    use ring::signature::KeyPair;
+    if !device["jkt"].is_string() || device["platform"] == "local" {
+        return None;
+    }
+    let mut origins = vec![];
+    if !app.address.ip().is_loopback() {
+        for ip in app
+            .addresses()
+            .iter()
+            .filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+        {
+            if (ip.is_private() || overlay_ip(ip))
+                && (app.address.ip().is_unspecified() || app.address.ip() == ip)
+            {
+                origins.push(format!("http://{ip}:{}", app.address.port()));
+            }
+        }
+    }
+    origins.truncate(8);
+    if let Ok(Some(config)) = services::ConnectConfig::load(&app.home) {
+        let host = config.tunnel_hostname;
+        if !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        {
+            origins.push(format!("https://{host}"));
+        }
+    }
+    if origins.is_empty() {
+        return None;
+    }
+    let target = crate::machines::device_computer(device["id"].as_str()?);
+    let lan = common::read_config_cached(&app.home)
+        .ok()
+        .is_some_and(|c| c["computers"][&target]["direct_lan"] == true);
+    Some(
+        json!({"id":app.events.epoch(),"identity_key":URL_SAFE_NO_PAD.encode(app.route_key.public_key().as_ref()),
+        "origins":origins,"direct_lan":lan}),
+    )
+}
+
 async fn ticket(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let token = bearer(&app, &headers).unwrap_or_default();
-    match request_device(&app, &headers, "POST", "/api/auth/ws-ticket", &token) {
-        Ok(Some(_)) => (),
+    let device = match request_device(&app, &headers, "POST", "/api/auth/ws-ticket", &token) {
+        Ok(Some(device)) => device,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(error) => return http_error(error),
-    }
+    };
     let ticket = format!("{}{}", common::id(), common::id());
     let mut tickets = app.tickets.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|_, (_, deadline)| *deadline > common::now());
@@ -1990,7 +2047,12 @@ async fn ticket(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     tickets.insert(ticket.clone(), (token, common::now() + 30.));
-    Json(json!({"ticket":ticket})).into_response()
+    drop(tickets);
+    let mut response = json!({"ticket":ticket});
+    if let Some(hints) = route_hints(&app, &device) {
+        response["routes"] = hints;
+    }
+    Json(response).into_response()
 }
 async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     // The page never carries a credential, whatever the bind address: any local process
@@ -2322,6 +2384,7 @@ fn connection_route(app: &App, headers: &HeaderMap, peer: Option<SocketAddr>) ->
         return "Hex Connect";
     }
     match peer.map(|p| p.ip().to_canonical()) {
+        Some(std::net::IpAddr::V4(ip)) if overlay_ip(ip) => "Tailscale",
         Some(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_link_local() => "LAN",
         Some(std::net::IpAddr::V6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => {
             "LAN"
@@ -2812,6 +2875,8 @@ async fn handle_request(
         Err(Error::new(-32602, "params must be an object"))
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
+    } else if method == "hexbot.devices.routes" {
+        crate::machines::report_routes(&app.home, &device_id, computer.1, &params)
     } else if method == "hexbot.computers.attach" {
         // Keep a dispatch using legacy grants from reaching the endpoint
         // published by an offer that switches to independent screen grants.
@@ -3169,6 +3234,55 @@ mod auth_tests {
         assert_eq!(attach.await.unwrap()["result"]["attached"], true);
         assert!(!machines::has(h, "owl", &computer, DESKTOP).unwrap());
         machines::detach(h, id, connection);
+    }
+
+    #[tokio::test]
+    async fn route_proofs_are_bound_to_the_session_address_and_challenge() {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        let (_home, app) = connect_fixture();
+        assert!(route_hints(&app, &json!({"id":"test"})).is_none());
+        let hints = route_hints(&app, &json!({"id":"test","jkt":"paired"})).unwrap();
+        assert_eq!(hints["origins"], json!(["https://owl.hexbot.app"]));
+        assert_eq!(hints["direct_lan"], false);
+        let nonce = URL_SAFE_NO_PAD.encode([3u8; 32]);
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "192.168.1.2:9119".parse().unwrap());
+        let response = connect_identity(
+            State(app),
+            headers,
+            Query(HashMap::from([
+                ("nonce".into(), nonce.clone()),
+                ("route".into(), "1".into()),
+            ])),
+        )
+        .await;
+        let proof: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let key = UnparsedPublicKey::new(
+            &ED25519,
+            URL_SAFE_NO_PAD
+                .decode(hints["identity_key"].as_str().unwrap())
+                .unwrap(),
+        );
+        let signature = URL_SAFE_NO_PAD
+            .decode(proof["signature"].as_str().unwrap())
+            .unwrap();
+        let message = |host: &str| {
+            format!(
+                "hexbot-identity-v1\n{}\n{host}\n{nonce}",
+                hints["id"].as_str().unwrap()
+            )
+        };
+        key.verify(message("192.168.1.2:9119").as_bytes(), &signature)
+            .unwrap();
+        assert!(
+            key.verify(message("192.168.1.3:9119").as_bytes(), &signature)
+                .is_err()
+        );
     }
 
     #[tokio::test]

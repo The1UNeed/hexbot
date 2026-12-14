@@ -18,6 +18,12 @@ When more than one device shares a service, open it under **Sharing** and turn o
 
 Older grants marked **All sharing devices** include future devices. Turning one source off for that bot keeps access on other devices that share the service, including those currently offline. Newly paired devices need a separate grant. Hexbot asks you to confirm this change.
 
+## Choose a connection
+
+Open **Connection** to see the current route and its latency. A paired app can compare the daemon’s LAN, Tailscale and Hex Connect addresses. It checks the daemon’s signature at each address and chooses a fast verified route when connecting or reconnecting. Standby routes are alternatives for that pairing. An open chat stays on its current connection.
+
+If you paired over HTTPS, **Allow direct LAN from Hex Connect** is off by default. Turn it on only on networks you trust. A direct LAN route may carry chat and device data without encryption. This setting applies on the next connection. Browser sessions using a sign-in cookie stay on their original address.
+
 ## Pause sharing or change one bot
 
 Open **Bot access** on a device and search for a bot. **Custom** uses the individual choices under **Sharing**. **Full Access** includes everything this device shares now and later, including folders shared with other bots. **No access** suspends this bot’s permissions. Return to **Custom** to restore your earlier choices.
@@ -32,11 +38,21 @@ Choose **+**, then **Choose a device** to add its name and ID to your draft. Thi
 
 When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Calendar and Health. A phone sharing Calendar supplies its time zone so the default week starts at midnight there. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
 
+### Share a result with another bot
+
+If Owl needs information from your phone to help Fox, Owl can ask in your private chat. Check the sender, recipient, service, device and scope. **Allow once** shares this result in the conversation between the bots. When Owl already has access, **Always allow** lets Owl share future reads of this service on this device with Fox. Fox cannot start a read through that permission. Remove it under **Devices**, the source device, **Bot access**, **Sharing between bots**. Revoking access does not erase results already shared.
+
+Heartbeat and private Dreaming can read data you have already allowed for that bot. Scheduled jobs keep their own tool restrictions. A one-time approval stays with that request.
+
 ## Files and folders
 
 **Attach files** on desktop and **Files** on mobile send copies. To work with originals, open **+**, **Share a folder** in a bot’s chat. Browse the Mac or Linux computer running Hexbot from any connected app. Check the path and bot, then share. The permission takes effect immediately, even if you discard the draft.
 
-The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. Auto and Manual still protect credentials and Git metadata. A bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
+For a paired desktop, open the chat in the Hexbot app on that computer. Choose **+**, **Share a folder**, then **Choose a folder on this computer**. The native picker makes the folder available to this pairing. Use **Share with** to grant access to the selected bot. Once offered, the folder is also available under **Share a folder** from a phone or another connected app. Leave the desktop app open. You can share a folder with Terminal and Computer Use off.
+
+Revoke a bot’s grant in its settings or in **Devices** on any client. To withdraw the folder from everyone, open **Devices** on the source computer and choose **Stop sharing** beside it. The tray’s Stop action also removes folder offers.
+
+The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. Auto and Manual still protect credentials and Git metadata. On the computer running Hexbot, a bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
 
 ## CalDAV calendar
 

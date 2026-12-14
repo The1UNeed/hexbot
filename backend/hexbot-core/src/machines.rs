@@ -48,6 +48,7 @@ pub const HOST: &str = "host";
 pub const TERMINAL: &str = "terminal";
 pub const DESKTOP: &str = "desktop";
 /// Work for a Mac app, or a Mac's location, on a user's Mac (`apple.rs`).
+pub const FOLDER: &str = "folder";
 pub const MAC: &str = "mac";
 /// Work for what a phone shares (`phone.rs`). A phone is never a computer:
 /// it offers only what it shares, and no bot works on it.
@@ -288,8 +289,13 @@ pub fn migrate(home: &Path) -> Result<()> {
     // An install from before computers never saw setup's question: new bots
     // keep getting this computer's terminal as they did, while the daemon's
     // toolsets give it. A fresh one (no bots yet) asks in setup.
+    let host_home = bots.is_empty()
+        && std::fs::read_to_string(home.join("first-computer"))
+            .as_deref()
+            .ok()
+            == Some("host");
     let defaults = if bots.is_empty() {
-        json!({})
+        json!({"host_terminal":host_home,"vm":!host_home})
     } else {
         json!({
             "host_terminal": crate::connectors::daemon_toolsets(home)?
@@ -309,6 +315,9 @@ pub fn migrate(home: &Path) -> Result<()> {
             COMPUTER_USE: bots,
             "defaults": defaults,
         });
+        if host_home {
+            config["computers"][VM]["off"] = json!(true);
+        }
         Ok(())
     })
 }
@@ -443,7 +452,9 @@ pub fn new_bot(home: &Path, bot: &str) -> Result<()> {
     };
     let defaults = &config["defaults"];
     let vm = vm_usable(home)?;
-    if vm {
+    // The explicit VM choice survives installing Cua later. Runtime capability
+    // checks still require it before offering tools.
+    if vm || (config[VM]["off"] != true && defaults[VM] == true) {
         set(home, VM, TERMINAL, bot, true)?;
     }
     // Setup's choice wins, a no included; without one, a bot that can't have
@@ -451,6 +462,29 @@ pub fn new_bot(home: &Path, bot: &str) -> Result<()> {
     let host_terminal = defaults["host_terminal"].as_bool().unwrap_or(!vm);
     if host_terminal {
         set(home, HOST, TERMINAL, bot, true)?;
+        if config[VM]["off"] == true && defaults["host_terminal"] == true {
+            common::identifier(bot)?;
+            let settings = crate::settings::get(home)?;
+            let root = common::resolve_workdir(home, common::configured_workdir(&[], &settings))?;
+            for name in ["Shared", bot] {
+                let path = root.join(name);
+                if let Err(e) = std::fs::create_dir(&path)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(e.into());
+                }
+                if !std::fs::symlink_metadata(&path)?.is_dir() {
+                    return Err(Error::new(
+                        4302,
+                        "Choose a workspace without links in the bots' folders.",
+                    ));
+                }
+            }
+            db::open(home)?.execute(
+                "UPDATE bots SET workdir=? WHERE name=? AND COALESCE(workdir,'')=''",
+                rusqlite::params![root.join(bot).to_string_lossy(), bot],
+            )?;
+        }
     }
     // Computer Use as setup chose; without a choice, wherever a screen is in
     // reach (the bots' computer, or this one's shared desktop).
@@ -471,7 +505,10 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
     common::update_config(home, |config| {
         if let Some(computers) = config["computers"].as_object_mut() {
             for (id, entry) in computers.iter_mut() {
-                if id == HOST
+                if let Some(transfers) = entry.get_mut("transfers").and_then(Value::as_array_mut) {
+                    transfers.retain(|t| t["from"] != bot && t["to"] != bot);
+                }
+                if (id == HOST || device_id(id).is_some())
                     && let Some(folders) = entry["folders"].as_object_mut()
                 {
                     folders.retain(|_, folder| {
@@ -767,6 +804,7 @@ struct Endpoint {
     /// What else the app shares with bots: the Mac apps a user's Mac allows
     /// (`apple::APPS`), or a phone's calendar (`PHONE_CALENDAR`).
     shares: Vec<String>,
+    folders: Value,
     calendar_zone: Option<chrono_tz::Tz>,
     sender: tokio::sync::mpsc::UnboundedSender<Value>,
 }
@@ -849,6 +887,7 @@ struct PendingRequest {
     room: Option<String>,
     kind: &'static str,
     service: Option<&'static str>,
+    folder: Option<String>,
     approval: Option<ApprovalSnapshot>,
     stop_check: Option<crate::computers::Check>,
     cancelled: bool,
@@ -885,6 +924,7 @@ struct Connection {
     revoke: tokio::sync::oneshot::Sender<()>,
     route: &'static str,
     latency_ms: Option<u128>,
+    routes: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -1149,7 +1189,22 @@ pub fn attach(
     }
     let terminal = p[TERMINAL] == true;
     let desktop = p[DESKTOP] == true;
-    if (terminal || desktop) && mobile_device(home, owner, device)? {
+    let mut folders = json!({});
+    for offer in p["folders"].as_array().into_iter().flatten().take(256) {
+        let id = common::required(offer, "id")?;
+        let name = common::required(offer, "name")?;
+        if id.len() != 36
+            || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            || name.len() > 1024
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(Error::new(4202, "Invalid shared folder."));
+        }
+        folders[id] = json!(name);
+    }
+    let has_folders = folders != json!({});
+    if (terminal || desktop || has_folders) && mobile_device(home, owner, device)? {
         return Err(Error::new(
             4302,
             "Phones and tablets cannot share a terminal or screen.",
@@ -1191,7 +1246,7 @@ pub fn attach(
             }
         }
     }
-    let offered = terminal || desktop || !shares.is_empty();
+    let offered = terminal || desktop || !shares.is_empty() || has_folders;
     // Remember what was offered for offline settings and stable tool registration.
     // Dispatch still requires a live endpoint offering this service.
     let services: Vec<_> = shares
@@ -1203,7 +1258,7 @@ pub fn attach(
     let separate = p["screen_grants"] == true;
     let saved = configured(home)?.unwrap_or_default();
     let entry = &saved[&computer];
-    let save_os = (terminal || desktop) && !os.is_empty();
+    let save_os = (terminal || desktop || has_folders) && !os.is_empty();
     if (save_os && entry["os"] != os)
         || names(&entry["services"]) != services
         || (entry["shares_terminal"] == true) != terminal
@@ -1231,6 +1286,14 @@ pub fn attach(
     {
         let _crit = crate::computers::dispatch_critical(home);
         let mut registry = lock();
+        registry.cancel_matching(|req| {
+            req.home == home
+                && req.device == device
+                && req
+                    .folder
+                    .as_ref()
+                    .is_some_and(|root| folders[root].is_null())
+        });
         registry.cancel_services(|req, service| {
             req.home == home
                 && req.device == device
@@ -1284,6 +1347,7 @@ pub fn attach(
                         None
                     },
                     shares,
+                    folders,
                     sender,
                 },
             );
@@ -1393,6 +1457,7 @@ pub fn register_revoke_signal(
             revoke: tx,
             route: "Direct",
             latency_ms: None,
+            routes: vec![],
         },
     );
     rx
@@ -1415,13 +1480,62 @@ pub(crate) fn note_connection(
         c.latency_ms = latency.map(|d| d.as_millis().max(1));
     }
 }
+// Probe results are display-only and expire with this exact socket.
+pub(crate) fn report_routes(
+    home: &Path,
+    device: &str,
+    connection: u64,
+    p: &Value,
+) -> Result<Value> {
+    let mut rows = vec![];
+    for row in p["routes"].as_array().into_iter().flatten().take(10) {
+        let name = common::required(row, "route")?;
+        let state = common::required(row, "state")?;
+        let address = common::required(row, "address")?;
+        if !matches!(name, "LAN" | "Tailscale" | "Hex Connect" | "Direct")
+            || !matches!(state, "active" | "standby" | "unavailable" | "disabled")
+            || address.len() > 256
+            || !address
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b))
+        {
+            return Err(Error::new(4202, "Invalid connection details."));
+        }
+        rows.push(json!({"route":name,"state":state,"address":address,
+            "latency_ms":row["latency_ms"].as_u64().filter(|ms| *ms<=60_000)}));
+    }
+    if rows.first().is_some_and(|r| r["state"] == "active")
+        && rows.iter().skip(1).all(|r| r["state"] != "active")
+        && let Some(c) =
+            lock()
+                .revocations
+                .get_mut(&(home.to_owned(), device.to_owned(), connection))
+    {
+        c.routes = rows;
+    }
+    Ok(json!({"ok":true}))
+}
+
 pub(crate) fn connections(home: &Path, device: &str) -> Value {
     let registry = lock();
     let mut routes = registry
         .revocations
         .iter()
         .filter(|((h, d, _), _)| h == home && d == device)
-        .map(|((_, _, id), c)| (*id, json!({"route":c.route,"latency_ms":c.latency_ms})))
+        .flat_map(|((_, _, id), c)| {
+            let mut rows = c.routes.clone();
+            if let Some(active) = rows.first_mut() {
+                if let Some(ms) = c.latency_ms {
+                    active["latency_ms"] = json!(ms);
+                }
+                if c.route != "Direct" {
+                    active["route"] = json!(c.route);
+                }
+            } else {
+                rows.push(json!({"route":c.route,"latency_ms":c.latency_ms}));
+            }
+            rows.into_iter().map(|row| (*id, row))
+        })
         .collect::<Vec<_>>();
     routes.sort_by_key(|(id, _)| *id);
     Value::Array(routes.into_iter().map(|(_, c)| c).collect())
@@ -1497,6 +1611,7 @@ pub(crate) fn insert_pending_full_for_test(
             room: room.map(str::to_owned),
             kind,
             service: None,
+            folder: None,
             approval,
             stop_check,
             cancelled: false,
@@ -1553,6 +1668,24 @@ fn offline_error(name: &str) -> Error {
         ),
     )
 }
+pub(crate) fn offered_folders(home: &Path, device: &str) -> Value {
+    lock()
+        .endpoints
+        .get(&(home.to_owned(), device.to_owned()))
+        .map(|e| e.folders.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn cancel_folder(home: &Path, device: &str, root: &str, bot: Option<&str>) {
+    let _crit = crate::computers::dispatch_critical(home);
+    lock().cancel_matching(|req| {
+        req.home == home
+            && req.device == device
+            && req.folder.as_deref() == Some(root)
+            && bot.is_none_or(|name| req.bot.as_deref() == Some(name))
+    });
+}
+
 fn online(home: &Path, device: &str) -> Option<(bool, bool, String, String)> {
     lock()
         .endpoints
@@ -1695,7 +1828,7 @@ async fn device_call_until(
 /// policy and Stop are still checked under the gate and `gate_waited_error()`
 /// is returned without enqueueing so desktop callers re-resolve target windows.
 #[allow(clippy::too_many_arguments)]
-async fn device_call_checked<P, S>(
+pub(crate) async fn device_call_checked<P, S>(
     home: &Path,
     owner: &str,
     bot: Option<&str>,
@@ -1752,7 +1885,7 @@ where
         }
         let label = match device_row(home, owner, device)? {
             Some(label) => label,
-            None if matches!(kind, TERMINAL | DESKTOP | MAC | PHONE) => {
+            None if matches!(kind, TERMINAL | DESKTOP | MAC | PHONE | FOLDER) => {
                 // Require an active, non-revoked device row before enqueuing
                 // any work, a Mac app's or a phone's included, even if grant
                 // cleanup failed or the WebSocket endpoint has not rechecked
@@ -1796,6 +1929,20 @@ where
         let Some(endpoint) = registry.endpoints.get(&key).filter(|e| e.owner == owner) else {
             return Err(offline_error(&label));
         };
+        let folder = (kind == FOLDER).then(|| {
+            payload["args"]["root"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        });
+        if let Some(root) = &folder
+            && !endpoint.folders[root].is_string()
+        {
+            return Err(Error::new(
+                4302,
+                "This folder is no longer shared on that computer.",
+            ));
+        }
         let allowed = match kind {
             TERMINAL => endpoint.terminal,
             DESKTOP => endpoint.desktop,
@@ -1863,6 +2010,7 @@ where
                 room: room.map(str::to_owned),
                 kind,
                 service,
+                folder,
                 approval,
                 stop_check: stored_stop_check.clone(),
                 cancelled: false,
@@ -1878,6 +2026,8 @@ where
             let action = service.map(crate::connectors::name).unwrap_or_else(|| {
                 if kind == TERMINAL {
                     "Terminal".into()
+                } else if kind == FOLDER {
+                    "Shared files".into()
                 } else {
                     "Computer Use".into()
                 }
@@ -3943,6 +4093,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         "folders": config.as_ref().map(|c|c[HOST]["folders"].clone()).unwrap_or_default(),
         "can_share_folders":cfg!(unix),
         "name": host_name(),
+        "default_terminal":config.as_ref().and_then(|c| c["defaults"]["host_terminal"].as_bool()),
         "os": host_os(),
         "online": true,
         "on": true,
@@ -3977,7 +4128,9 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
     for (device, name) in devices {
         let computer = device_computer(&device);
         // A phone that shares its calendar is online but no computer.
-        let live = online(home, &device).filter(|(t, d, ..)| *t || *d);
+        let available = offered_folders(home, &device);
+        let has_folders = available.as_object().is_some_and(|m| !m.is_empty());
+        let live = online(home, &device).filter(|(t, d, ..)| *t || *d || has_folders);
         // Granted: a bot working on it, or an app allowed there
         // (its saved OS alone doesn't keep it listed).
         let granted = config.as_ref().is_some_and(|c| {
@@ -3988,7 +4141,11 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
                     .as_object()
                     .is_some_and(|apps| apps.values().any(|v| !names(v).is_empty()))
         });
-        if live.is_none() && !granted {
+        let folders = config
+            .as_ref()
+            .map(|c| c[&computer]["folders"].clone())
+            .unwrap_or_default();
+        if live.is_none() && !granted && !folders.as_object().is_some_and(|m| !m.is_empty()) {
             continue;
         }
         let (terminal, desktop) = live
@@ -3998,6 +4155,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         out.push(json!({
             "id": computer,
             "kind": "device",
+            "folders": folders, "offered_folders":available,
             "access": crate::device_access::summary(home,&computer)?,
             "name": name,
             "os": live.as_ref().map(|l| l.3.clone()).filter(|o| !o.is_empty())
@@ -4032,6 +4190,10 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
 pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     Some(match method {
         "hexbot.computers.list" => list(home, owner).await,
+        "hexbot.computers.revoke_transfer" => {
+            crate::device_access::revoke_transfer(home, owner, p).await
+        }
+        "hexbot.computers.direct_lan" => crate::device_access::direct_lan(home, owner, p),
         #[cfg(unix)]
         "hexbot.computers.folder" => crate::runtime::folders::manage(home, owner, p).await,
         "hexbot.computers.activity" => activity::list(home, owner, p),

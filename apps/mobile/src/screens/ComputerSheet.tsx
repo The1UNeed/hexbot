@@ -464,7 +464,7 @@ export function ComputerSheet({
     return (
       <View style={styles.body}>
         {placeholder(
-          "To give your bots a computer, install Cua on the daemon's computer (uv tool install cua) and start Docker."
+          "To give your bots a computer, install Cua on the daemon's computer (uv tool install cua) and install QEMU."
         )}
       </View>
     )

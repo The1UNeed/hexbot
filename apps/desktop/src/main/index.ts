@@ -126,7 +126,9 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
   changed(share: ComputerShare) {
     for (const window of BrowserWindow.getAllWindows())
       window.webContents.send('hexbot:computer:state', share)
-    setComputerActivity({ allowed: share.terminal || share.desktop || share.macApps.length > 0 })
+    setComputerActivity({
+      allowed: share.terminal || share.desktop || share.macApps.length > 0 || !!share.sharingFolders
+    })
   },
   acting(active: boolean) {
     setComputerActivity({ active })
@@ -386,6 +388,7 @@ function registerIpc(): void {
       method,
       headers,
       body,
+      redirect: 'error',
       signal: AbortSignal.timeout(30_000)
     })
     return {
@@ -453,6 +456,22 @@ function registerIpc(): void {
     await shell.openExternal(url)
   })
   handle('hexbot:screen:show', showWindow)
+  handle('hexbot:computer:folders', (_event, token: string) => thisComputer.folders(token))
+  handle('hexbot:computer:pick-folder', (_event, token: string) =>
+    thisComputer.pickFolder(token, async () => {
+      const result = await dialog.showOpenDialog({
+        title: 'Make a folder available to Hexbot',
+        message:
+          'Choose a folder for read and write access. Choose which bots can use it in Hexbot.',
+        buttonLabel: 'Choose folder',
+        properties: ['openDirectory']
+      })
+      return result.filePaths[0]
+    }, [hexbotHome(), app.getPath('userData')])
+  )
+  handle('hexbot:computer:remove-folder', (_event, token: string, id: string) =>
+    thisComputer.removeFolder(token, id)
+  )
   handle('hexbot:computer:state', () => thisComputer.state())
   handle('hexbot:computer:allow', (_event, value: unknown) =>
     thisComputer.allow(value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
@@ -603,7 +622,8 @@ else {
         allowed:
           thisComputer.allowedNow.terminal ||
           thisComputer.allowedNow.desktop ||
-          thisComputer.allowedNow.macApps.length > 0
+          thisComputer.allowedNow.macApps.length > 0 ||
+          !!thisComputer.allowedNow.folders?.length
       })
     } catch (error) {
       log.warn(`tray unavailable: ${errorMessage(error)}`)

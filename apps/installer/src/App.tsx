@@ -56,7 +56,9 @@ export function App({ api }: { api: InstallerApi }) {
           ? api.repair(onProgress)
           : job.from
             ? api.change(job.from, job.option, job.track, onProgress)
-            : api.apply(job.option, job.track, onProgress)
+            : job.useHost
+              ? api.apply(job.option, job.track, onProgress, true)
+              : api.apply(job.option, job.track, onProgress)
 
     work.then(
       result => dispatch({ result, run, type: 'finished' }),
@@ -130,7 +132,7 @@ export function App({ api }: { api: InstallerApi }) {
           detection={detection}
           key={screen.option}
           onBack={back}
-          onInstall={track => dispatch({ option: screen.option, track, type: 'install' })}
+          onInstall={(track, useHost) => dispatch({ option: screen.option, track, type: 'install', useHost })}
           option={screen.option}
         />
       )

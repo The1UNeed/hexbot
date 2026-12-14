@@ -44,10 +44,20 @@ async function offerNow(): Promise<void> {
     return
   }
 
+  const target = useConnection.getState().target
+  const asked = activeRpc()
   const current = await computer.state()
 
+  const folders =
+    target?.kind === 'remote' ? await computer.folders?.(target.deviceToken) : undefined
+
+  if (useConnection.getState().target !== target || activeRpc() !== asked) {
+    return
+  }
+
   // Nothing allowed and nothing offered on this connection: nothing to say.
-  const sharing = current.terminal || current.desktop || Boolean(current.macApps?.length)
+  const sharing =
+    current.terminal || current.desktop || Boolean(current.macApps?.length || folders?.length)
 
   if (!sharing && !offered) {
     return
@@ -55,6 +65,7 @@ async function offerNow(): Promise<void> {
 
   try {
     await computersAttach({
+      ...(folders ? { folders } : {}),
       desktop: current.desktop,
       mac_apps: current.macApps ?? [],
       ...(!current.terminal && current.macApps?.length ? { independent_mac_apps: true } : {}),
@@ -152,7 +163,14 @@ export async function handleComputerRequest(payload: Record<string, unknown>): P
   }
 
   try {
-    const result = await computer.run(payload as unknown as ComputerRequest)
+    const target = useConnection.getState().target
+
+    const request =
+      payload.kind === 'folder'
+        ? { ...payload, token: target?.kind === 'remote' ? target.deviceToken : undefined }
+        : payload
+
+    const result = await computer.run(request as unknown as ComputerRequest)
     await answer({ result })
   } catch (error) {
     await answer({

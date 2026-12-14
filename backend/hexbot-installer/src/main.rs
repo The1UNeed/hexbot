@@ -13,6 +13,7 @@ const THIRD_PARTY_NOTICES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/THI
 struct Args {
     option: Option<InstallOption>,
     track: Option<Track>,
+    use_host: bool,
     repair: bool,
     uninstall: bool,
     remove_data: bool,
@@ -24,6 +25,7 @@ fn parse_args() -> Result<Args> {
     let mut args = Args::default();
     for argument in std::env::args().skip(1) {
         match argument.as_str() {
+            "--no-vm" => args.use_host = true,
             "--headless" | "--client" | "--full" => {
                 let option = match argument.as_str() {
                     "--headless" => InstallOption::Headless,
@@ -71,7 +73,7 @@ fn parse_args() -> Result<Args> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Hexbot installer\n\nhexbot-install [--headless|--client|--full] [--stable|--nightly]\nhexbot-install --repair\nhexbot-install --uninstall [--remove-data]\n\n--yes      Accept changes and uninstall without prompting\n--json     Write machine-readable progress\n--license  Print Hexbot's LICENSE, NOTICE and third-party notices\n\nHEXBOT_UPDATE_URL overrides the update server. HEXBOT_TRACK sets the default track."
+                    "Hexbot installer\n\nhexbot-install [--headless|--client|--full] [--stable|--nightly] [--no-vm]\nhexbot-install --repair\nhexbot-install --uninstall [--remove-data]\n\n--no-vm    On a new Full or Headless install, use this computer's terminal in Auto mode. Screen access stays off.\n--yes      Accept changes and uninstall without prompting\n--json     Write machine-readable progress\n--license  Print Hexbot's LICENSE, NOTICE and third-party notices\n\nHEXBOT_UPDATE_URL overrides the update server. HEXBOT_TRACK sets the default track."
                 );
                 std::process::exit(0);
             }
@@ -82,6 +84,11 @@ fn parse_args() -> Result<Args> {
         > 1
     {
         return Err("Choose one of install, repair, or uninstall.".into());
+    }
+    if args.use_host
+        && (args.repair || args.uninstall || args.option == Some(InstallOption::Client))
+    {
+        return Err("--no-vm is for a new Full or Headless install.".into());
     }
     if args.remove_data && !args.uninstall {
         return Err("--remove-data requires --uninstall.".into());
@@ -286,6 +293,21 @@ fn run() -> Result<()> {
                 Some(track) => track,
                 None => default_track(&engine.base_url)?,
             };
+            if args.use_host && installed.option().is_some() {
+                return Err("Change an existing computer in Settings, Devices.".into());
+            }
+            if interactive
+                && !args.yes
+                && !args.use_host
+                && installed.option().is_none()
+                && option != InstallOption::Client
+            {
+                args.use_host = confirm(
+                    "Use this computer's restricted terminal instead of a shared Linux VM? Screen access stays off.",
+                    false,
+                    true,
+                );
+            }
             if let Some(from) = installed.option().filter(|from| *from != option) {
                 engine.change(
                     from,
@@ -295,7 +317,7 @@ fn run() -> Result<()> {
                     &mut progress,
                 )?
             } else {
-                engine.apply(option, track, &mut progress)?
+                engine.apply_with_home(option, track, args.use_host, &mut progress)?
             }
         };
         show_result(result, args.json);

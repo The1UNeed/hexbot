@@ -489,7 +489,7 @@ function Screen({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
       <Placeholder>
         <Monitor className="text-muted" size={20} />
         <p className="max-w-64 text-[length:var(--text-secondary)] text-muted">
-          To give your bots a computer, install Cua on the daemon's computer and start Docker.
+          To give your bots a computer, install Cua on the daemon's computer and install QEMU.
         </p>
         <code className="rounded-[8px] bg-background px-2 py-1 text-[length:var(--text-meta)] shadow-card">
           uv tool install cua

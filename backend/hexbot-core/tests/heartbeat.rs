@@ -354,7 +354,7 @@ async fn a_heartbeat_reads_its_checklist_not_the_chat_and_holds_only_reading_too
     let status = tick(&app, "owl", now + 1801.0).await;
     assert_eq!(
         status["recent"][0]["summary"],
-        "hexbot_connector_read,hexbot_heartbeat,hexbot_notify,hexbot_soul,memory,skill_view,web_extract,web_search"
+        "hexbot_connector_read,hexbot_devices,hexbot_heartbeat,hexbot_notify,hexbot_soul,memory,skill_view,web_extract,web_search"
     );
 
     // A failed run is logged and the next waits its 30 minutes.

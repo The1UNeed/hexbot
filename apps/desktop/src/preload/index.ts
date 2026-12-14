@@ -53,8 +53,13 @@ const hexbot = Object.freeze({
   }),
   // This computer as one of the user's computers (src/main/computer.ts).
   computer: Object.freeze({
+    folders: (token: string) => ipcRenderer.invoke('hexbot:computer:folders', token),
+    pickFolder: (token: string) => ipcRenderer.invoke('hexbot:computer:pick-folder', token),
+    removeFolder: (token: string, id: string) =>
+      ipcRenderer.invoke('hexbot:computer:remove-folder', token, id),
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
-    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
+    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) =>
+      ipcRenderer.invoke('hexbot:computer:allow', change),
     setupDesktop: () => ipcRenderer.invoke('hexbot:computer:setup-desktop'),
     run: (request: unknown) => ipcRenderer.invoke('hexbot:computer:run', request),
     release: () => ipcRenderer.invoke('hexbot:computer:release'),

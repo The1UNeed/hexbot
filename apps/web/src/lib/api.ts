@@ -836,6 +836,7 @@ export const computersForget = (computer: string) =>
   rpcCall<{ note?: string; ok: true; released?: boolean }>('hexbot.computers.forget', { computer })
 /** This app offers its own computer, or withdraws it with neither. */
 export const computersAttach = (offer: {
+  folders?: { id: string; name: string }[]
   screen_grants?: boolean
   desktop: boolean
   independent_mac_apps?: boolean

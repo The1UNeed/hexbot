@@ -95,7 +95,7 @@ export interface Pairing {
 export type OnProgress = (event: Progress) => void
 
 export interface InstallerApi {
-  apply(option: InstallOption, track: Track, onProgress: OnProgress): Promise<InstallResult>
+  apply(option: InstallOption, track: Track, onProgress: OnProgress, useHost?: boolean): Promise<InstallResult>
   change(
     from: InstallOption,
     to: InstallOption,
@@ -122,8 +122,8 @@ function channel(onProgress: OnProgress): Channel<Progress> {
 }
 
 export const tauriApi: InstallerApi = {
-  apply: (option, track, onProgress) =>
-    invoke('apply', { onProgress: channel(onProgress), option, track }),
+  apply: (option, track, onProgress, useHost) =>
+    invoke('apply', { onProgress: channel(onProgress), option, track, useHost }),
   change: (from, to, track, onProgress) =>
     invoke('change', { from, onProgress: channel(onProgress), to, track }),
   defaultTrack: () => invoke('default_track'),

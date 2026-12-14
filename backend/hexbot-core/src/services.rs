@@ -266,13 +266,18 @@ pub async fn identity_response(home: &Path, host: &str, nonce: &str) -> Result<O
         .key
         .as_ref()
         .ok_or_else(|| Error::new(5241, IDENTITY_UNAVAILABLE))?;
-    let message = format!(
-        "hexbot-identity-v1\n{}\n{host}\n{nonce}",
-        identity.daemon_id
-    );
-    Ok(Some(json!({"daemon_id": identity.daemon_id,
+    Ok(Some(signed_identity(key, &identity.daemon_id, host, nonce)))
+}
+
+pub(crate) fn route_key() -> Result<Arc<Ed25519KeyPair>> {
+    parse_identity_key(new_identity_key()?.as_bytes())
+}
+
+pub(crate) fn signed_identity(key: &Ed25519KeyPair, id: &str, host: &str, nonce: &str) -> Value {
+    let message = format!("hexbot-identity-v1\n{id}\n{host}\n{nonce}");
+    json!({"daemon_id": id,
         "public_key": URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
-        "signature": URL_SAFE_NO_PAD.encode(key.sign(message.as_bytes()).as_ref())})))
+        "signature": URL_SAFE_NO_PAD.encode(key.sign(message.as_bytes()).as_ref())})
 }
 
 struct Workers {
