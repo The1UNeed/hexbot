@@ -154,6 +154,7 @@ export interface MessageCompletePayload {
 }
 
 export interface ToolStartPayload {
+  computer_name?: string
   parent_occurrence_id?: string
   parent_tool_call_id?: string
   args?: unknown
@@ -1527,6 +1528,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
           messageId: transcript.identity?.messageId ?? parent?.tool.messageId,
           ...(occurrenceId && { occurrenceId }),
           args: payload.args ?? payload.args_text ?? null,
+          ...(typeof payload.computer_name === 'string' && { computerName: payload.computer_name }),
           durationS: null,
           liveStarted: true,
           name: String(payload.name ?? 'tool'),

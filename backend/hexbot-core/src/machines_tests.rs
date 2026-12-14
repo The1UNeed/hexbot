@@ -4327,7 +4327,7 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
         )
         .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    // Mac apps without Share terminal are not offered.
+    // Older clients cannot offer Mac apps without their terminal.
     attach(
         h,
         "alice",
@@ -4394,6 +4394,7 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
     assert_eq!(mac["mac_apps"]["on"], json!(["mail", "notes"]));
 
     // A Mac app's work goes to the Mac and its answer comes back.
+    crate::connectors::set_enabled(h, "owl", "apple_mail", true).unwrap();
     let home2 = h.to_owned();
     let run = tokio::spawn(async move {
         share_call(
@@ -4460,7 +4461,7 @@ async fn macs_and_phones_share_only_what_their_user_turned_on() {
             "a revoked phone got work"
         );
     }
-    // Taking Share terminal away takes its Mac apps with it.
+    // Legacy clients stop sharing Mac apps when terminal sharing ends.
     attach(
         h,
         "alice",
@@ -4481,7 +4482,7 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
     set(h, mac, TERMINAL, "owl", true).unwrap();
     set_computer_use(h, "fox", true).unwrap();
     let connect = |desktop| {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         attach(
             h,
             "alice",
@@ -4491,6 +4492,7 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
             &json!({"os":"macOS","terminal":true,"desktop":desktop,"screen_grants":true}),
         )
         .unwrap();
+        rx
     };
     connect(false);
     connect(true);
@@ -4499,9 +4501,21 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
     assert!(has(h, "owl", mac, DESKTOP).unwrap());
     set(h, mac, SCREEN, "owl", false).unwrap();
     set(h, mac, SCREEN, "fox", true).unwrap();
-    connect(true);
+    let mut rx = connect(true);
     assert!(!has(h, "owl", mac, DESKTOP).unwrap());
     assert!(has(h, "owl", mac, TERMINAL).unwrap());
+    let command = terminal(h, "alice", "owl", mac, "pwd", None, || Ok(()));
+    let (answer, ()) = tokio::join!(command, async {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &frame["params"]["payload"]["request_id"];
+        set(h, mac, TERMINAL, "owl", false).unwrap();
+        assert_eq!(rx.try_recv().unwrap()["params"]["payload"]["cancels"], *id);
+        assert!(reply(h, "mac", &json!({"request_id":id,"result":"late"})).is_err());
+    });
+    assert_eq!(answer.unwrap_err().code, 4302);
     assert!(has(h, "fox", mac, DESKTOP).unwrap());
     assert!(!has(h, "fox", mac, TERMINAL).unwrap());
     let listed = list(h, "alice").await.unwrap();
@@ -4522,4 +4536,468 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
     forget_bot(h, "fox").unwrap();
     set_computer_use(h, "fox", true).unwrap();
     assert!(!has(h, "fox", mac, DESKTOP).unwrap());
+}
+
+#[tokio::test]
+async fn service_sources_are_distinct_from_terminal_and_rechecked_at_dispatch() {
+    let home = setup();
+    let h = home.path();
+    db::open(h)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
+        ('mini','Mini','desktop','h3','alice',1), ('phone','Phone','ios','h4','alice',2);",
+        )
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for id in ["mac", "mini"] {
+        attach(
+            h,
+            "alice",
+            id,
+            1,
+            tx.clone(),
+            &json!({"terminal":true,"os":"macOS","mac_apps":["notes","location"]}),
+        )
+        .unwrap();
+    }
+    attach(
+        h,
+        "alice",
+        "phone",
+        2,
+        tx.clone(),
+        &json!({"phone_location":true}),
+    )
+    .unwrap();
+    attach(
+        h,
+        "alice",
+        "mini",
+        1,
+        tx.clone(),
+        &json!({"os":"macOS","independent_mac_apps":true,"mac_apps":["notes","location"]}),
+    )
+    .unwrap();
+    assert!(!online(h, "mini").unwrap().0);
+    let grant = |service: &str, target: &str, on: bool| json!({"service":service,"bot":"fox","computer":target,"on":on});
+    let change = |p: Value| async move { crate::device_access::grant(h, "alice", &p).await };
+    for invalid in [
+        grant("apple_notes", "device:phone", true),
+        grant("location", "device:unknown", true),
+        grant("web_search", "device:mac", true),
+        grant("apple_notes", VM, true),
+    ] {
+        assert!(change(invalid).await.is_err());
+    }
+    change(grant("apple_notes", "device:mini", true))
+        .await
+        .unwrap();
+    let notes = crate::apple::app("notes").unwrap();
+    assert_eq!(
+        crate::apple::pick(h, "alice", "fox", notes, None)
+            .unwrap()
+            .0,
+        "device:mini"
+    );
+    assert!(crate::apple::pick(h, "alice", "fox", notes, Some("device:mac")).is_err());
+    assert!(!has(h, "fox", "device:mini", TERMINAL).unwrap());
+    assert!(
+        crate::apple::call(h, "alice", "fox", "device:mac", notes, "list", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    change(grant("location", "device:phone", true))
+        .await
+        .unwrap();
+    assert!(crate::device_access::check(h, "fox", "location", "device:phone").is_ok());
+    assert!(crate::device_access::check(h, "fox", "location", "device:mini").is_err());
+    assert!(crate::device_access::check(h, "owl", "location", "device:phone").is_err());
+    change(grant("apple_notes", "device:mac", true))
+        .await
+        .unwrap();
+    let preference =
+        |target: &str, on: bool| json!({"computer":target,"service":"apple_notes","on":on});
+    let prefer = |p: Value| async move { crate::device_access::prefer(h, "alice", &p).await };
+    assert!(prefer(preference("device:phone", true)).await.is_err());
+    prefer(preference("device:mac", true)).await.unwrap();
+    prefer(preference("device:mini", true)).await.unwrap();
+    prefer(preference("device:mac", false)).await.unwrap();
+    assert_eq!(
+        crate::apple::pick(h, "alice", "fox", notes, None)
+            .unwrap()
+            .0,
+        "device:mini"
+    );
+    assert_eq!(
+        crate::apple::pick(h, "alice", "fox", notes, Some("device:mac"))
+            .unwrap()
+            .0,
+        "device:mac"
+    );
+    assert!(crate::apple::pick(h, "alice", "owl", notes, None).is_err());
+    let start = |device| {
+        let path = h.to_owned();
+        tokio::spawn(async move {
+            share_call(
+                &path,
+                "alice",
+                "fox",
+                device,
+                MAC,
+                json!({"app":"notes","action":"list"}),
+                Duration::from_secs(5),
+            )
+            .await
+        })
+    };
+    let mac = start("mac");
+    let request = rx.recv().await.unwrap()["params"]["payload"]["request_id"].clone();
+    let mini = start("mini");
+    let other = rx.recv().await.unwrap()["params"]["payload"]["request_id"].clone();
+    change(grant("apple_notes", "device:mac", false))
+        .await
+        .unwrap();
+    assert_eq!(mac.await.unwrap().unwrap_err().code, 4302);
+    let cancelled = rx.recv().await.unwrap();
+    assert_eq!(cancelled["params"]["payload"]["cancels"], request);
+    assert!(reply(h, "mac", &json!({"request_id":request, "result":"late"})).is_err());
+    reply(
+        h,
+        "mini",
+        &json!({"request_id":other, "result":"still allowed"}),
+    )
+    .unwrap();
+    assert_eq!(mini.await.unwrap().unwrap(), "still allowed");
+    detach(h, "mini", 1);
+    let listed = list(h, "alice").await.unwrap();
+    assert!(
+        listed["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["computer"] == "device:mini"
+                && s["service"] == "apple_notes"
+                && s["bots"] == json!(["fox"])
+                && s["available"] == false)
+    );
+    assert!(crate::apple::pick(h, "alice", "fox", notes, None).is_err());
+    change(grant("apple_notes", "device:mini", false))
+        .await
+        .unwrap();
+    assert!(!crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
+    assert!(crate::connectors::enabled(h, "fox", "location").unwrap());
+    // Removing a source that never offered this service must not narrow
+    // a legacy grant to other devices.
+    crate::connectors::set_enabled(h, "owl", "phone_calendar", true).unwrap();
+    let mut unrelated = grant("phone_calendar", "device:phone", false);
+    unrelated["bot"] = json!("owl");
+    change(unrelated).await.unwrap();
+    assert!(crate::connectors::enabled(h, "owl", "phone_calendar").unwrap());
+    // Both phones disconnect. Removing one must keep the other, even
+    // though no phone is currently offering Calendar.
+    db::open(h).unwrap().execute("INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('second','Second','ios','h5','alice',3)", []).unwrap();
+    for phone in ["second", "phone"] {
+        attach(
+            h,
+            "alice",
+            phone,
+            3,
+            tx.clone(),
+            &json!({"phone_calendar":true,"phone_location":true}),
+        )
+        .unwrap();
+        detach(h, phone, 3);
+    }
+    let mut revoke = grant("phone_calendar", "device:second", false);
+    revoke["bot"] = json!("owl");
+    change(revoke).await.unwrap();
+    assert!(crate::device_access::check(h, "owl", "phone_calendar", "device:second").is_err());
+    assert!(crate::device_access::check(h, "owl", "phone_calendar", "device:phone").is_ok());
+    forget_device(h, "alice", "second").unwrap();
+    // Legacy plugin grants cover all sources until the owner narrows them.
+    crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
+    detach(h, "mac", 1);
+    crate::device_access::sharing(h, "alice", &json!({"computer":"device:mac","on":false}))
+        .await
+        .unwrap();
+    let offline = list(h, "alice").await.unwrap();
+    assert!(
+        offline["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["service"] == "location"
+                && s["computer"] == "device:mac"
+                && s["available"] == false
+                && s["assigned"].as_array().unwrap().iter().any(|b| b == "owl"))
+    );
+    let mut narrow = grant("location", "device:mac", false);
+    narrow["bot"] = json!("owl");
+    change(narrow).await.unwrap();
+    crate::device_access::sharing(h, "alice", &json!({"computer":"device:mac","on":true}))
+        .await
+        .unwrap();
+    assert!(crate::device_access::check(h, "owl", "location", "device:mac").is_err());
+    assert!(crate::device_access::check(h, "owl", "location", "device:phone").is_ok());
+    forget_device(h, "alice", "phone").unwrap();
+    assert!(!crate::connectors::enabled(h, "fox", "location").unwrap());
+    // The mini was already offline when the Mac was removed.
+    assert!(crate::device_access::check(h, "owl", "location", "device:mini").is_ok());
+    forget_device(h, "alice", "mini").unwrap();
+    assert!(!crate::connectors::enabled(h, "owl", "location").unwrap());
+}
+
+#[test]
+fn live_step_uses_only_the_named_or_default_computer_for_that_capability() {
+    let list = json!([
+        {"id":"vm","terminal":true,"desktop":false},
+        {"id":"device:laptop","name":"Laptop","terminal":true,"desktop":true},
+    ]);
+    assert_eq!(
+        step_computer(&list, TERMINAL, &json!({})).unwrap()["id"],
+        VM
+    );
+    assert_eq!(
+        step_computer(&list, DESKTOP, &json!({})).unwrap()["name"],
+        "Laptop"
+    );
+    assert_eq!(
+        step_computer(&list, TERMINAL, &json!({"computer":" device:laptop "})).unwrap()["name"],
+        "Laptop"
+    );
+    assert!(step_computer(&list, DESKTOP, &json!({"computer":"vm"})).is_none());
+    assert!(step_computer(&list, TERMINAL, &json!({"computer":"host"})).is_none());
+}
+
+#[test]
+fn presence_survives_losing_one_connection_and_requires_no_sharing() {
+    let home = setup();
+    let h = home.path();
+    let _a = register_revoke_signal(h, "mac", 1);
+    let _b = register_revoke_signal(h, "mac", 2);
+    note_connection(h, "mac", 1, "LAN", Some(Duration::from_millis(4)));
+    note_connection(h, "mac", 2, "Hex Connect", None);
+    assert_eq!(connections(h, "mac")[0]["latency_ms"], 4);
+    assert!(online(h, "mac").is_none());
+    unregister_revoke_signal(h, "mac", 1);
+    assert_eq!(
+        connections(h, "mac"),
+        json!([{"route":"Hex Connect","latency_ms":null}])
+    );
+    revoke_device(h, "mac");
+    assert_eq!(connections(h, "mac"), json!([]));
+}
+
+#[tokio::test]
+async fn device_modes_apply_to_future_shares_and_restore_only_explicit_grants() {
+    let tmp = setup();
+    let h = tmp.path();
+    let mac = "device:mac";
+    let change = |target: &str, mode: &str| json!({"computer":target,"bot":"fox","mode":mode});
+    for bad in [
+        change(VM, "full"),
+        change(mac, "unrecognized"),
+        change("device:missing", "full"),
+        change("device:here", "full"),
+    ] {
+        assert!(
+            crate::device_access::set_mode(h, "alice", &bad)
+                .await
+                .is_err()
+        );
+    }
+    let apply = |p: Value| async move {
+        crate::device_access::set_mode(h, "alice", &p)
+            .await
+            .unwrap()
+    };
+    apply(change(mac, "full")).await;
+    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    attach(
+        h,
+        "alice",
+        "mac",
+        1,
+        tx,
+        &json!({"terminal":true,"desktop":true,"os":"macOS","mac_apps":["notes","location"]}),
+    )
+    .unwrap();
+    assert!(has(h, "fox", mac, TERMINAL).unwrap());
+    assert!(has(h, "fox", mac, DESKTOP).unwrap());
+    assert!(crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
+    assert!(crate::device_access::check(h, "fox", "apple_notes", mac).is_ok());
+    assert!(crate::device_access::check(h, "fox", "apple_notes", HOST).is_err());
+    assert!(crate::device_access::check(h, "owl", "apple_notes", mac).is_err());
+    assert!(!has(h, "fox", HOST, TERMINAL).unwrap());
+    detach(h, "mac", 1);
+    assert!(crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
+    assert!(shared(h, "mac").is_empty());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    attach(
+        h,
+        "alice",
+        "mac",
+        2,
+        tx,
+        &json!({"terminal":true,"desktop":true,"os":"macOS","mac_apps":["notes","location"]}),
+    )
+    .unwrap();
+    apply(change(mac, "custom")).await;
+    assert!(!crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
+    let grant = json!({"computer":mac,"bot":"fox","service":"apple_notes","on":true});
+    crate::device_access::grant(h, "alice", &grant)
+        .await
+        .unwrap();
+    set(h, mac, TERMINAL, "fox", true).unwrap();
+    apply(change(mac, "blocked")).await;
+    assert!(crate::device_access::check(h, "fox", "apple_notes", mac).is_err());
+    assert!(
+        crate::device_access::grant(h, "alice", &grant)
+            .await
+            .is_err()
+    );
+    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
+    apply(change(mac, "custom")).await;
+    assert!(has(h, "fox", mac, TERMINAL).unwrap());
+    assert!(crate::device_access::check(h, "fox", "apple_notes", mac).is_ok());
+    assert!(crate::device_access::check(h, "fox", "location", mac).is_err());
+    apply(change(mac, "full")).await;
+    forget_device(h, "alice", "mac").unwrap();
+    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
+    assert!(crate::device_access::check(h, "fox", "apple_notes", mac).is_err());
+}
+
+#[tokio::test]
+async fn phones_share_health_categories_individually_and_cannot_offer_screens() {
+    let home = setup();
+    let h = home.path();
+    db::open(h).unwrap().execute_batch("INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('phone','Phone','ios','phone-hash','alice',1);").unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(
+        attach(
+            h,
+            "alice",
+            "phone",
+            1,
+            tx.clone(),
+            &json!({"desktop":true,"os":"macOS"})
+        )
+        .is_err()
+    );
+    attach(
+        h,
+        "alice",
+        "phone",
+        1,
+        tx,
+        &json!({"os":"iOS","health_steps":true,"health_sleep":true}),
+    )
+    .unwrap();
+    crate::device_access::grant(
+        h,
+        "alice",
+        &json!({"computer":"device:phone","service":"health_steps","bot":"owl","on":true}),
+    )
+    .await
+    .unwrap();
+    assert!(crate::device_access::check(h, "owl", "health_steps", "device:phone").is_ok());
+    assert!(crate::device_access::check(h, "owl", "health_sleep", "device:phone").is_err());
+    let grant = |computer: &str| json!({"computer":computer,"capability":"screen","on":true,"bot":"fox","enable_computer_use":true});
+    assert!(
+        call(h, "alice", "hexbot.computers.grant", &grant("device:phone"))
+            .await
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn activity_is_scoped_redacted_and_stoppable_and_pause_preserves_grants() {
+    let home = setup();
+    let h = home.path();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    attach(
+        h,
+        "alice",
+        "mac",
+        1,
+        tx,
+        &json!({"os":"macOS","terminal":true,"mac_apps":["notes"]}),
+    )
+    .unwrap();
+    let target = "device:mac";
+    crate::device_access::set_mode(
+        h,
+        "alice",
+        &json!({"computer":target,"bot":"fox","mode":"full"}),
+    )
+    .await
+    .unwrap();
+    let dir = h.to_owned();
+    let pending = tokio::spawn(async move {
+        share_call(
+            &dir,
+            "alice",
+            "fox",
+            "mac",
+            MAC,
+            json!({"app":"notes","action":"search","args":{"query":"Not for history"}}),
+            Duration::from_secs(5),
+        )
+        .await
+    });
+    let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let request = &msg["params"]["payload"]["request_id"];
+    let p = json!({"computer":target,"request":request});
+    let rows = activity::list(h, "alice", &p).unwrap();
+    assert!(!rows.to_string().contains("Not for history"));
+    assert_eq!(rows["activity"][0]["status"], "Running");
+    assert_eq!(rows["activity"][0]["bot"], "fox");
+    assert!(activity::list(h, "other", &p).is_err());
+    assert!(activity::stop(h, "other", &p).is_err());
+    activity::stop(h, "alice", &p).unwrap();
+    assert!(pending.await.unwrap().is_err());
+    assert_eq!(
+        rx.recv().await.unwrap()["params"]["payload"]["cancels"],
+        *request
+    );
+    assert_eq!(
+        activity::list(h, "alice", &p).unwrap()["activity"][0]["status"],
+        "Stopped"
+    );
+    let dir = h.to_owned();
+    let running = tokio::spawn(async move {
+        terminal(&dir, "alice", "fox", "device:mac", "pwd", None, || Ok(())).await
+    });
+    let command = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    for on in [false, true] {
+        crate::device_access::sharing(h, "alice", &json!({"computer":target,"on":on}))
+            .await
+            .unwrap();
+        assert_eq!(has(h, "fox", target, TERMINAL).unwrap(), on);
+        assert_eq!(
+            crate::device_access::check(h, "fox", "apple_notes", target).is_ok(),
+            on
+        );
+        if !on {
+            let cancel = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                cancel["params"]["payload"]["cancels"],
+                command["params"]["payload"]["request_id"]
+            );
+        }
+    }
+    assert_eq!(running.await.unwrap().unwrap_err().code, 4302);
 }

@@ -266,6 +266,23 @@ pub fn local_token(home: &Path) -> Result<String> {
     tx.commit()?;
     Ok(token.to_owned())
 }
+pub(crate) fn devices(home: &Path, owner: &str) -> Result<Vec<Value>> {
+    let mut devices = rows(
+        &db::open(home)?,
+        "SELECT id,name,platform,created_at,last_seen_at,push_token IS NOT NULL AS push FROM devices WHERE revoked_at IS NULL AND owner_id=? ORDER BY created_at DESC,id",
+        &[&owner],
+    )?;
+    for device in &mut devices {
+        let id = crate::machines::device_computer(required(device, "id")?);
+        device["access"] = crate::device_access::summary(home, &id)?;
+        device["current"] = json!(false);
+        device["push"] = json!(device["push"] == 1);
+        device["connections"] =
+            crate::machines::connections(home, device["id"].as_str().unwrap_or_default());
+    }
+    Ok(devices)
+}
+
 pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     if !matches!(
         method,
@@ -315,16 +332,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 Ok(json!({"id":current["id"],"display_name":name,"can_rename":true}))
             }
             "hexbot.devices.list" => {
-                let mut devices = rows(
-                    &db::open(home)?,
-                    "SELECT id,name,platform,created_at,last_seen_at,push_token IS NOT NULL AS push FROM devices WHERE revoked_at IS NULL AND owner_id=? ORDER BY created_at DESC",
-                    &[&caller],
-                )?;
-                for device in &mut devices {
-                    device["current"] = json!(false);
-                    // A phone that takes pushes; the token itself stays on the daemon.
-                    device["push"] = json!(device["push"] == 1);
-                }
+                let devices = devices(home, caller)?;
                 Ok(json!({"devices":devices}))
             }
             "hexbot.devices.revoke" => {

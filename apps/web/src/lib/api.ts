@@ -16,6 +16,7 @@ import { activeRpc, type HexbotRpcClient, rpcCall } from './rpc'
 import { settledCard } from './settled-cards'
 import { toMillis } from './time'
 import type {
+  AccessMode,
   AccountSignIn,
   ApprovalChoice,
   ApprovalRequest,
@@ -28,6 +29,7 @@ import type {
   ClarifyRequest,
   ClarifyRequestPayload,
   Computer,
+  ComputerList,
   ComputerQuality,
   ComputerSize,
   ComputerStatus,
@@ -791,11 +793,22 @@ export const computerConfigure = (size: ComputerSize) =>
   rpcCall<ComputerStatus>('hexbot.computer.configure', { size })
 
 /** Every computer bots can use, with the bots on each (`machines.rs`). */
-export const computersList = () => rpcCall<{ computers: Computer[] }>('hexbot.computers.list')
-/** A paired screen can include a separately confirmed Computer Use grant. */
+export const computersList = () => rpcCall<ComputerList>('hexbot.computers.list')
+
+export const preferDevice = (computer: string, service: string, on: boolean) =>
+  rpcCall<{ ok: true }>('hexbot.computers.prefer', { computer, service, on }, 0)
+
+export const setDeviceSharing = (computer: string, on: boolean) =>
+  rpcCall<{ ok: true }>('hexbot.computers.sharing', { computer, on }, 0)
+export const setDeviceAccess = (computer: string, bot: string, mode: AccessMode) =>
+  rpcCall<{ ok: true }>('hexbot.computers.access', { computer, bot, mode })
+
+export const grantDeviceService = (computer: string, service: string, bot: string, on: boolean) =>
+  rpcCall<{ ok: true }>('hexbot.computers.grant_service', { computer, service, bot, on })
+/** Give a bot one computer as an environment, or take it; its screen comes with Computer Use. */
 export const computersGrant = (
   computer: string,
-  capability: 'screen' | 'terminal',
+  capability: 'terminal' | 'screen',
   bot: string,
   on: boolean,
   enableComputerUse = false
@@ -825,7 +838,7 @@ export const computersForget = (computer: string) =>
 export const computersAttach = (offer: {
   screen_grants?: boolean
   desktop: boolean
-  /** The Mac apps a Mac shares with bots, on Share terminal. */
+  independent_mac_apps?: boolean
   mac_apps?: string[]
   name: string
   os: string

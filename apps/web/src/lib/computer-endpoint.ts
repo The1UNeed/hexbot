@@ -47,7 +47,9 @@ async function offerNow(): Promise<void> {
   const current = await computer.state()
 
   // Nothing allowed and nothing offered on this connection: nothing to say.
-  if (!current.terminal && !current.desktop && !offered) {
+  const sharing = current.terminal || current.desktop || Boolean(current.macApps?.length)
+
+  if (!sharing && !offered) {
     return
   }
 
@@ -55,12 +57,13 @@ async function offerNow(): Promise<void> {
     await computersAttach({
       desktop: current.desktop,
       mac_apps: current.macApps ?? [],
+      ...(!current.terminal && current.macApps?.length ? { independent_mac_apps: true } : {}),
       name: current.name,
       os: current.os,
       screen_grants: true,
       terminal: current.terminal
     })
-    offered = current.terminal || current.desktop ? current : null
+    offered = sharing ? current : null
   } catch {
     // An older daemon has no computers; this computer simply stays off there.
     offered = null

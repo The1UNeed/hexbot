@@ -1,19 +1,20 @@
 /**
- * Settings, Environments: every place bots can work (`machines.rs`), and the
- * bots with terminal or screen access on each. Screen access also needs
- * the Computer Use plugin. The bots' own computer, one
+ * Settings, Devices: every place bots can work (`machines.rs`), and the
+ * bots each one is an environment of; its screen comes with the Computer Use
+ * plugin, where the computer shares it. The bots' own computer, one
  * Cua sandbox per daemon, is where they run code, browse and use apps first;
  * this computer and the user's own computers are there when the user wants
  * bots to work on them, with each app allowed the first time.
  */
 
-import { Laptop, Monitor, Server, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ChevronLeft, Laptop, Monitor, Server, X } from 'lucide-react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { Avatar } from '../../components/ui/avatar'
 import { Button } from '../../components/ui/button'
 import { Chip } from '../../components/ui/chip'
 import { confirm } from '../../components/ui/confirm'
+import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
@@ -21,6 +22,7 @@ import { botFace } from '../../lib/avatar-builder'
 import { type ComputerShare, getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { canOfferComputer } from '../../lib/computer-endpoint'
+import { accessMode, type DeviceEntry } from '../../lib/device-directory'
 import { MAC_APPS, macAppNames, withMacApp } from '../../lib/mac-apps'
 import type { ComputerSize, ComputerState } from '../../lib/types'
 import type { Computer } from '../../lib/types'
@@ -30,6 +32,7 @@ import { useComputers } from '../../stores/computers'
 import { connectionRead, useConnection } from '../../stores/connection'
 import { cardClass, dividerClass, Group, Heading, Row } from '../bot-settings/shared'
 
+import { Devices, PairButton, SharedFolders } from './devices'
 import { guideComputerUse, ScreenShortcut } from './screen-shortcut'
 
 const STATE_TEXT: Record<ComputerState, string> = {
@@ -193,10 +196,17 @@ function BotGrid({ computer }: { computer: Computer }) {
   const order = useBots(state => state.order)
   const grant = useComputers(state => state.grant)
   const available = computer.terminal.available
-  const screens = computer.desktop.assigned
+
+  const assigned = computer.access?.paused
+    ? (computer.terminal.assigned ?? [])
+    : computer.terminal.bots
+
+  const [query, setQuery] = useState('')
+  // New daemons list screen access alongside the other shared services.
+  const screens = computer.access ? undefined : computer.desktop.assigned
   const showScreen = screens && (computer.desktop.available || screens.length > 0)
 
-  if (!order.length || (!available && !computer.terminal.bots.length && !showScreen)) {
+  if (!order.length || (!available && !assigned.length && !showScreen)) {
     return null
   }
 
@@ -211,74 +221,96 @@ function BotGrid({ computer }: { computer: Computer }) {
           {computer.kind === 'device' ? `Bots on ${computer.name}` : 'Bots'}
         </span>
         {showScreen ? <span className="w-[72px] text-center">Screen</span> : null}
-        <span className="w-[88px] text-center">{screens ? 'Terminal' : 'Works here'}</span>
+        <span className="w-[88px] text-center">Terminal</span>
       </div>
-      {order.map(name => {
-        const bot = byName[name]
+      {order.length > 6 ? (
+        <div className="p-2">
+          <Input
+            aria-label="Find a bot"
+            onChange={event => setQuery(event.target.value)}
+            placeholder="Find a bot"
+            value={query}
+          />
+        </div>
+      ) : null}
+      {order
+        .filter(
+          name =>
+            !query ||
+            (name + ' ' + byName[name]?.display_name)
+              .toLowerCase()
+              .includes(query.trim().toLowerCase())
+        )
+        .map(name => {
+          const bot = byName[name]
 
-        if (!bot) {
-          return null
-        }
+          if (!bot) {
+            return null
+          }
 
-        const on = computer.terminal.bots.includes(name)
-        const screen = computer.desktop.bots.includes(name)
+          const on = assigned.includes(name)
+          const screen = computer.desktop.bots.includes(name)
 
-        return (
-          <div className="flex min-h-[48px] items-center gap-3 px-4 py-2" key={name}>
-            <span aria-hidden className="inline-flex">
-              <Avatar {...botFace(bot)} name={bot.display_name} size="sm" />
-            </span>
-            <span className="min-w-0 flex-1 truncate text-[length:var(--text-body)]">
-              {bot.display_name}
-              {computer.desktop.available && screens?.includes(name) && !screen ? (
-                <span className="ml-2 text-[length:var(--text-meta)] text-muted">
-                  Computer Use is off
-                </span>
-              ) : null}
-              {screen && !screens ? (
-                <span className="ml-2 text-[length:var(--text-meta)] text-muted">
-                  · Computer Use
-                </span>
-              ) : null}
-            </span>
-            {showScreen ? (
-              <span className="flex w-[72px] justify-center">
-                <Switch
-                  aria-label={`${bot.display_name} can use the screen on ${computer.name}`}
-                  checked={screens.includes(name)}
-                  disabled={!computer.desktop.available && !screens.includes(name)}
-                  onCheckedChange={async next => {
-                    if (next && computer.desktop.computer_use?.includes(name) === false) {
-                      const current = connectionRead()
+          return (
+            <div className="flex min-h-[48px] items-center gap-3 px-4 py-2" key={name}>
+              <span aria-hidden className="inline-flex">
+                <Avatar {...botFace(bot)} name={bot.display_name} size="sm" />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[length:var(--text-body)]">
+                {bot.display_name}
+                {computer.desktop.available && screens?.includes(name) && !screen ? (
+                  <span className="ml-2 text-[length:var(--text-meta)] text-muted">
+                    Computer Use is off
+                  </span>
+                ) : null}
+                {screen && !screens ? (
+                  <span className="ml-2 text-[length:var(--text-meta)] text-muted">
+                    · Computer Use
+                  </span>
+                ) : null}
+              </span>
+              {showScreen ? (
+                <span className="flex w-[72px] justify-center">
+                  <Switch
+                    aria-label={`${bot.display_name} can use the screen on ${computer.name}`}
+                    checked={screens.includes(name)}
+                    disabled={!computer.desktop.available && !screens.includes(name)}
+                    onCheckedChange={async next => {
+                      if (next && computer.desktop.computer_use?.includes(name) === false) {
+                        const current = connectionRead()
 
-                      const yes = await confirm({
-                        title: `Turn on Computer Use for ${bot.display_name}?`,
-                        detail: `This gives access to ${computer.name} and any other shared screens already assigned to this bot. Terminal access stays unchanged.`
-                      })
+                        const yes = await confirm({
+                          title: `Turn on Computer Use for ${bot.display_name}?`,
+                          detail: `This gives access to ${computer.name} and any other shared screens already assigned to this bot. Terminal access stays unchanged.`
+                        })
 
-                      if (yes && current()) {
-                        await grant(computer.id, 'screen', name, true, true)
+                        if (yes && current()) {
+                          await grant(computer.id, 'screen', name, true, true)
+                        }
+
+                        return
                       }
 
-                      return
-                    }
-
-                    await grant(computer.id, 'screen', name, next)
-                  }}
+                      await grant(computer.id, 'screen', name, next)
+                    }}
+                  />
+                </span>
+              ) : null}
+              <span className="flex w-[88px] justify-center">
+                <Switch
+                  aria-label={`${bot.display_name} works on ${computer.name}`}
+                  checked={on}
+                  disabled={
+                    (!on && computer.access?.paused) ||
+                    accessMode(computer.access, name) !== 'custom' ||
+                    (!on && !available)
+                  }
+                  onCheckedChange={next => void grant(computer.id, 'terminal', name, next)}
                 />
               </span>
-            ) : null}
-            <span className="flex w-[88px] justify-center">
-              <Switch
-                aria-label={`${bot.display_name} works on ${computer.name}`}
-                checked={on}
-                disabled={!on && !available}
-                onCheckedChange={next => void grant(computer.id, 'terminal', name, next)}
-              />
-            </span>
-          </div>
-        )
-      })}
+            </div>
+          )
+        })}
     </div>
   )
 }
@@ -364,25 +396,16 @@ function MacAppSwitches({
 }
 
 const MAC_APPS_HELP =
-  'Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time.'
+  'After sharing an app, choose which bots can use it here. Bots with access to all sharing devices can use it immediately. macOS may ask for permission.'
 
 /** The Mac apps the daemon's own Mac shares, set from any app. */
 function HostMacApps({ computer }: { computer: Computer }) {
   const set = useComputers(state => state.set)
   const [busy, setBusy] = useState(false)
-  const [guideError, setGuideError] = useState(false)
   const on = computer.mac_apps?.on ?? []
 
   return (
-    <Group
-      description={MAC_APPS_HELP}
-      footer={
-        guideError
-          ? 'In System Settings, give Full Disk Access to the app or service running the daemon.'
-          : undefined
-      }
-      title={`Mac apps on ${computer.name}`}
-    >
+    <Group description={MAC_APPS_HELP} title={`Mac apps on ${computer.name}`}>
       <MacAppSwitches
         disabled={busy}
         macName={computer.name}
@@ -390,16 +413,6 @@ function HostMacApps({ computer }: { computer: Computer }) {
         onChange={next => {
           setBusy(true)
           void set('host', { mac_apps: next }).finally(() => setBusy(false))
-
-          if (
-            next.includes('messages') &&
-            !on.includes('messages') &&
-            useConnection.getState().target?.kind === 'local'
-          ) {
-            void getBridge()
-              ?.screen?.permissions('host-disk')
-              .catch(() => setGuideError(true))
-          }
         }}
       />
     </Group>
@@ -442,20 +455,20 @@ function ThisComputerShare() {
 
   const local = (
     <Group
-      description="Choose what to share here, then pick bots under Your computers. You can stop all access from the Hexbot menu."
+      description="Only you can turn this on, here. Auto checks each command first; Manual asks before each one; Bypass runs them without asking. Bots ask before each app the first time in each conversation (Always allow keeps it), except in Bypass."
       footer={error ? <span className="text-danger">{error}</span> : undefined}
       title={`${share.name}, where you are now`}
     >
       <Row
         control={
           <Switch
-            aria-label="Let bots work on this computer"
+            aria-label="Share terminal"
             checked={share.terminal}
             disabled={busy}
             onCheckedChange={next => void change(() => computer.allow({ terminal: next }))}
           />
         }
-        description="Commands run as you, outside the sandbox. Auto reviews them, Manual asks each time and Bypass runs them without asking."
+        description="Choose which bots can run commands here under Devices. Commands run outside any sandbox. Computer Use and Mac apps have their own switches."
         title="Share terminal"
       />
       <Row
@@ -515,25 +528,12 @@ function ThisComputerShare() {
   return (
     <>
       {local}
-      <Group
-        description={share.terminal ? MAC_APPS_HELP : 'Turn on Share terminal first.'}
-        title={`Mac apps on ${share.name}`}
-      >
+      <Group description={MAC_APPS_HELP} title={`Mac apps on ${share.name}`}>
         <MacAppSwitches
-          disabled={busy || !share.terminal}
+          disabled={busy}
           macName={share.name}
           on={share.macApps ?? []}
-          onChange={next =>
-            void change(async () => {
-              const updated = await computer.allow({ mac_apps: next })
-
-              if (updated.macApps?.includes('messages') && !share.macApps?.includes('messages')) {
-                await getBridge()?.screen?.permissions('disk')
-              }
-
-              return updated
-            })
-          }
+          onChange={next => void change(() => computer.allow({ mac_apps: next }))}
         />
       </Group>
     </>
@@ -598,14 +598,17 @@ function HostDesktop({ computer }: { computer: Computer }) {
   )
 }
 
-export function ComputerSettings(): React.JSX.Element {
+export function ComputerSettings({
+  pairing,
+  startPairing = false
+}: { pairing?: ReactNode; startPairing?: boolean } = {}): React.JSX.Element {
+  const [adding, setAdding] = useState(startPairing)
+  const directory = useComputers(s => s.devices)
   const listed = useComputers(state => state.computers)
   const answered = useComputers(state => state.answered)
   const listFailed = useComputers(state => state.listFailed)
   const error = useComputers(state => state.error)
   const refresh = useComputers(state => state.refresh)
-  const set = useComputers(state => state.set)
-  const forget = useComputers(state => state.forget)
   const notices = useComputers(state => state.notices)
   const dismissNotice = useComputers(state => state.dismissNotice)
   const connects = useConnection(state => state.connects)
@@ -620,15 +623,34 @@ export function ComputerSettings(): React.JSX.Element {
   // A daemon from before computers: its bots' computer still answers, so its
   // controls stay; choosing bots for each computer waits for an update there.
   const older = useComputers(state => state.older) && answered === connects
-  const vm = computers?.find(computer => computer.kind === 'vm')
-  const host = computers?.find(computer => computer.kind === 'host')
-  const devices = computers?.filter(computer => computer.kind === 'device') ?? []
+
+  if (adding && pairing) {
+    return (
+      <>
+        <Button
+          className="mb-4"
+          icon={<ChevronLeft size={14} />}
+          onClick={() => {
+            setAdding(false)
+            void refresh()
+          }}
+          size="sm"
+          variant="ghost"
+        >
+          Devices
+        </Button>
+        {pairing}
+      </>
+    )
+  }
 
   return (
     <>
-      <Heading description="Choose where bots work and what each one can use.">
-        Environments
-      </Heading>
+      <div className="flex items-start justify-between gap-3 pr-6">
+        <Heading description="Choose a device to manage sharing and bot access.">Devices</Heading>
+        {pairing ? <PairButton onClick={() => setAdding(true)} /> : null}
+      </div>
+      <ScreenShortcut />
       {notices.map(notice => (
         <div
           className="mb-5 flex items-start gap-3 rounded-[12px] bg-warning/10 px-4 py-3 text-[length:var(--text-secondary)] text-warning"
@@ -656,14 +678,99 @@ export function ComputerSettings(): React.JSX.Element {
         ) : (
           <SkeletonLines label="Loading computers" />
         )
+      ) : directory ? (
+        <Devices controls={entry => <ComputerControls computers={computers} entry={entry} />} />
       ) : (
-        <div className="space-y-10">
-          <ScreenShortcut />
-          <section className="space-y-4">
-            {canOfferComputer() ? <ThisComputerShare /> : null}
+        <ComputerControls computers={computers} />
+      )}
+      {error && !older ? (
+        <p className="mt-4 text-[length:var(--text-secondary)] text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+/** An older daemon has no directory, so it still shows every control together. */
+function ComputerControls({ computers, entry }: { computers: Computer[]; entry?: DeviceEntry }) {
+  const set = useComputers(state => state.set)
+  const forget = useComputers(state => state.forget)
+  const list = entry ? computers.filter(c => c.id === entry.id) : computers
+  const vm = list.find(c => c.kind === 'vm')
+  const host = list.find(c => c.kind === 'host')
+  const devices = list.filter(c => c.kind === 'device')
+  const here = canOfferComputer() && (!entry || entry.current)
+
+  if (entry && !list.length && !here) {
+    return entry.services.length ? null : (
+      <p className="px-1 text-[length:var(--text-secondary)] text-muted">
+        {entry.online
+          ? 'Nothing shared. Open Devices on ' + entry.name + ' to choose what to share.'
+          : 'This device is offline. Open Hexbot there to reconnect.'}
+      </p>
+    )
+  }
+
+  return (
+    <div className="space-y-10">
+      {vm ? (
+        <section className="space-y-4">
+          <Group
+            description={
+              vm.desktop.note
+                ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
+                : 'A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto.'
+            }
+            title="The bots' computer"
+          >
+            <Row
+              control={
+                <Switch
+                  aria-label="Use the bots' computer"
+                  checked={vm.on}
+                  onCheckedChange={next => void set('vm', { on: next })}
+                />
+              }
+              title={<ComputerTitle computer={vm} />}
+            />
+          </Group>
+          {vm.on ? (
+            <>
+              <VmControls />
+              <BotGrid computer={vm} />
+            </>
+          ) : null}
+        </section>
+      ) : null}
+      {host ? (
+        <section className="space-y-4">
+          <Group
+            description={
+              host.terminal.sandboxed
+                ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
+                : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
+            }
+            title={`${host.name}, where Hexbot runs`}
+          >
+            <Row title={<ComputerTitle computer={host} />} />
+            <HostDesktop computer={host} />
+          </Group>
+          {host.mac_apps?.available ? <HostMacApps computer={host} /> : null}
+          <SharedFolders />
+          <BotGrid computer={host} />
+          <AllowedApps computer={host} />
+        </section>
+      ) : null}
+      {!entry || (!host && !vm) ? (
+        <section className="space-y-4">
+          {here ? <ThisComputerShare /> : null}
+          {devices.length || !entry ? (
             <Group
-              description="Your other computers, online while Hexbot is open there. Share a screen or terminal on a computer to add it. Screen access also needs the Computer Use plugin for that bot."
-              title="Your computers"
+              description={
+                entry ? undefined : 'Your other computers are online while Hexbot is open there.'
+              }
+              title={entry ? undefined : 'Your computers'}
             >
               {devices.length ? (
                 devices.map(device => (
@@ -698,72 +805,20 @@ export function ComputerSettings(): React.JSX.Element {
                 ))
               ) : (
                 <Row
-                  description="Open Hexbot on another computer, connect it to this daemon, then share its screen or terminal in Settings, Environments."
+                  description="Open Hexbot on another computer, connect it to this daemon, then turn on Share terminal in its Settings, Devices."
                   title="None yet"
                 />
               )}
             </Group>
-            {devices.map(device => (
-              <div className="space-y-4" key={device.id}>
-                <BotGrid computer={device} />
-                <AllowedApps computer={device} />
-              </div>
-            ))}
-          </section>
-          {vm ? (
-            <section className="space-y-4">
-              <Group
-                description={
-                  vm.desktop.note
-                    ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
-                    : 'A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto.'
-                }
-                title="The bots' computer"
-              >
-                <Row
-                  control={
-                    <Switch
-                      aria-label="Use the bots' computer"
-                      checked={vm.on}
-                      onCheckedChange={next => void set('vm', { on: next })}
-                    />
-                  }
-                  title={<ComputerTitle computer={vm} />}
-                />
-              </Group>
-              {vm.on ? (
-                <>
-                  <VmControls />
-                  <BotGrid computer={vm} />
-                </>
-              ) : null}
-            </section>
           ) : null}
-          {host ? (
-            <section className="space-y-4">
-              <Group
-                description={
-                  host.terminal.sandboxed
-                    ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
-                    : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
-                }
-                title={`${host.name}, where Hexbot runs`}
-              >
-                <Row title={<ComputerTitle computer={host} />} />
-                <HostDesktop computer={host} />
-              </Group>
-              {host.mac_apps?.available ? <HostMacApps computer={host} /> : null}
-              <BotGrid computer={host} />
-              <AllowedApps computer={host} />
-            </section>
-          ) : null}
-        </div>
-      )}
-      {error && !older ? (
-        <p className="mt-4 text-[length:var(--text-secondary)] text-danger" role="alert">
-          {error}
-        </p>
+          {devices.map(device => (
+            <div className="space-y-4" key={device.id}>
+              <BotGrid computer={device} />
+              <AllowedApps computer={device} />
+            </div>
+          ))}
+        </section>
       ) : null}
-    </>
+    </div>
   )
 }

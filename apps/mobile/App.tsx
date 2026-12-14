@@ -95,7 +95,8 @@ import { askItemId, chatVisuals, mergeTurnTools, sharedFiles, turnAskGroups } fr
 import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
-import { canShare as canSharePhone } from './src/core/phone'
+import { ResourceSheet } from './src/screens/ResourceSheet'
+import { canShare as canSharePhone, type PhoneShares, healthTypes } from './src/core/phone'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
 import { clearTapped, useTappedSection } from './src/core/tapped'
@@ -149,6 +150,7 @@ const ms = (seconds: number | null | undefined) => (seconds == null ? undefined 
 const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
   approvals: 'settings',
   computer: 'computer',
+  devices: 'computer',
   connect: 'connect',
   memory: 'about',
   network: 'network',
@@ -316,6 +318,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   /** Search in the open conversation, and the message it last asked the transcript to show. */
   const [searchOpen, setSearchOpen] = useState(false)
   /** A bot's chat's Recent files, and the files opened from each chat on this phone. */
+  const [resource, setResource] = useState<{ kind: 'device' | 'folder'; chat: string } | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
   const [openedFiles, setOpenedFiles] = useState<Record<string, ChatFile[]>>({})
   useEffect(() => {
@@ -695,6 +698,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // On Android the picker sends the app to the background, so the chat
     // reconnects meanwhile: that is still the same chat.
     const origin = chatNow()
+    if (source === 'device' || source === 'folder') {
+      setResource({ kind: source, chat: sessionId })
+      return
+    }
     const { files, refused } = await pickAttachments(source)
     if (files.length && !sameChat(origin, chatNow()))
       throw new Error('The chat changed while you picked. Attach the files again.')
@@ -896,7 +903,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
   })
   const botByName = (name: string) => mobile.bots.find(b => b.name === name)
-  // The bots' computer, once the Computer card or Settings, Environments read it.
+  // The bots' computer, once the Computer card or Settings, Devices read it.
   const vmComputer = mobile.computers?.find(c => c.id === 'vm')
   // A tapped bot message opens its chat once the daemon's lists have it.
   const tapped = useTappedSection()
@@ -1120,14 +1127,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
               'extension-puzzle-outline',
               'Connectors, MCP servers, skills'
             ),
-            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities'),
-            area('computer', 'Environments', 'desktop-outline', 'Where your bots work')
+            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities')
           ]
         },
         {
-          title: 'Clients',
+          title: 'Connections',
           areas: [
-            area('network', 'Clients', 'phone-portrait-outline', 'Apps connected to this daemon'),
+            area('computer', 'Devices', 'desktop-outline', 'Sharing and bot access'),
             area('connect', 'Hex Connect', 'globe-outline')
           ]
         },
@@ -2294,7 +2300,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           <ProviderGoneCard bot={route.bot} models={mobile.models} rpc={mobile.rpc} />
         ) : undefined
       }
-      onAttach={source => act(() => attach(source))}
+      onAttach={liveChat ? source => act(() => attach(source)) : undefined}
       loadTools={async () => {
         const bot = route.bot.name
         const [plugins, { skills }] = await Promise.all([
@@ -2339,17 +2345,56 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }}
     />
   ) : null
-  // What this phone shares, and its usage data switch, for Environments and Privacy.
+  // What this phone shares, and its usage data switch, for Devices and Privacy.
   const phoneShares =
     canSharePhone() && !demo
       ? {
           ...mobile.phoneShares,
-          onChange: (what: 'calendar' | 'location' | 'health', on: boolean) =>
-            void mobile
-              .setPhoneShare(what, on)
-              .catch(error =>
-                Alert.alert('Not turned on', error instanceof Error ? error.message : String(error))
+          onChange: (what: keyof PhoneShares, on: boolean) => {
+            const current = mobile.sameSession()
+            const apply = () => {
+              if (current())
+                void mobile
+                  .setPhoneShare(what, on)
+                  .catch(error =>
+                    Alert.alert(
+                      'Sharing could not be changed',
+                      error instanceof Error ? error.message : String(error)
+                    )
+                  )
+            }
+            const inherited = mobile.devices?.find(d => d.current)?.access?.full ?? []
+            const health = what !== 'calendar' && what !== 'location'
+            const label =
+              what === 'calendar'
+                ? 'calendar'
+                : what === 'location'
+                  ? 'location'
+                  : what === 'health'
+                    ? 'today’s Health summary'
+                    : healthTypes[what]
+            if (on && (health || inherited.length)) {
+              const names = inherited.map(
+                id => mobile.bots.find(b => b.name === id)?.display_name ?? id
               )
+              confirm(
+                'Share ' + label + '?',
+                [
+                  health
+                    ? 'When a bot reads this category, results go to your daemon and the bot’s model provider. You can turn sharing off here at any time.'
+                    : '',
+                  names.length
+                    ? 'Bots with Full Access will have access immediately, including ' +
+                      names.join(', ') +
+                      '.'
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+                apply
+              )
+            } else apply()
+          }
         }
       : undefined
   const phoneUsage = usage.available ? usage : undefined
@@ -2652,6 +2697,20 @@ function MobileApp({ children }: { children?: ReactNode }) {
           read={readFile}
           write={route?.kind === 'section' ? writeFile : undefined}
         />
+        {resource && route?.kind === 'section' && resource.chat === mobile.liveSessionId() && (
+          <ResourceSheet
+            key={resource.chat}
+            kind={resource.kind}
+            mobile={mobile}
+            bot={route.bot.name}
+            close={() => setResource(null)}
+            insert={hint => {
+              if (resource.chat === mobile.liveSessionId())
+                setDraft(previous => (previous.trim() ? previous.trimEnd() + ' ' : '') + hint)
+              setResource(null)
+            }}
+          />
+        )}
         <RecentFilesSheet
           botName={route?.kind === 'section' ? route.bot.display_name : 'The bot'}
           files={recent}

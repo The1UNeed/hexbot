@@ -117,6 +117,7 @@ import { NoticeDock } from './notices/notice-dock'
 import { PluginCard } from './plugin-card'
 import { providerGone, ProviderGoneCard } from './provider-gone-card'
 import { BubbleReactions, ReactButton } from './reactions'
+import { ResourceDialog } from './resource-dialog'
 import { RoomConversation } from './room'
 import { useSearchJump } from './search-jump'
 import { SignInCard } from './sign-in-card'
@@ -1526,6 +1527,7 @@ function Composer({
   const { files } = draft
   // Comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
+  const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
 
@@ -1897,6 +1899,7 @@ function Composer({
           onAttach={() => picker.current?.click()}
           onError={setCaptureError}
           onRequest={insert}
+          onResource={bot ? setResource : undefined}
           onScreen={draft.add}
         />
       }
@@ -1922,6 +1925,25 @@ function Composer({
       streaming={streaming}
       voice={voice}
     >
+      {resource && bot && (
+        <ResourceDialog
+          bot={bot}
+          close={() => setResource(null)}
+          insert={hint => {
+            const next = (text.trim() ? text.trimEnd() + ' ' : '') + hint
+            setText(next)
+
+            if (sectionId) {
+              draftsActions().set(sectionId, next)
+            }
+
+            setResource(null)
+            document.getElementById('conversation-composer')?.focus()
+          }}
+          key={bot.name}
+          kind={resource}
+        />
+      )}
       <input
         className="hidden"
         multiple

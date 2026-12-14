@@ -40,6 +40,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "device_activity.rs"]
+pub(crate) mod activity;
+
 pub const VM: &str = "vm";
 pub const HOST: &str = "host";
 pub const TERMINAL: &str = "terminal";
@@ -101,13 +104,13 @@ fn valid_computer(computer: &str) -> Result<()> {
     }
 }
 /// `computers` in config.yaml, when this daemon has written it.
-fn configured(home: &Path) -> Result<Option<Value>> {
+pub(crate) fn configured(home: &Path) -> Result<Option<Value>> {
     Ok(common::read_config_cached(home)?
         .get("computers")
         .filter(|v| v.is_object())
         .cloned())
 }
-fn names(value: &Value) -> Vec<String> {
+pub(crate) fn names(value: &Value) -> Vec<String> {
     value
         .as_array()
         .map(|v| {
@@ -163,8 +166,14 @@ impl Grants {
     fn has(&self, computer: &str, capability: &str) -> bool {
         match &self.config {
             Some(c) => {
+                let entry = &c[computer];
+                if entry["paused"] == true || names(&entry["blocked"]).contains(&self.bot) {
+                    return false;
+                }
+                let full = computer != VM && names(&entry["full"]).contains(&self.bot);
                 let here = !(computer == VM && c[VM]["off"] == true)
-                    && names(&c[computer][TERMINAL]).contains(&self.bot);
+                    && (names(&entry[TERMINAL]).contains(&self.bot)
+                        || (full && (computer == HOST || entry["shares_terminal"] == true)));
                 match capability {
                     TERMINAL => here,
                     // Its screen, through Computer Use, where it is shared.
@@ -172,14 +181,13 @@ impl Grants {
                     // Unix stdio MCP dispatch; paired `device:*` desktops use
                     // WebSocket dispatch and remain available on all daemons.
                     _ => {
-                        let screen =
-                            if device_id(computer).is_some() && c[computer][SCREEN].is_array() {
-                                names(&c[computer][SCREEN]).contains(&self.bot)
-                            } else {
-                                here
-                            };
-                        screen
-                            && names(&c[COMPUTER_USE]).contains(&self.bot)
+                        let screen = if computer != VM && entry[SCREEN].is_array() {
+                            names(&c[computer][SCREEN]).contains(&self.bot)
+                        } else {
+                            here
+                        };
+                        ((full && (computer == HOST || entry["shares_desktop"] == true))
+                            || (screen && names(&c[COMPUTER_USE]).contains(&self.bot)))
                             && (device_id(computer).is_some() || cfg!(unix))
                             && (computer != HOST || c[HOST]["desktop_on"] == true)
                     }
@@ -326,13 +334,13 @@ fn grant(
     enable_computer_use: bool,
 ) -> Result<()> {
     valid_computer(computer)?;
-    let capability = if capability == SCREEN && device_id(computer).is_some() {
+    let capability = if capability == SCREEN && computer != VM {
         SCREEN
     } else {
         self::capability(capability)?
     };
     if !on {
-        if computer == VM {
+        if computer == VM || computer == HOST {
             crate::computers::bump_desktop_epoch(home, bot);
         } else if let Some(device) = device_id(computer) {
             // A legacy terminal grant covered both kinds of request.
@@ -343,7 +351,14 @@ fn grant(
             } else {
                 None
             };
-            cancel_pending(home, Some(device), Some(bot), kind);
+            let _crit = crate::computers::dispatch_critical(home);
+            lock().cancel_matching(|req| {
+                req.home == home
+                    && req.device == device
+                    && req.bot.as_deref() == Some(bot)
+                    && req.service.is_none()
+                    && kind.is_none_or(|k| req.kind == k)
+            });
         }
     }
     migrate(home)?;
@@ -363,6 +378,10 @@ fn grant(
                     "Turn on Computer Use for this bot in Settings, Plugins first.",
                 ));
             }
+        }
+        // Keep existing grants when splitting a legacy shared list.
+        if capability == SCREEN && !computers[computer][SCREEN].is_array() {
+            computers[computer][SCREEN] = json!(names(&computers[computer][TERMINAL]));
         }
         assign(&mut computers[computer][capability], bot, on);
         Ok(())
@@ -452,6 +471,16 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
     common::update_config(home, |config| {
         if let Some(computers) = config["computers"].as_object_mut() {
             for (id, entry) in computers.iter_mut() {
+                if id == HOST
+                    && let Some(folders) = entry["folders"].as_object_mut()
+                {
+                    folders.retain(|_, folder| {
+                        let mut bots = names(&folder["bots"]);
+                        bots.retain(|b| b != bot);
+                        folder["bots"] = json!(bots);
+                        !bots.is_empty()
+                    });
+                }
                 if id == "apps" {
                     for apps in entry
                         .as_object_mut()
@@ -470,11 +499,11 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
                     *entry = json!(bots);
                     continue;
                 }
-                for key in [TERMINAL, SCREEN] {
-                    if entry[key].is_array() {
-                        let mut bots = names(&entry[key]);
+                for field in [TERMINAL, SCREEN, "full", "blocked"] {
+                    if entry[field].is_array() {
+                        let mut bots = names(&entry[field]);
                         bots.retain(|b| b != bot);
-                        entry[key] = json!(bots);
+                        entry[field] = json!(bots);
                     }
                 }
             }
@@ -527,7 +556,7 @@ fn saved_grants(home: &Path, bot: &str, capability: &str) -> Result<Vec<String>>
 
 // ------------------------------------------------- what a section freezes
 
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     crate::osutil::hostname().unwrap_or_else(|| "This computer".into())
 }
 fn host_os() -> &'static str {
@@ -539,7 +568,10 @@ fn host_os() -> &'static str {
     }
 }
 /// A device's name as the user named it when pairing.
-fn device_row(home: &Path, owner: &str, device: &str) -> Result<Option<String>> {
+fn mobile_device(home: &Path, owner: &str, id: &str) -> Result<bool> {
+    Ok(db::open(home)?.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE owner_id=? AND id=? AND lower(platform) IN ('ios','ipados','android','iphone','ipad','phone','tablet'))",[owner,id],|row|row.get(0))?)
+}
+pub(crate) fn device_row(home: &Path, owner: &str, device: &str) -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     Ok(db::open(home)?
         .query_row(
@@ -735,6 +767,7 @@ struct Endpoint {
     /// What else the app shares with bots: the Mac apps a user's Mac allows
     /// (`apple::APPS`), or a phone's calendar (`PHONE_CALENDAR`).
     shares: Vec<String>,
+    calendar_zone: Option<chrono_tz::Tz>,
     sender: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 type Pending = tokio::sync::oneshot::Sender<Result<Value>>;
@@ -815,6 +848,7 @@ struct PendingRequest {
     bot: Option<String>,
     room: Option<String>,
     kind: &'static str,
+    service: Option<&'static str>,
     approval: Option<ApprovalSnapshot>,
     stop_check: Option<crate::computers::Check>,
     cancelled: bool,
@@ -847,15 +881,48 @@ impl PendingRequest {
             })
     }
 }
+struct Connection {
+    revoke: tokio::sync::oneshot::Sender<()>,
+    route: &'static str,
+    latency_ms: Option<u128>,
+}
+
 #[derive(Default)]
 struct Registry {
     endpoints: HashMap<(PathBuf, String), Endpoint>,
     /// Waiting requests keyed by `request_id`.
     pending: HashMap<String, PendingRequest>,
     /// Active WebSocket revocation signals keyed by `(home, device, connection)`.
-    revocations: HashMap<(PathBuf, String, u64), tokio::sync::oneshot::Sender<()>>,
+    revocations: HashMap<(PathBuf, String, u64), Connection>,
 }
 impl Registry {
+    fn cancel_services(&mut self, matches: impl Fn(&PendingRequest, &str) -> bool) {
+        self.cancel_matching(|p| p.service.is_some_and(|s| matches(p, s)));
+    }
+
+    fn cancel_matching(&mut self, matches: impl Fn(&PendingRequest) -> bool) {
+        let ids: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| matches(p))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.cancel_request(&id, "Access to this device was revoked.");
+        }
+    }
+
+    fn cancel_request(&mut self, id: &str, message: &str) {
+        if let Some(req) = self.pending.remove(id) {
+            req.cancel_notify.notify_waiters();
+            if let Some(endpoint) = self.endpoints.get(&(req.home, req.device))
+                && endpoint.connection == req.connection
+            {
+                send_cancel(endpoint, id);
+            }
+            let _ = req.sender.send(Err(Error::new(4302, message)));
+        }
+    }
     /// Fails what went out on one connection of a device: it can't answer
     /// any more, even when the device is back on another connection.
     fn fail_connection(
@@ -901,13 +968,38 @@ fn cancel_pending_in_critical(
         if bot.is_some_and(|b| req.bot.as_deref() != Some(b)) {
             continue;
         }
-        if kind.is_some_and(|k| req.kind != k) {
+        if (req.service.is_some() && device.is_some() && bot.is_some())
+            || kind.is_some_and(|k| req.kind != k)
+        {
             continue;
         }
         req.cancelled = true;
         req.cancel_notify.notify_waiters();
     }
 }
+fn send_cancel(endpoint: &Endpoint, id: &str) {
+    let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":{"kind":"cancel","request_id":common::id(),"cancels":id}}});
+    let _ = endpoint.sender.send(frame);
+}
+
+pub(crate) fn cancel_access(home: &Path, bot: &str, device: &str) {
+    let _crit = crate::computers::dispatch_critical(home);
+    // Also ask the source to stop work it has already received.
+    lock().cancel_matching(|req| {
+        req.home == home && req.bot.as_deref() == Some(bot) && req.device == device
+    });
+}
+
+pub(crate) fn cancel_service(home: &Path, bot: &str, service: &str, device: Option<&str>) {
+    let _crit = crate::computers::dispatch_critical(home);
+    lock().cancel_services(|req, id| {
+        req.home == home
+            && req.bot.as_deref() == Some(bot)
+            && id == service
+            && device.is_none_or(|d| req.device == d)
+    });
+}
+
 fn cancel_pending(home: &Path, device: Option<&str>, bot: Option<&str>, kind: Option<&str>) {
     let _crit = crate::computers::dispatch_critical(home);
     cancel_pending_in_critical(home, device, bot, kind);
@@ -1052,18 +1144,24 @@ pub fn attach(
     if device_row(home, owner, device)?.is_none() {
         return Err(Error::new(
             4302,
-            "This is the daemon's own computer. Set it up under This computer in Settings, Environments.",
+            "This is the daemon's own computer. Set it up under This computer in Settings, Devices.",
         ));
     }
     let terminal = p[TERMINAL] == true;
     let desktop = p[DESKTOP] == true;
+    if (terminal || desktop) && mobile_device(home, owner, device)? {
+        return Err(Error::new(
+            4302,
+            "Phones and tablets cannot share a terminal or screen.",
+        ));
+    }
     let os = p["os"]
         .as_str()
         .map(|os| os.chars().take(40).collect::<String>())
         .unwrap_or_default();
-    // Mac app scripts require the Mac's terminal share. Phone shares never
-    // grant a shell or desktop.
-    let mut shares: Vec<String> = if terminal && crate::apple::is_mac_os(&os) {
+    // Older clients sent stale app names after disabling their terminal.
+    let mac = crate::apple::is_mac_os(&os);
+    let mut shares: Vec<String> = if (terminal || p["independent_mac_apps"] == true) && mac {
         p["mac_apps"]
             .as_array()
             .into_iter()
@@ -1077,32 +1175,52 @@ pub fn attach(
     };
     shares.sort();
     shares.dedup();
-    if !terminal && !desktop {
-        for share in [PHONE_CALENDAR, PHONE_LOCATION, PHONE_HEALTH] {
-            if share == PHONE_HEALTH && os != "iOS" {
-                continue;
-            }
+    if !terminal && !desktop && !mac {
+        for share in [PHONE_CALENDAR, PHONE_LOCATION, PHONE_HEALTH]
+            .into_iter()
+            .filter(|s| *s != PHONE_HEALTH || os == "iOS")
+            .chain(
+                crate::phone::HEALTH
+                    .iter()
+                    .copied()
+                    .filter(|_| matches!(os.as_str(), "iOS" | "iPadOS")),
+            )
+        {
             if p[share] == true {
                 shares.push(share.to_owned());
             }
         }
     }
     let offered = terminal || desktop || !shares.is_empty();
+    // Remember what was offered for offline settings and stable tool registration.
+    // Dispatch still requires a live endpoint offering this service.
+    let services: Vec<_> = shares
+        .iter()
+        .filter_map(|s| crate::device_access::service_of(s))
+        .collect();
     let key = (home.to_owned(), device.to_owned());
     let computer = device_computer(device);
     let separate = p["screen_grants"] == true;
-    if (terminal || desktop)
-        && ((!os.is_empty() && saved_os(home, &computer).as_deref() != Some(&os))
-            || (separate && !configured(home)?.is_some_and(|c| c[&computer][SCREEN].is_array())))
+    let saved = configured(home)?.unwrap_or_default();
+    let entry = &saved[&computer];
+    let save_os = (terminal || desktop) && !os.is_empty();
+    if (save_os && entry["os"] != os)
+        || names(&entry["services"]) != services
+        || (entry["shares_terminal"] == true) != terminal
+        || (entry["shares_desktop"] == true) != desktop
+        || (separate && (terminal || desktop) && !entry[SCREEN].is_array())
     {
         // Persist the grant boundary before making the endpoint reachable.
         // Old terminal assignments don't prove this client shared a screen.
         migrate(home)?;
         common::update_config(home, |config| {
             let entry = &mut config["computers"][&computer];
-            if !os.is_empty() {
+            if save_os {
                 entry["os"] = json!(os);
             }
+            entry["services"] = json!(services);
+            entry["shares_terminal"] = json!(terminal);
+            entry["shares_desktop"] = json!(desktop);
             if separate && !entry[SCREEN].is_array() {
                 entry[SCREEN] = json!([]);
             }
@@ -1111,7 +1229,16 @@ pub fn attach(
     }
     let mut replaced = None;
     {
+        let _crit = crate::computers::dispatch_critical(home);
         let mut registry = lock();
+        registry.cancel_services(|req, service| {
+            req.home == home
+                && req.device == device
+                && req.connection == connection
+                && !shares
+                    .iter()
+                    .any(|share| crate::device_access::service_of(share) == Some(service))
+        });
         if !offered {
             if registry
                 .endpoints
@@ -1151,6 +1278,11 @@ pub fn attach(
                     os: os.clone(),
                     terminal,
                     desktop,
+                    calendar_zone: if p[PHONE_CALENDAR] == true {
+                        p["calendar_zone"].as_str().and_then(|s| s.parse().ok())
+                    } else {
+                        None
+                    },
                     shares,
                     sender,
                 },
@@ -1241,7 +1373,7 @@ pub fn revoke_device(home: &Path, device: &str) {
             .cloned()
             .collect();
         keys.into_iter()
-            .filter_map(|k| registry.revocations.remove(&k))
+            .filter_map(|k| registry.revocations.remove(&k).map(|c| c.revoke))
             .collect::<Vec<_>>()
     };
     for tx in signals {
@@ -1255,10 +1387,44 @@ pub fn register_revoke_signal(
     connection: u64,
 ) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    lock()
-        .revocations
-        .insert((home.to_owned(), device.to_owned(), connection), tx);
+    lock().revocations.insert(
+        (home.to_owned(), device.to_owned(), connection),
+        Connection {
+            revoke: tx,
+            route: "Direct",
+            latency_ms: None,
+        },
+    );
     rx
+}
+
+/// Presence follows the authenticated socket, even when it offers no tools.
+/// Routes are descriptive only and never participate in authorization.
+pub(crate) fn note_connection(
+    home: &Path,
+    device: &str,
+    connection: u64,
+    route: &'static str,
+    latency: Option<Duration>,
+) {
+    if let Some(c) = lock()
+        .revocations
+        .get_mut(&(home.to_owned(), device.to_owned(), connection))
+    {
+        c.route = route;
+        c.latency_ms = latency.map(|d| d.as_millis().max(1));
+    }
+}
+pub(crate) fn connections(home: &Path, device: &str) -> Value {
+    let registry = lock();
+    let mut routes = registry
+        .revocations
+        .iter()
+        .filter(|((h, d, _), _)| h == home && d == device)
+        .map(|((_, _, id), c)| (*id, json!({"route":c.route,"latency_ms":c.latency_ms})))
+        .collect::<Vec<_>>();
+    routes.sort_by_key(|(id, _)| *id);
+    Value::Array(routes.into_iter().map(|(_, c)| c).collect())
 }
 /// Removes a connection's revocation signal when the WebSocket closes.
 pub fn unregister_revoke_signal(home: &Path, device: &str, connection: u64) {
@@ -1330,6 +1496,7 @@ pub(crate) fn insert_pending_full_for_test(
             bot: bot.map(str::to_owned),
             room: room.map(str::to_owned),
             kind,
+            service: None,
             approval,
             stop_check,
             cancelled: false,
@@ -1392,6 +1559,14 @@ fn online(home: &Path, device: &str) -> Option<(bool, bool, String, String)> {
         .get(&(home.to_owned(), device.to_owned()))
         .map(|e| (e.terminal, e.desktop, e.name.clone(), e.os.clone()))
 }
+/// Only the current connection knows the phone's calendar time zone.
+pub(crate) fn calendar_zone(home: &Path, computer: &str) -> Option<chrono_tz::Tz> {
+    lock()
+        .endpoints
+        .get(&(home.to_owned(), device_id(computer)?.to_owned()))?
+        .calendar_zone
+}
+
 /// What `device`'s app shares with bots now: Mac apps, or a phone's calendar.
 pub fn shared(home: &Path, device: &str) -> Vec<String> {
     lock()
@@ -1439,7 +1614,10 @@ pub async fn share_call(
     wait: Duration,
 ) -> Result<Value> {
     debug_assert!(kind == MAC || kind == PHONE);
-    device_call_checked(
+    let connector = crate::device_access::connector(kind, common::required(&payload, "app")?)?;
+    let target = device_computer(device);
+    let check = || crate::device_access::check(home, bot, connector, &target);
+    let answer = device_call_checked(
         home,
         owner,
         Some(bot),
@@ -1450,11 +1628,19 @@ pub async fn share_call(
         wait,
         None,
         false,
-        None::<fn() -> Result<()>>,
+        Some(check),
         None::<fn() -> Result<()>>,
         None,
     )
-    .await
+    .await?;
+    check()?;
+    if !shared(home, device)
+        .iter()
+        .any(|s| crate::device_access::service_of(s) == Some(connector))
+    {
+        return Err(Error::new(4302, "The device stopped sharing this service."));
+    }
+    Ok(answer)
 }
 /// Sends one request to a user's computer and waits for its answer.
 async fn device_call(
@@ -1530,6 +1716,7 @@ where
 {
     let id = common::id();
     let (sender, receiver) = tokio::sync::oneshot::channel();
+    let mut activity = None;
     let label = {
         let needs_gate = check_policy.is_some() || matches!(kind, TERMINAL | DESKTOP);
         let (waited, _gate) = if needs_gate {
@@ -1573,7 +1760,7 @@ where
                 detach_device(home, device);
                 return Err(Error::new(
                     4302,
-                    "That computer is no longer paired. Pair it again in Settings, Environments.",
+                    "That computer is no longer paired. Pair it again in Settings, Devices.",
                 ));
             }
             None => "That computer".into(),
@@ -1625,7 +1812,7 @@ where
             return Err(Error::new(
                 4302,
                 format!(
-                    "{label} doesn't share {app} with bots. The user turns it on under Mac apps in Hexbot's Settings, Environments on that Mac."
+                    "{label} doesn't share {app} with bots. The user turns it on under Mac apps in Hexbot's Settings, Devices on that Mac."
                 ),
             ));
         }
@@ -1652,6 +1839,14 @@ where
                 },
             ));
         }
+        let service = if matches!(kind, MAC | PHONE) {
+            Some(crate::device_access::connector(
+                kind,
+                common::required(&payload, "app")?,
+            )?)
+        } else {
+            None
+        };
         payload["request_id"] = json!(id);
         payload["kind"] = json!(kind);
         let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":payload}});
@@ -1667,6 +1862,7 @@ where
                 bot: bot.map(str::to_owned),
                 room: room.map(str::to_owned),
                 kind,
+                service,
                 approval,
                 stop_check: stored_stop_check.clone(),
                 cancelled: false,
@@ -1677,6 +1873,22 @@ where
         if endpoint_tx.send(frame).is_err() {
             registry.pending.remove(&id);
             return Err(offline_error(&label));
+        }
+        if let Some(bot) = bot {
+            let action = service.map(crate::connectors::name).unwrap_or_else(|| {
+                if kind == TERMINAL {
+                    "Terminal".into()
+                } else {
+                    "Computer Use".into()
+                }
+            });
+            activity = Some(activity::start(
+                home,
+                &device_computer(device),
+                bot,
+                &action,
+                Some(&id),
+            ));
         }
         label
     };
@@ -1702,8 +1914,7 @@ where
                 .endpoints
                 .get(&(self.home.to_owned(), self.device.to_owned()))
             {
-                let frame = json!({"jsonrpc":"2.0","method":"event","params":{"type":"hexbot.computers.request","session_id":null,"payload":{"kind":"cancel","request_id":common::id(),"cancels":self.id}}});
-                let _ = endpoint.sender.send(frame);
+                send_cancel(endpoint, &self.id);
             }
         }
     }
@@ -1781,6 +1992,13 @@ where
     cancel.done = answer.is_some();
     drop(cancel);
     lock().pending.remove(&id);
+    if let Some(row) = activity {
+        row.finish(match &answer {
+            Some(Ok(Ok(_))) => "Completed",
+            Some(Ok(Err(e))) if e.code == 4302 => "Stopped",
+            _ => "Failed",
+        });
+    }
     match answer {
         Some(Ok(result)) => result,
         Some(Err(_)) => Err(offline_error(&label)),
@@ -1791,7 +2009,13 @@ where
     }
 }
 /// Tells the owner's apps to read the computers again.
+pub(crate) fn device_changes() -> &'static tokio::sync::Notify {
+    static CHANGES: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    CHANGES.get_or_init(tokio::sync::Notify::new)
+}
+
 pub(crate) fn changed(home: &Path, owner: &str) {
+    device_changes().notify_waiters();
     if let Some(events) = hubs().lock().unwrap_or_else(|e| e.into_inner()).get(home) {
         events.emit(owner, None, "hexbot.computers.changed", json!({}));
     }
@@ -1853,7 +2077,8 @@ pub async fn terminal_checked(
         }
         Ok(())
     };
-    terminal_checked_inner(
+    let activity = (computer == HOST).then(|| activity::start(home, HOST, bot, "Terminal", None));
+    let answer = terminal_checked_inner(
         home,
         owner,
         bot,
@@ -1865,7 +2090,11 @@ pub async fn terminal_checked(
         check_stop,
         stored_stop,
     )
-    .await
+    .await;
+    if let Some(row) = activity {
+        row.complete(&answer)
+    }
+    answer
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2046,9 +2275,9 @@ fn command_result(mut output: String, code: i32, timed_out: bool, seconds: u64) 
 }
 fn not_granted(computer: &str, what: &str) -> Error {
     let where_ = if what == DESKTOP {
-        "Settings, Environments (the computer) and Settings, Plugins (Computer Use)"
+        "Settings, Devices (the computer) and Settings, Plugins (Computer Use)"
     } else {
-        "Settings, Environments"
+        "Settings, Devices"
     };
     Error::new(
         4302,
@@ -2096,7 +2325,7 @@ fn local_direct(id: &str) -> bool {
 fn host_not_set_up() -> Error {
     Error::new(
         4302,
-        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Environments.",
+        "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Devices.",
     )
 }
 /// Sets this computer up so Cua can use its desktop: a direct connection on
@@ -3636,6 +3865,28 @@ pub fn default_for(list: &Value, capability: &str) -> Option<String> {
         .and_then(|c| c["id"].as_str().map(str::to_owned))
 }
 
+/// The computer named by a live step, or the tool's default from the same
+/// frozen list. A target outside that list never supplies a display name.
+pub(crate) fn step_computer<'a>(
+    list: &'a Value,
+    capability: &str,
+    args: &Value,
+) -> Option<&'a Value> {
+    let requested = args["computer"]
+        .as_str()
+        .map(|id| {
+            if capability == TERMINAL {
+                id.trim()
+            } else {
+                id
+            }
+        })
+        .filter(|id| !id.is_empty());
+    list.as_array()?
+        .iter()
+        .find(|c| c[capability] == true && requested.is_none_or(|id| c["id"] == id))
+}
+
 // ------------------------------------------------------- what clients see
 
 /// Every computer the user has or could have, with its bots.
@@ -3688,14 +3939,19 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
     out.push(json!({
         "id": HOST,
         "kind": "host",
+        "access": crate::device_access::summary(home, HOST)?,
+        "folders": config.as_ref().map(|c|c[HOST]["folders"].clone()).unwrap_or_default(),
+        "can_share_folders":cfg!(unix),
         "name": host_name(),
         "os": host_os(),
         "online": true,
         "on": true,
         "available": true,
-        "terminal": {"available": true, "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
+        "terminal": {"available": true, "assigned": config.as_ref().and_then(|c| c[HOST][TERMINAL].as_array()), "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
         "desktop": {
             "available": local_desktop && host_screen && cua,
+            "assigned": config.as_ref().and_then(|c| c[HOST][SCREEN].as_array()),
+            "computer_use": config.as_ref().map(|c| names(&c[COMPUTER_USE])),
             "on": host_desktop,
             "ready": host_ready,
             "bots": if local_desktop { bots_for(HOST, DESKTOP)? } else { vec![] },
@@ -3742,14 +3998,15 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         out.push(json!({
             "id": computer,
             "kind": "device",
+            "access": crate::device_access::summary(home,&computer)?,
             "name": name,
             "os": live.as_ref().map(|l| l.3.clone()).filter(|o| !o.is_empty())
                 .or_else(|| saved_os(home, &computer)).unwrap_or_default(),
             "online": live.is_some(),
             "on": true,
             "available": live.is_some(),
-            "terminal": {"available": terminal, "bots": bots_for(&computer, TERMINAL)?},
-            // The bots that reach its screen now: only while its app shares it.
+            "terminal": {"available": terminal, "assigned": config.as_ref().and_then(|c| c[&computer][TERMINAL].as_array()), "bots": bots_for(&computer, TERMINAL)?},
+            // Preserve explicit screen permissions while offline so they can be revoked.
             "desktop": {
                 "available": desktop,
                 "assigned": config.as_ref().and_then(|c| c[&computer][SCREEN].as_array()),
@@ -3766,13 +4023,23 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             })),
         }));
     }
-    Ok(json!({"computers": out}))
+    let devices = crate::auth::devices(home, owner)?;
+    let services = crate::device_access::list(home, &devices, &bots)?;
+    Ok(json!({"computers": out, "devices":devices, "services":services}))
 }
 
 /// `hexbot.computers.*` methods that need no connection of their own.
 pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     Some(match method {
         "hexbot.computers.list" => list(home, owner).await,
+        #[cfg(unix)]
+        "hexbot.computers.folder" => crate::runtime::folders::manage(home, owner, p).await,
+        "hexbot.computers.activity" => activity::list(home, owner, p),
+        "hexbot.computers.stop_request" => activity::stop(home, owner, p),
+        "hexbot.computers.sharing" => crate::device_access::sharing(home, owner, p).await,
+        "hexbot.computers.prefer" => crate::device_access::prefer(home, owner, p).await,
+        "hexbot.computers.access" => crate::device_access::set_mode(home, owner, p).await,
+        "hexbot.computers.grant_service" => crate::device_access::grant(home, owner, p).await,
         "hexbot.computers.grant" => {
             async {
                 let computer = common::required(p, "computer")?;
@@ -3805,6 +4072,8 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
                     }
                     common::bot_owner(home, owner, bot)?;
                     check_device()?;
+                    if let Some(device)=device && mobile_device(home,owner,device)?{return Err(Error::new(4302,"Phones and tablets cannot share a terminal or screen."));}
+                    if on { crate::device_access::require_custom(home,bot,computer)?; }
                     grant(home, computer, capability, bot, on, p["enable_computer_use"] == true)?;
                 }
                 changed(home, owner);
@@ -3858,12 +4127,14 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
 /// computer nobody can see any more.
 pub fn forget_device(home: &Path, owner: &str, device: &str) -> Result<()> {
     cancel_pending(home, Some(device), None, None);
-    let computer = format!("device:{device}");
+    let computer = device_computer(device);
+    crate::device_access::forget(home, owner, &computer)?;
+    activity::forget(home, &computer);
     let Some(config) = configured(home)? else {
         return Ok(());
     };
     // Bots that used it: their tools change, so open bot settings reload.
-    let mut holders: Vec<String> = [TERMINAL, DESKTOP, SCREEN]
+    let mut holders: Vec<String> = [TERMINAL, SCREEN, "full", "blocked"]
         .iter()
         .flat_map(|capability| names(&config[computer.as_str()][*capability]))
         .collect();
@@ -3929,7 +4200,7 @@ async fn forget(home: &Path, owner: &str, p: &Value) -> Result<Value> {
     changed(home, owner);
     Ok(out)
 }
-fn bots_changed(home: &Path, owner: &str, bot: &str) {
+pub(crate) fn bots_changed(home: &Path, owner: &str, bot: &str) {
     if let Some(events) = hubs().lock().unwrap_or_else(|e| e.into_inner()).get(home) {
         events.emit(owner, None, "hexbot.bots.changed", json!({"name":bot}));
     }

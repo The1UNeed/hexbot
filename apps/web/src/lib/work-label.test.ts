@@ -6,6 +6,26 @@ const line = (name: string, args?: unknown, summary?: string) =>
   labelText(stepLabel({ args, name, summary }))
 
 describe('stepLabel', () => {
+  it('names the computer selected by the daemon without exposing the command', () => {
+    const args = { command: 'private', computer_name: 'Spoofed' }
+    expect(labelText(stepLabel({ args, name: 'terminal', computerName: 'Mac mini' }))).toBe(
+      'Running a command on Mac mini'
+    )
+    expect(line('terminal', args)).toBe('Running a command')
+  })
+
+  it('keeps private paths and results out of device activity labels', () => {
+    const device = (args: unknown) =>
+      labelText(stepLabel({ name: 'hexbot_devices', computerName: 'Mac mini', args }))
+
+    expect(device({ action: 'write_file', folder: 'id', path: 'private' })).toBe(
+      'Writing files on Mac mini'
+    )
+    expect(device({ action: 'read_file', folder: 'id' })).toBe('Reading files on Mac mini')
+    expect(device({ service: 'location' })).toBe('Getting location from Mac mini')
+    expect(line('hexbot_devices', { computer_name: 'Spoofed' })).toBe('Checking devices')
+  })
+
   it('names a page by its site and a file by its own name', () => {
     expect(line('computer_use', { action: 'open', url: 'https://www.taobao.com/?spm=1' })).toBe(
       'Opening Taobao'

@@ -108,7 +108,9 @@ own comes later; until then, consistency beats novelty.
 - **A running turn is the normal state.** Every element renders correctly
   mid-turn. One line at the foot of a turn says what the bot is doing
   ("Searching the web for CER dates"), built in the app from the running
-  step, so it costs no tokens. It is gone when the turn is.
+  step, so it costs no tokens. On personal computers, terminal and Computer
+  Use steps name the computer while they run. The line goes away when the
+  turn ends.
 
 ### Settings map
 
@@ -117,8 +119,8 @@ The same on desktop and phone:
 | Group | Sections |
 | --- | --- |
 | Models | Providers, Usage |
-| Bots | Plugins, Vault, Environments |
-| Clients | Clients, Hex Connect |
+| Bots | Plugins, Vault |
+| Connections | Devices, Hex Connect |
 | You | Memory, Voice, Approvals, Notifications, Appearance |
 | App | Updates, Privacy, About |
 | Advanced | Diagnostics, Experimental |
@@ -128,10 +130,12 @@ provider is chosen there. Usage appears when the
 daemon supports it. A bot's settings are likewise one list of sections,
 the same on both apps.
 
-## 3. Plugins, Environments, Clients
+## 3. Plugins and devices
 
-Three nouns, each with one page.
-
+- **My plugins** groups shared device services, connected services,
+  installed MCP servers and skills. A service appears as soon as a device
+  offers it, even before the first grant. **Discover** offers services
+  to connect, MCP servers to add and skills to create.
 - **Plugins** are what bots can use: connectors (a service such as Gmail,
   Notion or web search), MCP servers, and skills. The user connects a
   plugin once on the daemon, then chooses the bots that get it. Installing
@@ -140,31 +144,60 @@ Three nouns, each with one page.
   cannot work without: SearXNG with no URL runs on the daemon's computer.
   What the test found stays on screen until the user clicks Done; an edit
   returns to the test.
-- **Environments** are where bots work: the bots' computer (a shared Cua
-  Linux sandbox), this computer (the daemon's own), and any client the
-  user turns into an environment. Each environment decides what it shares:
-  a terminal, its screen (Computer Use), Mac apps, a phone's calendar,
-  location or Apple Health. Grants are checked on each call. Reconnecting
-  a client leaves the bot's prompt alone.
-- **Clients** are apps connected to a daemon. A paired desktop app can
-  offer a screen or terminal independently. The user confirms on that
-  computer, then picks bots for each in Environments. A screen also
-  requires the Computer Use plugin. Stopping access locally takes effect
-  even while the daemon is offline.
-- **This phone** shares only while the app is in front. Consent belongs to
-  one pairing. Bot switches control the corresponding plugins across the
-  daemon. On iPhone, Apple Health offers today's steps, active energy and
-  average heart rate, including synced Watch data, read only in a bot's
-  own chat. Absent readings stay absent.
+- **Devices** shows the daemon computer, the bots’ shared Linux desktop
+  and every paired client, including those sharing nothing. Map and List
+  show the same devices. Each installation has its own identity, so two
+  operating systems on one laptop appear separately. A device can have
+  several live connections. Its Connection tab lists the observed routes.
+- **Sharing** has two decisions. The owner offers a capability on a device,
+  then chooses which bots may use it. The same grants appear under the
+  device, the plugin and the bot. A Mac can share Notes with one bot
+  without sharing a terminal. Phones can share calendar and location.
+  The phone supplies its time zone with Calendar. Freeze default time ranges
+  before asking for approval so the request covers exactly the dates shown.
+  An unavailable source keeps its grants and the owner can revoke them.
+  Older device plugins cover all sharing devices until the owner narrows
+  them. Revoking one source preserves the other known sources, including
+  those offline. A named source must never silently resolve to another device.
+  A preferred source wins among available, authorized devices when the
+  user leaves the choice open. A preference grants no permissions.
+- **Bot access** is per bot and device. Custom uses individual grants.
+  Full Access follows every service the device shares now or later. No
+  access suspends the bot's permissions without deleting them. The device
+  switch pauses all bots. Neither changes approval mode or OS consent.
+- **Environments** are the computers a bot can work on. A paired desktop
+  can share its screen independently of its terminal. Custom screen
+  access requires the Computer Use plugin. Ask before enabling it for
+  a bot with other assigned screens. Phones
+  and tablets never offer a screen or terminal.
+- **Activity** shows recent device requests from the running daemon.
+  Keep only time, bot, action and outcome. Stop can cancel a pending
+  request to a paired device. Do not store arguments or results here.
+- The chat **+** menu uploads copies, shares live folders on supported
+  daemon computers, or names a device in the draft. Shared folders include
+  existing and future subfolders and allow changes to the originals.
+  Existing file protections still apply. A device selection includes its
+  stable ID so two computers with the same name remain distinct.
+  Bot settings and Devices both revoke access. Screenshots share only
+  the selected pixels. Choosing an enabled skill or plugin inserts a
+  request into the draft using the bot's existing permissions.
+- Ask about missing access in the owner's chat, including in Bypass.
+  Allow once covers the requested read, Always allow saves a grant to the
+  named source, and Deny refuses the request. The device tool only waits
+  for an offline service before sending work, never after dispatch.
+- Health sharing on iOS is read-only, per category and per pairing. A bot
+  reads on demand while the app is open. Keep device switches separate
+  from HealthKit authorization and never infer consent from an empty result.
+  Today's summary is a separate switch for steps, active energy and average
+  heart rate, including synced Watch data, in a bot's own chat.
+- Device availability and routing never change a conversation's prompt.
+  Resolve and check a bot's device permissions on every call.
 - **Ask Hexbot on this Mac** has an optional global shortcut, set in
-  Environments. In a frozen view of the display, hover to preview a
+  Devices. In a frozen view of the display, hover to preview a
   window, click to select or drag a rectangle. Hold Command to add more.
   The bot face picks the chat. Only Send shares the selected pixels.
   The local permission guide opens System Settings and offers the app
   to drag into the appropriate list. macOS decides access.
-- **The chat + menu** attaches files and screenshots. Choosing an enabled
-  skill or plugin inserts a request into the draft. Sending it uses the
-  bot's existing permissions.
 
 ## 4. Bots
 

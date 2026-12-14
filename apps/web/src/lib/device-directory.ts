@@ -1,0 +1,382 @@
+import type { AccessMode, Computer, Device, DeviceAccess, DeviceService } from './types'
+
+export type DeviceView = 'map' | 'list'
+export const DEVICE_VIEW_KEY = 'hexbot.devices.view'
+
+export interface DeviceEntry {
+  access?: DeviceAccess
+  client?: Device
+  computer?: Computer
+  current: boolean
+  id: string
+  name: string
+  online: boolean
+  os: string
+  services: DeviceService[]
+}
+
+const platforms: Record<string, string> = {
+  android: 'Android',
+  browser: 'Browser',
+  darwin: 'macOS',
+  desktop: 'Desktop',
+  ios: 'iOS',
+  ipados: 'iPadOS',
+  linux: 'Linux',
+  macos: 'macOS',
+  web: 'Browser',
+  windows: 'Windows',
+  win32: 'Windows'
+}
+
+/** One row per installation. Only the daemon's local client folds into the host.
+ * Never match by display name, address, OS or the current route. */
+export function deviceDirectory(
+  computers: Computer[],
+  devices: Device[],
+  services: DeviceService[]
+): DeviceEntry[] {
+  const byId = new Map(computers.map(c => [c.id, c]))
+  const entries: DeviceEntry[] = []
+
+  const add = (id: string, client?: Device) => {
+    const computer = byId.get(id)
+    const os = computer?.os || client?.platform || ''
+    const offered = services.filter(s => s.computer === id)
+    const screen = computer?.desktop
+
+    if (
+      computer?.access &&
+      screen &&
+      (screen.bots.length || screen.assigned?.length || (screen.available && screen.on !== false))
+    ) {
+      offered.unshift({
+        access: computer.access,
+        available: !computer.access.paused && screen.available && screen.on !== false,
+        bots: [...new Set([...screen.bots, ...(screen.assigned ?? [])])],
+        computer_use: screen.computer_use,
+        computer: id,
+        service: 'computer_use',
+        name: 'Computer Use',
+        all_devices: []
+      })
+    }
+
+    entries.push({
+      access: computer?.access ?? client?.access,
+      client,
+      computer,
+      current: Boolean(client?.current),
+      id,
+      name: computer?.name || client?.name || 'Unnamed device',
+      online:
+        id === 'host' ||
+        Boolean(client?.current || client?.connections?.length || computer?.online),
+      os: platforms[os.toLowerCase()] ?? os,
+      services: offered
+    })
+  }
+
+  if (byId.has('host')) {
+    add(
+      'host',
+      devices.find(d => d.platform === 'local' && d.current) ??
+        devices.find(d => d.platform === 'local')
+    )
+  }
+
+  if (byId.has('vm')) {
+    add('vm')
+  }
+
+  for (const device of [...devices].sort((a, b) => Number(b.current) - Number(a.current))) {
+    if (device.platform !== 'local') {
+      add('device:' + device.id, device)
+    }
+  }
+
+  return entries
+}
+
+export function serviceDevices(entries: DeviceEntry[], service: string) {
+  const names = entries.flatMap(entry => {
+    const source = entry.services.find(s => s.service === service)
+
+    if (!source) {
+      return []
+    }
+
+    const status = !source.available ? ' (paused)' : source.preferred ? ' (preferred)' : ''
+
+    return [entry.name + status]
+  })
+
+  return names.join(', ')
+}
+
+export function deviceIcon(entry: DeviceEntry) {
+  if (entry.id === 'host') {
+    return 'host'
+  }
+
+  if (entry.id === 'vm') {
+    return 'vm'
+  }
+
+  if (/ipad|tablet/i.test(entry.os + ' ' + entry.name)) {
+    return 'tablet'
+  }
+
+  if (/ios|iphone|android|phone/i.test(entry.os)) {
+    return 'phone'
+  }
+
+  if (/browser|web/i.test(entry.os)) {
+    return 'browser'
+  }
+
+  return 'computer'
+}
+
+export function sharedServices(entry: DeviceEntry) {
+  if (entry.access?.paused) {
+    return ['Sharing paused']
+  }
+
+  const names = entry.services.filter(s => s.available).map(s => s.name)
+  const c = entry.computer
+
+  if (c?.terminal.available && c.on) {
+    names.unshift('Terminal')
+  }
+
+  if (c?.desktop.available && c.on && c.desktop.on !== false && !names.includes('Computer Use')) {
+    names.push('Computer Use')
+  }
+
+  return names
+}
+
+export function deviceStatus(entry: DeviceEntry) {
+  if (entry.id === 'vm') {
+    return !entry.computer?.on ? 'Off' : entry.computer.available ? 'Available' : 'Needs setup'
+  }
+
+  return entry.online ? 'Online' : 'Offline'
+}
+
+export function connectionLabel(connection: NonNullable<Device['connections']>[number]) {
+  return connection.latency_ms == null
+    ? connection.route
+    : connection.route + ' · ' + connection.latency_ms + ' ms'
+}
+
+export function deviceHint(entry: DeviceEntry) {
+  return 'Use ' + JSON.stringify(entry.name) + ' (' + entry.id + ') for this message. '
+}
+
+export function deviceCaption(entry: DeviceEntry, devices?: DeviceEntry[]) {
+  const role = entry.id === 'host' ? 'Runs Hexbot' : entry.id === 'vm' ? 'Linux desktop' : entry.os
+
+  const duplicate = devices?.some(other => other.id !== entry.id && other.name === entry.name)
+
+  return [role, entry.current ? 'This device' : deviceStatus(entry), duplicate && entry.id.slice(-6)]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function findDevices(entries: DeviceEntry[], search: string) {
+  const query = search.trim().toLowerCase()
+
+  return query
+    ? entries.filter(entry =>
+        [entry.name, entry.os, deviceCaption(entry), ...sharedServices(entry)]
+          .join(' ')
+          .toLowerCase()
+          .includes(query)
+      )
+    : entries
+}
+
+export const scopeWarning =
+  'This bot can currently use every device sharing this service. It will keep access on the other devices that share it, including those currently offline. New devices will need a separate grant.'
+
+export const accessModes = [
+  { key: 'blocked', label: 'No access' },
+  { key: 'custom', label: 'Custom' },
+  { key: 'full', label: 'Full Access' }
+] as const
+
+export function accessMode(access: DeviceAccess | undefined, bot: string): AccessMode {
+  if (access?.blocked.includes(bot)) {
+    return 'blocked'
+  }
+
+  return access?.full.includes(bot) ? 'full' : 'custom'
+}
+
+export function accessSummary(entry: DeviceEntry, bot: string) {
+  if (entry.access?.paused) {
+    return 'Sharing paused'
+  }
+
+  const mode = accessMode(entry.access, bot)
+
+  if (mode === 'blocked') {
+    return 'No access'
+  }
+
+  if (mode === 'full') {
+    return 'Full Access'
+  }
+
+  const names = entry.services
+    .filter(s => s.bots.includes(bot))
+    .map(s => s.name + (s.available ? '' : ' (paused)'))
+
+  for (const folder of Object.values(entry.computer?.folders ?? {})) {
+    if (folder.bots.includes(bot)) {
+      names.push(folder.path.split('/').pop() || folder.path)
+    }
+  }
+
+  if (entry.computer?.terminal.bots.includes(bot)) {
+    names.unshift('Terminal')
+  }
+
+  if (
+    entry.computer?.desktop.bots.includes(bot) &&
+    !entry.services.some(s => s.service === 'computer_use')
+  ) {
+    names.push('Computer Use')
+  }
+
+  return names.join(', ') || 'Nothing shared'
+}
+
+export function fullWarning(device: string, bot: string) {
+  return (
+    bot +
+    ' will be able to use everything ' +
+    device +
+    ' shares now and in the future, including services you share with other bots. Turning off sharing on the device still stops access.'
+  )
+}
+
+export function modeNote(mode: AccessMode) {
+  if (mode === 'full') {
+    return 'Included in Full Access'
+  }
+
+  if (mode === 'blocked') {
+    return 'No access to this device'
+  }
+
+  return undefined
+}
+
+export interface FolderPage {
+  name: string
+  path: string
+  parent: string | null
+  entries: string[]
+  full: string[]
+  shareable: boolean
+  identity: string[]
+}
+
+export function folderNotice(page: FolderPage, bot: string, displayName: string) {
+  const inherited = page.full.filter(name => name !== bot)
+
+  return (
+    displayName +
+    ' can read and change the original files, including new files and subfolders. Access lasts until revoked in Devices.' +
+    (inherited.length
+      ? ' Also included through Full Access on ' + page.name + ' — ' + inherited.join(', ') + '.'
+      : '')
+  )
+}
+
+export function folderHint(page: FolderPage) {
+  return 'Shared folder on ' + page.name + ' ' + JSON.stringify(page.path) + ' '
+}
+
+export function folderPath(page: FolderPage, name: string) {
+  return (page.path === '/' ? '' : page.path) + '/' + name.slice(0, -1)
+}
+
+export function folderGrant(page: FolderPage, bot: string) {
+  return {
+    computer: 'host',
+    action: 'share',
+    path: page.path,
+    identity: page.identity,
+    full: page.full,
+    bot
+  }
+}
+
+export interface DeviceActivity {
+  id: string
+  at: number
+  action: string
+  bot: string
+  status: string
+  can_stop: boolean
+}
+type Request = <T>(method: string, params: Record<string, unknown>) => Promise<T>
+
+export function watchActivity(
+  computer: string,
+  request: Request,
+  update: (rows: DeviceActivity[]) => void,
+  fail: (error: string) => void
+) {
+  let active = true
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const load = async () => {
+    try {
+      const response = await request<{ activity: DeviceActivity[] }>('hexbot.computers.activity', {
+        computer
+      })
+
+      if (active) {
+        update(response.activity)
+      }
+    } catch (e) {
+      if (active) {
+        fail(String(e))
+      }
+    }
+
+    if (active) {
+      timer = setTimeout(() => void load(), 2500)
+    }
+  }
+
+  void load()
+
+  return () => {
+    active = false
+    clearTimeout(timer)
+  }
+}
+
+export function activityTime(row: DeviceActivity) {
+  return new Date(row.at * 1000).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  })
+}
+
+export function filterActivity(rows: DeviceActivity[], query: string) {
+  return rows.filter(row =>
+    [row.bot, row.action, row.status, activityTime(row)]
+      .join(' ')
+      .toLowerCase()
+      .includes(query.trim().toLowerCase())
+  )
+}

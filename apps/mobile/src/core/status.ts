@@ -33,7 +33,12 @@ export function waitingStatus(
       ? { label: phaseLabel('working'), mood: 'working' }
       : { label: phaseLabel('thinking'), mood: 'thinking' }
   }
-  const label = stepLabel({ args: step.args, name: step.name, summary: step.action })
+  const label = stepLabel({
+    args: step.args,
+    computerName: step.computerName,
+    name: step.name,
+    summary: step.action
+  })
   // A question names the bot it asks; one for a person (the owner, say) asks you.
   const object =
     step.name === 'message_bot' && label.object

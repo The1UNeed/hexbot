@@ -54,6 +54,7 @@ export interface ConnectDaemon {
   online: boolean
 }
 export interface ChatTool {
+  computerName?: string
   id: string
   name: string
   /** What the step does, as the daemon names it: a `computer_use` action such as `click`. */

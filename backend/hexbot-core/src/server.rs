@@ -913,7 +913,7 @@ impl App {
             self.changed(owner, method, p, &result);
         }
         // Creating a bot gives it computers, and a tools change can give or
-        // take them: Settings, Environments reads again (bot delete emits inside
+        // take them: Settings, Devices reads again (bot delete emits inside
         // its daemon-owned cleanup task).
         if matches!(method, "hexbot.bots.create" | "hexbot.bots.create_primary")
             || method == "hexbot.bots.update" && p.get("tools").is_some()
@@ -1040,6 +1040,20 @@ impl App {
             return;
         }
         // Plugin assignment reuses each kind's event, so every open list refreshes.
+        if matches!(
+            method,
+            "hexbot.computers.grant_service"
+                | "hexbot.computers.access"
+                | "hexbot.computers.sharing"
+        ) {
+            self.events.emit(
+                owner,
+                None,
+                "hexbot.connectors.changed",
+                json!({"connector":p["service"]}),
+            );
+            return;
+        }
         if method == "hexbot.plugins.set_bots" {
             let id = json!({"connector":p["id"]});
             match p["kind"].as_str() {
@@ -2030,6 +2044,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let address = peer.as_ref().map(|Extension(ConnectInfo(p))| *p);
     // Long-lived credentials in URLs are a local compatibility path only.
     // A loopback proxy with a remote Host does not make a remote client local.
     if p.contains_key("token")
@@ -2069,13 +2084,14 @@ async fn upgrade(
     let is_app = headers
         .get("origin")
         .is_some_and(|origin| origin == "hexbot-app://app");
+    let route = connection_route(&app, &headers, address);
     let link = link::Link::from_query(&p);
     ws.max_message_size(WS_MESSAGE_LIMIT)
         .max_frame_size(WS_MESSAGE_LIMIT)
         // Every frame goes to the socket at once, so a slow link is felt
         // here, where waiting text can still join into fewer frames.
         .write_buffer_size(0)
-        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app, link))
+        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app, link, route))
 }
 #[derive(Debug)]
 enum ComputerFrameAction {
@@ -2109,7 +2125,7 @@ fn check_computer_frame(
     if frame["params"]["type"] == "hexbot.computers.request"
         && matches!(
             frame["params"]["payload"]["kind"].as_str(),
-            Some("terminal" | "desktop")
+            Some("terminal" | "desktop" | "mac" | "phone")
         )
     {
         let request_id = frame["params"]["payload"]["request_id"]
@@ -2291,6 +2307,30 @@ where
     }));
     let _ = tokio::time::timeout(Duration::from_secs(2), sink.send(frame)).await;
 }
+fn connection_route(app: &App, headers: &HeaderMap, peer: Option<SocketAddr>) -> &'static str {
+    if loopback_request(headers, peer) {
+        return "Local";
+    }
+    if peer.is_some_and(|p| p.ip().is_loopback())
+        && services::ConnectConfig::load(&app.home)
+            .ok()
+            .flatten()
+            .is_some_and(|config| {
+                !config.tunnel_hostname.is_empty() && tunnel_host(headers, &config.tunnel_hostname)
+            })
+    {
+        return "Hex Connect";
+    }
+    match peer.map(|p| p.ip().to_canonical()) {
+        Some(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_link_local() => "LAN",
+        Some(std::net::IpAddr::V6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+            "LAN"
+        }
+        _ => "Direct",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn connection(
     app: Arc<App>,
     socket: WebSocket,
@@ -2299,6 +2339,7 @@ async fn connection(
     token: String,
     is_app: bool,
     link: link::Link,
+    route: &'static str,
 ) {
     use futures_util::StreamExt;
     let _counted = crate::diagnostics::get().socket();
@@ -2353,6 +2394,7 @@ async fn connection(
     let connection_id = crate::machines::connection_id();
     let mut revoked_rx =
         crate::machines::register_revoke_signal(&app.home, &device_id, connection_id);
+    crate::machines::note_connection(&app.home, &device_id, connection_id, route, None);
     struct RevokeSignalGuard {
         home: PathBuf,
         device_id: String,
@@ -2585,6 +2627,7 @@ async fn connection(
                         {
                             if let Some(count) = note["params"]["n"].as_u64() {
                                 out.ack(count);
+                                crate::machines::note_connection(&app.home, &device_id, connection_id, route, out.latency());
                             }
                             continue;
                         }
@@ -2810,7 +2853,7 @@ async fn handle_request(
     request.get("id")?;
     Some(match result {
         Ok(mut value) => {
-            if method == "hexbot.devices.list"
+            if matches!(method, "hexbot.devices.list" | "hexbot.computers.list")
                 && let Some(devices) = value["devices"].as_array_mut()
             {
                 for device in devices {
@@ -3029,7 +3072,7 @@ const LOGIN_PAGE: &str = r###"<!doctype html>
 <label>Device name<input name="username" autocomplete="username" placeholder="My laptop" required></label>
 <label>Pairing code<input class="code" name="password" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required></label>
 <div class="form-error" role="alert" hidden></div><button class="provider-btn" type="submit">Sign in with a pairing code</button>
-<p class="hint">Get a code in the Hexbot app under Settings, Clients, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
+<p class="hint">Get a code in the Hexbot app under Settings, Devices, Pair a device, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
   </div>
 </main>
 <script>

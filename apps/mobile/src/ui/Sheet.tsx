@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -6,6 +6,10 @@ import { Button, IconButton } from './Button'
 import { useCover } from './Layer'
 import { Text } from './Text'
 import { HIT, useTheme } from './theme'
+
+// On web the modal fills the viewport. Measuring a new provider during the
+// slide counts the animation offset as bottom padding. Use the app's insets.
+const SheetArea = Platform.OS === 'web' ? Fragment : SafeAreaProvider
 
 export interface SheetAction {
   label: string
@@ -49,9 +53,9 @@ export function ModalSheet({ onDismiss, visible, ...props }: ModalSheetProps) {
       statusBarTranslucent
       visible={visible}
     >
-      <SafeAreaProvider>
+      <SheetArea>
         <SheetBody {...props} />
-      </SafeAreaProvider>
+      </SheetArea>
     </Modal>
   )
 }

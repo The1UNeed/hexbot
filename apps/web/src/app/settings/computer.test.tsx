@@ -10,7 +10,10 @@ import {
   computersRemoveApp,
   computersSet,
   computerStatus,
-  computerStep
+  computerStep,
+  grantDeviceService,
+  preferDevice,
+  setDeviceSharing
 } from '../../lib/api'
 import type { Bot, Computer, ComputerStatus } from '../../lib/types'
 import { useBots } from '../../stores/bots'
@@ -25,6 +28,9 @@ vi.mock('../../lib/api', async importOriginal => ({
   computerConfigure: vi.fn(),
   computerStatus: vi.fn(),
   computerStep: vi.fn(),
+  grantDeviceService: vi.fn().mockResolvedValue({ ok: true }),
+  preferDevice: vi.fn().mockResolvedValue({ ok: true }),
+  setDeviceSharing: vi.fn().mockResolvedValue({ ok: true }),
   computersForget: vi.fn().mockResolvedValue({ ok: true }),
   computersGrant: vi.fn().mockResolvedValue({ ok: true }),
   computersList: vi.fn(),
@@ -98,13 +104,15 @@ const computers = (
 
 const owl = { display_name: 'Owl', name: 'owl' } as Bot
 
-describe('Settings, Environments', () => {
+describe('Settings, Devices', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useComputer.setState({ error: null, status: null })
     useComputers.setState({
       answered: null,
       computers: null,
+      devices: null,
+      services: [],
       error: null,
       listFailed: null,
       notices: [],
@@ -115,6 +123,117 @@ describe('Settings, Environments', () => {
     vi.mocked(computerStep).mockResolvedValue(status({ state: 'starting' }))
     vi.mocked(computersList).mockResolvedValue({ computers: computers() })
     vi.mocked(computersSet).mockResolvedValue({ computers: computers() })
+  })
+
+  it('keeps a phone in the directory without granting a terminal, and protects this connection', async () => {
+    const base = {
+      created_at: 1,
+      last_seen_at: null,
+      platform: 'ios',
+      current: true,
+      name: 'My phone',
+      id: 'ios'
+    }
+
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers(),
+      devices: [
+        {
+          ...base,
+          connections: [
+            { route: 'LAN', latency_ms: 6 },
+            { route: 'Hex Connect', latency_ms: null }
+          ]
+        },
+        { ...base, id: 'other', current: false, name: 'Other phone' }
+      ],
+      services: [
+        {
+          service: 'location',
+          preferred: false,
+          computer: 'device:ios',
+          name: 'Location',
+          bots: [],
+          available: true,
+          all_devices: []
+        }
+      ]
+    })
+    render(<ComputerSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Map' }))
+    expect(screen.getByText('LAN · 6 ms')).toBeInTheDocument()
+    expect(screen.getByText('Hex Connect')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    fireEvent.change(screen.getByLabelText('Find a device'), { target: { value: 'location' } })
+    expect(screen.queryByRole('button', { name: 'Other phone' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'My phone' }))
+    expect(screen.queryByRole('switch', { name: /works on/ })).toBeNull()
+    const prefer = screen.getByRole('switch', { name: 'Prefer My phone for Location' })
+    fireEvent.click(prefer)
+    await waitFor(() => expect(preferDevice).toHaveBeenCalledWith('device:ios', 'location', true))
+    expect(grantDeviceService).not.toHaveBeenCalled()
+    await waitFor(() => expect(prefer).toBeEnabled())
+    fireEvent.click(screen.getByRole('switch', { name: 'Owl can use Location on My phone' }))
+    await waitFor(() =>
+      expect(grantDeviceService).toHaveBeenCalledWith('device:ios', 'location', 'owl', true)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Connection' }))
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+  })
+
+  it('restores sharing on the selected device and shows which bots inherit access', async () => {
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers({
+        host: { access: { blocked: [], full: ['owl'], paused: true } }
+      }),
+      devices: []
+    })
+    render(<ComputerSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'studio' }))
+    const toggle = screen.getByRole('switch', { name: 'Allow bots to use studio' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(setDeviceSharing).toHaveBeenCalledWith('host', true))
+    fireEvent.click(screen.getByRole('button', { name: 'Bot access' }))
+    expect(screen.getByText('All current and future services')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Find a bot'), { target: { value: 'fox' } })
+    expect(screen.getByText('No bots found')).toBeInTheDocument()
+  })
+
+  it('allows a saved grant to be revoked while its source is offline', async () => {
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers(),
+      devices: [
+        {
+          created_at: 1,
+          last_seen_at: null,
+          current: false,
+          id: 'mac',
+          name: 'MacBook',
+          platform: 'desktop'
+        }
+      ],
+      services: [
+        {
+          service: 'apple_notes',
+          computer: 'device:mac',
+          name: 'Apple Notes',
+          bots: ['owl'],
+          available: false,
+          all_devices: []
+        }
+      ]
+    })
+    render(<ComputerSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'MacBook' }))
+    const grant = screen.getByRole('switch', { name: 'Owl can use Apple Notes on MacBook' })
+    expect(grant).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(grant)
+    await waitFor(() =>
+      expect(grantDeviceService).toHaveBeenCalledWith('device:mac', 'apple_notes', 'owl', false)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Connection' }))
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeInTheDocument()
   })
 
   it('lists every computer with its bots, and keeps the bots computer controls', async () => {
@@ -287,12 +406,10 @@ describe('Settings, Environments', () => {
       expect(screenSwitch).toBeEnabled()
       fireEvent.click(screenSwitch)
       await waitFor(() => expect(allow).toHaveBeenCalledWith({ desktop: true }))
-      fireEvent.click(screen.getByRole('switch', { name: 'Let bots work on this computer' }))
-      await waitFor(() => expect(allow).toHaveBeenCalledWith({ terminal: true }))
-      await waitFor(() =>
-        expect(
-          screen.getByRole('switch', { name: "Let Computer Use reach this computer's screen" })
-        ).toBeEnabled()
+      await waitFor(() => expect(screenSwitch).toHaveAttribute('aria-checked', 'true'))
+      expect(screen.getByRole('switch', { name: 'Share terminal' })).toHaveAttribute(
+        'aria-checked',
+        'false'
       )
     } finally {
       delete (window as unknown as { hexbot?: unknown }).hexbot

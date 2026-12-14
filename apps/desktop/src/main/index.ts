@@ -108,13 +108,13 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
       defaultId: 1,
       detail:
         what === 'terminal'
-          ? 'It becomes an environment you can give bots, and they can run commands here as you, outside any sandbox. In Auto, each command is checked first; in Manual, each one asks; in Bypass, they run without asking. Turn it off here or from the Hexbot icon at any time.'
+          ? 'Bots you choose can run commands here as you, outside any sandbox. Mac apps are shared separately. In Auto, each command is checked first; in Manual, each one asks; in Bypass, they run without asking. Turn it off here or from the Hexbot icon at any time.'
           : what === 'mac'
             ? `Bots you give ${named} in Settings, Plugins can use ${apps.length > 1 ? 'them' : 'it'} on this Mac while Hexbot is open. Mail and Messages only read and draft: nothing is sent until you press Send. macOS asks once for each app the first time. Turn it off here at any time.`
             : 'Bots with Computer Use can see this screen, click and type. In Auto and Manual they ask before each app the first time in each conversation (Always allow keeps it); in Bypass they skip that. They never type into terminals, editors or Hexbot. Turn it off here or from the Hexbot icon at any time.',
       message:
         what === 'terminal'
-          ? 'Let bots work on this computer?'
+          ? 'Share this computer’s terminal?'
           : what === 'mac'
             ? `Share ${named} with bots?`
             : "Let Computer Use reach this computer's screen?",
@@ -124,8 +124,9 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
     return answer.response === 0
   },
   changed(share: ComputerShare) {
-    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('hexbot:computer:state', share)
-    setComputerActivity({ allowed: share.terminal || share.desktop })
+    for (const window of BrowserWindow.getAllWindows())
+      window.webContents.send('hexbot:computer:state', share)
+    setComputerActivity({ allowed: share.terminal || share.desktop || share.macApps.length > 0 })
   },
   acting(active: boolean) {
     setComputerActivity({ active })
@@ -593,8 +594,17 @@ else {
     )
     await createWindow()
     try {
-      tray = createTray(daemon, () => void showWindow(), () => void thisComputer.stop())
-      setComputerActivity({ allowed: thisComputer.allowedNow.terminal || thisComputer.allowedNow.desktop })
+      tray = createTray(
+        daemon,
+        () => void showWindow(),
+        () => void thisComputer.stop()
+      )
+      setComputerActivity({
+        allowed:
+          thisComputer.allowedNow.terminal ||
+          thisComputer.allowedNow.desktop ||
+          thisComputer.allowedNow.macApps.length > 0
+      })
     } catch (error) {
       log.warn(`tray unavailable: ${errorMessage(error)}`)
     }

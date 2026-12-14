@@ -7,7 +7,8 @@ import * as ImagePicker from 'expo-image-picker'
  * Where the composer's + takes a file from. Android's camera takes a photo or
  * records a video, never both from one launch, so it has `video` too.
  */
-export type AttachSource = 'screenshot' | 'library' | 'camera' | 'video' | 'files'
+export type AttachSource =
+  'screenshot' | 'library' | 'camera' | 'video' | 'files' | 'folder' | 'device'
 
 /** A file read off this phone, ready to upload. */
 export interface PickedFile {
@@ -43,7 +44,7 @@ export async function pickFile(type: string | string[] = '*/*', maxBytes = LIMIT
  * did not fit was left out.
  */
 export async function pickAttachments(
-  source: AttachSource,
+  source: Exclude<AttachSource, 'folder' | 'device'>,
   maxBytes = LIMIT
 ): Promise<{ files: PickedFile[]; refused: string | null }> {
   const assets = await pickAssets(source)

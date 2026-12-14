@@ -11,6 +11,7 @@ import { siteName } from './tags'
 
 /** A step as either client holds it: the tool, the daemon's context line, its arguments. */
 export interface WorkStep {
+  computerName?: string
   args?: unknown
   name: string
   /** The daemon's one-line context: a `computer_use` or `hexbot_mail` action, a path, a query. */
@@ -225,6 +226,33 @@ function serviceOf(tool: string): null | string {
 export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
   const args = record(step.args)
   const context = text(step.summary)
+  const computer = text(step.computerName)
+
+  if (computer && (step.name === 'computer_use' || step.name === 'terminal')) {
+    return {
+      object: short(computer),
+      verb: step.name === 'computer_use' ? 'Computer Use on' : 'Running a command on'
+    }
+  }
+
+  if (step.name === 'hexbot_devices') {
+    if (computer && args.folder) {
+      return {
+        object: short(computer),
+        verb: args.action === 'write_file' ? 'Writing files on' : 'Reading files on'
+      }
+    }
+
+    if (!computer) {
+      return { verb: 'Checking devices', object: '' }
+    }
+
+    return {
+      verb: args.service === 'location' ? 'Getting location from' : 'Reading from',
+      object: short(computer)
+    }
+  }
+
   const connector = service ?? serviceOf(step.name)
 
   if (connector) {

@@ -14,6 +14,17 @@ const tool = (partial: Partial<ChatTool>): ChatTool => ({
 })
 
 describe('waitingStatus', () => {
+  it('names a personal computer only during the running step', () => {
+    const live = tool({ name: 'computer_use', computerName: 'MacBook' })
+    expect(waitingStatus({ ...emptyTurn(), tools: [live] }).label).toEqual({
+      verb: 'Computer Use on',
+      object: 'MacBook'
+    })
+    expect(waitingStatus({ ...emptyTurn(), tools: [{ ...live, status: 'ok' }] }).label).toEqual({
+      verb: 'Working…'
+    })
+  })
+
   it('thinks before anything happens and works between steps', () => {
     expect(waitingStatus(emptyTurn())).toEqual({ label: { verb: 'Thinking…' }, mood: 'thinking' })
     expect(waitingStatus({ ...emptyTurn(), tools: [tool({ status: 'ok' })] })).toEqual({

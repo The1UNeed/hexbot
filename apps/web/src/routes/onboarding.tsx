@@ -1510,7 +1510,7 @@ export function ToolsStep({
  * Where bots work (`machines.rs`): their own computer, suggested, and the
  * daemon's computer, its terminal and (when Computer Use is on) desktop.
  * Saved for every bot made from now on, HexBot first; each bot changes in
- * Settings, Environments.
+ * Settings, Devices.
  */
 export function ComputersStep({
   computerUse,
@@ -1621,7 +1621,7 @@ export function ComputersStep({
           </>,
           own.available
             ? 'A Linux desktop for your bots, separate from yours. They run code, install programs and browse there. Easy to reset.'
-            : `Needs Cua and Docker on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Environments.`,
+            : `Needs Cua and Docker on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Devices.`,
           vm,
           setVm,
           !own.available
@@ -1655,7 +1655,7 @@ export function ComputersStep({
       <p className="text-center text-secondary text-muted">
         {!vm && !terminal
           ? 'Without a computer, bots chat and use your plugins only.'
-          : 'Change this for each bot in Settings, Environments. Your other computers show up there once you let bots work on them.'}
+          : 'Change this for each bot in Settings, Devices. Your other computers show up there once you let bots work on them.'}
       </p>
       <SetupActions>
         <Button

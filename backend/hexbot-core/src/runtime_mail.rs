@@ -170,7 +170,8 @@ fn pick(home: &Path, owner: &str, bot: &str, args: &Value) -> Result<Mailbox> {
     Ok(match chosen.2 {
         Some(svc) => Mailbox::Account(svc),
         None if chosen.0 == apple::ACCOUNT => {
-            let (device, name) = apple::pick(home, owner, mail_app(), args["device"].as_str())?;
+            let (device, name) =
+                apple::pick(home, owner, bot, mail_app(), args["device"].as_str())?;
             Mailbox::Mac(device, name)
         }
         None => Mailbox::Imap(Box::new(imap::config(home, Some(bot))?)),
@@ -511,6 +512,7 @@ impl Runtime {
             return Err(Error::new(4210, "This tool is disabled for this section."));
         }
         let app = messages_app();
+        device_tool::check_service(s, app.connector)?;
         if !messages_offered(&self.home, &s.bot)? {
             return Err(Error::new(
                 4210,
@@ -519,7 +521,7 @@ impl Runtime {
         }
         let action = required(args, "action")?;
         let (device, device_name) =
-            apple::pick(&self.home, &s.owner, app, args["device"].as_str())?;
+            apple::pick(&self.home, &s.owner, &s.bot, app, args["device"].as_str())?;
         let pass = |keys: &[&str]| {
             let mut out = serde_json::Map::new();
             for key in keys {
@@ -698,6 +700,7 @@ impl Runtime {
         args: &Value,
     ) -> Result<Value> {
         let app = mail_app();
+        device_tool::check_service(s, app.connector)?;
         let mut out = match required(args, "action")? {
             "search" => {
                 let query = args["query"].as_str().unwrap_or("");

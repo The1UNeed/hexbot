@@ -460,7 +460,7 @@ export interface ComputerCursor {
 
 /** Terminal or desktop on one computer: whether it can be used now, and the bots that may. */
 export interface ComputerCapability {
-  /** Paired clients with a separate permission for screen control. */
+  /** Saved permissions, including while sharing is paused. */
   assigned?: string[] | null
   /** Bots with the Computer Use plugin, including those without this screen. */
   computer_use?: string[] | null
@@ -481,6 +481,9 @@ export interface ComputerCapability {
  * online while Hexbot is open there and allowed.
  */
 export interface Computer {
+  can_share_folders?: boolean
+  folders?: Record<string, { path: string; bots: string[] }> | null
+  access?: DeviceAccess
   /** Apps a bot may always use there, by bot. */
   apps: Record<string, string[]>
   available: boolean
@@ -863,7 +866,34 @@ export interface DaemonUpdateStatus {
   version: null | string
 }
 
+/** A service is granted per bot and source. Saved grants survive a disconnect. */
+export type AccessMode = 'blocked' | 'custom' | 'full'
+export type DeviceAccess = { paused?: boolean; blocked: string[]; full: string[] }
+
+export interface DeviceService {
+  assigned?: string[]
+  computer_use?: string[] | null
+  /** Present when several devices offer this service or a preference is saved. */
+  preferred?: boolean
+  access?: DeviceAccess
+  all_devices: string[]
+  available: boolean
+  bots: string[]
+  computer: string
+  name: string
+  service: string
+}
+
+export interface ComputerList {
+  computers: Computer[]
+  /** Older daemons return only the computers. */
+  devices?: Device[]
+  services?: DeviceService[]
+}
+
 export interface Device {
+  access?: DeviceAccess
+  connections?: { route: string; latency_ms: number | null }[]
   created_at: null | number
   current: boolean
   id: string
@@ -1548,6 +1578,7 @@ export interface StatusLine {
 }
 
 export interface ToolCall {
+  computerName?: string
   /** Assistant fragment that issued this call, when the daemon proves it. */
   messageId?: string
   /** Stable per-call occurrence identifier shared by events, snapshots, and history. */

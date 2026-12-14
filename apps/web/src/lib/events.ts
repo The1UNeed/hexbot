@@ -356,6 +356,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
     }
 
     case 'hexbot.connectors.changed':
+      void useComputers.getState().refreshLoaded()
       effects.refreshConnectors()
 
       return

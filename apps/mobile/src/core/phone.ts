@@ -18,7 +18,30 @@ import {
   utcDays
 } from './phone-calendar'
 
-export interface PhoneShares {
+export const healthTypes = {
+  health_steps: 'Steps',
+  health_sleep: 'Sleep',
+  health_heart_rate: 'Heart rate',
+  health_workouts: 'Workouts',
+  health_active_energy: 'Active energy',
+  health_distance: 'Walking and running distance',
+  health_weight: 'Weight'
+} as const
+export type HealthType = keyof typeof healthTypes
+export const healthKeys = Object.keys(healthTypes) as HealthType[]
+interface HealthModule {
+  request(category: HealthType): Promise<void>
+  read(category: HealthType, start: number, end: number): Promise<unknown>
+}
+async function nativeHealth() {
+  const { requireOptionalNativeModule } = await import('expo')
+  const module = requireOptionalNativeModule<HealthModule>('HexbotHealth')
+  if (Platform.OS !== 'ios' || !module)
+    throw new CalendarError('Apple Health requires the Hexbot iOS app with Health access.')
+  return module
+}
+
+export type PhoneShares = Partial<Record<HealthType, boolean>> & {
   calendar: boolean
   health?: boolean
   location: boolean
@@ -57,11 +80,14 @@ export async function loadShares(pairing = ''): Promise<PhoneShares> {
       (await AsyncStorage.getItem(key(pairing))) ?? '{}'
     ) as Partial<PhoneShares>
 
-    return {
+    const result: PhoneShares = {
       calendar: saved.calendar === true,
-      ...(Platform.OS === 'ios' && saved.health === true && { health: true }),
       location: saved.location === true
     }
+    if (Platform.OS === 'ios' && saved.health === true) result.health = true
+    if (Platform.OS === 'ios')
+      for (const key of healthKeys) if (saved[key] === true) result[key] = true
+    return result
   } catch {
     return OFF
   }
@@ -79,6 +105,8 @@ export async function setShare(
 ): Promise<PhoneShares> {
   if (on && what === 'health') {
     await (await healthKit()).requestAccess()
+  } else if (on && what !== 'calendar' && what !== 'location' && what !== 'health') {
+    await (await nativeHealth()).request(what)
   } else if (on) {
     const { granted } =
       what === 'calendar'
@@ -106,7 +134,11 @@ export async function offerPhone(rpc: Rpc, shares: PhoneShares): Promise<void> {
   await rpc('hexbot.computers.attach', {
     name: '',
     os: Platform.OS === 'ios' ? 'iOS' : 'Android',
+    ...(Platform.OS === 'ios'
+      ? Object.fromEntries(healthKeys.filter(key => shares[key]).map(key => [key, true]))
+      : {}),
     phone_calendar: shares.calendar,
+    ...(shares.calendar && { calendar_zone: zone() }),
     ...(Platform.OS === 'ios' && shares.health && { phone_health: true }),
     phone_location: shares.location
   })
@@ -296,6 +328,7 @@ export async function answerPhone(
     if (app === 'calendar') {
       if (!shares.calendar) throw new CalendarError('This phone does not share its calendar now.')
       body = { result: await calendarAction(action, args) }
+      if (!current().calendar) throw new Error('Calendar sharing stopped.')
     } else if (app === 'health') {
       if (!shares.health || !current().health)
         throw new Error('This iPhone is not sharing Apple Health.')
@@ -310,7 +343,18 @@ export async function answerPhone(
       if (action !== 'where') throw new CalendarError('Unknown location action.')
       body = { result: await where() }
       if (!current().location) throw new Error('Location sharing stopped.')
-    } else throw new CalendarError('This phone does not share that information.')
+    } else if (typeof app === 'string' && healthKeys.includes(app as HealthType)) {
+      const key = app as HealthType
+      if (!shares[key] || !current()[key] || Platform.OS !== 'ios')
+        throw new CalendarError('This device does not share this Health category.')
+      if (action !== 'samples') throw new CalendarError('Apple Health is read-only.')
+      const end = args.end == null ? Date.now() : Date.parse(String(args.end))
+      const start = args.start == null ? end - 86400000 : Date.parse(String(args.start))
+      if (!Number.isFinite(end - start) || start >= end || end - start > 31 * 86400000)
+        throw new CalendarError('Choose a time range of up to 31 days.')
+      body = { result: await (await nativeHealth()).read(key, start, end) }
+      if (!current()[key]) throw new Error('Apple Health sharing stopped.')
+    } else throw new CalendarError('This phone does not offer that service.')
   } catch (error) {
     body = {
       error: error instanceof Error ? error.message.slice(0, 2000) : 'The phone could not do that.'

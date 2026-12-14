@@ -1366,6 +1366,7 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
             ...(freshAfter !== undefined && { afterHistoryCount: freshAfter }),
             ...(freshExchange !== undefined && { freshExchange }),
             ...(incomingAction !== undefined && { action: incomingAction }),
+            ...(typeof p.computer_name === 'string' && { computerName: p.computer_name }),
             args: incomingArgs,
             detail: '',
             status: 'running'
