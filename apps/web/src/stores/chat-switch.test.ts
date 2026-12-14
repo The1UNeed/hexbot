@@ -133,10 +133,8 @@ describe('switching to a bot', () => {
     })
     await useSections.getState().open('s')
     const messages = shown()!.messages
-    useTranscripts.setState(state => ({
-      bySession: { ...state.bySession, live: { ...state.bySession.live!, turnActive: true } }
-    }))
-    const before = shown()!.messages
+    expect(shown()?.turnActive).toBe(true)
+    expect(shown()?.streamingMessageId).toBeNull()
     vi.mocked(sectionsOpen).mockResolvedValueOnce({
       section,
       busy: false,
@@ -148,7 +146,6 @@ describe('switching to a bot', () => {
     await useSections.getState().open('s')
 
     expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1', undefined)
-    expect(before).toBe(messages)
     // Ending the turn settles its last message; every message stays the one drawn.
     expect(shown()!.messages[0]).toBe(messages[0])
     expect(shown()!.turnActive).toBe(false)

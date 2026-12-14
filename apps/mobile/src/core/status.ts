@@ -7,7 +7,7 @@ import {
   type WorkLabel
 } from '../../../web/src/lib/work-label'
 
-import type { TurnState } from './types'
+import type { ChatState } from './types'
 
 /** The waiting row: what the bot does right now, and the face that goes with it. */
 export interface Waiting {
@@ -23,12 +23,17 @@ export interface Waiting {
  * `nameOf`. While Auto mode checks a step the row only says the bot works.
  */
 export function waitingStatus(
-  turn: Pick<TurnState, 'checking' | 'interim' | 'tools'>,
+  turn: Pick<ChatState, 'checking' | 'interim' | 'startedFresh' | 'tools' | 'turnAt'>,
   nameOf: (handle: string) => string | undefined = handle => handle
 ): Waiting {
   const step = turn.checking ? undefined : turn.tools.findLast(tool => tool.status === 'running')
   if (!step) {
-    const started = turn.checking || turn.tools.length || turn.interim.length
+    // Opening mid-turn sets turnAt. An optimistic send has no turn yet.
+    const started =
+      turn.checking ||
+      turn.tools.length ||
+      turn.interim.length ||
+      (turn.turnAt !== undefined && !turn.startedFresh)
     return started
       ? { label: phaseLabel('working'), mood: 'working' }
       : { label: phaseLabel('thinking'), mood: 'thinking' }

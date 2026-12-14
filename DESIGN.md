@@ -109,8 +109,9 @@ own comes later; until then, consistency beats novelty.
   mid-turn. One line at the foot of a turn says what the bot is doing
   ("Searching the web for CER dates"), built in the app from the running
   step, so it costs no tokens. On personal computers, terminal and Computer
-  Use steps name the computer while they run. The line goes away when the
-  turn ends.
+  Use steps name the computer while they run. Between steps, or when a chat
+  opens partway through a turn, the line says "Working…" until the next step
+  or reply. The line goes away when the turn ends.
 
 ### Settings map
 

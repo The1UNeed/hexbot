@@ -123,7 +123,7 @@ export interface Transcript {
   status: null | StatusLine
   /** Id of the assistant message currently receiving deltas. */
   streamingMessageId: null | string
-  /** Remains active when a card closes the current bubble. */
+  /** A turn can be active without a bubble, after opening mid-turn or showing a card. */
   turnActive?: boolean
   /**
    * Failed turns that may be this client's input, ended before a read showed
@@ -988,6 +988,13 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         const shown = state.bySession[sessionId]
         const existing = shown && snapshot ? reconcile(shown, snapshot) : shown
 
+        // A chat opened mid-turn missed message.start. Keep the turn active
+        // without making a streaming bubble or reusing a finished turn's ID.
+        const activity =
+          snapshot?.busy && !existing?.turnActive
+            ? { activeTurnId: undefined, completedText: undefined, turnActive: true }
+            : { turnActive: existing?.turnActive ?? snapshot?.busy }
+
         if (existing && hydration) {
           const restored = hydrateHistory(
             existing,
@@ -1002,6 +1009,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
               [sessionId]: withProvenCards({
                 ...existing,
                 ...restored,
+                ...activity,
                 sectionId,
                 ...withoutRestoredCards(existing, restored.messages),
                 clarifies: existing.clarifies.filter(clarifyWaiting)
@@ -1016,7 +1024,9 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
           existing &&
           (existing.streamingMessageId || existing.messages.length > messages.length)
         ) {
-          return { bySession: { ...state.bySession, [sessionId]: { ...existing, sectionId } } }
+          return {
+            bySession: { ...state.bySession, [sessionId]: { ...existing, ...activity, sectionId } }
+          }
         }
 
         // Cards that arrived while the snapshot was loading (a replayed
@@ -1027,6 +1037,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
             ...state.bySession,
             [sessionId]: {
               ...emptyTranscript(sessionId, sectionId),
+              ...activity,
               ...withoutRestoredCards(
                 { approvals: existing?.approvals ?? [], replaced: existing?.replaced },
                 messages

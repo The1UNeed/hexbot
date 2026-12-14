@@ -58,6 +58,7 @@ import type {
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'
+import { phaseLabel } from '../../lib/work-label'
 import { botMissing, useBot, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
@@ -84,7 +85,6 @@ import {
   useSections
 } from '../../stores/sections'
 import {
-  type Transcript,
   transcriptActions,
   type TranscriptMessage,
   useTranscript,
@@ -129,7 +129,7 @@ import { VaultSecretCard } from './vault-secret-card'
 import { visualsOf } from './visual'
 import { Visuals } from './visual-frame'
 import { placeCaret, useVoice } from './voice'
-import { isWorking, LiveStatus } from './work-status'
+import { isWorking, LiveStatus, StatusLine } from './work-status'
 
 // The chat's Markdown is drawn in markdown.tsx; callers keep importing it from here.
 export { Markdown }
@@ -933,17 +933,27 @@ export const MessageRow = memo(function MessageRow({
   )
 })
 
-/**
- * The live status at the foot of a bot's chat while Auto mode still reviews
- * a step and no message streams: an approval card from an overlapping review
- * ended the message that showed it. A message with a step still running
- * shows the line itself.
- */
-export function CheckingRow({ bot, transcript }: { bot?: Bot; transcript?: Transcript }) {
-  const checking = transcript?.streamingMessageId ? undefined : transcript?.checking
-  const message = checking && transcript?.messages.findLast(item => item.role === 'assistant')
-
-  if (!checking || !message || isWorking(message)) {
+/** Keep one line at the foot of a turn even when the chat opened between steps. */
+export function TurnStatus({
+  bot,
+  checking,
+  messages,
+  working
+}: {
+  bot?: Bot
+  checking?: string
+  messages: TranscriptMessage[]
+  working?: boolean
+}) {
+  // A streaming message, running step or live teammate row already shows the work.
+  if (
+    !(checking || working) ||
+    messages.findLast(
+      message =>
+        message.role === 'assistant' &&
+        (message.streaming || message.toolCalls.some(call => call.status === 'running'))
+    )
+  ) {
     return null
   }
 
@@ -951,9 +961,9 @@ export function CheckingRow({ bot, transcript }: { bot?: Bot; transcript?: Trans
 
   return (
     <div className="flex pt-1">
-      <LiveStatus
+      <StatusLine
         face={<Avatar {...botFace(bot)} mood="working" name={name} size="sm" />}
-        message={message}
+        label={phaseLabel('working')}
         name={name}
       />
     </div>
@@ -2364,6 +2374,10 @@ function BotConversation() {
     chat
   )
 
+  // An explicit completion or idle read wins over a slower sidebar refresh.
+  const working =
+    (status === 'idle' || status === 'working') && (transcript?.turnActive ?? status === 'working')
+
   // The header wears the face the reply wears, as the sidebar does.
   const liveFace =
     transcript && liveId && params.section
@@ -2560,7 +2574,7 @@ function BotConversation() {
     if (atBottom) {
       toEnd()
     }
-  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure])
+  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure, working])
   // The turn, not its bubble: a card closes the bubble while the turn runs on.
   const busy = Boolean(transcript?.turnActive) || streaming
   // A finished reply notifies from lib/events.ts, for every bot's chat.
@@ -3330,7 +3344,7 @@ function BotConversation() {
           >
             <Avatar {...botFace(bot)} mood="loading" name={name} size="xl" />
           </div>
-        ) : messages.length === 0 && clarifies.length === 0 ? (
+        ) : messages.length === 0 && clarifies.length === 0 && !working ? (
           <div className="hex-rise grid h-full place-content-center justify-items-center gap-6 p-8 text-center">
             <Avatar {...botFace(bot)} name={name} size="xl" />
             <div>
@@ -3477,7 +3491,12 @@ function BotConversation() {
                 </div>
               )
             })}
-            <CheckingRow bot={bot} transcript={transcript} />
+            <TurnStatus
+              bot={bot}
+              checking={transcript?.checking}
+              messages={shown}
+              working={working}
+            />
             <div className="h-2" />
           </div>
         )}
@@ -3562,7 +3581,7 @@ function BotConversation() {
               // A stopped turn is its card above the field; the field stays calm.
               status={status === 'stopped' ? 'idle' : status}
               // The bot works for the whole turn, tools and cards included.
-              streaming={Boolean(transcript?.turnActive) || streaming}
+              streaming={busy}
             />
           </div>
         ) : null}

@@ -399,6 +399,32 @@ it('shows an empty chat once its history is read', async () => {
   expect(await screen.findByRole('button', { name: /What can you help me/i })).toBeInTheDocument()
   expect(screen.queryByRole('status', { name: "Opening Owl's chat" })).toBeNull()
 })
+it('shows a busy chat before its first bubble and clears it before the sidebar refreshes', async () => {
+  call.mockImplementation((method: string, input: { id?: string }) =>
+    method === 'hexbot.sections.open'
+      ? Promise.resolve({ section: section('old', 'live-old'), busy: true, messages: [] })
+      : reply(method, input)
+  )
+  render(<ConversationColumn />)
+  expect(await screen.findByRole('status', { name: 'Owl is working' })).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Owl' })).toBeNull()
+  act(() => {
+    useBots.setState({
+      byName: {
+        owl: {
+          ...useBots.getState().byName.owl,
+          status: 'working',
+          status_detail: { section_id: 'old' }
+        } as Bot
+      }
+    })
+    useTranscripts.getState().messageStart('live-old')
+  })
+  expect(screen.getByTestId('thinking')).toHaveTextContent('Thinking…')
+  act(() => useTranscripts.getState().messageComplete('live-old', { text: 'Done' }))
+  expect(screen.getByText('Done')).toBeVisible()
+  expect(screen.queryByTestId('thinking')).toBeNull()
+})
 it("shows a failure with nowhere else to show, such as a dream's, in an empty chat", async () => {
   useBots.setState({
     byName: {
