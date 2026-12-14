@@ -667,9 +667,24 @@ fn fresh_vm_install_waits_for_cua_without_granting_the_host() {
     assert!(!has(h, "owl", HOST, TERMINAL).unwrap());
     assert!(has(h, "owl", VM, TERMINAL).unwrap());
     assert!(!vm_usable(h).unwrap());
-    sync_tools(h, "owl", false, true).unwrap();
+    let terminal = |tools: &[&str]| {
+        let response = crate::catalog::call(
+            h,
+            "alice",
+            "hexbot.bots.update",
+            &json!({"name":"owl","tools":tools}),
+        )
+        .unwrap()
+        .unwrap();
+        response["bot"]["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("terminal"))
+    };
+    assert!(!terminal(&["files"]));
+    assert!(!has(h, "owl", VM, TERMINAL).unwrap());
+    assert!(terminal(&["files", "terminal"]));
     assert!(!any(h, "owl", TERMINAL).unwrap());
-    sync_tools(h, "owl", true, true).unwrap();
     assert!(has(h, "owl", VM, TERMINAL).unwrap());
     assert!(!has(h, "owl", HOST, TERMINAL).unwrap());
     fake_cua(h);

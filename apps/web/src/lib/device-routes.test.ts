@@ -19,14 +19,16 @@ const ticket = (direct_lan: boolean) => ({
 it('compares authenticated routes, requires opt-in and falls back if the upgrade fails', async () => {
   const picker = new DeviceRoutes()
 
-  let offline = false
+  let unavailable: string | undefined = other
 
   const probe = async (origin: string) => {
-    if (origin === (offline ? paired : other)) {
+    if (origin === unavailable) {
       throw Error('Unrelated server')
     }
 
-    await new Promise(resolve => setTimeout(resolve, origin === lan ? 3 : 70))
+    await new Promise(resolve =>
+      setTimeout(resolve, origin === lan ? 3 : origin === other ? 24 : 70)
+    )
   }
 
   vi.useFakeTimers()
@@ -40,6 +42,11 @@ it('compares authenticated routes, requires opt-in and falls back if the upgrade
       const result = picker.dial(paired, async () => ticket(on), probe, retry)
       await vi.runAllTimersAsync()
       expect((await result).origin).toEqual(expected)
+
+      if (on && !retry) {
+        continue // No report until the socket upgrade succeeds.
+      }
+
       const send = vi.fn(async () => {})
       picker.report(send)
       expect(send).toHaveBeenCalledWith({
@@ -54,13 +61,18 @@ it('compares authenticated routes, requires opt-in and falls back if the upgrade
       })
     }
 
-    offline = true
-
-    for (const retry of [false, true]) {
-      const result = picker.dial(paired, async () => ticket(true), probe, retry)
+    const retry = async () => {
+      const result = picker.dial(paired, async () => ticket(true), probe, true)
       await vi.runAllTimersAsync()
-      expect((await result).origin).toBe(retry ? other : lan)
+
+      return (await result).origin
     }
+
+    unavailable = undefined
+    expect([await retry(), await retry(), await retry()]).toEqual([lan, other, paired])
+    picker.report(async () => {})
+    unavailable = paired
+    expect([await retry(), await retry()]).toEqual([lan, other])
   } finally {
     vi.useRealTimers()
   }
@@ -72,12 +84,15 @@ it('uses a fresh identity proof for failover and forgets withdrawn routes', asyn
     async () => ticket(true),
     async () => {}
   )
-  const mint = vi.fn(async () => ticket(true))
+  const forged = ticket(true)
+  forged.routes.identity_key = 'untrusted'
+  forged.routes.lan_check = 'different-pairing'
+  const mint = vi.fn(async () => forged)
 
   let revoked = false
 
-  const probe = async (address: string, hints: { id: string }) => {
-    if (address !== lan || (revoked && hints.id === 'owl.opt-in')) {
+  const probe = async (address: string, hints: { id: string; identity_key: string }) => {
+    if (address !== lan || (revoked && hints.id === 'owl.opt-in' && hints.identity_key === 'key')) {
       throw Error()
     }
   }

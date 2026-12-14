@@ -38,13 +38,16 @@ function routeName(url: URL) {
 export class DeviceRoutes {
   private hints?: RouteHints
   private rows: Probe[] = []
-  private preferred?: string
+  private attempted = new Set<string>()
 
   get hasAlternatives() {
     return !!this.hints
   }
 
   report(send: (params: { routes: Probe[] }) => Promise<unknown>) {
+    // Both clients report once the socket has opened or resumed.
+    this.attempted.clear()
+
     if (this.rows.length > 1) {
       void send({ routes: this.rows }).catch(() => {})
     }
@@ -58,7 +61,6 @@ export class DeviceRoutes {
   ) {
     const original = new URL(saved).origin
     const known = this.hints
-    const prior = this.preferred
 
     const candidates = async (hints: RouteHints) => {
       const origins = new Set([original])
@@ -120,14 +122,14 @@ export class DeviceRoutes {
     // an eligible route lets it serve the next proof-bound ticket request.
     let probes = known ? await candidates(known) : []
 
-    const fastest = (skip?: string) =>
+    const eligible = () =>
       probes
-        .filter(p => p.row.state === 'standby' && p.origin !== skip)
-        .sort((a, b) => a.row.latency_ms! - b.row.latency_ms!)[0]?.origin
+        .filter(p => p.row.state === 'standby')
+        .sort((a, b) => a.row.latency_ms! - b.row.latency_ms!)
 
-    const issuer =
+    let issuer =
       probes.find(p => p.origin === original && p.row.state === 'standby')?.origin ??
-      fastest() ??
+      eligible()[0]?.origin ??
       original
 
     let result: SocketTicket
@@ -139,11 +141,13 @@ export class DeviceRoutes {
         throw error
       }
 
+      issuer = original
       result = await mint(original)
     }
 
-    this.hints = result.routes
-    const hints = result.routes
+    // Only the paired origin may rotate the verification key, opt-in or
+    // address list. A verified alternate supplies just the single-use ticket.
+    const hints = issuer === original ? result.routes : known
 
     if (!hints || !Array.isArray(hints.origins) || !hints.identity_key || !hints.id) {
       this.rows = []
@@ -151,6 +155,8 @@ export class DeviceRoutes {
 
       return { origin: original, ticket: result.ticket }
     }
+
+    this.hints = hints
 
     if (
       !known ||
@@ -163,9 +169,15 @@ export class DeviceRoutes {
       probes = await candidates(hints)
     }
 
-    // A reachable HTTP service may still refuse the socket upgrade.
-    const selected = (retry && fastest(prior)) || fastest() || original
-    this.preferred = selected
+    // Try every verified route before repeating a failed socket upgrade.
+    const ranked = eligible()
+
+    if (!retry || ranked.every(p => this.attempted.has(p.origin))) {
+      this.attempted.clear()
+    }
+
+    const selected = ranked.find(p => !this.attempted.has(p.origin))?.origin ?? original
+    this.attempted.add(selected)
     const active = probes.find(p => p.origin === selected)
     this.rows = active
       ? [{ ...active.row, state: 'active' }, ...probes.filter(p => p !== active).map(p => p.row)]

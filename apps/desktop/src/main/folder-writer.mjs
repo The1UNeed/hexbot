@@ -25,16 +25,30 @@ function writable(root, parent, file) {
   )
 }
 
-process.once('message', ({ root, parent, id, file, content, previous, bypass }) => {
+process.once('message', ({ root, rootId, parent, id, file, content, previous, bypass }) => {
+  const pinned = () =>
+    identity(stat(root)) === rootId &&
+    identity(stat('.')) === id &&
+    identity(stat(parent)) === id &&
+    fs.realpathSync.native(parent) === parent
+
+  // A writable directory permits renaming over a read-only file. Require
+  // permission on the original, too, without truncating or following a link.
+  let mode
   const current = () => {
+    if (!pinned()) return false
     const entry = stat(file)
-    return (
-      identity(stat('.')) === id &&
-      identity(stat(parent)) === id &&
-      fs.realpathSync.native(parent) === parent &&
-      identity(entry) === previous &&
-      (!entry || (entry.isFile() && entry.nlink === 1n))
-    )
+    if (!previous) return !entry
+    if (!entry?.isFile() || entry.nlink !== 1n || identity(entry) !== previous) return false
+    const { O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
+    const fd = fs.openSync(file, O_WRONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0))
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true })
+      mode = Number(opened.mode & 0o777n)
+      return identity(opened) === previous && opened.nlink === 1n && (mode & 0o222) !== 0
+    } finally {
+      fs.closeSync(fd)
+    }
   }
   const temp = '.hexbot-' + randomUUID()
   let staged
@@ -45,7 +59,7 @@ process.once('message', ({ root, parent, id, file, content, previous, bypass }) 
   try {
     if (
       basename(file) !== file ||
-      identity(stat('.')) !== id ||
+      !pinned() ||
       (!bypass && !writable(root, parent, file)) ||
       !current()
     ) {
@@ -57,8 +71,7 @@ process.once('message', ({ root, parent, id, file, content, previous, bypass }) 
     try {
       staged = identity(fs.fstatSync(fd, { bigint: true }))
       fs.writeFileSync(fd, content)
-      if (previous && process.platform !== 'win32')
-        fs.fchmodSync(fd, Number(stat(file).mode & 0o777n))
+      if (previous && process.platform !== 'win32') fs.fchmodSync(fd, mode)
       fs.fsyncSync(fd)
     } finally {
       fs.closeSync(fd)

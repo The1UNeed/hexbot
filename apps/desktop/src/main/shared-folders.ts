@@ -1,9 +1,9 @@
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
-import { lstat, open, opendir } from 'node:fs/promises'
+import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import policy from '../../../../backend/pi-runtime/credential-policy.json'
 import writer from './folder-writer.mjs?modulePath'
 
@@ -44,7 +44,7 @@ export async function selectedRoot(path: string, token: string, privatePaths: st
   return { id: randomUUID(), path, identity: identity(stat), scope: scopeOf(token) }
 }
 
-function protect(path: string, write: boolean) {
+async function protect(path: string, write: boolean) {
   const name = basename(path)
   const normalized = path.split(sep).join('/').toLowerCase() + '/'
   const protectedPaths = [
@@ -66,6 +66,14 @@ function protect(path: string, write: boolean) {
         policy.write.fileDeny.some(p => normalized.startsWith(p + '/'))))
   )
     throw privateFile()
+
+  // A home credential store may point to an ordinary-looking directory
+  // inside the selected project. Compare its target as well as its name.
+  const roots = write ? [...protectedPaths, ...policy.write.fileDeny] : protectedPaths
+  const targets = await Promise.all(
+    roots.map(p => realpath(resolve(homedir(), p)).catch(() => null))
+  )
+  if (targets.some(target => target && inside(target, path))) throw privateFile()
 }
 
 // Retain the identity of the exact directory that passed the walk.
@@ -140,7 +148,7 @@ export async function folderAction(
   const { path: parent, id } = await directory(root, parts)
   const path = file ? join(parent, file) : parent
   if (!inside(root.path, path)) throw changed()
-  if (args.bypass !== true) protect(path, write)
+  if (args.bypass !== true) await protect(path, write)
   still()
   if (listing) {
     const entries = []
@@ -166,6 +174,7 @@ export async function folderAction(
       parent,
       {
         root: root.path,
+        rootId: root.identity,
         parent,
         id,
         file,

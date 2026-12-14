@@ -557,13 +557,24 @@ pub fn forget_bot(home: &Path, bot: &str) -> Result<()> {
         .retain(|(h, b, _, _), _| !(h == home && b == bot));
     Ok(())
 }
+/// A fresh VM install can have a saved Terminal switch before Cua is set up.
+/// Show it in settings so the owner can revoke it. Runtime tools still use any().
+pub(crate) fn selected_vm_terminal(home: &Path, bot: &str) -> Result<bool> {
+    let grants = Grants::read(home, bot)?;
+    Ok(grants
+        .config
+        .as_ref()
+        .is_some_and(|c| c["defaults"][VM] == true)
+        && grants.has(VM, TERMINAL))
+}
+
 /// The bot settings' Terminal switch: on gives the bot the default
 /// environment when it has none; off takes every one.
 /// `give` false only takes away: a new bot's tool list never adds a
 /// computer setup said no to.
 pub fn sync_tools(home: &Path, bot: &str, terminal: bool, give: bool) -> Result<()> {
     migrate(home)?;
-    let have = any(home, bot, TERMINAL)?;
+    let have = any(home, bot, TERMINAL)? || selected_vm_terminal(home, bot)?;
     if terminal && !have && give {
         let computer = if default_vm(home, &configured(home)?.unwrap_or_default())? {
             VM

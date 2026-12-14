@@ -1,8 +1,18 @@
-import { mkdtemp, mkdir, symlink, link, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { renameSync, symlinkSync } from 'node:fs'
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  symlink,
+  link,
+  readFile,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
+import { mkdirSync, renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { selectedRoot, folderAction } from './shared-folders'
 import { ThisComputer, type ComputerHost } from './computer'
 
@@ -50,6 +60,8 @@ it('keeps a folder with its pairing across restarts and stops it with the tray',
 it('rejects links, protected files, escapes and a replacement root', async () => {
   const root = await selectedRoot(path, 'one', [])
   const read = (path: string) => folderAction(root, { operation: 'read_file', path }, () => {})
+  const write = (path: string) =>
+    folderAction(root, { operation: 'write_file', path, content: 'changed' }, () => {})
   await writeFile(join(temp, 'outside'), 'private')
   await writeFile(join(path, '.env'), 'secret')
   await link(join(temp, 'outside'), join(path, 'hard'))
@@ -65,23 +77,22 @@ it('rejects links, protected files, escapes and a replacement root', async () =>
   ]) {
     await expect(read(name)).rejects.toThrow()
   }
-  await expect(
-    folderAction(
-      root,
-      { operation: 'write_file', path: 'back/outside', content: 'changed' },
-      () => {}
-    )
-  ).rejects.toThrow()
+  await expect(write('back/outside')).rejects.toThrow()
   expect(await readFile(join(temp, 'outside'), 'utf8')).toBe('private')
+  if (process.platform !== 'win32') {
+    await symlink(join(path, 'child'), join(temp, '.aws'))
+    vi.stubEnv('HOME', temp)
+    try {
+      await expect(write('child/credentials')).rejects.toThrow('protected')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }
   await mkdir(join(path, '.git'))
   await writeFile(join(path, '.git', 'config'), '[core]\n  hooksPath = child\n')
-  await expect(
-    folderAction(
-      root,
-      { operation: 'write_file', path: 'child/pre-commit', content: 'new' },
-      () => {}
-    )
-  ).rejects.toThrow(process.platform === 'win32' ? 'read-only' : 'protected')
+  await expect(write('child/pre-commit')).rejects.toThrow(
+    process.platform === 'win32' ? 'read-only' : 'protected'
+  )
   await rename(path, path + '-old')
   await mkdir(path)
   await writeFile(join(path, 'file'), 'private')
@@ -103,6 +114,12 @@ it('publishes only complete saves inside the directory that was checked', async 
       },
       still
     )
+  if (process.platform !== 'win32') {
+    await chmod(file, 0o444)
+    await expect(save('note', () => {})).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('original')
+    await chmod(file, 0o600)
+  }
   let checks = 0
   await expect(
     save('note', () => {
@@ -112,6 +129,22 @@ it('publishes only complete saves inside the directory that was checked', async 
   expect(await readFile(file, 'utf8')).toBe('original')
   await save('note', () => {})
   expect(await readFile(file, 'utf8')).toBe('saved')
+  if (process.platform !== 'win32') {
+    checks = 0
+    await expect(
+      save('note', () => {
+        // Keep the verified parent inode, replace only the selected root.
+        if (++checks === 3) {
+          renameSync(path, path + '-original')
+          mkdirSync(path)
+          renameSync(join(path + '-original', 'child'), join(path, 'child'))
+        }
+      })
+    ).rejects.toThrow()
+    renameSync(join(path, 'child'), join(path + '-original', 'child'))
+    await rm(path, { recursive: true })
+    await rename(path + '-original', path)
+  }
   checks = 0
   await expect(
     save('new', () => {
