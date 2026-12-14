@@ -767,6 +767,7 @@ struct Endpoint {
     /// What else the app shares with bots: the Mac apps a user's Mac allows
     /// (`apple::APPS`), or a phone's calendar (`PHONE_CALENDAR`).
     shares: Vec<String>,
+    calendar_zone: Option<chrono_tz::Tz>,
     sender: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 type Pending = tokio::sync::oneshot::Sender<Result<Value>>;
@@ -1277,6 +1278,11 @@ pub fn attach(
                     os: os.clone(),
                     terminal,
                     desktop,
+                    calendar_zone: if p[PHONE_CALENDAR] == true {
+                        p["calendar_zone"].as_str().and_then(|s| s.parse().ok())
+                    } else {
+                        None
+                    },
                     shares,
                     sender,
                 },
@@ -1553,6 +1559,14 @@ fn online(home: &Path, device: &str) -> Option<(bool, bool, String, String)> {
         .get(&(home.to_owned(), device.to_owned()))
         .map(|e| (e.terminal, e.desktop, e.name.clone(), e.os.clone()))
 }
+/// Only the current connection knows the phone's calendar time zone.
+pub(crate) fn calendar_zone(home: &Path, computer: &str) -> Option<chrono_tz::Tz> {
+    lock()
+        .endpoints
+        .get(&(home.to_owned(), device_id(computer)?.to_owned()))?
+        .calendar_zone
+}
+
 /// What `device`'s app shares with bots now: Mac apps, or a phone's calendar.
 pub fn shared(home: &Path, device: &str) -> Vec<String> {
     lock()

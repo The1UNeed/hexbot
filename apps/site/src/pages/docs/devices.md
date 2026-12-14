@@ -16,7 +16,7 @@ You can also choose devices from the plugin or the bot's settings. When a device
 
 When more than one device shares a service, open it under **Sharing** and turn on **Prefer this device**. For example, prefer your iPhone for Location. Bots with access use it first when available. Naming another device in chat takes priority. A preference alone gives no bot access.
 
-Older grants marked **All sharing devices** include future devices. Turning one source off for that bot keeps only the other devices currently sharing that service. Hexbot asks you to confirm this change.
+Older grants marked **All sharing devices** include future devices. Turning one source off for that bot keeps access on other devices that share the service, including those currently offline. Newly paired devices need a separate grant. Hexbot asks you to confirm this change.
 
 ## Pause sharing or change one bot
 
@@ -30,7 +30,7 @@ Turn off **Allow bots to use this device** to pause all bots at once. You can re
 
 Choose **+**, then **Choose a device** to add its name and ID to your draft. This gives the bot a target for that message. For example, ask for nearby restaurants and let the bot get your location from your iPhone while you chat on your laptop.
 
-When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Health data. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
+When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Calendar and Health. A phone sharing Calendar supplies its time zone so the default week starts at midnight there. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
 
 ## Files and folders
 

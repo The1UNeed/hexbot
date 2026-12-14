@@ -377,6 +377,12 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
       },
       {
         license: 'MIT OR Apache-2.0',
+        name: 'chrono-tz',
+        packages: ['chrono-tz'],
+        repository: 'https://github.com/chronotope/chrono-tz'
+      },
+      {
+        license: 'MIT OR Apache-2.0',
         name: 'regex',
         packages: ['regex'],
         repository: 'https://github.com/rust-lang/regex'

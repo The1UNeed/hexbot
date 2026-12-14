@@ -10838,7 +10838,7 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
             "phone",
             1,
             tx,
-            &json!({"phone_location":true,"phone_calendar":true,"health_steps":true,"os":"iOS"}),
+            &json!({"phone_location":true,"phone_calendar":true,"calendar_zone":"Asia/Kathmandu","health_steps":true,"os":"iOS"}),
         )
         .unwrap();
         let s = runtime.open_session("alice", "owl", "first").await.unwrap();
@@ -10923,7 +10923,12 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
                     assert!(card["reason"].as_str().unwrap().contains(value));
                     chrono::DateTime::parse_from_rfc3339(value).unwrap()
                 };
-                assert_eq!(bound("to") - bound("from"), chrono::Duration::days(7));
+                let start = bound("from");
+                assert_eq!(
+                    start.with_timezone(&chrono_tz::Asia::Kathmandu).time(),
+                    chrono::NaiveTime::MIN
+                );
+                assert_eq!(bound("to") - start, chrono::Duration::days(7));
             }
             if args["operation"] == "samples" {
                 assert_eq!(input["start"], "2026-01-01T00:00:00.000Z");

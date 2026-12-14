@@ -169,6 +169,11 @@ describe('what this phone shares', () => {
       phone_calendar: false,
       phone_location: true
     })
+    await offerPhone(rpc, { ...on, calendar: true })
+    expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({
+      phone_calendar: true,
+      calendar_zone: Intl.DateTimeFormat().resolvedOptions().timeZone
+    })
   })
 
   it('scopes Health to this pairing and discards a reading revoked in flight', async () => {

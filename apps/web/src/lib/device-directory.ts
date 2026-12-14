@@ -199,7 +199,7 @@ export function findDevices(entries: DeviceEntry[], search: string) {
 }
 
 export const scopeWarning =
-  'This bot can currently use every device sharing this service. It will keep access only on the other devices sharing it right now. Offline and future devices will need a separate grant.'
+  'This bot can currently use every device sharing this service. It will keep access on the other devices that share it, including those currently offline. New devices will need a separate grant.'
 
 export const accessModes = [
   { key: 'blocked', label: 'No access' },

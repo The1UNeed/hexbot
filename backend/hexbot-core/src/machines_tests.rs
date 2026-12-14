@@ -4695,6 +4695,27 @@ async fn service_sources_are_distinct_from_terminal_and_rechecked_at_dispatch() 
     unrelated["bot"] = json!("owl");
     change(unrelated).await.unwrap();
     assert!(crate::connectors::enabled(h, "owl", "phone_calendar").unwrap());
+    // Both phones disconnect. Removing one must keep the other, even
+    // though no phone is currently offering Calendar.
+    db::open(h).unwrap().execute("INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('second','Second','ios','h5','alice',3)", []).unwrap();
+    for phone in ["second", "phone"] {
+        attach(
+            h,
+            "alice",
+            phone,
+            3,
+            tx.clone(),
+            &json!({"phone_calendar":true,"phone_location":true}),
+        )
+        .unwrap();
+        detach(h, phone, 3);
+    }
+    let mut revoke = grant("phone_calendar", "device:second", false);
+    revoke["bot"] = json!("owl");
+    change(revoke).await.unwrap();
+    assert!(crate::device_access::check(h, "owl", "phone_calendar", "device:second").is_err());
+    assert!(crate::device_access::check(h, "owl", "phone_calendar", "device:phone").is_ok());
+    forget_device(h, "alice", "second").unwrap();
     // Legacy plugin grants cover all sources until the owner narrows them.
     crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
     detach(h, "mac", 1);
@@ -4722,6 +4743,9 @@ async fn service_sources_are_distinct_from_terminal_and_rechecked_at_dispatch() 
     assert!(crate::device_access::check(h, "owl", "location", "device:phone").is_ok());
     forget_device(h, "alice", "phone").unwrap();
     assert!(!crate::connectors::enabled(h, "fox", "location").unwrap());
+    // The mini was already offline when the Mac was removed.
+    assert!(crate::device_access::check(h, "owl", "location", "device:mini").is_ok());
+    forget_device(h, "alice", "mini").unwrap();
     assert!(!crate::connectors::enabled(h, "owl", "location").unwrap());
 }
 

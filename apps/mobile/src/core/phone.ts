@@ -138,6 +138,7 @@ export async function offerPhone(rpc: Rpc, shares: PhoneShares): Promise<void> {
       ? Object.fromEntries(healthKeys.filter(key => shares[key]).map(key => [key, true]))
       : {}),
     phone_calendar: shares.calendar,
+    ...(shares.calendar && { calendar_zone: zone() }),
     ...(Platform.OS === 'ios' && shares.health && { phone_health: true }),
     phone_location: shares.location
   })

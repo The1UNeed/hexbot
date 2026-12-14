@@ -325,6 +325,21 @@ pub(crate) fn live(home: &Path, devices: &[Value]) -> Result<BTreeMap<&'static s
     Ok(out)
 }
 
+// Last offers come only from clients that are still paired. They preserve
+// existing grants across disconnections, never authorize a new request.
+fn remembered(root: &Value, devices: &[Value], service: &str) -> Vec<String> {
+    devices
+        .iter()
+        .filter(|d| d["platform"] != "local")
+        .filter_map(|d| d["id"].as_str().map(machines::device_computer))
+        .filter(|target| {
+            root["computers"][target]["services"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == service))
+        })
+        .collect()
+}
+
 /// Include suspended sources with saved grants. A phone never needs to appear
 /// in the list of computers that can execute commands.
 pub(crate) fn list(home: &Path, devices: &[Value], bots: &[String]) -> Result<Vec<Value>> {
@@ -369,18 +384,11 @@ pub(crate) fn list(home: &Path, devices: &[Value], bots: &[String]) -> Result<Ve
                 all.push(bot);
             }
         }
-        // A disconnected source is still visible for revoking legacy and
-        // inherited access, but cannot receive new grants while offline.
-        for device in devices {
-            let Some(key) = device["id"].as_str() else {
-                continue;
-            };
-            let target = machines::device_computer(key);
-            let entry = &root["computers"][&target];
-            if (!all.is_empty() || entry["full"].as_array().is_some_and(|v| !v.is_empty()))
-                && entry["services"]
+        for target in remembered(&root, devices, id) {
+            if !all.is_empty()
+                || root["computers"][&target]["full"]
                     .as_array()
-                    .is_some_and(|ids| ids.iter().any(|v| v == id))
+                    .is_some_and(|v| !v.is_empty())
             {
                 targets.push(target);
             }
@@ -455,15 +463,9 @@ pub(crate) async fn grant(home: &Path, owner: &str, p: &Value) -> Result<Value> 
             "Turn on sharing for this service on that device first.",
         ));
     }
-    // An offline offer can be removed from a legacy grant. Never add other
-    // offline sources to the list of devices that retain access.
-    if !on
-        && common::read_config_cached(home)?["computers"][target]["services"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|v| v == id))
-    {
-        sources.push(target.to_owned());
-    }
+    // Narrow a legacy all-devices grant to the other known sources.
+    // The live check above still applies when adding access.
+    sources.extend(remembered(&common::read_config_cached(home)?, &devices, id));
     connectors::set_device_source(home, bot, id, target, on, &sources)?;
     if !on && let Some(device) = machines::device_id(target) {
         machines::cancel_service(home, bot, id, Some(device));

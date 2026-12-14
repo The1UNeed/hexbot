@@ -153,9 +153,12 @@ the same on both apps.
   then chooses which bots may use it. The same grants appear under the
   device, the plugin and the bot. A Mac can share Notes with one bot
   without sharing a terminal. Phones can share calendar and location.
+  The phone supplies its time zone with Calendar. Freeze default time ranges
+  before asking for approval so the request covers exactly the dates shown.
   An unavailable source keeps its grants and the owner can revoke them.
   Older device plugins cover all sharing devices until the owner narrows
-  them. A named source must never silently resolve to another device.
+  them. Revoking one source preserves the other known sources, including
+  those offline. A named source must never silently resolve to another device.
   A preferred source wins among available, authorized devices when the
   user leaves the choice open. A preference grants no permissions.
 - **Bot access** is per bot and device. Custom uses individual grants.

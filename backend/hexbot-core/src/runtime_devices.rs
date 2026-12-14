@@ -82,6 +82,40 @@ fn read_input(op: &str, input: &Value) -> Result<Value> {
     )
 }
 
+fn calendar_scope(home: &Path, target: &str, service: &str, data: &mut Value) -> Result<String> {
+    // Freeze the default week before the card is shown, even
+    // if the owner answers after midnight on the other device.
+    if service == phone::CONNECTOR && data["from"].is_null() {
+        let zone = machines::calendar_zone(home, target).ok_or_else(|| {
+            Error::new(
+                4202,
+                "Specify a start date. This phone hasn't shared its time zone.",
+            )
+        })?;
+        // Phone Calendar starts today at local midnight and
+        // defaults to seven elapsed days, including across DST.
+        let midnight = chrono::Utc::now()
+            .with_timezone(&zone)
+            .date_naive()
+            .and_time(chrono::NaiveTime::MIN)
+            .and_local_timezone(zone)
+            .earliest()
+            .ok_or_else(|| Error::new(4202, "Specify a Calendar start time for this date."))?;
+        data["from"] = json!(midnight.to_rfc3339());
+    }
+    let bound = |key: &str| {
+        if data[key].is_null() {
+            Ok(None)
+        } else {
+            required(data, key).map(Some)
+        }
+    };
+    let (from, to) = crate::calendar::Span::new(bound("from")?, bound("to")?)?.device_bounds();
+    data["from"] = json!(from);
+    data["to"] = json!(to);
+    Ok(format!("List events from {from} to {to}."))
+}
+
 fn denied() -> Error {
     Error::new(
         4302,
@@ -249,20 +283,7 @@ impl Runtime {
                 _ => {
                     let calendar = category == "calendar" && op == "list";
                     let mut detail = if calendar {
-                        // Freeze the default week before the card is shown, even
-                        // if the owner answers after midnight on the other device.
-                        let bound = |key: &str| {
-                            if data[key].is_null() {
-                                Ok(None)
-                            } else {
-                                required(&data, key).map(Some)
-                            }
-                        };
-                        let (from, to) = crate::calendar::Span::new(bound("from")?, bound("to")?)?
-                            .device_bounds();
-                        data["from"] = json!(from);
-                        data["to"] = json!(to);
-                        format!("List events from {from} to {to}.")
+                        calendar_scope(&self.home, target, service, &mut data)?
                     } else {
                         format!("Requested operation · {op}")
                     };
