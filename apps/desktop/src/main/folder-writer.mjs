@@ -55,6 +55,9 @@ process.once('message', ({ root, rootId, parent, id, file, content, previous, by
   const cleanup = () => {
     if (staged && identity(stat(temp)) === staged) fs.unlinkSync(temp)
   }
+  const failed = error => {
+    if (error.code === 'EACCES' || error.code === 'EPERM') process.send('permission')
+  }
   process.once('disconnect', cleanup)
   try {
     if (
@@ -82,13 +85,16 @@ process.once('message', ({ root, rootId, parent, id, file, content, previous, by
         if (previous) fs.renameSync(temp, file)
         else fs.linkSync(temp, file)
         process.send('done')
+      } catch (error) {
+        failed(error)
       } finally {
         cleanup()
         process.disconnect()
       }
     })
     process.send('ready')
-  } catch {
+  } catch (error) {
+    failed(error)
     cleanup()
     process.disconnect()
   }

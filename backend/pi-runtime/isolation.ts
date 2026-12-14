@@ -21,7 +21,7 @@ export const userHomes = () => [...new Set(process.platform === 'win32'
   ? [process.env.USERPROFILE, process.env.HOME, homedir()].filter((path): path is string => !!path)
   : [homedir()])];
 export const policyRoots = (entry: string) => isAbsolute(entry) ? [entry] : userHomes().map(home => join(home, entry));
-export const policyRoot = (entry: string) => policyRoots(entry)[0];
+export const policyRoot = (entry: string) => policyRoots(entry)[0]!;
 export const WINDOWS_ISOLATION_UNAVAILABLE = 'Windows tool isolation is not implemented. Auto and Manual cannot run local commands, code, or file tools on Windows, including approved full_access requests. Windows remains unsupported. Bypass has no sandbox or credential protection.';
 export function requireSupportedExecution(): void {
   if (process.platform === 'win32') throw new Error(WINDOWS_ISOLATION_UNAVAILABLE);
@@ -74,13 +74,13 @@ export const isolationAvailable = () => process.platform === 'darwin' || !!probe
 // A path that does not exist yet resolves through its existing parent, and a
 // dangling link to where its target would be.
 const LINK_HOPS = 40;
-function realRoot(path: string, hops = 0): string {
+export function realRoot(path: string, hops = 0): string {
   try { return realpathSync.native(path); }
   catch (error: any) {
     if (error.code !== 'ENOENT' || dirname(path) === path) throw error;
     let link: string | undefined;
     try { if (hops < LINK_HOPS && lstatSync(path).isSymbolicLink()) link = readlinkSync(path); } catch { /* Not there. */ }
-    if (link !== undefined) return realRoot(link.startsWith('/') ? link : realRoot(dirname(path)) + '/' + link, hops + 1);
+    if (link !== undefined) return realRoot(isAbsolute(link) ? link : realRoot(dirname(path)) + '/' + link, hops + 1);
     return join(realRoot(dirname(path)), basename(path));
   }
 }
@@ -265,7 +265,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     const queue = [...dirs.flatMap(dir => [join(dir, 'config'), join(dir, 'config.worktree')]).map(file => ({file, depth: 0, user: false})), ...globalGitConfigs().map(file => ({file, depth: 0, user: true}))];
     const visited = new Set<string>(), own = new Set<string>();
     for (let i = 0; i < queue.length; i++) {
-      const {file, depth, user} = queue[i];
+      const {file, depth, user} = queue[i]!;
       const {real, found} = configAt(file);
       if (visited.has(real)) continue;
       visited.add(real);
@@ -296,7 +296,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     if (!statSync(path, {throwIfNoEntry: false})?.isDirectory()) {
       const pointer = regularFile(path)?.toString('utf8').match(/^gitdir:\s*(.+)\s*$/m);
       if (!pointer) return; // Cache markers and other files stay locked.
-      dir = pointerTarget(dirname(path), pointer[1].trim());
+      dir = pointerTarget(dirname(path), pointer[1]!.trim());
       add(git, dir);
     }
     const common = regularFile(join(dir, 'commondir'))?.toString('utf8').trim();
@@ -337,7 +337,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
   }
   let entriesLeft = limit * WORKSPACE_ENTRIES;
   for (let i = 0; i < queue.length && !exhausted; i++) {
-    const {dir, depth} = queue[i];
+    const {dir, depth} = queue[i]!;
     if (seen.has(dir)) continue;
     if (seen.size >= limit) { exhausted = true; break; }
     seen.add(dir);

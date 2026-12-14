@@ -59,6 +59,10 @@ export class DeviceRoutes {
     verify: (origin: string, hints: RouteHints) => Promise<void>,
     retry = false
   ) {
+    if (!retry) {
+      this.attempted.clear()
+    }
+
     const original = new URL(saved).origin
     const known = this.hints
 
@@ -172,7 +176,7 @@ export class DeviceRoutes {
     // Try every verified route before repeating a failed socket upgrade.
     const ranked = eligible()
 
-    if (!retry || ranked.every(p => this.attempted.has(p.origin))) {
+    if (ranked.every(p => this.attempted.has(p.origin))) {
       this.attempted.clear()
     }
 

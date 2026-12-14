@@ -84,6 +84,14 @@ it('rejects links, protected files, escapes and a replacement root', async () =>
     vi.stubEnv('HOME', temp)
     try {
       await expect(write('child/credentials')).rejects.toThrow('protected')
+      const target = join(path, 'Login')
+      await symlink(target, join(temp, '.netrc'))
+      await expect(write('Login')).rejects.toThrow('protected')
+      if (process.platform === 'darwin') {
+        await writeFile(target, 'secret')
+        await expect(read('login')).rejects.toThrow('protected')
+        await expect(write('login')).rejects.toThrow('protected')
+      }
     } finally {
       vi.unstubAllEnvs()
     }
@@ -116,7 +124,7 @@ it('publishes only complete saves inside the directory that was checked', async 
     )
   if (process.platform !== 'win32') {
     await chmod(file, 0o444)
-    await expect(save('note', () => {})).rejects.toThrow()
+    await expect(save('note', () => {})).rejects.toThrow(/does not allow|protected/)
     expect(await readFile(file, 'utf8')).toBe('original')
     await chmod(file, 0o600)
   }
