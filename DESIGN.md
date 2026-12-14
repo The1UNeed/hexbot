@@ -153,7 +153,8 @@ the same on both apps.
   latency, standby routes and failed probes. Paired apps check only addresses
   advertised by the daemon. Verify a signed challenge before using a new
   route. Prefer the lowest latency at connection time and preserve a live
-  chat. Switching from HTTPS to a direct HTTP route requires opt-in.
+  chat. Switching from HTTPS to a direct HTTP route requires a fresh
+  signed check of this pairing’s opt-in before sending credentials.
 - **Sharing** has two decisions. The owner offers a capability on a device,
   then chooses which bots may use it. The same grants appear under the
   device, the plugin and the bot. A Mac can share Notes with one bot
@@ -189,7 +190,8 @@ the same on both apps.
   absolute path on the source. Sharing a folder grants no terminal or
   screen access. Shared folders include
   existing and future subfolders and allow changes to the originals.
-  Existing file protections still apply. A device selection includes its
+  Existing file protections still apply. Paired Windows folders are
+  read-only in Auto and Manual. A device selection includes its
   stable ID so two computers with the same name remain distinct.
   Bot settings and Devices both revoke access. Screenshots share only
   the selected pixels. Choosing an enabled skill or plugin inserts a

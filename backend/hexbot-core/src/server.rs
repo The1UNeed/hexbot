@@ -1858,6 +1858,12 @@ async fn login(
         Err(e) => http_error(e),
     }
 }
+// A public probe can check this pairing's current opt-in without sending its
+// device id or credentials. A daemon restart invalidates the opaque handle.
+fn lan_check(app: &App, target: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(format!("{}:{target}", app.events.epoch())))
+}
+
 /// Host is lower-case, without a trailing DNS dot or the default HTTP(S) port.
 /// Forwarded headers are deliberately ignored.
 async fn connect_identity(
@@ -1884,9 +1890,25 @@ async fn connect_identity(
     if let Some(port) = host.port_u16().filter(|p| !matches!(p, 80 | 443)) {
         normalized.push_str(&format!(":{port}"));
     }
-    if query.get("route").is_some_and(|s| s == "1") {
-        let proof =
-            services::signed_identity(&app.route_key, app.events.epoch(), &normalized, nonce);
+    if let Some(route) = query.get("route") {
+        let mut scope = app.events.epoch().to_owned();
+        if route != "1" {
+            let allowed = route.len() == 43
+                && common::read_config_cached(&app.home).is_ok_and(|c| {
+                    c["computers"].as_object().is_some_and(|entries| {
+                        entries.iter().any(|(target, settings)| {
+                            settings["direct_lan"] == true && lan_check(&app, target) == *route
+                        })
+                    })
+                });
+            if !allowed {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            // A plain identity proof cannot be substituted for a consent proof.
+            scope.push('.');
+            scope.push_str(route);
+        }
+        let proof = services::signed_identity(&app.route_key, &scope, &normalized, nonce);
         return ([("cache-control", "no-store")], Json(proof)).into_response();
     }
     match services::identity_response(&app.home, &normalized, nonce).await {
@@ -2029,7 +2051,7 @@ fn route_hints(app: &App, device: &Value) -> Option<Value> {
         .is_some_and(|c| c["computers"][&target]["direct_lan"] == true);
     Some(
         json!({"id":app.events.epoch(),"identity_key":URL_SAFE_NO_PAD.encode(app.route_key.public_key().as_ref()),
-        "origins":origins,"direct_lan":lan}),
+        "origins":origins,"direct_lan":lan,"lan_check":lan.then(|| lan_check(app,&target))}),
     )
 }
 
@@ -3247,15 +3269,34 @@ mod auth_tests {
         let nonce = URL_SAFE_NO_PAD.encode([3u8; 32]);
         let mut headers = HeaderMap::new();
         headers.insert("host", "192.168.1.2:9119".parse().unwrap());
-        let response = connect_identity(
-            State(app),
-            headers,
-            Query(HashMap::from([
-                ("nonce".into(), nonce.clone()),
-                ("route".into(), "1".into()),
-            ])),
-        )
-        .await;
+        let probe = |route: &str| {
+            connect_identity(
+                State(app.clone()),
+                headers.clone(),
+                Query(HashMap::from([
+                    ("nonce".into(), nonce.clone()),
+                    ("route".into(), route.to_owned()),
+                ])),
+            )
+        };
+        let allow = |on| {
+            common::update_config(&app.home, |cfg| {
+                cfg["computers"]["device:test"]["direct_lan"] = json!(on);
+                Ok(())
+            })
+            .unwrap()
+        };
+        allow(true);
+        let enabled = route_hints(&app, &json!({"id":"test","jkt":"paired"})).unwrap();
+        let check = enabled["lan_check"].as_str().unwrap();
+        assert_eq!(
+            probe(&lan_check(&app, "device:other")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = probe(check).await;
+        allow(false);
+        assert_eq!(probe(check).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(probe("1").await.status(), StatusCode::OK);
         let proof: Value = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), 4096)
                 .await
@@ -3273,7 +3314,7 @@ mod auth_tests {
             .unwrap();
         let message = |host: &str| {
             format!(
-                "hexbot-identity-v1\n{}\n{host}\n{nonce}",
+                "hexbot-identity-v1\n{}.{check}\n{host}\n{nonce}",
                 hints["id"].as_str().unwrap()
             )
         };

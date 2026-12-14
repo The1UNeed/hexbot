@@ -104,6 +104,7 @@ export async function verifyDaemonIdentity(
     daemon_name?: string
     tunnel_hostname?: string
     identity_key?: string | null
+    lan_check?: string | null
   },
   routeFetch?: typeof fetch
 ): Promise<void> {
@@ -157,7 +158,7 @@ export async function verifyDaemonIdentity(
 
   try {
     response = await (routeFetch ?? fetch)(
-      `${origin}/api/connect/identity?nonce=${nonce}` + (routeFetch ? '&route=1' : ''),
+      `${origin}/api/connect/identity?nonce=${nonce}` + (routeFetch ? '&route=' + encodeURIComponent(daemon.lan_check ?? '1') : ''),
       {
         credentials: 'omit',
         redirect: 'error',

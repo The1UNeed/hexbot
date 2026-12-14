@@ -442,6 +442,12 @@ pub fn cua_here(home: &Path) -> Result<bool> {
     let env = crate::connectors::profile_credentials(home, home)?;
     Ok(crate::computers::command(&cfg, &env).is_some())
 }
+// Keep a fresh install's choice while Cua is unavailable. Older setups
+// without an explicit choice keep their existing fallback.
+fn default_vm(home: &Path, config: &Value) -> Result<bool> {
+    Ok(config[VM]["off"] != true && (config["defaults"][VM] == true || cua_here(home)?))
+}
+
 /// What a new bot gets on a daemon that keeps computers: the bots' computer
 /// when it can run; this computer's terminal as setup chose, or when there
 /// is no bots' computer and setup chose nothing; this computer's desktop
@@ -451,10 +457,8 @@ pub fn new_bot(home: &Path, bot: &str) -> Result<()> {
         return Ok(());
     };
     let defaults = &config["defaults"];
-    let vm = vm_usable(home)?;
-    // The explicit VM choice survives installing Cua later. Runtime capability
-    // checks still require it before offering tools.
-    if vm || (config[VM]["off"] != true && defaults[VM] == true) {
+    let vm = default_vm(home, &config)?;
+    if vm {
         set(home, VM, TERMINAL, bot, true)?;
     }
     // Setup's choice wins, a no included; without one, a bot that can't have
@@ -561,7 +565,11 @@ pub fn sync_tools(home: &Path, bot: &str, terminal: bool, give: bool) -> Result<
     migrate(home)?;
     let have = any(home, bot, TERMINAL)?;
     if terminal && !have && give {
-        let computer = if vm_usable(home)? { VM } else { HOST };
+        let computer = if default_vm(home, &configured(home)?.unwrap_or_default())? {
+            VM
+        } else {
+            HOST
+        };
         set(home, computer, TERMINAL, bot, true)?;
     } else if !terminal && have {
         // Only a switch that really goes off: a computer switched off leaves

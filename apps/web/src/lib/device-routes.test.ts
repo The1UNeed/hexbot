@@ -7,14 +7,25 @@ const other = 'http://192.168.7.20:9119'
 
 const ticket = (direct_lan: boolean) => ({
   ticket: 'one-time',
-  routes: { id: 'owl', identity_key: 'key', direct_lan, origins: [lan, other, paired] }
+  routes: {
+    id: 'owl',
+    identity_key: 'key',
+    direct_lan,
+    lan_check: direct_lan ? 'opt-in' : null,
+    origins: [lan, other, paired]
+  }
 })
 
 it('compares authenticated routes, requires opt-in and falls back if the upgrade fails', async () => {
   const picker = new DeviceRoutes()
 
+  let offline = false
+
   const probe = async (origin: string) => {
-    if (origin === other) {throw Error('Unrelated server')}
+    if (origin === (offline ? paired : other)) {
+      throw Error('Unrelated server')
+    }
+
     await new Promise(resolve => setTimeout(resolve, origin === lan ? 3 : 70))
   }
 
@@ -42,6 +53,14 @@ it('compares authenticated routes, requires opt-in and falls back if the upgrade
         ])
       })
     }
+
+    offline = true
+
+    for (const retry of [false, true]) {
+      const result = picker.dial(paired, async () => ticket(true), probe, retry)
+      await vi.runAllTimersAsync()
+      expect((await result).origin).toBe(retry ? other : lan)
+    }
   } finally {
     vi.useRealTimers()
   }
@@ -55,12 +74,26 @@ it('uses a fresh identity proof for failover and forgets withdrawn routes', asyn
   )
   const mint = vi.fn(async () => ticket(true))
 
-  const result = await picker.dial(paired, mint, async address => {
-    if (address !== lan) {throw Error()}
-  })
+  let revoked = false
+
+  const probe = async (address: string, hints: { id: string }) => {
+    if (address !== lan || (revoked && hints.id === 'owl.opt-in')) {
+      throw Error()
+    }
+  }
+
+  const result = await picker.dial(paired, mint, probe)
 
   expect(result.origin).toBe(lan)
   expect(mint).toHaveBeenCalledWith(lan)
+  revoked = true
+
+  const unavailable = vi.fn(async () => {
+    throw Error('HTTPS offline')
+  })
+
+  await expect(picker.dial(paired, unavailable, probe)).rejects.toThrow('HTTPS offline')
+  expect(unavailable.mock.calls).toEqual([[paired]])
   await picker.dial(
     paired,
     async () => ({ ticket: 'old-daemon' }),

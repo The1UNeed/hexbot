@@ -1,9 +1,11 @@
+import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, opendir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import policy from '../../../../backend/pi-runtime/credential-policy.json'
+import writer from './folder-writer.mjs?modulePath'
 
 export interface SharedRoot {
   id: string
@@ -58,23 +60,56 @@ function protect(path: string, write: boolean) {
     (new RegExp(policy.secretFile, 'i').test(name) &&
       !new RegExp(policy.secretFileExample, 'i').test(name)) ||
     protectedPaths.some(p => normalized.includes('/' + p.toLowerCase() + '/')) ||
-    (write && normalized.includes('.git/'))
+    (write &&
+      (normalized.includes('.git/') ||
+        normalized.includes('/node_modules/') ||
+        policy.write.fileDeny.some(p => normalized.startsWith(p + '/'))))
   )
     throw privateFile()
 }
 
-// Check each directory separately. Verify the open handle before reading or
-// truncating, including on Windows where O_NOFOLLOW isn't available.
+// Retain the identity of the exact directory that passed the walk.
 async function directory(root: SharedRoot, parts: string[]) {
   let path = root.path
-  const stat = await lstat(path, { bigint: true })
+  let stat = await lstat(path, { bigint: true })
   if (!stat.isDirectory() || identity(stat) !== root.identity) throw changed()
   for (const part of parts) {
     path = join(path, part)
-    if (!(await lstat(path)).isDirectory()) throw changed()
+    stat = await lstat(path, { bigint: true })
+    if (!stat.isDirectory()) throw changed()
   }
   if (realpathSync.native(path) !== path) throw changed()
-  return path
+  return { path, id: identity(stat) }
+}
+
+// The operating system pins cwd for the lifetime of this write. Keep the
+// Electron process in its own directory. Check consent again before commit.
+async function replaceFile(parent: string, request: object, still: () => void) {
+  const child = fork(writer, [], {
+    cwd: parent,
+    execArgv: [],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    timeout: 30_000
+  })
+  return new Promise<{ written: true }>((resolve, reject) => {
+    let committed = false
+    child.on('error', reject)
+    child.on('close', () => (committed ? resolve({ written: true }) : reject(changed())))
+    child.on('message', message => {
+      if (message === 'done') committed = true
+      else if (message === 'ready') {
+        try {
+          still()
+          child.send('commit')
+        } catch (error) {
+          child.disconnect()
+          reject(error)
+        }
+      } else reject(privateFile())
+    })
+    child.send(request)
+  })
 }
 
 const limit = 256 * 1024
@@ -102,7 +137,7 @@ export async function folderAction(
     throw privateFile()
   const file = listing ? '' : parts.pop()
   if (!listing && !file) throw privateFile()
-  const parent = await directory(root, parts)
+  const { path: parent, id } = await directory(root, parts)
   const path = file ? join(parent, file) : parent
   if (!inside(root.path, path)) throw changed()
   if (args.bypass !== true) protect(path, write)
@@ -123,13 +158,26 @@ export async function folderAction(
     throw e
   })
   if (before && (!before.isFile() || before.nlink !== 1n)) throw privateFile()
-  const flags =
-    (write ? constants.O_WRONLY : constants.O_RDONLY) |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0) |
-    (before ? 0 : constants.O_CREAT | constants.O_EXCL)
   still()
-  const handle = await open(path, flags, 0o600)
+  if (write) {
+    if (process.platform === 'win32' && args.bypass !== true)
+      throw new Error('Shared folders on Windows are read-only in Auto and Manual.')
+    return replaceFile(
+      parent,
+      {
+        root: root.path,
+        parent,
+        id,
+        file,
+        content,
+        bypass: args.bypass === true,
+        previous: before && identity(before)
+      },
+      still
+    )
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const handle = await open(path, flags)
   try {
     const stat = await handle.stat({ bigint: true })
     if (
@@ -142,11 +190,6 @@ export async function folderAction(
       throw changed()
     await directory(root, parts)
     still()
-    if (write) {
-      await handle.truncate(0)
-      await handle.writeFile(content as string)
-      return { written: true }
-    }
     const data = Buffer.alloc(limit + 1)
     const { bytesRead } = await handle.read(data, 0, data.length, 0)
     if (bytesRead > limit || data.subarray(0, bytesRead).includes(0))

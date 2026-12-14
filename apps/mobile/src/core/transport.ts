@@ -180,7 +180,7 @@ export async function gatewayAddress(
         async (address, hints) => {
           const nonce = base64url(Crypto.getRandomBytes(32))
           const body = await request<Record<string, unknown>>(
-            address + '/api/connect/identity?route=1&nonce=' + nonce,
+            address + '/api/connect/identity?route=' + encodeURIComponent(hints.lan_check ?? '1') + '&nonce=' + nonce,
             { credentials: 'omit' },
             950
           )

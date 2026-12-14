@@ -22,7 +22,7 @@ Older grants marked **All sharing devices** include future devices. Turning one 
 
 Open **Connection** to see the current route and its latency. A paired app can compare the daemon’s LAN, Tailscale and Hex Connect addresses. It checks the daemon’s signature at each address and chooses a fast verified route when connecting or reconnecting. Standby routes are alternatives for that pairing. An open chat stays on its current connection.
 
-If you paired over HTTPS, **Allow direct LAN from Hex Connect** is off by default. Turn it on only on networks you trust. A direct LAN route may carry chat and device data without encryption. This setting applies on the next connection. Browser sessions using a sign-in cookie stay on their original address.
+If you paired over HTTPS, **Allow direct LAN from Hex Connect** is off by default. Turn it on only on networks you trust. A direct LAN route may carry chat and device data without encryption. This setting applies on the next connection. The app checks the current permission with the daemon before sending credentials over a direct route. Browser sessions using a sign-in cookie stay on their original address.
 
 ## Pause sharing or change one bot
 
@@ -52,7 +52,7 @@ For a paired desktop, open the chat in the Hexbot app on that computer. Choose *
 
 Revoke a bot’s grant in its settings or in **Devices** on any client. To withdraw the folder from everyone, open **Devices** on the source computer and choose **Stop sharing** beside it. The tray’s Stop action also removes folder offers.
 
-The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. Auto and Manual still protect credentials and Git metadata. On the computer running Hexbot, a bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
+The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. Auto and Manual still protect credentials and Git metadata. In those modes, folders shared by a Windows app are read-only. On the computer running Hexbot, a bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
 
 ## CalDAV calendar
 

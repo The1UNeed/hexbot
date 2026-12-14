@@ -732,7 +732,7 @@ export class ConnectionSupervisor {
       // once: they cannot both be given the same dead connection, and a
       // ticket nobody uses expires by itself.
       return await firstTicket(
-        Array.from({ length: attempt === 1 ? 1 : 2 }, () =>
+        Array.from({ length: attempt === 1 || this.routes.hasAlternatives ? 1 : 2 }, () =>
           resolveWsUrl(target, this.deps, timeoutMs, this.routes, attempt > 1)
         )
       )

@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, symlink, link, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -31,7 +32,13 @@ it('keeps a folder with its pairing across restarts and stops it with the tray',
   const app = load()
   expect(app.folders('one')).toEqual([{ id: root, name: 'Notes' }])
   expect(app.folders('two')).toEqual([])
-  const args = { root, path: 'child/new.txt', operation: 'write_file', content: 'hello' }
+  const args = {
+    root,
+    path: 'child/new.txt',
+    operation: 'write_file',
+    content: 'hello',
+    bypass: process.platform === 'win32'
+  }
   await expect(app.run({ kind: 'folder', token: 'two', args })).rejects.toThrow()
   await app.run({ kind: 'folder', token: 'one', args })
   expect(await readFile(join(path, args.path), 'utf8')).toBe('hello')
@@ -66,8 +73,53 @@ it('rejects links, protected files, escapes and a replacement root', async () =>
     )
   ).rejects.toThrow()
   expect(await readFile(join(temp, 'outside'), 'utf8')).toBe('private')
+  await mkdir(join(path, '.git'))
+  await writeFile(join(path, '.git', 'config'), '[core]\n  hooksPath = child\n')
+  await expect(
+    folderAction(
+      root,
+      { operation: 'write_file', path: 'child/pre-commit', content: 'new' },
+      () => {}
+    )
+  ).rejects.toThrow(process.platform === 'win32' ? 'read-only' : 'protected')
   await rename(path, path + '-old')
   await mkdir(path)
   await writeFile(join(path, 'file'), 'private')
   await expect(read('file')).rejects.toThrow()
+})
+
+it('publishes only complete saves inside the directory that was checked', async () => {
+  const root = await selectedRoot(path, 'one', [])
+  const file = join(path, 'child', 'note')
+  await writeFile(file, 'original')
+  const save = (name: string, still: () => void) =>
+    folderAction(
+      root,
+      {
+        operation: 'write_file',
+        path: 'child/' + name,
+        content: 'saved',
+        bypass: process.platform === 'win32'
+      },
+      still
+    )
+  let checks = 0
+  await expect(
+    save('note', () => {
+      if (++checks === 3) throw new Error('Stopped')
+    })
+  ).rejects.toThrow('Stopped')
+  expect(await readFile(file, 'utf8')).toBe('original')
+  await save('note', () => {})
+  expect(await readFile(file, 'utf8')).toBe('saved')
+  checks = 0
+  await expect(
+    save('new', () => {
+      if (++checks === 2) {
+        renameSync(join(path, 'child'), join(path, 'old'))
+        symlinkSync(temp, join(path, 'child'), 'junction')
+      }
+    })
+  ).rejects.toThrow()
+  await expect(readFile(join(temp, 'new'))).rejects.toMatchObject({ code: 'ENOENT' })
 })

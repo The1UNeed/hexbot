@@ -1082,15 +1082,22 @@ async fn a_teammate_gets_one_approved_read_in_the_parent_chat() {
             assert_eq!(result.unwrap_err().code, 4302);
             assert_eq!(
                 runtime
-                    .location_tool(&s, &json!({"action":"where"}))
+                    .share_device_read(&s, "fox", &args)
                     .await
                     .unwrap_err()
                     .code,
                 4302
             );
+            assert_eq!(
+                runtime
+                    .location_tool(&s, &json!({"action":"where"}))
+                    .await
+                    .unwrap()["place"]["city"],
+                "Auckland"
+            );
         }
     }
-    assert_eq!(requests.lock().unwrap().len(), 3);
+    assert_eq!(requests.lock().unwrap().len(), 4);
     assert!(crate::device_access::check(h, "fox", "location", "device:phone").is_err());
 }
 

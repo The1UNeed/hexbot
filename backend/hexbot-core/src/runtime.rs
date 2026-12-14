@@ -161,6 +161,8 @@ struct State {
     /// are not silently auto-allowed.
     denied: Vec<Value>,
     denied_services: Vec<String>,
+    // Per sender and turn, keyed by recipient, device and service.
+    denied_transfers: Vec<(String, String, String)>,
     read_device_data: bool,
     display: VecDeque<String>,
     /// Uploads waiting for the next prompt, in the order they arrived.
@@ -356,6 +358,7 @@ impl State {
         self.approved.clear();
         self.denied.clear();
         self.denied_services.clear();
+        self.denied_transfers.clear();
         self.read_device_data = false;
         std::mem::take(&mut self.reread)
     }
@@ -1997,6 +2000,7 @@ impl Runtime {
                 approved: Vec::new(),
                 denied: Vec::new(),
                 denied_services: Vec::new(),
+                denied_transfers: Vec::new(),
                 read_device_data: false,
                 display: VecDeque::new(),
                 staged: std::mem::take(&mut uploads.uploads),

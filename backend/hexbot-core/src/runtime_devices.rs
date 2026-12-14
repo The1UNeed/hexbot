@@ -161,15 +161,21 @@ impl Runtime {
         }
         let epoch = crate::computers::bot_delete_epoch(&self.home, to);
         let target = required(input, "device")?;
+        let service = required(input, "service")?;
         let check = || {
             common::bot_owner(&self.home, &s.owner, to)?;
             let permissions = access::summary(&self.home, target)?;
-            if machines::names(&permissions["blocked"])
+            let state = s.state.lock().unwrap();
+            if state
+                .denied_transfers
                 .iter()
-                .any(|bot| bot == to)
+                .any(|(bot, device, id)| bot == to && device == target && id == service)
+                || machines::names(&permissions["blocked"])
+                    .iter()
+                    .any(|bot| bot == to)
                 || permissions["paused"] == true
                 || crate::computers::bot_delete_epoch(&self.home, to) != epoch
-                || s.state.lock().unwrap().dialogs_cancelled()
+                || state.dialogs_cancelled()
             {
                 return Err(denied());
             }
@@ -415,11 +421,16 @@ impl Runtime {
                         .emit(&s.owner, None, "hexbot.connectors.changed", json!({}));
                 }
                 _ => {
-                    s.state
-                        .lock()
-                        .unwrap()
-                        .denied_services
-                        .push(category(service).to_owned());
+                    let mut state = s.state.lock().unwrap();
+                    if let Some((to, _)) = recipient {
+                        state.denied_transfers.push((
+                            to.to_owned(),
+                            target.to_owned(),
+                            service.to_owned(),
+                        ));
+                    } else {
+                        state.denied_services.push(category(service).to_owned());
+                    }
                     return Err(denied());
                 }
             }
