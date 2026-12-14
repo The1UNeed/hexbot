@@ -128,13 +128,15 @@ struct State {
     superseded: bool,
     /// Stop calls still cancelling dialogs, native tools or Pi itself.
     stops: usize,
-    /// Stop recovery owns admission until retained Pi input has been resubmitted.
+    /// Recovery owns admission until retained Pi input has been resubmitted.
     recovering: bool,
     stop_epoch: u64,
     inputs: VecDeque<PendingInput>,
     submitting: usize,
     /// Input that provisionally or actually owns the current Pi operation.
     input_run: Option<String>,
+    /// An older run ended while Pi was deciding whether to start a follow-up.
+    deferred_settlement: Option<(Option<identity::Ending>, bool)>,
     last_activity: f64,
     output: String,
     error: Option<String>,
@@ -187,8 +189,8 @@ struct State {
     /// per call ID for persisted tool rows.
     result_entries: HashMap<String, VecDeque<QueuedResult>>,
     unsaved: VecDeque<(Value, Option<String>, Option<Value>)>,
-    /// Something was added to the conversation outside the turn; clients
-    /// read it again once the turn ends.
+    /// Clients need another read when the turn ends, for an outside message
+    /// or a busy snapshot taken before Pi confirmed the prompt.
     reread: bool,
     /// The owner started this run with a message, such as Retry. Its start
     /// answers the section's failed turn; background and room runs do not.
@@ -337,6 +339,7 @@ impl State {
     /// added outside it meanwhile.
     fn end_turn(&mut self) -> bool {
         self.busy = false;
+        self.deferred_settlement = None;
         self.owner_run = false;
         self.announced = false;
         self.last_provider = None;
@@ -1978,6 +1981,7 @@ impl Runtime {
                 inputs: VecDeque::new(),
                 submitting: 0,
                 input_run: None,
+                deferred_settlement: None,
                 last_activity: common::now(),
                 output: String::new(),
                 error: None,
@@ -3112,6 +3116,8 @@ impl Runtime {
                         s.settled.send_modify(|v| *v += 1);
                     }
                     if !answered {
+                        drop(state);
+                        runtime.finish_after_preflight(&s)?;
                         return Err(error);
                     }
                     // A process exit that came first reported its own failed turn.
@@ -4415,7 +4421,13 @@ impl Runtime {
             result["busy"] = json!(busy);
             result["pending_requests"] = json!(pending);
             if busy {
-                let asks = Self::serialize_turn_asks(&s.state.lock().unwrap().turn_asks);
+                let mut state = s.state.lock().unwrap();
+                // An open chat sees busy before Pi accepts the prompt. If Pi
+                // refuses it, there will be no message.complete to clear it.
+                if !state.announced {
+                    state.reread = true;
+                }
+                let asks = Self::serialize_turn_asks(&state.turn_asks);
                 if !asks.is_empty() {
                     result["asks"] = json!(asks);
                 }
@@ -7047,6 +7059,166 @@ impl Runtime {
         }
         s.state.lock().unwrap().unsaved = unsaved;
     }
+    /// Called under event_gate after Pi's disposition or refusal is applied.
+    fn finish_after_preflight(&self, s: &Arc<Live>) -> Result<()> {
+        let deferred = s.state.lock().unwrap().deferred_settlement.take();
+        if let Some((ending, stopped)) = deferred {
+            self.finish_settlement(s, ending, stopped)?;
+        }
+        Ok(())
+    }
+
+    fn finish_settlement(
+        &self,
+        s: &Arc<Live>,
+        ending: Option<identity::Ending>,
+        stopped: bool,
+    ) -> Result<()> {
+        let fields = ending
+            .as_ref()
+            .map(|end| end.fields.clone())
+            .unwrap_or_else(|| json!({}));
+        let (text, error, pending, last_provider, last_model, superseded) = {
+            let mut state = s.state.lock().unwrap();
+            if !state.display.is_empty() {
+                // A newer prompt may already be starting. Only inputs Pi
+                // confirmed as queued belong to the run that just ended.
+                // During replay some inputs haven't been sent yet.
+                let queued = state.inputs.iter().filter(|input| {
+                    input.in_pi && input.queued && input.stop_epoch == state.stop_epoch
+                });
+                if queued.count() != state.display.len() {
+                    // Serial admission leaves at most one undecided input.
+                    // A started prompt takes over. A refusal or a queued
+                    // reply leaves this run responsible for closing.
+                    if state.submitting != 0
+                        && state.inputs.iter().any(|input| {
+                            input.in_pi
+                                && !input.queued
+                                && state.input_run.as_ref() != Some(&input.intent)
+                        })
+                    {
+                        state.deferred_settlement = Some((ending, stopped));
+                    }
+                    return Ok(());
+                }
+                // Pi can abort without a Stop and leave follow-ups in
+                // its queue. Finish this turn and replay them as on Stop.
+                state.display.clear();
+                if !state.recovering
+                    && let Some(runtime) = self.weak.upgrade()
+                {
+                    state.recovering = true;
+                    tokio::spawn(runtime.resume_stopped_inputs(s.clone()));
+                }
+            }
+            let superseded = std::mem::take(&mut state.superseded);
+            if superseded && state.error.as_deref() == Some("The turn was interrupted") {
+                state.error = None;
+            }
+            let last_provider = state.last_provider.take();
+            let last_model = state.last_model.take();
+            if s.end_turn(&mut state) {
+                self.reload(s);
+            }
+            // Waiters check busy under this lock: wake them again now
+            // that the run has ended, or they sleep through it.
+            s.run_ended.send_modify(|v| *v += 1);
+            state.last_activity = common::now();
+            // Pi sends no end event for tools cut short by an abort.
+            state.tool_started.clear();
+            state.tool_context.clear();
+            state.live_tool_contexts.clear();
+            (
+                ending
+                    .as_ref()
+                    .map_or_else(|| state.output.clone(), |end| end.text.clone()),
+                ending
+                    .as_ref()
+                    .map_or_else(|| state.error.clone(), |end| end.error.clone())
+                    // Hexbot stopped this run (Stop, a deadline, your next
+                    // message): it was interrupted, whatever words its abort
+                    // ended with, such as "This operation was aborted".
+                    .map(|e| {
+                        if stopped {
+                            "The turn was interrupted".into()
+                        } else {
+                            e
+                        }
+                    })
+                    .filter(|e| !(superseded && e == "The turn was interrupted")),
+                std::mem::take(&mut state.pending),
+                last_provider,
+                last_model,
+                superseded,
+            )
+        };
+        self.expired(s, pending);
+        match error.as_deref() {
+            Some("The turn was interrupted") => {}
+            Some(error) => {
+                let configured = Self::configured_provider(s);
+                let error_provider = last_provider.or_else(|| configured.clone());
+                let error_model = last_model.or_else(|| {
+                    (error_provider.as_deref() == configured.as_deref())
+                        .then(|| Self::configured_model(s))
+                        .flatten()
+                });
+                self.incident(s, error, error_provider.as_deref(), error_model.as_deref());
+            }
+            None => {
+                if !superseded && let Some(provider) = last_provider.as_deref() {
+                    let scope =
+                        crate::providers::bot_credential_scope(&self.home, &s.bot, provider);
+                    // Any real successful turn clears flap-guard state for this scope/model.
+                    crate::providers::note_provider_recovered(
+                        &self.home,
+                        provider,
+                        scope.as_deref(),
+                        last_model.as_deref(),
+                    );
+                    if let Ok(resolved) = crate::settings::resolve_provider_quota_incidents(
+                        &self.home,
+                        provider,
+                        Some(common::now()),
+                        scope.as_deref(),
+                        last_model.as_deref(),
+                        Some(&s.bot),
+                    ) && !resolved.is_empty()
+                    {
+                        crate::settings::emit_resolved_incidents(&self.events, &resolved);
+                    }
+                }
+                let _ = crate::settings::resolve_incidents(
+                    &self.home,
+                    &json!({"section_id":s.stored,"kind":"turn_failed"}),
+                );
+            }
+        }
+        let usage = store::usage(&self.home, &s.stored).unwrap_or_else(|error| {
+            eprintln!("Usage unavailable for {}: {}", s.stored, error.message);
+            json!({})
+        });
+        let now = common::now();
+        let stamped = self.mark_done(s, now, error.is_none() && !superseded && !stopped);
+        // A reply in a bot's own chat notifies every app, whichever chat it shows.
+        let chat = db::open(&self.home)
+            .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
+            .unwrap_or(false);
+        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now}), &fields));
+        self.emit_usage(s, false);
+        self.emit(s, "status.update", json!({"kind":"idle","text":""}));
+        s.settled.send_modify(|v| *v += 1);
+        stamped?;
+        self.events.emit(
+            &s.owner,
+            None,
+            "hexbot.sections.changed",
+            json!({"id":s.stored}),
+        );
+        Ok(())
+    }
+
     fn event(&self, s: &Arc<Live>, event: Value) -> Result<()> {
         let _gate = s.event_gate.lock().unwrap();
         if s.state.lock().unwrap().closed {
@@ -7062,6 +7234,9 @@ impl Runtime {
         match event["type"].as_str().unwrap_or("") {
             "hexbot_input_preflight" => {
                 self.accept_input(s, &event)?;
+                if matches!(event["disposition"].as_str(), Some("queued" | "handled")) {
+                    self.finish_after_preflight(s)?;
+                }
             }
             "agent_start" => {
                 let (owner_run, announced) = {
@@ -8313,120 +8488,7 @@ impl Runtime {
                     }
                     return Ok(());
                 }
-                let fields = ending
-                    .as_ref()
-                    .map(|end| end.fields.clone())
-                    .unwrap_or_else(|| json!({}));
-                let (text, error, pending, last_provider, last_model, superseded) = {
-                    let mut state = s.state.lock().unwrap();
-                    if !state.display.is_empty() {
-                        return Ok(());
-                    }
-                    let superseded = std::mem::take(&mut state.superseded);
-                    if superseded && state.error.as_deref() == Some("The turn was interrupted") {
-                        state.error = None;
-                    }
-                    let last_provider = state.last_provider.take();
-                    let last_model = state.last_model.take();
-                    if s.end_turn(&mut state) {
-                        self.reload(s);
-                    }
-                    // Waiters check busy under this lock: wake them again now
-                    // that the run has ended, or they sleep through it.
-                    s.run_ended.send_modify(|v| *v += 1);
-                    state.last_activity = common::now();
-                    // Pi sends no end event for tools cut short by an abort.
-                    state.tool_started.clear();
-                    state.tool_context.clear();
-                    state.live_tool_contexts.clear();
-                    (
-                        ending
-                            .as_ref()
-                            .map_or_else(|| state.output.clone(), |end| end.text.clone()),
-                        ending
-                            .as_ref()
-                            .map_or_else(|| state.error.clone(), |end| end.error.clone())
-                            // Hexbot stopped this run (Stop, a deadline, your next
-                            // message): it was interrupted, whatever words its abort
-                            // ended with, such as "This operation was aborted".
-                            .map(|e| {
-                                if stopped {
-                                    "The turn was interrupted".into()
-                                } else {
-                                    e
-                                }
-                            })
-                            .filter(|e| !(superseded && e == "The turn was interrupted")),
-                        std::mem::take(&mut state.pending),
-                        last_provider,
-                        last_model,
-                        superseded,
-                    )
-                };
-                self.expired(s, pending);
-                match error.as_deref() {
-                    Some("The turn was interrupted") => {}
-                    Some(error) => {
-                        let configured = Self::configured_provider(s);
-                        let error_provider = last_provider.or_else(|| configured.clone());
-                        let error_model = last_model.or_else(|| {
-                            (error_provider.as_deref() == configured.as_deref())
-                                .then(|| Self::configured_model(s))
-                                .flatten()
-                        });
-                        self.incident(s, error, error_provider.as_deref(), error_model.as_deref());
-                    }
-                    None => {
-                        if !superseded && let Some(provider) = last_provider.as_deref() {
-                            let scope = crate::providers::bot_credential_scope(
-                                &self.home, &s.bot, provider,
-                            );
-                            // Any real successful turn clears flap-guard state for this scope/model.
-                            crate::providers::note_provider_recovered(
-                                &self.home,
-                                provider,
-                                scope.as_deref(),
-                                last_model.as_deref(),
-                            );
-                            if let Ok(resolved) = crate::settings::resolve_provider_quota_incidents(
-                                &self.home,
-                                provider,
-                                Some(common::now()),
-                                scope.as_deref(),
-                                last_model.as_deref(),
-                                Some(&s.bot),
-                            ) && !resolved.is_empty()
-                            {
-                                crate::settings::emit_resolved_incidents(&self.events, &resolved);
-                            }
-                        }
-                        let _ = crate::settings::resolve_incidents(
-                            &self.home,
-                            &json!({"section_id":s.stored,"kind":"turn_failed"}),
-                        );
-                    }
-                }
-                let usage = store::usage(&self.home, &s.stored).unwrap_or_else(|error| {
-                    eprintln!("Usage unavailable for {}: {}", s.stored, error.message);
-                    json!({})
-                });
-                let now = common::now();
-                let stamped = self.mark_done(s, now, error.is_none() && !superseded && !stopped);
-                // A reply in a bot's own chat notifies every app, whichever chat it shows.
-                let chat = db::open(&self.home)
-                    .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
-                    .unwrap_or(false);
-                self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now}), &fields));
-                self.emit_usage(s, false);
-                self.emit(s, "status.update", json!({"kind":"idle","text":""}));
-                s.settled.send_modify(|v| *v += 1);
-                stamped?;
-                self.events.emit(
-                    &s.owner,
-                    None,
-                    "hexbot.sections.changed",
-                    json!({"id":s.stored}),
-                );
+                self.finish_settlement(s, ending, stopped)?;
             }
             "extension_ui_request" => {
                 let id = event["id"].as_str().unwrap_or("");

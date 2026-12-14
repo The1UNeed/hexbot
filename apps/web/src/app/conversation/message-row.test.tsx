@@ -9,7 +9,7 @@ import {
   useTranscripts
 } from '../../stores/transcripts'
 
-import { CheckingRow, MessageRow } from './index'
+import { MessageRow, TurnStatus } from './index'
 
 const message = (partial: Partial<Message>): Message => ({
   attachments: [],
@@ -246,24 +246,49 @@ describe('MessageRow', () => {
   })
 })
 
-describe('CheckingRow', () => {
+describe('TurnStatus', () => {
+  it('shows work after messaging a teammate without duplicating a live ask', () => {
+    const ask: Message['toolCalls'][number] = {
+      args: { to: 'writer', wait: false },
+      durationS: 1,
+      name: 'message_bot',
+      result: { status: 'sent' },
+      startedAt: 0,
+      status: 'ok',
+      toolId: 'ask'
+    }
+
+    const sent = message({ toolCalls: [ask] })
+    const { rerender } = render(<TurnStatus messages={[sent]} working />)
+    expect(screen.getByRole('status', { name: 'Bot is working' })).toHaveTextContent('Working…')
+    const asking = message({ toolCalls: [{ ...ask, status: 'running' }] })
+    rerender(<TurnStatus messages={[asking, message({})]} working />)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('stays working after a card ends the message while a step is checked, until the clear', () => {
     useTranscripts.setState({ bySession: {} })
     setTranscriptEffects({ ackApproval: vi.fn(), notify: vi.fn(), touchSection: vi.fn() })
     const actions = useTranscripts.getState()
-    const transcript = () => useTranscripts.getState().bySession.s
+
+    const row = () => {
+      const { checking, messages } = useTranscripts.getState().bySession.s!
+
+      return <TurnStatus checking={checking} messages={messages} />
+    }
+
     actions.messageStart('s')
     actions.statusUpdate('s', { kind: 'checking', text: 'Checking this step' })
     // While a message streams, its own row shows the line.
-    const { rerender } = render(<CheckingRow transcript={transcript()} />)
+    const { rerender } = render(row())
     expect(screen.queryByRole('status')).toBeNull()
     // A card ends the message while the review still runs.
     actions.approvalRequest('s', { request_id: 'a' })
     resetTranscriptEffects()
-    rerender(<CheckingRow transcript={transcript()} />)
+    rerender(row())
     expect(screen.getByRole('status', { name: 'Bot is working' })).toBeVisible()
     actions.statusUpdate('s', { kind: 'checking', text: '' })
-    rerender(<CheckingRow transcript={transcript()} />)
+    rerender(row())
     expect(screen.queryByRole('status')).toBeNull()
   })
 
@@ -287,7 +312,7 @@ describe('CheckingRow', () => {
           onImage={() => {}}
           onRetry={() => {}}
         />
-        <CheckingRow transcript={transcript} />
+        <TurnStatus checking={transcript.checking} messages={transcript.messages} working />
       </>
     )
 

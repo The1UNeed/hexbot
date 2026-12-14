@@ -94,7 +94,9 @@ A summary keeps the thread of the work but not every detail. What lasts goes int
 
 ## What a bot is doing
 
-While a bot works, a line under its messages says what it is doing: "Thinking…" before anything happens, then the step it is on, such as "Opening Taobao", "Searching the web for CER dates", or "Reading notes.md", and "Typing…" while it writes its reply. Its face beside the line follows the step. Hexbot builds the words from the step itself and never asks the model, so they cost nothing. A page is named by its site and a file by its own name; a command is never shown. The line goes when the bot is done. The side panel's Computer tab still lists every step.
+The line under a bot’s messages shows what it’s doing. It says "Thinking…" when the bot starts and "Typing…" while it writes its reply. Between steps, or if you reopen the chat before the next step arrives, it says "Working…". The line disappears when the bot finishes.
+
+When a step starts, the line names it, for example "Searching the web for CER dates" or "Reading notes.md". The bot’s face follows the step. Hexbot builds the words from the step itself, so they cost no tokens. It names a page by its site and a file by its own name and never shows a command. The side panel’s Computer tab lists every step.
 
 ## Tags
 

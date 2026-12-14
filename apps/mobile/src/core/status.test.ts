@@ -25,6 +25,14 @@ describe('waitingStatus', () => {
     })
   })
 
+  it('thinks on send and shows work when opening a busy chat', () => {
+    const sending = { ...emptyTurn(), busy: true }
+    expect(waitingStatus(sending).label.verb).toBe('Thinking…')
+    const reopened = { ...sending, turnAt: 0 }
+    expect(waitingStatus(reopened)).toEqual({ label: { verb: 'Working…' }, mood: 'working' })
+    expect(waitingStatus({ ...reopened, startedFresh: true }).label.verb).toBe('Thinking…')
+  })
+
   it('thinks before anything happens and works between steps', () => {
     expect(waitingStatus(emptyTurn())).toEqual({ label: { verb: 'Thinking…' }, mood: 'thinking' })
     expect(waitingStatus({ ...emptyTurn(), tools: [tool({ status: 'ok' })] })).toEqual({
