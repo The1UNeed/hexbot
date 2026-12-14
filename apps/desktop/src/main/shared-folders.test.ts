@@ -84,11 +84,11 @@ it('rejects links, protected files, escapes and a replacement root', async () =>
     vi.stubEnv('HOME', temp)
     try {
       await expect(write('child/credentials')).rejects.toThrow('protected')
-      const target = join(path, 'Café')
+      const target = join(path, 'Caféstraße')
       await symlink(target, join(temp, '.netrc'))
-      await expect(write('Café')).rejects.toThrow('protected')
+      await expect(write('Caféstraße')).rejects.toThrow('protected')
       if (process.platform === 'darwin') {
-        const alias = 'café'.normalize('NFD')
+        const alias = 'CAFÉSTRASSE'.normalize('NFD')
         await expect(write(alias)).rejects.toThrow('protected')
         await writeFile(target, 'secret')
         await expect(read(alias)).rejects.toThrow('protected')

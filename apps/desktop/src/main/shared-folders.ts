@@ -49,10 +49,12 @@ export async function selectedRoot(path: string, token: string, privatePaths: st
   return { id: randomUUID(), path, identity: identity(stat), scope: scopeOf(token) }
 }
 
-// macOS can resolve different Unicode spellings to one directory entry.
-// Compare the resolved names and normalize even a leaf that doesn't exist yet.
+// Missing leaves have no on-disk spelling. On macOS compare decomposed
+// names conservatively, including case expansions such as ẞ → ß → SS.
 const policyPath = (path: string) =>
-  fold(process.platform === 'darwin' ? path.normalize('NFD') : path)
+  process.platform === 'darwin'
+    ? path.normalize('NFD').toLowerCase().toUpperCase().normalize('NFD')
+    : fold(path)
 
 function protect(path: string, write: boolean) {
   const name = basename(path)
