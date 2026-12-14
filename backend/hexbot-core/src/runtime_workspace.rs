@@ -868,6 +868,7 @@ impl Runtime {
     /// The phone's calendar: checked here as any calendar call is, then run
     /// on the phone, which reads times as its own local time.
     async fn phone_calendar_tool(&self, s: &Live, action: &str, args: &Value) -> Result<Value> {
+        device_tool::check_service(s, phone::CONNECTOR)?;
         let forwarded = forwarded_calendar(action, args)?;
         let (device, device_name) = phone::pick(
             &self.home,
@@ -902,6 +903,7 @@ impl Runtime {
         action: &str,
         args: &Value,
     ) -> Result<Value> {
+        device_tool::check_service(s, app.connector)?;
         let forwarded = match name {
             CALENDAR => forwarded_calendar(action, args)?,
             TASKS => {

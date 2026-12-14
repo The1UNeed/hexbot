@@ -123,6 +123,27 @@ fn denied() -> Error {
     )
 }
 
+fn category(service: &str) -> &str {
+    match service {
+        "apple_calendar" | phone::CONNECTOR => "calendar",
+        other => other,
+    }
+}
+
+/// A denial covers the service across devices and tools for this turn.
+pub(super) fn check_service(s: &Live, service: &str) -> Result<()> {
+    let state = s.state.lock().unwrap();
+    if state.denied_services.iter().any(|id| {
+        id == category(service)
+            // The phone always reads these three metrics together for today's summary.
+            || (service == machines::PHONE_HEALTH
+                && matches!(id.as_str(), "health_steps" | "health_active_energy" | "health_heart_rate"))
+    }) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 impl Runtime {
     fn device_directory(&self, s: &Live) -> Result<Value> {
         let devices = auth::devices(&self.home, &s.owner)?;
@@ -247,21 +268,7 @@ impl Runtime {
             ));
         }
         let name = device_name(&self.home, &s.owner, target)?;
-        let category = match service {
-            "apple_calendar" | phone::CONNECTOR => "calendar",
-            other => other,
-        };
-        let refused = || {
-            s.state
-                .lock()
-                .unwrap()
-                .denied_services
-                .iter()
-                .any(|v| v == category)
-        };
-        if refused() {
-            return Err(denied());
-        }
+        check_service(s, service)?;
         self.wait_for_service(s, target, service, args["wait"] == true)
             .await?;
         let mut data = read_input(op, &args["input"])?;
@@ -281,7 +288,7 @@ impl Runtime {
                 "where" => "Read the current location.".to_owned(),
                 "calendars" => "List calendars.".to_owned(),
                 _ => {
-                    let calendar = category == "calendar" && op == "list";
+                    let calendar = category(service) == "calendar" && op == "list";
                     let mut detail = if calendar {
                         calendar_scope(&self.home, target, service, &mut data)?
                     } else {
@@ -328,12 +335,13 @@ impl Runtime {
                         .lock()
                         .unwrap()
                         .denied_services
-                        .push(category.to_owned());
+                        .push(category(service).to_owned());
                     return Err(denied());
                 }
             }
         }
-        if refused() || s.state.lock().unwrap().dialogs_cancelled() {
+        check_service(s, service)?;
+        if s.state.lock().unwrap().dialogs_cancelled() {
             return Err(denied());
         }
         let phone_app = if let Some(id) = phone::health(service) {

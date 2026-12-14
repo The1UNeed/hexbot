@@ -27,6 +27,7 @@ pub(super) fn descriptor() -> Value {
 impl Runtime {
     pub(super) async fn health_tool(&self, s: &Live, args: &Value) -> Result<Value> {
         let check = || {
+            device_tool::check_service(s, crate::machines::PHONE_HEALTH)?;
             if s.tools.iter().any(|t| t["name"] == NAME) && offered(&self.home, &s.bot)? {
                 Ok(())
             } else {

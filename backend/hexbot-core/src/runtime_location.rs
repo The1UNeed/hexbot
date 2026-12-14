@@ -37,6 +37,7 @@ impl Runtime {
             return Err(Error::new(4210, "This tool is disabled for this section."));
         }
         let check = || {
+            device_tool::check_service(s, CONNECTOR)?;
             if offered(&self.home, &s.bot)? {
                 Ok(())
             } else {
@@ -53,15 +54,6 @@ impl Runtime {
                 4202,
                 format!("unknown action for {NAME}: {action}"),
             ));
-        }
-        if s.state
-            .lock()
-            .unwrap()
-            .denied_services
-            .iter()
-            .any(|id| id == CONNECTOR)
-        {
-            return Err(Error::new(4302, "Location denied for this turn."));
         }
         let requested = args["device"].as_str().filter(|d| !d.is_empty());
         let account = args["account"].as_str().filter(|a| !a.is_empty());

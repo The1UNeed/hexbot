@@ -512,6 +512,7 @@ impl Runtime {
             return Err(Error::new(4210, "This tool is disabled for this section."));
         }
         let app = messages_app();
+        device_tool::check_service(s, app.connector)?;
         if !messages_offered(&self.home, &s.bot)? {
             return Err(Error::new(
                 4210,
@@ -699,6 +700,7 @@ impl Runtime {
         args: &Value,
     ) -> Result<Value> {
         let app = mail_app();
+        device_tool::check_service(s, app.connector)?;
         let mut out = match required(args, "action")? {
             "search" => {
                 let query = args["query"].as_str().unwrap_or("");

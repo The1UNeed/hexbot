@@ -755,8 +755,7 @@ fn the_apps_know_the_words_a_closed_or_failed_card_returns() {
     );
 }
 
-/// A paired Mac that shares Mail and Messages, and a phone that shares
-/// where it is, each answering as its app would; every request is kept.
+/// A paired Mac and phone answering as their apps would. Keep every request.
 fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
     db::open(h)
         .unwrap()
@@ -770,11 +769,11 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
     for (device, offer) in [
         (
             "mac",
-            json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","messages"]}),
+            json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","messages","calendar"]}),
         ),
         (
             "phone",
-            json!({"phone_location":true,"phone_health":true,"os":"iOS","name":"iPhone"}),
+            json!({"phone_location":true,"phone_health":true,"phone_calendar":true,"os":"iOS","name":"iPhone"}),
         ),
     ] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -817,6 +816,7 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
                         json!({"messages": [{"id": "42", "subject": "Lunch", "from": "Ana <ana@example.com>"}]})
                     }
                     (Some("mail"), Some("deliver")) => json!({"sent": p["args"]["send"], "id": ""}),
+                    (Some("calendar"), Some("list")) => json!({"events":[]}),
                     (Some("health"), Some("today")) => json!({"steps":1250}),
                     (Some("location"), Some("where")) => {
                         json!({"latitude": -36.85, "longitude": 174.76, "accuracy_m": 12, "place": {"city": "Auckland"}})
@@ -1020,6 +1020,57 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
         "{}",
         mac.message
     );
+}
+
+#[tokio::test]
+async fn device_denials_cover_dedicated_tools_until_the_turn_ends() {
+    let (home, runtime, _) = setup();
+    let h = home.path();
+    let requests = paired_devices(h);
+    for id in [
+        "apple_calendar",
+        "phone_calendar",
+        "apple_mail",
+        "apple_messages",
+        "phone_health",
+        "location",
+    ] {
+        crate::connectors::set_enabled(h, "owl", id, true).unwrap();
+    }
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let reads = [
+        ("hexbot_calendar", json!({"action":"list","account":"mac"})),
+        (
+            "hexbot_calendar",
+            json!({"action":"list","account":"phone"}),
+        ),
+        ("hexbot_mail", json!({"action":"search","account":"mac"})),
+        ("hexbot_messages", json!({"action":"chats"})),
+        ("hexbot_health", json!({"action":"today"})),
+    ];
+    s.state
+        .lock()
+        .unwrap()
+        .denied_services
+        .extend(["calendar", "apple_mail", "apple_messages", "health_steps"].map(String::from));
+    for (tool, args) in &reads {
+        assert_eq!(
+            runtime.tool(&s, tool, args).await.unwrap_err().code,
+            4302,
+            "{tool} {args}"
+        );
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    runtime
+        .tool(&s, "hexbot_location", &json!({"action":"where"}))
+        .await
+        .unwrap();
+    s.state.lock().unwrap().end_turn();
+    for (tool, args) in &reads {
+        runtime.tool(&s, tool, args).await.unwrap();
+    }
+    assert_eq!(requests.lock().unwrap().len(), reads.len() + 1);
 }
 
 #[tokio::test]
