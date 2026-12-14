@@ -379,8 +379,14 @@ async fn a_command_signs_with_an_ssh_key_it_never_reads() {
         "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [terminal]\n",
     )
     .unwrap();
-    let id = open(&runtime).await;
-    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    // The process-wide lease registry releases by chat ID. A parallel test
+    // stopping its own "first" chat must not terminate this fixture's agent.
+    let stored = common::id();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE sections SET id=? WHERE id='first'", [&stored])
+        .unwrap();
+    let s = runtime.open_session("alice", "owl", &stored).await.unwrap();
     let made = runtime
         .tool(
             &s,
@@ -443,7 +449,7 @@ async fn a_command_signs_with_an_ssh_key_it_never_reads() {
     let held = stopped["lease"].as_str().unwrap().to_owned();
     assert!(super::vault_tool::lease_held(&held));
     runtime
-        .call_inner("alice", "session.interrupt", &json!({"session_id":id}))
+        .call_inner("alice", "session.interrupt", &json!({"session_id":s.id}))
         .await
         .unwrap();
     assert!(!super::vault_tool::lease_held(&held));
