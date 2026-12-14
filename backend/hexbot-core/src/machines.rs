@@ -351,7 +351,14 @@ fn grant(
             } else {
                 None
             };
-            cancel_pending(home, Some(device), Some(bot), kind);
+            let _crit = crate::computers::dispatch_critical(home);
+            lock().cancel_matching(|req| {
+                req.home == home
+                    && req.device == device
+                    && req.bot.as_deref() == Some(bot)
+                    && req.service.is_none()
+                    && kind.is_none_or(|k| req.kind == k)
+            });
         }
     }
     migrate(home)?;
@@ -1184,6 +1191,12 @@ pub fn attach(
         }
     }
     let offered = terminal || desktop || !shares.is_empty();
+    // Remember what was offered for offline settings and stable tool registration.
+    // Dispatch still requires a live endpoint offering this service.
+    let services: Vec<_> = shares
+        .iter()
+        .filter_map(|s| crate::device_access::service_of(s))
+        .collect();
     let key = (home.to_owned(), device.to_owned());
     let computer = device_computer(device);
     let separate = p["screen_grants"] == true;
@@ -1191,6 +1204,7 @@ pub fn attach(
     let entry = &saved[&computer];
     let save_os = (terminal || desktop) && !os.is_empty();
     if (save_os && entry["os"] != os)
+        || names(&entry["services"]) != services
         || (entry["shares_terminal"] == true) != terminal
         || (entry["shares_desktop"] == true) != desktop
         || (separate && (terminal || desktop) && !entry[SCREEN].is_array())
@@ -1203,6 +1217,7 @@ pub fn attach(
             if save_os {
                 entry["os"] = json!(os);
             }
+            entry["services"] = json!(services);
             entry["shares_terminal"] = json!(terminal);
             entry["shares_desktop"] = json!(desktop);
             if separate && !entry[SCREEN].is_array() {
@@ -3918,7 +3933,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         "online": true,
         "on": true,
         "available": true,
-        "terminal": {"available": true, "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
+        "terminal": {"available": true, "assigned": config.as_ref().and_then(|c| c[HOST][TERMINAL].as_array()), "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
         "desktop": {
             "available": local_desktop && host_screen && cua,
             "assigned": config.as_ref().and_then(|c| c[HOST][SCREEN].as_array()),
@@ -3976,7 +3991,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             "online": live.is_some(),
             "on": true,
             "available": live.is_some(),
-            "terminal": {"available": terminal, "bots": bots_for(&computer, TERMINAL)?},
+            "terminal": {"available": terminal, "assigned": config.as_ref().and_then(|c| c[&computer][TERMINAL].as_array()), "bots": bots_for(&computer, TERMINAL)?},
             // Preserve explicit screen permissions while offline so they can be revoked.
             "desktop": {
                 "available": desktop,
@@ -4044,7 +4059,7 @@ pub async fn call(home: &Path, owner: &str, method: &str, p: &Value) -> Option<R
                     common::bot_owner(home, owner, bot)?;
                     check_device()?;
                     if let Some(device)=device && mobile_device(home,owner,device)?{return Err(Error::new(4302,"Phones and tablets cannot share a terminal or screen."));}
-                    crate::device_access::require_custom(home,bot,computer)?;
+                    if on { crate::device_access::require_custom(home,bot,computer)?; }
                     grant(home, computer, capability, bot, on, p["enable_computer_use"] == true)?;
                 }
                 changed(home, owner);

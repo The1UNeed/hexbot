@@ -436,6 +436,8 @@ export function ServiceAccess({
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
 
+  const assigned = source.assigned ?? source.bots
+
   const toggle = async (bot: string, on: boolean) => {
     const current = connectionRead()
     const enablePlugin = on && source.computer_use?.includes(bot) === false
@@ -449,8 +451,9 @@ export function ServiceAccess({
           device +
           ' and any other shared screens already assigned to this bot. Terminal access stays unchanged.'
       }))
-    )
-      {return}
+    ) {
+      return
+    }
 
     if (
       !on &&
@@ -463,7 +466,10 @@ export function ServiceAccess({
       return
     }
 
-    if (!current()) {return}
+    if (!current()) {
+      return
+    }
+
     setBusy(true)
 
     try {
@@ -507,7 +513,7 @@ export function ServiceAccess({
           <span className="min-w-0 flex-1 truncate font-medium">{title ?? source.name}</span>
           {compact && !open && (
             <span aria-hidden className="flex -space-x-1">
-              {source.bots
+              {assigned
                 .slice(0, 3)
                 .map(
                   id =>
@@ -524,7 +530,7 @@ export function ServiceAccess({
           )}
           <span className="shrink-0 text-[length:var(--text-meta)] text-muted">
             {!source.available ? 'Paused · ' : ''}
-            {source.bots.length} {source.bots.length === 1 ? 'bot' : 'bots'}
+            {assigned.length} {assigned.length === 1 ? 'bot' : 'bots'}
           </span>
           {grouped && <ChevronRight className={cn('text-muted', open && 'rotate-90')} size={14} />}
         </button>
@@ -562,11 +568,9 @@ export function ServiceAccess({
       {open &&
         rows.map(id => {
           const bot = byName[id]!
-          const on = source.bots.includes(id)
+          const on = assigned.includes(id)
 
-          const note = source.access?.paused
-            ? 'Sharing paused'
-            : modeNote(accessMode(source.access, id))
+          const note = modeNote(accessMode(source.access, id))
 
           return (
             <Row

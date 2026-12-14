@@ -878,11 +878,14 @@ export class ThisComputer {
       let macApps = this.allowed.macApps.filter(id => next.includes(id))
       if (added.length) {
         const asked = this.generations.terminal
+        const previous = this.allowed.macApps
         const yes = await this.host.confirm(
           'mac',
           added.map(id => MAC_APPS[id]!)
         )
-        if (yes && asked === this.generations.terminal) macApps = next
+        if (asked !== this.generations.terminal || previous !== this.allowed.macApps)
+          return this.state()
+        if (yes) macApps = next
       }
       this.allowed = { ...this.allowed, macApps }
     }

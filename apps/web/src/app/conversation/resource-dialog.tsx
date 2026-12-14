@@ -9,6 +9,7 @@ import {
   deviceCaption,
   deviceDirectory,
   type DeviceEntry,
+  deviceHint,
   findDevices,
   folderGrant,
   folderHint,
@@ -178,14 +179,12 @@ export function ResourceDialog({
                   <button
                     className={row}
                     key={device.id}
-                    onClick={() =>
-                      insert('Use ' + JSON.stringify(device.name) + ' for this message. ')
-                    }
+                    onClick={() => insert(deviceHint(device))}
                     type="button"
                   >
                     <Monitor size={16} />
                     <span className="flex-1 truncate">{device.name}</span>
-                    <span className="text-muted">{deviceCaption(device)}</span>
+                    <span className="text-muted">{deviceCaption(device, devices)}</span>
                   </button>
                 ))}
             {folder && page && !page.entries.length && (

@@ -541,16 +541,32 @@ describe('this computer', () => {
 
   it('drops an Allow that comes after Stop', async () => {
     let answer: (yes: boolean) => void = () => {}
-    const computer = new ThisComputer(join(temp(), 'c.json'), {
-      acting: () => {},
-      changed: () => {},
-      confirm: () => new Promise(resolve => (answer = resolve))
-    })
+    const file = join(temp(), 'c.json')
+    const computer = new ThisComputer(
+      file,
+      {
+        acting: () => {},
+        changed: () => {},
+        confirm: () => new Promise(resolve => (answer = resolve))
+      },
+      undefined,
+      'darwin'
+    )
     const allowing = computer.allow({ terminal: true })
     await computer.stop()
     answer(true)
     await allowing
     expect(computer.allowedNow.terminal).toBe(false)
+    const notes = computer.allow({ mac_apps: ['notes'] })
+    answer(true)
+    await notes
+    expect(computer.allowedNow.macApps).toEqual(['notes'])
+    const adding = computer.allow({ mac_apps: ['notes', 'mail'] })
+    await computer.stop()
+    answer(true)
+    await adding
+    expect(computer.allowedNow.macApps).toEqual([])
+    expect(readAllowed(file, 'darwin').macApps).toEqual([])
   })
 
   it('ends one stopped request and leaves the others running', async () => {

@@ -4482,7 +4482,7 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
     set(h, mac, TERMINAL, "owl", true).unwrap();
     set_computer_use(h, "fox", true).unwrap();
     let connect = |desktop| {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         attach(
             h,
             "alice",
@@ -4492,6 +4492,7 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
             &json!({"os":"macOS","terminal":true,"desktop":desktop,"screen_grants":true}),
         )
         .unwrap();
+        rx
     };
     connect(false);
     connect(true);
@@ -4500,9 +4501,21 @@ async fn independent_client_screen_grants_survive_reconnect_and_revoke() {
     assert!(has(h, "owl", mac, DESKTOP).unwrap());
     set(h, mac, SCREEN, "owl", false).unwrap();
     set(h, mac, SCREEN, "fox", true).unwrap();
-    connect(true);
+    let mut rx = connect(true);
     assert!(!has(h, "owl", mac, DESKTOP).unwrap());
     assert!(has(h, "owl", mac, TERMINAL).unwrap());
+    let command = terminal(h, "alice", "owl", mac, "pwd", None, || Ok(()));
+    let (answer, ()) = tokio::join!(command, async {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &frame["params"]["payload"]["request_id"];
+        set(h, mac, TERMINAL, "owl", false).unwrap();
+        assert_eq!(rx.try_recv().unwrap()["params"]["payload"]["cancels"], *id);
+        assert!(reply(h, "mac", &json!({"request_id":id,"result":"late"})).is_err());
+    });
+    assert_eq!(answer.unwrap_err().code, 4302);
     assert!(has(h, "fox", mac, DESKTOP).unwrap());
     assert!(!has(h, "fox", mac, TERMINAL).unwrap());
     let listed = list(h, "alice").await.unwrap();
@@ -4677,9 +4690,27 @@ async fn service_sources_are_distinct_from_terminal_and_rechecked_at_dispatch() 
     assert!(crate::connectors::enabled(h, "fox", "location").unwrap());
     // Legacy plugin grants cover all sources until the owner narrows them.
     crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
+    detach(h, "mac", 1);
+    crate::device_access::sharing(h, "alice", &json!({"computer":"device:mac","on":false}))
+        .await
+        .unwrap();
+    let offline = list(h, "alice").await.unwrap();
+    assert!(
+        offline["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["service"] == "location"
+                && s["computer"] == "device:mac"
+                && s["available"] == false
+                && s["assigned"].as_array().unwrap().iter().any(|b| b == "owl"))
+    );
     let mut narrow = grant("location", "device:mac", false);
     narrow["bot"] = json!("owl");
     change(narrow).await.unwrap();
+    crate::device_access::sharing(h, "alice", &json!({"computer":"device:mac","on":true}))
+        .await
+        .unwrap();
     assert!(crate::device_access::check(h, "owl", "location", "device:mac").is_err());
     assert!(crate::device_access::check(h, "owl", "location", "device:phone").is_ok());
     forget_device(h, "alice", "phone").unwrap();
@@ -4770,6 +4801,19 @@ async fn device_modes_apply_to_future_shares_and_restore_only_explicit_grants() 
     assert!(crate::device_access::check(h, "fox", "apple_notes", HOST).is_err());
     assert!(crate::device_access::check(h, "owl", "apple_notes", mac).is_err());
     assert!(!has(h, "fox", HOST, TERMINAL).unwrap());
+    detach(h, "mac", 1);
+    assert!(crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
+    assert!(shared(h, "mac").is_empty());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    attach(
+        h,
+        "alice",
+        "mac",
+        2,
+        tx,
+        &json!({"terminal":true,"desktop":true,"os":"macOS","mac_apps":["notes","location"]}),
+    )
+    .unwrap();
     apply(change(mac, "custom")).await;
     assert!(!crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
     let grant = json!({"computer":mac,"bot":"fox","service":"apple_notes","on":true});
@@ -4796,7 +4840,7 @@ async fn device_modes_apply_to_future_shares_and_restore_only_explicit_grants() 
 }
 
 #[tokio::test]
-async fn explicit_screen_access_is_independent_and_mobile_cannot_offer_computers() {
+async fn phones_share_health_categories_individually_and_cannot_offer_screens() {
     let home = setup();
     let h = home.path();
     db::open(h).unwrap().execute_batch("INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('phone','Phone','ios','phone-hash','alice',1);").unwrap();
@@ -4817,7 +4861,7 @@ async fn explicit_screen_access_is_independent_and_mobile_cannot_offer_computers
         "alice",
         "phone",
         1,
-        tx.clone(),
+        tx,
         &json!({"os":"iOS","health_steps":true,"health_sleep":true}),
     )
     .unwrap();
@@ -4837,29 +4881,6 @@ async fn explicit_screen_access_is_independent_and_mobile_cannot_offer_computers
             .unwrap()
             .is_err()
     );
-    let mac = "device:mac";
-    attach(
-        h,
-        "alice",
-        "mac",
-        2,
-        tx,
-        &json!({"desktop":true,"os":"macOS"}),
-    )
-    .unwrap();
-    call(h, "alice", "hexbot.computers.grant", &grant(mac))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(has(h, "fox", mac, DESKTOP).unwrap());
-    assert!(!has(h, "fox", mac, TERMINAL).unwrap());
-    set(h, mac, TERMINAL, "fox", true).unwrap();
-    set(h, mac, SCREEN, "fox", false).unwrap();
-    assert!(!has(h, "fox", mac, DESKTOP).unwrap());
-    assert!(has(h, "fox", mac, TERMINAL).unwrap());
-    set(h, mac, SCREEN, "fox", true).unwrap();
-    set_computer_use(h, "fox", false).unwrap();
-    assert!(!has(h, "fox", mac, DESKTOP).unwrap());
 }
 
 #[tokio::test]

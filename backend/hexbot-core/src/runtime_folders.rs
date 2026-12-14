@@ -168,15 +168,16 @@ pub(super) fn visible(home: &Path, bot: &str) -> Result<Value> {
 
 fn resolve(
     home: &Path,
-    bot: &str,
+    s: &Live,
     id: &str,
     relative: &Path,
-    listing: bool,
+    op: &str,
 ) -> Result<(PathBuf, FileAccess)> {
+    let listing = op == "list_folder";
     let config = common::read_config_cached(home)?;
     let host = &config["computers"][machines::HOST];
     let share = &host["folders"][id];
-    if !share.is_object() || !allowed(host, share, bot) {
+    if !share.is_object() || !allowed(host, share, &s.bot) {
         return Err(Error::new(
             4302,
             "Ask the user to share this folder from + in chat.",
@@ -205,7 +206,18 @@ fn resolve(
             "The shared folder changed. Share it again.",
         ));
     }
-    Ok((base.join(child), dir.child(child, listing)?))
+    let file = dir.child(child, listing)?;
+    let path = base.join(child);
+    // A share chooses a root. It does not exempt files from the bot's policy.
+    let mode = approval_mode_at(home, &s.owner, &s.stored)?;
+    guarded_file_path(
+        home,
+        &path,
+        op == "write_file",
+        &mode,
+        &[base.to_path_buf()],
+    )?;
+    Ok((path, file))
 }
 
 impl Runtime {
@@ -290,6 +302,8 @@ impl Runtime {
             }
             // Check the on-disk spelling too, including on case-insensitive volumes.
             protect(&self.home, &fs::canonicalize(&path)?)?;
+            let mode = approval_mode_at(&self.home, &s.owner, &s.stored)?;
+            guarded_file_path(&self.home, &path, false, &mode, &[])?;
             let file = FileAccess::open(&path, false)?;
             (file.shared_text()?, file.parent_identity()?)
         };
@@ -314,7 +328,7 @@ impl Runtime {
         let id = required(args, "folder")?;
         let relative = Path::new(args["path"].as_str().unwrap_or(""));
         if op == "write_file" {
-            let (path, _) = resolve(&self.home, &s.bot, id, relative, false)?;
+            let (path, _) = resolve(&self.home, s, id, relative, op)?;
             let text = args["content"]
                 .as_str()
                 .filter(|s| s.len() <= 256 * 1024)
@@ -335,7 +349,7 @@ impl Runtime {
         if s.state.lock().unwrap().dialogs_cancelled() {
             return Err(Error::new(4302, "Stopped."));
         }
-        let (_, file) = resolve(&self.home, &s.bot, id, relative, op == "list_folder")?;
+        let (_, file) = resolve(&self.home, s, id, relative, op)?;
         match op {
             "list_folder" => Ok(json!({"entries":file.entries(false)?})),
             "read_file" => Ok(json!({"content":file.shared_text()?})),

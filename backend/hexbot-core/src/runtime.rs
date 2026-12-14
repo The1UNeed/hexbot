@@ -10731,6 +10731,28 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
                 .unwrap()["content"],
             "new"
         );
+        fs::write(path.join(".env"), "private").unwrap();
+        fs::create_dir(path.join(".git")).unwrap();
+        for mode in ["manual", "smart"] {
+            db::open(h)
+                .unwrap()
+                .execute("UPDATE bots SET approval_mode=? WHERE name='owl'", [mode])
+                .unwrap();
+            assert_eq!(
+                runtime
+                    .device_tool(&s, &read(".env"))
+                    .await
+                    .unwrap_err()
+                    .code,
+                4302
+            );
+            let write =
+                json!({"action":"write_file","folder":id,"path":".git/config","content":"bad"});
+            assert_eq!(
+                runtime.device_tool(&s, &write).await.unwrap_err().code,
+                4302
+            );
+        }
         std::os::unix::fs::symlink(&parent, path.join("link")).unwrap();
         std::os::unix::fs::symlink(parent.join("secret"), path.join("symbolic")).unwrap();
         fs::hard_link(parent.join("secret"), path.join("hard")).unwrap();
@@ -10797,7 +10819,7 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
             "phone",
             1,
             tx,
-            &json!({"phone_location":true,"phone_calendar":true}),
+            &json!({"phone_location":true,"phone_calendar":true,"health_steps":true,"os":"iOS"}),
         )
         .unwrap();
         let s = runtime.open_session("alice", "owl", "first").await.unwrap();
@@ -10809,7 +10831,21 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         assert!(directory.to_string().contains("iPhone"));
         assert!(!directory.to_string().contains("owl"));
         let args = json!({"action":"read","device":"device:phone","operation":"where","service":"location","reason":"Find restaurants nearby"});
-        for choice in ["once", "always", "deny"] {
+        let mut samples = args.clone();
+        samples["service"] = json!("health_steps");
+        samples["operation"] = json!("samples");
+        samples["input"] = json!({"start":"2026-01-01T00:00:00Z","end":"2026-03-01T00:00:00Z"});
+        assert_eq!(
+            runtime.device_tool(&s, &samples).await.unwrap_err().code,
+            4202
+        );
+        samples["input"]["end"] = json!("2026-01-02T00:00:00Z");
+        for (choice, args) in [
+            ("once", &samples),
+            ("once", &args),
+            ("always", &args),
+            ("deny", &args),
+        ] {
             let run = {
                 let (runtime, s, mut args) = (runtime.clone(), s.clone(), args.clone());
                 if choice == "deny" {
@@ -10831,6 +10867,14 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
             assert!(rx.try_recv().is_err());
             assert_eq!(card["choices"], json!(["once", "always", "deny"]));
             assert!(card["command"].as_str().unwrap().contains("iPhone"));
+            if args["operation"] == "samples" {
+                assert!(
+                    card["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("2026-01-01T00:00:00.000Z to 2026-01-02T00:00:00.000Z")
+                );
+            }
             runtime
                 .call(
                     "alice",
@@ -10851,6 +10895,11 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
                 .unwrap()
                 .unwrap();
             let id = &frame["params"]["payload"]["request_id"];
+            if args["operation"] == "samples" {
+                let input = &frame["params"]["payload"]["args"];
+                assert_eq!(input["start"], "2026-01-01T00:00:00.000Z");
+                assert_eq!(input["end"], "2026-01-02T00:00:00.000Z");
+            }
             assert_eq!(
                 device_access::check(h, "owl", "location", "device:phone").is_ok(),
                 choice == "always"

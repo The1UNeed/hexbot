@@ -532,7 +532,7 @@ function Computers({
   const label = (c: Computer) => (c.kind === 'vm' ? "The bots' computer" : c.name)
   // Older clients share the terminal grant with Computer Use.
   const bots = (c: Computer) =>
-    c.terminal.available || c.terminal.bots.length ? (
+    c.terminal.available || c.terminal.bots.length || c.terminal.assigned?.length ? (
       <Group
         footer="Computer Use has its own switch for each shared screen."
         title={`${label(c)} · Terminal`}
@@ -552,12 +552,12 @@ function Computers({
             (b.name + ' ' + b.display_name).toLowerCase().includes(search.trim().toLowerCase())
           )
           .map(b => {
-            const on = c.terminal.bots.includes(b.name)
+            const on = (c.access?.paused ? c.terminal.assigned ?? [] : c.terminal.bots).includes(b.name)
             return (
               <SwitchRow
                 disabled={
                   offline ||
-                  c.access?.paused ||
+                  (!on && c.access?.paused) ||
                   accessMode(c.access, b.name) !== 'custom' ||
                   (!on && !c.terminal.available)
                 }

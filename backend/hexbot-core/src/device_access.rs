@@ -149,14 +149,17 @@ pub(crate) fn inherited(home: &Path, bot: &str, service: &str) -> Result<bool> {
         if mode(entry, bot) != "full" {
             continue;
         }
-        let shares = if target == machines::HOST {
+        let shared = if target == machines::HOST {
             apple::host_apps(home)?
-        } else if let Some(device) = machines::device_id(target) {
-            machines::shared(home, device)
+                .iter()
+                .any(|s| service_of(s) == Some(service))
         } else {
-            continue;
+            machines::device_id(target).is_some()
+                && entry["services"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == service))
         };
-        if shares.iter().any(|s| service_of(s) == Some(service)) {
+        if shared {
             return Ok(true);
         }
     }
@@ -366,6 +369,22 @@ pub(crate) fn list(home: &Path, devices: &[Value], bots: &[String]) -> Result<Ve
                 all.push(bot);
             }
         }
+        // A disconnected source is still visible for revoking legacy and
+        // inherited access, but cannot receive new grants while offline.
+        for device in devices {
+            let Some(key) = device["id"].as_str() else {
+                continue;
+            };
+            let target = machines::device_computer(key);
+            let entry = &root["computers"][&target];
+            if (!all.is_empty() || entry["full"].as_array().is_some_and(|v| !v.is_empty()))
+                && entry["services"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == id))
+            {
+                targets.push(target);
+            }
+        }
         targets.sort();
         targets.dedup();
         let offer_preference = targets.len() > 1 || preferred.is_some();
@@ -385,6 +404,16 @@ pub(crate) fn list(home: &Path, devices: &[Value], bots: &[String]) -> Result<Ve
                 "available": entry["paused"] != true && available.contains(&target),
                 "bots": effective, "all_devices": all, "access": summary_for(entry)
             });
+            if entry["paused"] == true {
+                source["assigned"] = json!(
+                    profiles
+                        .iter()
+                        .filter(|(_, config, tools)| tools.iter().any(|t| t == id)
+                            && selected(config, id, &target))
+                        .map(|(bot, ..)| bot)
+                        .collect::<Vec<_>>()
+                );
+            }
             if offer_preference {
                 source["preferred"] = json!(preferred == Some(target.as_str()));
             }
@@ -416,7 +445,9 @@ pub(crate) async fn grant(home: &Path, owner: &str, p: &Value) -> Result<Value> 
     }
     let devices = crate::auth::devices(home, owner)?;
     validate_target(&devices, target)?;
-    require_custom(home, bot, target)?;
+    if on {
+        require_custom(home, bot, target)?;
+    }
     let sources = live(home, &devices)?.remove(id).unwrap_or_default();
     if on && !sources.iter().any(|s| s == target) {
         return Err(Error::new(

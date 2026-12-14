@@ -5,6 +5,7 @@ import {
   accessMode,
   deviceDirectory,
   deviceCaption,
+  deviceHint,
   findDevices,
   type FolderPage,
   folderGrant,
@@ -145,14 +146,14 @@ export function ResourceSheet({
             ))}
         </Group>
       ) : (
-        <Group footer="The device name goes in this message. Permissions stay the same.">
+        <Group footer="The device name and ID go in this message. Permissions stay the same.">
           {findDevices(devices, query).map(entry => (
             <Row
               key={entry.id}
               title={entry.name}
-              subtitle={deviceCaption(entry)}
+              subtitle={deviceCaption(entry, devices)}
               testID={'choose-' + entry.id}
-              onPress={() => insert('Use ' + JSON.stringify(entry.name) + ' for this message. ')}
+              onPress={() => insert(deviceHint(entry))}
             />
           ))}
         </Group>

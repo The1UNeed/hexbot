@@ -196,12 +196,17 @@ function BotGrid({ computer }: { computer: Computer }) {
   const order = useBots(state => state.order)
   const grant = useComputers(state => state.grant)
   const available = computer.terminal.available
+
+  const assigned = computer.access?.paused
+    ? (computer.terminal.assigned ?? [])
+    : computer.terminal.bots
+
   const [query, setQuery] = useState('')
   // New daemons list screen access alongside the other shared services.
   const screens = computer.access ? undefined : computer.desktop.assigned
   const showScreen = screens && (computer.desktop.available || screens.length > 0)
 
-  if (!order.length || (!available && !computer.terminal.bots.length && !showScreen)) {
+  if (!order.length || (!available && !assigned.length && !showScreen)) {
     return null
   }
 
@@ -243,7 +248,7 @@ function BotGrid({ computer }: { computer: Computer }) {
             return null
           }
 
-          const on = computer.terminal.bots.includes(name)
+          const on = assigned.includes(name)
           const screen = computer.desktop.bots.includes(name)
 
           return (
@@ -296,7 +301,7 @@ function BotGrid({ computer }: { computer: Computer }) {
                   aria-label={`${bot.display_name} works on ${computer.name}`}
                   checked={on}
                   disabled={
-                    computer.access?.paused ||
+                    (!on && computer.access?.paused) ||
                     accessMode(computer.access, name) !== 'custom' ||
                     (!on && !available)
                   }

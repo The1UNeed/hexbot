@@ -45,6 +45,43 @@ fn operations(id: &str) -> &'static [&'static str] {
     }
 }
 
+// Resolve relative Health ranges once. The window shown to the owner must
+// still be the one sent to the phone if approval takes a while.
+fn read_input(op: &str, input: &Value) -> Result<Value> {
+    if !input.is_null() && !input.is_object() {
+        return Err(Error::new(4202, "Expected a set of read arguments."));
+    }
+    if op != "samples" {
+        return Ok(if input.is_null() {
+            json!({})
+        } else {
+            input.clone()
+        });
+    }
+    use chrono::{DateTime, Duration, SecondsFormat, Utc};
+    let instant = |key: &str, default: DateTime<Utc>| {
+        if input[key].is_null() {
+            return Ok(default);
+        }
+        required(input, key)?
+            .parse::<DateTime<Utc>>()
+            .map_err(|_| Error::new(4202, "Use ISO timestamps with a time zone."))
+    };
+    let end = instant("end", Utc::now())?;
+    let start = instant(
+        "start",
+        end.checked_sub_signed(Duration::days(1))
+            .ok_or_else(|| Error::new(4202, "Choose a valid end date."))?,
+    )?;
+    if start.timestamp_millis() >= end.timestamp_millis() || end - start > Duration::days(31) {
+        return Err(Error::new(4202, "Choose a time range of up to 31 days."));
+    }
+    Ok(
+        json!({"start": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+              "end": end.to_rfc3339_opts(SecondsFormat::Millis, true)}),
+    )
+}
+
 fn denied() -> Error {
     Error::new(
         4302,
@@ -193,6 +230,7 @@ impl Runtime {
         }
         self.wait_for_service(s, target, service, args["wait"] == true)
             .await?;
+        let data = read_input(op, &args["input"])?;
         let mut once = false;
         if access::check(&self.home, &s.bot, service, target).is_err() {
             access::require_custom(&self.home, &s.bot, target)?;
@@ -200,6 +238,25 @@ impl Runtime {
             if reason.is_empty() || reason.len() > 500 {
                 return Err(Error::new(4202, "Give a short reason for this request."));
             }
+            let scope = match op {
+                "samples" => format!(
+                    "Read samples from {} to {}.",
+                    required(&data, "start")?,
+                    required(&data, "end")?
+                ),
+                "where" => "Read the current location.".to_owned(),
+                "calendars" => "List calendars.".to_owned(),
+                _ => {
+                    let mut detail = format!("Requested operation · {op}");
+                    for (key, value) in data.as_object().into_iter().flatten() {
+                        detail.push_str(&format!("\n{} · {value}", json!(key)));
+                    }
+                    if detail.len() > 2000 {
+                        return Err(Error::new(4202, "Use a shorter read request."));
+                    }
+                    detail
+                }
+            };
             let title = format!(
                 "Allow {} to use {} on {}?",
                 s.bot,
@@ -208,7 +265,7 @@ impl Runtime {
             );
             let card = json!({
                 "tool": NAME, "toolCall": {"title":title},
-                "reason":format!("{reason}\nAllow once covers this read. Always allow gives this bot the service on this device until revoked."),
+                "reason":format!("{scope}\n{reason}\nAllow once covers this read. Always allow gives this bot the service on this device until revoked."),
                 "choices": ["once","always","deny"]
             });
             let answer = self.ask_native(s, card, true).await?;
@@ -251,11 +308,6 @@ impl Runtime {
             None
         };
         let read = async {
-            let data = args["input"]
-                .as_object()
-                .cloned()
-                .map(Value::Object)
-                .unwrap_or_else(|| json!({}));
             if let Some(app) = phone_app {
                 phone::call(&self.home, &s.owner, &s.bot, target, app, op, data).await
             } else {

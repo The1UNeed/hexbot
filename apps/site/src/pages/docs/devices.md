@@ -22,21 +22,21 @@ Older grants marked **All sharing devices** include future devices. Turning one 
 
 Open **Bot access** on a device and search for a bot. **Custom** uses the individual choices under **Sharing**. **Full Access** includes everything this device shares now and later, including folders shared with other bots. **No access** suspends this bot’s permissions. Return to **Custom** to restore your earlier choices.
 
-Turn off **Allow bots to use this device** to pause all bots at once. Turning it back on restores their permissions. You can also stop sharing a particular app at its source. Operating system permissions and your approval mode still apply.
+Turn off **Allow bots to use this device** to pause all bots at once. You can revoke individual permissions while sharing is paused or the device is offline. Turning sharing back on restores the remaining permissions. You can also stop sharing a particular app at its source. Operating system permissions and your approval mode still apply.
 
 **Activity** shows recent requests, the bot, time and outcome since the daemon started. Search by bot, service, time or outcome. Choose **Stop** while a paired device request is running to cancel the request. Work already done on the device can’t be undone.
 
 ## Ask from chat
 
-Choose **+**, then **Choose a device** to name a device in your draft. This gives the bot a target for that message. For example, ask for nearby restaurants and let the bot get your location from your iPhone while you chat on your laptop.
+Choose **+**, then **Choose a device** to add its name and ID to your draft. This gives the bot a target for that message. For example, ask for nearby restaurants and let the bot get your location from your iPhone while you chat on your laptop.
 
-When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
+When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Health data. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
 
 ## Files and folders
 
 **Attach files** on desktop and **Files** on mobile send copies. To work with originals, open **+**, **Share a folder** in a bot’s chat. Browse the Mac or Linux computer running Hexbot from any connected app. Check the path and bot, then share. The permission takes effect immediately, even if you discard the draft.
 
-The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. A bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
+The bot can list nested folders and read and write text files up to 256 KiB, including files added later. Links cannot lead it outside the selected folder. Auto and Manual still protect credentials and Git metadata. A bot can also ask for one file by its full path. Allow once reads it once. Always allow grants read and write access to that file alone. Full Access includes these shares. To remove a direct grant, open **Devices** on the daemon computer or **Tools** in the bot’s settings and choose **Revoke**. Remove the last grant to stop sharing it entirely.
 
 ## CalDAV calendar
 

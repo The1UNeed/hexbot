@@ -52,7 +52,7 @@ export function deviceDirectory(
     ) {
       offered.unshift({
         access: computer.access,
-        available: screen.available && screen.on !== false,
+        available: !computer.access.paused && screen.available && screen.on !== false,
         bots: [...new Set([...screen.bots, ...(screen.assigned ?? [])])],
         computer_use: screen.computer_use,
         computer: id,
@@ -171,10 +171,18 @@ export function connectionLabel(connection: NonNullable<Device['connections']>[n
     : connection.route + ' · ' + connection.latency_ms + ' ms'
 }
 
-export function deviceCaption(entry: DeviceEntry) {
+export function deviceHint(entry: DeviceEntry) {
+  return 'Use ' + JSON.stringify(entry.name) + ' (' + entry.id + ') for this message. '
+}
+
+export function deviceCaption(entry: DeviceEntry, devices?: DeviceEntry[]) {
   const role = entry.id === 'host' ? 'Runs Hexbot' : entry.id === 'vm' ? 'Linux desktop' : entry.os
 
-  return [role, entry.current ? 'This device' : deviceStatus(entry)].filter(Boolean).join(' · ')
+  const duplicate = devices?.some(other => other.id !== entry.id && other.name === entry.name)
+
+  return [role, entry.current ? 'This device' : deviceStatus(entry), duplicate && entry.id.slice(-6)]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export function findDevices(entries: DeviceEntry[], search: string) {

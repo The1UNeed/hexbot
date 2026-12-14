@@ -282,6 +282,7 @@ export function ServiceAccess({
   const [expanded, setExpanded] = useState(false)
   const grouped = !bot && (compact || mobile.bots.length > 6)
   const theme = useTheme()
+  const assigned = source.assigned ?? source.bots
   const toggle = (name: string, on: boolean) => {
     const current = mobile.sameSession()
     const enablePlugin = on && source.computer_use?.includes(name) === false
@@ -327,7 +328,7 @@ export function ServiceAccess({
       {grouped ? (
         <Row
           title={compact ? source.name : 'Bot access'}
-          subtitle={source.bots.length === 1 ? '1 bot' : source.bots.length + ' bots'}
+          subtitle={assigned.length === 1 ? '1 bot' : assigned.length + ' bots'}
           leading={
             <Ionicons
               name={
@@ -350,7 +351,7 @@ export function ServiceAccess({
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               {!expanded &&
                 mobile.bots
-                  .filter(b => source.bots.includes(b.name))
+                  .filter(b => assigned.includes(b.name))
                   .slice(0, 3)
                   .map(b => (
                     <BotFace
@@ -412,10 +413,8 @@ export function ServiceAccess({
               (b.name + ' ' + b.display_name).toLowerCase().includes(query.trim().toLowerCase())
           )
           .map(b => {
-            const on = source.bots.includes(b.name)
-            const note = source.access?.paused
-              ? 'Sharing paused'
-              : modeNote(accessMode(source.access, b.name))
+            const on = assigned.includes(b.name)
+            const note = modeNote(accessMode(source.access, b.name))
             return (
               <SwitchRow
                 key={b.name}

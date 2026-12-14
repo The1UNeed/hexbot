@@ -173,6 +173,8 @@ the same on both apps.
 - The chat **+** menu uploads copies, shares live folders on supported
   daemon computers, or names a device in the draft. Shared folders include
   existing and future subfolders and allow changes to the originals.
+  Existing file protections still apply. A device selection includes its
+  stable ID so two computers with the same name remain distinct.
   Bot settings and Devices both revoke access. Screenshots share only
   the selected pixels. Choosing an enabled skill or plugin inserts a
   request into the draft using the bot's existing permissions.

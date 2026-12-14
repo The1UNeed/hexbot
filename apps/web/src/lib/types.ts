@@ -460,7 +460,7 @@ export interface ComputerCursor {
 
 /** Terminal or desktop on one computer: whether it can be used now, and the bots that may. */
 export interface ComputerCapability {
-  /** Paired clients with a separate permission for screen control. */
+  /** Saved permissions, including while sharing is paused. */
   assigned?: string[] | null
   /** Bots with the Computer Use plugin, including those without this screen. */
   computer_use?: string[] | null
@@ -871,6 +871,7 @@ export type AccessMode = 'blocked' | 'custom' | 'full'
 export type DeviceAccess = { paused?: boolean; blocked: string[]; full: string[] }
 
 export interface DeviceService {
+  assigned?: string[]
   computer_use?: string[] | null
   /** Present when several devices offer this service or a preference is saved. */
   preferred?: boolean
