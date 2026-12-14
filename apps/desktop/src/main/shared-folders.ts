@@ -49,6 +49,11 @@ export async function selectedRoot(path: string, token: string, privatePaths: st
   return { id: randomUUID(), path, identity: identity(stat), scope: scopeOf(token) }
 }
 
+// macOS can resolve different Unicode spellings to one directory entry.
+// Compare the resolved names and normalize even a leaf that doesn't exist yet.
+const policyPath = (path: string) =>
+  fold(process.platform === 'darwin' ? path.normalize('NFD') : path)
+
 function protect(path: string, write: boolean) {
   const name = basename(path)
   const normalized = path.split(sep).join('/').toLowerCase() + '/'
@@ -74,6 +79,7 @@ function protect(path: string, write: boolean) {
 
   // A home credential store may point to an ordinary-looking directory
   // inside the selected project. Compare its target as well as its name.
+  const destination = policyPath(realRoot(path))
   const roots = write ? [...protectedPaths, ...policy.write.fileDeny] : protectedPaths
   for (const root of roots.flatMap(policyRoots)) {
     let target = root
@@ -82,7 +88,7 @@ function protect(path: string, write: boolean) {
     } catch {
       // Keep the named denial for unreadable or looping links.
     }
-    if (inside(fold(target), fold(path))) throw privateFile()
+    if (inside(policyPath(target), destination)) throw privateFile()
   }
 }
 

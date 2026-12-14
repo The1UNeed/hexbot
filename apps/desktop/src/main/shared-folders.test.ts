@@ -84,13 +84,15 @@ it('rejects links, protected files, escapes and a replacement root', async () =>
     vi.stubEnv('HOME', temp)
     try {
       await expect(write('child/credentials')).rejects.toThrow('protected')
-      const target = join(path, 'Login')
+      const target = join(path, 'Café')
       await symlink(target, join(temp, '.netrc'))
-      await expect(write('Login')).rejects.toThrow('protected')
+      await expect(write('Café')).rejects.toThrow('protected')
       if (process.platform === 'darwin') {
+        const alias = 'café'.normalize('NFD')
+        await expect(write(alias)).rejects.toThrow('protected')
         await writeFile(target, 'secret')
-        await expect(read('login')).rejects.toThrow('protected')
-        await expect(write('login')).rejects.toThrow('protected')
+        await expect(read(alias)).rejects.toThrow('protected')
+        await expect(write(alias)).rejects.toThrow('protected')
       }
     } finally {
       vi.unstubAllEnvs()
