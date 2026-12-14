@@ -884,7 +884,7 @@ export class ThisComputer {
           added.map(id => MAC_APPS[id]!)
         )
         if (asked !== this.generations.terminal || previous !== this.allowed.macApps)
-          return this.state()
+          return this.save()
         if (yes) macApps = next
       }
       this.allowed = { ...this.allowed, macApps }

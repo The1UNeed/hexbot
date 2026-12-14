@@ -795,20 +795,17 @@ pub(crate) fn set_device_source(
     common::update_config(&path, |config| {
         let tools = toolsets(home, bot)?;
         let current = &config["device_sources"][id];
-        let enabled = toolsets_on(&service, &tools);
-        let global = enabled
-            && config
-                .get("device_sources")
-                .is_none_or(|scopes| scopes.is_object() && scopes.get(id).is_none());
-        let mut sources = if !enabled {
+        let mut sources = if !toolsets_on(&service, &tools) {
             Vec::new()
-        } else if global {
+        } else if config
+            .get("device_sources")
+            .is_none_or(|scopes| scopes.is_object() && scopes.get(id).is_none())
+        {
             live.to_vec()
         } else {
             strings(current)
         };
         if !on
-            && !global
             && !sources.iter().any(|s| s == source)
             && !strings(current).iter().any(|s| s == source)
         {

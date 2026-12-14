@@ -10731,6 +10731,25 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
                 .unwrap()["content"],
             "new"
         );
+        // A write admitted in Bypass still has to check the policy at dispatch.
+        let gate = crate::computers::dispatch_gate(h).lock_owned().await;
+        let write = runtime.device_tool(&s, &args);
+        tokio::pin!(write);
+        assert!(futures_util::poll!(&mut write).is_pending());
+        db::open(h)
+            .unwrap()
+            .execute(
+                "UPDATE bots SET approval_mode='manual' WHERE name='owl'",
+                [],
+            )
+            .unwrap();
+        drop(gate);
+        assert_eq!(write.await.unwrap_err().code, 4302);
+        assert_eq!(
+            fs::read_to_string(path.join("sub/text.txt")).unwrap(),
+            "new"
+        );
+
         fs::write(path.join(".env"), "private").unwrap();
         fs::create_dir(path.join(".git")).unwrap();
         for mode in ["manual", "smart"] {
@@ -10840,8 +10859,10 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
             4202
         );
         samples["input"]["end"] = json!("2026-01-02T00:00:00Z");
+        let calendar = json!({"action":"read","device":"device:phone","operation":"list","service":"phone_calendar","reason":"Check the week ahead"});
         for (choice, args) in [
             ("once", &samples),
+            ("once", &calendar),
             ("once", &args),
             ("always", &args),
             ("deny", &args),
@@ -10895,8 +10916,16 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
                 .unwrap()
                 .unwrap();
             let id = &frame["params"]["payload"]["request_id"];
+            let input = &frame["params"]["payload"]["args"];
+            if args["operation"] == "list" {
+                let bound = |key: &str| {
+                    let value = input[key].as_str().unwrap();
+                    assert!(card["reason"].as_str().unwrap().contains(value));
+                    chrono::DateTime::parse_from_rfc3339(value).unwrap()
+                };
+                assert_eq!(bound("to") - bound("from"), chrono::Duration::days(7));
+            }
             if args["operation"] == "samples" {
-                let input = &frame["params"]["payload"]["args"];
                 assert_eq!(input["start"], "2026-01-01T00:00:00.000Z");
                 assert_eq!(input["end"], "2026-01-02T00:00:00.000Z");
             }

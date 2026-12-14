@@ -172,7 +172,7 @@ fn resolve(
     id: &str,
     relative: &Path,
     op: &str,
-) -> Result<(PathBuf, FileAccess)> {
+) -> Result<(PathBuf, FileAccess, String)> {
     let listing = op == "list_folder";
     let config = common::read_config_cached(home)?;
     let host = &config["computers"][machines::HOST];
@@ -217,7 +217,7 @@ fn resolve(
         &mode,
         &[base.to_path_buf()],
     )?;
-    Ok((path, file))
+    Ok((path, file, mode))
 }
 
 impl Runtime {
@@ -327,8 +327,8 @@ impl Runtime {
         }
         let id = required(args, "folder")?;
         let relative = Path::new(args["path"].as_str().unwrap_or(""));
-        if op == "write_file" {
-            let (path, _) = resolve(&self.home, s, id, relative, op)?;
+        let authorized = if op == "write_file" {
+            let (path, _, mode) = resolve(&self.home, s, id, relative, op)?;
             let text = args["content"]
                 .as_str()
                 .filter(|s| s.len() <= 256 * 1024)
@@ -339,17 +339,26 @@ impl Runtime {
                 "reason": "This changes the original file on this computer.",
                 "bytes": text.len()
             });
-            if !self.native_approval(s, card).await? {
+            if mode != "off" && !self.ask_approval(s, card, true).await? {
                 return Err(Error::new(4302, "Write denied."));
             }
-        }
+            Some(mode)
+        } else {
+            None
+        };
         let _gate = crate::computers::dispatch_gate(&self.home)
             .lock_owned()
             .await;
         if s.state.lock().unwrap().dialogs_cancelled() {
             return Err(Error::new(4302, "Stopped."));
         }
-        let (_, file) = resolve(&self.home, s, id, relative, op)?;
+        let (_, file, mode) = resolve(&self.home, s, id, relative, op)?;
+        if authorized.is_some_and(|before| before != mode) {
+            return Err(Error::new(
+                4302,
+                "Approval mode changed. Request the write again.",
+            ));
+        }
         match op {
             "list_folder" => Ok(json!({"entries":file.entries(false)?})),
             "read_file" => Ok(json!({"content":file.shared_text()?})),

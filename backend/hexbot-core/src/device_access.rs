@@ -448,12 +448,21 @@ pub(crate) async fn grant(home: &Path, owner: &str, p: &Value) -> Result<Value> 
     if on {
         require_custom(home, bot, target)?;
     }
-    let sources = live(home, &devices)?.remove(id).unwrap_or_default();
+    let mut sources = live(home, &devices)?.remove(id).unwrap_or_default();
     if on && !sources.iter().any(|s| s == target) {
         return Err(Error::new(
             4302,
             "Turn on sharing for this service on that device first.",
         ));
+    }
+    // An offline offer can be removed from a legacy grant. Never add other
+    // offline sources to the list of devices that retain access.
+    if !on
+        && common::read_config_cached(home)?["computers"][target]["services"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|v| v == id))
+    {
+        sources.push(target.to_owned());
     }
     connectors::set_device_source(home, bot, id, target, on, &sources)?;
     if !on && let Some(device) = machines::device_id(target) {

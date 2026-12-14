@@ -4688,6 +4688,13 @@ async fn service_sources_are_distinct_from_terminal_and_rechecked_at_dispatch() 
         .unwrap();
     assert!(!crate::connectors::enabled(h, "fox", "apple_notes").unwrap());
     assert!(crate::connectors::enabled(h, "fox", "location").unwrap());
+    // Removing a source that never offered this service must not narrow
+    // a legacy grant to other devices.
+    crate::connectors::set_enabled(h, "owl", "phone_calendar", true).unwrap();
+    let mut unrelated = grant("phone_calendar", "device:phone", false);
+    unrelated["bot"] = json!("owl");
+    change(unrelated).await.unwrap();
+    assert!(crate::connectors::enabled(h, "owl", "phone_calendar").unwrap());
     // Legacy plugin grants cover all sources until the owner narrows them.
     crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
     detach(h, "mac", 1);

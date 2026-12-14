@@ -561,6 +561,14 @@ describe('this computer', () => {
     answer(true)
     await notes
     expect(computer.allowedNow.macApps).toEqual(['notes'])
+    const terminal = computer.allow({ terminal: true })
+    answer(true)
+    await terminal
+    const combined = computer.allow({ terminal: false, mac_apps: ['notes', 'mail'] })
+    await computer.release()
+    answer(true)
+    await combined
+    expect(readAllowed(file, 'darwin')).toEqual({ desktop: false, macApps: ['notes'], terminal: false })
     const adding = computer.allow({ mac_apps: ['notes', 'mail'] })
     await computer.stop()
     answer(true)

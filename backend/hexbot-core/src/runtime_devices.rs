@@ -230,7 +230,7 @@ impl Runtime {
         }
         self.wait_for_service(s, target, service, args["wait"] == true)
             .await?;
-        let data = read_input(op, &args["input"])?;
+        let mut data = read_input(op, &args["input"])?;
         let mut once = false;
         if access::check(&self.home, &s.bot, service, target).is_err() {
             access::require_custom(&self.home, &s.bot, target)?;
@@ -247,8 +247,29 @@ impl Runtime {
                 "where" => "Read the current location.".to_owned(),
                 "calendars" => "List calendars.".to_owned(),
                 _ => {
-                    let mut detail = format!("Requested operation · {op}");
+                    let calendar = category == "calendar" && op == "list";
+                    let mut detail = if calendar {
+                        // Freeze the default week before the card is shown, even
+                        // if the owner answers after midnight on the other device.
+                        let bound = |key: &str| {
+                            if data[key].is_null() {
+                                Ok(None)
+                            } else {
+                                required(&data, key).map(Some)
+                            }
+                        };
+                        let (from, to) = crate::calendar::Span::new(bound("from")?, bound("to")?)?
+                            .device_bounds();
+                        data["from"] = json!(from);
+                        data["to"] = json!(to);
+                        format!("List events from {from} to {to}.")
+                    } else {
+                        format!("Requested operation · {op}")
+                    };
                     for (key, value) in data.as_object().into_iter().flatten() {
+                        if calendar && matches!(key.as_str(), "from" | "to") {
+                            continue;
+                        }
                         detail.push_str(&format!("\n{} · {value}", json!(key)));
                     }
                     if detail.len() > 2000 {
