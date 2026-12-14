@@ -1,5 +1,14 @@
 import { Menu } from '@base-ui/react/menu'
-import { ChevronRight, Monitor, Paperclip, Plus, Puzzle, Sparkles } from 'lucide-react'
+import {
+  ChevronRight,
+  Folder,
+  Laptop,
+  Monitor,
+  Paperclip,
+  Plus,
+  Puzzle,
+  Sparkles
+} from 'lucide-react'
 import { useState } from 'react'
 
 import { pluginsList, skillsList } from '../../lib/api'
@@ -18,11 +27,13 @@ export function AddMenu({
   bot,
   onAttach,
   onRequest,
+  onResource,
   onScreen,
   onError
 }: {
   bot?: string
   onAttach: () => void
+  onResource?: (kind: 'folder' | 'device') => void
   onRequest: (request: string) => void
   onScreen: (files: File[]) => void
   onError: (error: string) => void
@@ -95,6 +106,18 @@ export function AddMenu({
               <Paperclip size={16} />
               Attach files
             </Menu.Item>
+            {onResource && (
+              <>
+                <Menu.Item className={row} onClick={() => onResource('folder')}>
+                  <Folder size={16} />
+                  Share a folder
+                </Menu.Item>
+                <Menu.Item className={row} onClick={() => onResource('device')}>
+                  <Laptop size={16} />
+                  Choose a device
+                </Menu.Item>
+              </>
+            )}
             {getBridge()?.pickScreen ||
             typeof navigator.mediaDevices?.getDisplayMedia === 'function' ? (
               <Menu.Item className={row} onClick={() => void capture()}>

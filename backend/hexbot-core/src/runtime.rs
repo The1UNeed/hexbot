@@ -31,6 +31,8 @@ mod attachments;
 mod connector_tool;
 #[path = "runtime_delegation.rs"]
 mod delegation;
+#[path = "runtime_devices.rs"]
+mod device_tool;
 #[path = "runtime_health.rs"]
 mod health_tool;
 #[path = "runtime_identity.rs"]
@@ -59,6 +61,9 @@ use identity::with_fields;
 #[cfg(unix)]
 #[path = "runtime_files.rs"]
 mod files;
+#[cfg(unix)]
+#[path = "runtime_folders.rs"]
+pub(crate) mod folders;
 #[path = "runtime_panel_files.rs"]
 mod panel_files;
 pub(crate) use panel_files::open_media;
@@ -153,6 +158,7 @@ struct State {
     /// Steps the owner denied on a reviewed Auto card this turn, so retries
     /// are not silently auto-allowed.
     denied: Vec<Value>,
+    denied_services: Vec<String>,
     display: VecDeque<String>,
     /// Uploads waiting for the next prompt, in the order they arrived.
     staged: Vec<Staged>,
@@ -345,6 +351,7 @@ impl State {
         // Turn-local approval and denial memory resets when the turn ends.
         self.approved.clear();
         self.denied.clear();
+        self.denied_services.clear();
         std::mem::take(&mut self.reread)
     }
     fn dialogs_cancelled(&self) -> bool {
@@ -1983,6 +1990,7 @@ impl Runtime {
                 native_approvals: HashMap::new(),
                 approved: Vec::new(),
                 denied: Vec::new(),
+                denied_services: Vec::new(),
                 display: VecDeque::new(),
                 staged: std::mem::take(&mut uploads.uploads),
                 landing: 0,
@@ -2181,6 +2189,7 @@ impl Runtime {
         // The user's Google and Microsoft connectors: in the bot's own chat
         // and its jobs only (runtime_accounts.rs).
         if account_tool::here(own && restricted.is_none(), overrides) {
+            tools.push(device_tool::descriptor());
             if mail_tool::offered(&self.home, bot)? {
                 tools.push(mail_tool::descriptor());
             }
@@ -5294,9 +5303,9 @@ impl Runtime {
         Ok(saved)
     }
 
-    /// The computers a section froze, for its desktop tools; a section from
+    /// The computers a section froze for its tools; a section from
     /// before computers had the bots' computer's desktop.
-    fn frozen_desktops(&self, s: &Live) -> Result<Value> {
+    fn frozen_computers(&self, s: &Live) -> Result<Value> {
         let raw: String = store::open(&self.home)?.query_row(
             "SELECT options FROM native_sessions WHERE stored_id=?",
             [&s.stored],
@@ -5310,24 +5319,35 @@ impl Runtime {
             options["computers"].clone()
         })
     }
-    fn computer_targets_vm(&self, s: &Live, args: &Value) -> bool {
-        let requested = args["computer"].as_str().filter(|c| !c.is_empty());
-        match self.frozen_desktops(s) {
-            Ok(frozen) => {
-                let resolved = requested
-                    .map(str::to_owned)
-                    .or_else(|| crate::machines::default_for(&frozen, crate::machines::DESKTOP));
-                resolved.as_deref() == Some(crate::machines::VM)
-                    && frozen.as_array().is_some_and(|list| {
-                        list.iter().any(|c| {
-                            c["id"] == crate::machines::VM && c[crate::machines::DESKTOP] == true
-                        })
-                    })
-                    && crate::machines::may_use_desktop(&self.home, &s.bot, crate::machines::VM)
-                        .is_ok()
+    fn step_target(&self, s: &Live, name: &str, args: &Value) -> (bool, Option<String>) {
+        use crate::machines::{DESKTOP, TERMINAL, VM, may_use_desktop, step_computer};
+        if name == device_tool::NAME {
+            if args["folder"].is_string() || args["action"] == "read_file" {
+                return (false, Some(crate::machines::host_name()));
             }
-            Err(_) => false,
+            let device = args["device"]
+                .as_str()
+                .and_then(|id| device_tool::device_name(&self.home, &s.owner, id).ok());
+            return (false, device);
         }
+        let capability = match name {
+            "computer_use" => DESKTOP,
+            "terminal" => TERMINAL,
+            _ => return (false, None),
+        };
+        let Ok(list) = self.frozen_computers(s) else {
+            return (false, None);
+        };
+        let Some(target) = step_computer(&list, capability, args) else {
+            return (false, None);
+        };
+        if target["id"] == VM {
+            return (
+                capability == DESKTOP && may_use_desktop(&self.home, &s.bot, VM).is_ok(),
+                None,
+            );
+        }
+        (false, target["name"].as_str().map(str::to_owned))
     }
     /// `computer_use` on any computer: the bots' computer through its own
     /// path (turns, viewer, pause), this computer and the user's computers
@@ -5356,12 +5376,12 @@ impl Runtime {
             s,
             &self.events,
             call_id.as_deref(),
-            self.computer_targets_vm(s, args),
+            self.step_target(s, "computer_use", args).0,
         );
         let settings = self.session_settings(s)?;
         // Without a computer named, the first desktop of the computers the
         // section froze, as its prompt says; the grant is checked next.
-        let frozen = self.frozen_desktops(s)?;
+        let frozen = self.frozen_computers(s)?;
         let computer = match args["computer"].as_str().filter(|c| !c.is_empty()) {
             Some(computer) => computer.to_owned(),
             None => crate::machines::default_for(&frozen, crate::machines::DESKTOP)
@@ -6888,6 +6908,7 @@ impl Runtime {
             mail_tool::NAME => self.mail_tool(s, args).await,
             mail_tool::MESSAGES => self.messages_tool(s, args).await,
             health_tool::NAME => self.health_tool(s, args).await,
+            device_tool::NAME => self.device_tool(s, args).await,
             location_tool::NAME => self.location_tool(s, args).await,
             name if workspace_tool::tool(name).is_some() => {
                 self.workspace_tool(s, name, args).await
@@ -7613,8 +7634,7 @@ impl Runtime {
             "tool_execution_start" => {
                 let name = store::client_tool_name(event["toolName"].as_str().unwrap_or(""));
                 let context = tool_context(name, &event["args"]);
-                let targets_vm =
-                    name == "computer_use" && self.computer_targets_vm(s, &event["args"]);
+                let (targets_vm, computer_name) = self.step_target(s, name, &event["args"]);
                 let (occurrence_id, parent_occurrence_id, to_computer) = {
                     let mut state = s.state.lock().unwrap();
                     let id = event["toolCallId"].as_str().unwrap_or("");
@@ -7775,6 +7795,9 @@ impl Runtime {
                     "args": event["args"],
                     "parent_tool_call_id": event["parentToolCallId"]
                 });
+                if let Some(computer_name) = computer_name {
+                    start_payload["computer_name"] = json!(computer_name);
+                }
                 if let Some(occ) = occurrence_id {
                     start_payload["occurrence_id"] = json!(occ);
                 }
@@ -10594,6 +10617,259 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
     }
     /// Daemon tool approvals go to the section owner with their reason, accept only
     /// the choices they offered, and are skipped in Bypass.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn requesting_one_file_never_includes_its_siblings() {
+        let (home, runtime, hub) = setup();
+        let s = runtime.open_session("alice", "owl", "first").await.unwrap();
+        let mut events = hub.subscribe();
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = fs::canonicalize(tmp.path()).unwrap();
+        let path = parent.join("one.txt");
+        fs::write(&path, "one").unwrap();
+        fs::write(parent.join("two.txt"), "two").unwrap();
+        for choice in ["once", "always"] {
+            let task = {
+                let (runtime, s, path) = (runtime.clone(), s.clone(), path.clone());
+                tokio::spawn(async move {
+                    runtime
+                        .device_tool(
+                            &s,
+                            &json!({"action":"read_file","path":path,"reason":"Check the draft"}),
+                        )
+                        .await
+                })
+            };
+            let card = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let frame = events.recv().await.unwrap().frame;
+                    if frame["params"]["type"] == "approval.request" {
+                        break frame["params"]["payload"].clone();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(card["command"].as_str().unwrap().contains("one.txt"));
+            runtime
+                .call(
+                    "alice",
+                    "approval.respond",
+                    &json!({"session_id":s.id,"request_id":card["request_id"],"choice":choice}),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let answer = task.await.unwrap().unwrap();
+            assert_eq!(answer["content"], "one");
+            let visible = folders::visible(home.path(), "owl").unwrap();
+            if choice == "once" {
+                assert_eq!(visible, json!([]));
+                continue;
+            }
+            let id = &answer["folder"];
+            assert_eq!(visible[0]["folder"], *id);
+            assert_eq!(visible[0]["single_file"], true);
+            for action in ["list_folder", "read_file", "write_file"] {
+                assert!(
+                    runtime
+                        .device_tool(
+                            &s,
+                            &json!({"action":action,"folder":id,"path":"two.txt","content":"x"})
+                        )
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(
+                runtime
+                    .device_tool(&s, &json!({"action":"read_file","folder":id}))
+                    .await
+                    .unwrap()["content"],
+                "one"
+            );
+            assert_eq!(fs::read_to_string(parent.join("two.txt")).unwrap(), "two");
+        }
+        runtime.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shared_folders_are_live_pinned_and_revocable() {
+        let (home, runtime, _) = setup();
+        let h = home.path();
+        db::open(h).unwrap().execute_batch("UPDATE bots SET approval_mode='off';INSERT INTO bots(name,owner_id) VALUES('fox','alice');").unwrap();
+        let s = runtime.open_session("alice", "owl", "first").await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = fs::canonicalize(tmp.path()).unwrap();
+        let path = parent.join("project");
+        fs::create_dir_all(path.join("sub")).unwrap();
+        fs::write(parent.join("secret"), "private").unwrap();
+        let browse = folders::manage(
+            h,
+            "alice",
+            &json!({"action":"browse","computer":"host","path":path}),
+        )
+        .await
+        .unwrap();
+        let res=folders::manage(h,"alice",&json!({"action":"share","computer":"host","path":path,"identity":browse["identity"],"full":[],"bot":"owl"})).await.unwrap();
+        let id = &res["folder"];
+        assert_eq!(folders::visible(h, "fox").unwrap(), json!([]));
+        let args =
+            json!({"action":"write_file","folder":id,"path":"sub/text.txt","content":"hello"});
+        runtime.device_tool(&s, &args).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("sub/text.txt")).unwrap(),
+            "hello"
+        );
+        fs::write(path.join("sub/text.txt"), "new").unwrap();
+        let read = |name: &str| json!({"action":"read_file","folder":id,"path":name});
+        assert_eq!(
+            runtime
+                .device_tool(&s, &read("sub/text.txt"))
+                .await
+                .unwrap()["content"],
+            "new"
+        );
+        std::os::unix::fs::symlink(&parent, path.join("link")).unwrap();
+        std::os::unix::fs::symlink(parent.join("secret"), path.join("symbolic")).unwrap();
+        fs::hard_link(parent.join("secret"), path.join("hard")).unwrap();
+        for bad in [
+            "../secret",
+            "link/secret",
+            "/etc/passwd",
+            "symbolic",
+            "hard",
+        ] {
+            assert!(runtime.device_tool(&s, &read(bad)).await.is_err(), "{bad}");
+        }
+        assert!(
+            runtime
+                .device_tool(
+                    &s,
+                    &json!({"action":"write_file","folder":id,"path":"link/secret","content":"x"})
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("secret")).unwrap(),
+            "private"
+        );
+        crate::device_access::set_mode(
+            h,
+            "alice",
+            &json!({"bot":"fox","computer":"host","mode":"full"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folders::visible(h, "fox").unwrap()[0]["folder"], *id);
+        fs::rename(&path, parent.join("old")).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(
+            runtime
+                .device_tool(&s, &json!({"action":"list_folder","folder":id}))
+                .await
+                .is_err()
+        );
+        folders::manage(
+            h,
+            "alice",
+            &json!({"action":"revoke","computer":"host","folder":id,"bot":"owl"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folders::visible(h, "fox").unwrap(), json!([]));
+        assert_eq!(folders::visible(h, "owl").unwrap(), json!([]));
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn device_reads_ask_even_in_bypass_and_keep_one_read_scoped() {
+        use crate::{device_access, machines};
+        let (home, runtime, hub) = setup();
+        let h = home.path();
+        db::open(h).unwrap().execute_batch("UPDATE bots SET approval_mode='off';INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('phone','iPhone','ios','token','alice',0);").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        machines::attach(
+            h,
+            "alice",
+            "phone",
+            1,
+            tx,
+            &json!({"phone_location":true,"phone_calendar":true}),
+        )
+        .unwrap();
+        let s = runtime.open_session("alice", "owl", "first").await.unwrap();
+        let mut events = hub.subscribe();
+        let directory = runtime
+            .device_tool(&s, &json!({"action":"list"}))
+            .await
+            .unwrap();
+        assert!(directory.to_string().contains("iPhone"));
+        assert!(!directory.to_string().contains("owl"));
+        let args = json!({"action":"read","device":"device:phone","operation":"where","service":"location","reason":"Find restaurants nearby"});
+        for choice in ["once", "always", "deny"] {
+            let run = {
+                let (runtime, s, mut args) = (runtime.clone(), s.clone(), args.clone());
+                if choice == "deny" {
+                    args["operation"] = json!("calendars");
+                    args["service"] = json!("phone_calendar");
+                }
+                tokio::spawn(async move { runtime.device_tool(&s, &args).await })
+            };
+            let card = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let frame = events.recv().await.unwrap().frame;
+                    if frame["params"]["type"] == "approval.request" {
+                        break frame["params"]["payload"].clone();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(rx.try_recv().is_err());
+            assert_eq!(card["choices"], json!(["once", "always", "deny"]));
+            assert!(card["command"].as_str().unwrap().contains("iPhone"));
+            runtime
+                .call(
+                    "alice",
+                    "approval.respond",
+                    &json!({"session_id":s.id,"request_id":card["request_id"],"choice":choice}),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            if choice == "deny" {
+                assert!(run.await.unwrap().is_err());
+                assert!(rx.try_recv().is_err());
+                assert!(runtime.device_tool(&s,&json!({"action":"read","device":"device:phone","operation":"list","service":"phone_calendar"})).await.is_err());
+                continue;
+            }
+            let frame = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let id = &frame["params"]["payload"]["request_id"];
+            assert_eq!(
+                device_access::check(h, "owl", "location", "device:phone").is_ok(),
+                choice == "always"
+            );
+            machines::reply(
+                h,
+                "phone",
+                &json!({"request_id":id,"result":{"city":"Shanghai"}}),
+            )
+            .unwrap();
+            assert_eq!(run.await.unwrap().unwrap()["result"]["city"], "Shanghai");
+            assert_eq!(
+                device_access::check(h, "owl", "location", "device:phone").is_ok(),
+                choice == "always"
+            );
+        }
+        runtime.shutdown().await;
+    }
+
     #[tokio::test]
     async fn native_approvals_keep_their_reason_and_offered_choices() {
         let (home, runtime, hub) = setup();

@@ -37,7 +37,13 @@ impl Runtime {
         if required(args, "action")? != "today" {
             return Err(Error::new(4202, "Only today's summary is available."));
         }
-        let (device, name) = phone::pick(&self.home, &s.owner, "health", args["device"].as_str())?;
+        let (device, name) = phone::pick(
+            &self.home,
+            &s.owner,
+            &s.bot,
+            "health",
+            args["device"].as_str(),
+        )?;
         let summary = phone::call(
             &self.home,
             &s.owner,

@@ -170,7 +170,8 @@ fn pick(home: &Path, owner: &str, bot: &str, args: &Value) -> Result<Mailbox> {
     Ok(match chosen.2 {
         Some(svc) => Mailbox::Account(svc),
         None if chosen.0 == apple::ACCOUNT => {
-            let (device, name) = apple::pick(home, owner, mail_app(), args["device"].as_str())?;
+            let (device, name) =
+                apple::pick(home, owner, bot, mail_app(), args["device"].as_str())?;
             Mailbox::Mac(device, name)
         }
         None => Mailbox::Imap(Box::new(imap::config(home, Some(bot))?)),
@@ -519,7 +520,7 @@ impl Runtime {
         }
         let action = required(args, "action")?;
         let (device, device_name) =
-            apple::pick(&self.home, &s.owner, app, args["device"].as_str())?;
+            apple::pick(&self.home, &s.owner, &s.bot, app, args["device"].as_str())?;
         let pass = |keys: &[&str]| {
             let mut out = serde_json::Map::new();
             for key in keys {

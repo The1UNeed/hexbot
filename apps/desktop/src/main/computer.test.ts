@@ -90,7 +90,8 @@ describe('Mac apps', () => {
     expect(refusal({ action: 'list', app: 'toString', kind: 'mac' }, on, 'darwin')).toMatch(/not one Hexbot knows/)
     expect(refusal({ action: '../x', app: 'mail', kind: 'mac' }, on, 'darwin')).toMatch(/not allowed/)
     const off = { ...on, terminal: false }
-    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, off, 'darwin')).toMatch(/does not share Mail/)
+    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, off, 'darwin')).toBeNull()
+    expect(refusal({ command: 'ls', kind: 'terminal' }, off, 'darwin')).toMatch(/does not let bots/)
   })
 
   it('asks before sharing a Mac app, never before taking one away, and runs it with the script', async () => {
@@ -115,10 +116,18 @@ describe('Mac apps', () => {
         return { messages: [] }
       }
     )
-    // Not a computer bots work on: nothing to ask, nothing shared.
+    // Native consent can share an app on its own, including after restart.
     await computer.allow({ mac_apps: ['mail'] })
-    expect(asked).toEqual([])
-    expect(computer.allowedNow.macApps).toEqual([])
+    expect(asked).toEqual([['mac', ['Mail']]])
+    expect(readAllowed(file, 'darwin')).toEqual({
+      desktop: false,
+      macApps: ['mail'],
+      terminal: false
+    })
+    await expect(computer.run({ kind: 'terminal', command: 'ls' })).rejects.toThrow(
+      /does not let bots/
+    )
+    await computer.allow({ mac_apps: [] })
     await computer.allow({ terminal: true })
     asked.length = 0
     const share = await computer.allow({ mac_apps: ['mail', 'notes'] })
@@ -143,9 +152,9 @@ describe('Mac apps', () => {
     await expect(computer.run({ action: 'search', app: 'notes', kind: 'mac' })).rejects.toThrow(
       /does not share Notes/
     )
-    // Taking the computer away, or Stop, takes the Mac apps too.
+    // The terminal is independent. Stop still takes all services away.
     await computer.allow({ terminal: false })
-    expect(computer.allowedNow.macApps).toEqual([])
+    expect(computer.allowedNow.macApps).toEqual(['mail'])
     answer = true
     await computer.allow({ mac_apps: ['mail'], terminal: true })
     await computer.stop()
@@ -623,7 +632,7 @@ describe('this computer', () => {
     await expect(waiting).rejects.toThrow(/stopped/)
   })
 
-  it('keeps desktop work waiting here when the terminal is turned on, and ends it on Stop, a release, or the desktop turned off', async () => {
+  it('keeps desktop work waiting here through terminal changes, ending it on Stop, release or screen sharing off', async () => {
     const make = () => {
       // Every lookup waits for one answer: the request's, and the offer's after a save.
       const waiting: ((value: { note: null; target: string }) => void)[] = []
@@ -669,6 +678,32 @@ describe('this computer', () => {
       await turnedOn
       // Past the switch, it reaches Cua: not stopped.
       expect(String(await waiting)).toMatch(/Cua reached/)
+
+      // A terminal change leaves screen access alone.
+      const terminalOff = make()
+      ;(terminalOff.computer as unknown as { allowed: object; on: object }).allowed = {
+        desktop: true,
+        macApps: [],
+        terminal: true
+      }
+      ;(terminalOff.computer as unknown as { allowed: object; on: object }).on = {
+        desktop: true,
+        macApps: [],
+        terminal: true
+      }
+      const stillWaiting = terminalOff.computer
+        .run({ args: {}, kind: 'desktop', request_id: 'd3', tool: 'computer_screenshot' })
+        .catch((error: Error) => error)
+      const turnedTerminalOff = terminalOff.computer.allow({ terminal: false })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      terminalOff.found()
+      await turnedTerminalOff
+      expect(terminalOff.computer.allowedNow).toEqual({
+        desktop: true,
+        macApps: [],
+        terminal: false
+      })
+      expect(String(await stillWaiting)).toMatch(/Cua reached/)
 
       // A release keeps the switch on: only the desktop's generation ends it.
       const released = make()

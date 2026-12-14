@@ -24,6 +24,8 @@ const choices = (): { source: AttachSource; label: string; icon: IconName }[] =>
       ]
     : [{ source: 'camera' as const, label: 'Camera', icon: 'camera-outline' as const }]),
   { source: 'files', label: 'Files', icon: 'document-outline' },
+  { source: 'folder', label: 'Share a folder', icon: 'folder-outline' },
+  { source: 'device', label: 'Choose a device', icon: 'laptop-outline' },
   { source: 'screenshot', label: 'Screenshot from Photos', icon: 'scan-outline' }
 ]
 

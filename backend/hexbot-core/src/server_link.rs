@@ -352,6 +352,9 @@ impl Outbox {
             .push_back(Item::Event(frame.clone(), size, Instant::now()));
     }
     /// `gateway.ack`: the client has read `count` data messages.
+    pub fn latency(&self) -> Option<Duration> {
+        self.flow.min_rtt.map(|(rtt, _)| rtt)
+    }
     pub fn ack(&mut self, count: u64) {
         self.flow.ack(count, Instant::now());
     }

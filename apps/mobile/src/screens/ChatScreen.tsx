@@ -1726,7 +1726,7 @@ function Composer({
               style={styles.wellLead}
             >
               <IconButton
-                accessibilityLabel="Attach a photo, video or file"
+                accessibilityLabel="Attach a photo, video or file, share a folder or choose a device"
                 icon="add"
                 iconSize={22}
                 onPress={() =>

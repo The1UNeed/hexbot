@@ -71,6 +71,103 @@ impl FileAccess {
         }
         Ok(Self { directory, name })
     }
+    /// Keep walking from the verified share root, including for nested files.
+    /// Never reopen a checked parent by its path.
+    pub(super) fn child(&self, path: &Path, listing: bool) -> Result<Self> {
+        if path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(Error::new(
+                4302,
+                "Use a relative path inside the shared folder.",
+            ));
+        }
+        let parent = if listing {
+            path
+        } else {
+            path.parent()
+                .ok_or_else(|| Error::new(4202, "Choose a file."))?
+        };
+        let mut directory = self.directory.try_clone()?;
+        for part in parent.components() {
+            let name = c_name(part.as_os_str())?;
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            directory =
+                opened(unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) })?;
+        }
+        let name = if listing {
+            self.name.clone()
+        } else {
+            c_name(
+                path.file_name()
+                    .ok_or_else(|| Error::new(4202, "Choose a file."))?,
+            )?
+        };
+        Ok(Self { directory, name })
+    }
+
+    pub(super) fn entries(&self, folders_only: bool) -> Result<Vec<String>> {
+        use std::os::fd::IntoRawFd;
+        // fdopendir takes ownership on success. The directory being listed
+        // was opened from the pinned root with O_NOFOLLOW at every step.
+        let fd = self.directory.try_clone()?.into_raw_fd();
+        let stream = unsafe { libc::fdopendir(fd) };
+        if stream.is_null() {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(err.into());
+        }
+        let mut names = Vec::new();
+        while names.len() < 1000 {
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let Ok(label) = name.to_str() else { continue };
+            if matches!(label, "." | "..") || (folders_only && label.starts_with('.')) {
+                continue;
+            }
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe {
+                libc::fstatat(
+                    fd,
+                    name.as_ptr(),
+                    st.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+            {
+                continue;
+            }
+            let st = unsafe { st.assume_init() };
+            match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => names.push(format!("{label}/")),
+                libc::S_IFREG if !folders_only && st.st_nlink == 1 => names.push(label.to_owned()),
+                _ => {}
+            }
+        }
+        unsafe { libc::closedir(stream) };
+        names.sort();
+        Ok(names)
+    }
+
+    pub(super) fn shared_text(&self) -> Result<String> {
+        let file = self.open_regular()?;
+        if file.metadata()?.nlink() != 1 {
+            return Err(Error::new(
+                4302,
+                "Linked files cannot be read from a shared folder.",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(Error::new(4202, "File exceeds the read limit."));
+        }
+        String::from_utf8(bytes).map_err(|_| Error::new(4202, "Choose a UTF-8 text file."))
+    }
     pub(super) fn parent_identity(&self) -> Result<[String; 2]> {
         let metadata = self.directory.metadata()?;
         Ok([metadata.dev().to_string(), metadata.ino().to_string()])

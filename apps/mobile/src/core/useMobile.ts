@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
+import type { ComputerList, Device, DeviceService } from '../../../web/src/lib/types'
 import { type GatewayEvent, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 import { MobileSession, type MobileConnectionState } from './session'
 import {
@@ -148,6 +149,8 @@ export function useMobile() {
   const [settings, setSettings] = useState<Settings | null>(null)
   /** The bots' shared computer, once something shows it; events keep it current. */
   const [computer, setComputer] = useState<ComputerStatus | null>(null)
+  const [devices, setDevices] = useState<Device[] | null>(null)
+  const [deviceServices, setDeviceServices] = useState<DeviceService[]>([])
   const [computers, setComputersState] = useState<Computer[] | null>(null)
   // Whether something showed the computers, so a change reads them again.
   const computersShown = useRef(false)
@@ -174,9 +177,11 @@ export function useMobile() {
     // Shown even when it fails, so a change reads it again.
     computersShown.current = true
     try {
-      const result = await rpc<{ computers: Computer[] }>('hexbot.computers.list')
+      const result = await rpc<ComputerList>('hexbot.computers.list')
       if (latest()) {
         setComputersState(result.computers)
+        setDevices(result.devices ?? null)
+        setDeviceServices(result.services ?? [])
         setComputersListed('listed')
       }
       return result.computers
@@ -400,14 +405,14 @@ export function useMobile() {
   // before phones refuses, and the phone simply shares nothing there.
   const offerSharesRef = useRef(async () => {})
   offerSharesRef.current = async () => {
+    const current = session.current
     const loading = phoneLoaded.current
-    const connection = session.current
     if (!loading) return
     const shares = await loading
-    if (loading !== phoneLoaded.current || connection !== session.current) return
+    if (current !== session.current || loading !== phoneLoaded.current) return
     phoneSharesRef.current = shares
     setPhoneShares(shares)
-    if (!shares.calendar && !shares.location && !shares.health) return
+    if (!Object.values(shares).some(Boolean)) return
     await offerPhone(rpc, shares).catch(() => undefined)
   }
   const setPhoneShare = useCallback(
@@ -1276,6 +1281,8 @@ export function useMobile() {
       )
         forgetUnsentDraft(p.request_id)
       // A computer came online, went away or changed bots: read them again if shown.
+      if (event.type === 'hexbot.connectors.changed' && computersShown.current)
+        void readComputers().catch(() => {})
       if (event.type === 'hexbot.computers.changed') {
         if (computersShown.current) void readComputers().catch(() => {})
         return
@@ -1559,6 +1566,8 @@ export function useMobile() {
       })
       setComputer(null)
       setComputersState(null)
+      setDevices(null)
+      setDeviceServices([])
       setComputerNotices([])
       computersRead.drop()
       setComputersListed('loading')
@@ -2442,6 +2451,18 @@ export function useMobile() {
     sameSession,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
+    devices,
+    deviceServices,
+    refreshDevicePresence: async () => {
+      const current = session.current
+      try {
+        const answer = await rpc<{ devices: Device[] }>('hexbot.devices.list')
+        if (session.current === current)
+          setDevices(prior => (prior === devices ? answer.devices : prior))
+      } catch {
+        // Reconnect will request a fresh list.
+      }
+    },
     /** What the latest read of the computers said on this connection. */
     computersListed,
     /** Reads the computers again; a daemon from before computers refuses it. */

@@ -4,6 +4,7 @@ import { vi } from 'vitest'
 import { ConfirmHost } from '../../components/ui/confirm'
 import { setActiveRpc } from '../../lib/rpc'
 import type { Bot, Connector } from '../../lib/types'
+import { useBots } from '../../stores/bots'
 import { useConnectors } from '../../stores/connectors'
 import { useMe } from '../../stores/me'
 
@@ -500,15 +501,54 @@ describe('connectors page', () => {
     expect(screen.getByTestId('connector-linear')).toHaveTextContent('Token expired')
   })
 
-  it('shows the connectors on your devices', async () => {
-    fakeRpc({
+  it('grants a device connector only on the selected source', async () => {
+    useBots.setState({ byName: { scout: bot }, order: ['scout'] })
+
+    const call = fakeRpc({
       'hexbot.connectors.list': () => ({
-        connectors: [connector({ group: 'devices', id: 'apple_calendar', name: 'Apple Calendar', state: 'ready' })]
-      })
+        connectors: [
+          connector({
+            group: 'devices',
+            id: 'apple_calendar',
+            name: 'Apple Calendar',
+            state: 'ready'
+          })
+        ]
+      }),
+      'hexbot.computers.list': () => ({
+        computers: [],
+        devices: [{ id: 'mac', name: 'MacBook', platform: 'desktop' }],
+        services: [
+          {
+            computer: 'device:mac',
+            service: 'apple_calendar',
+            name: 'Apple Calendar',
+            available: true,
+            bots: [],
+            all_devices: []
+          }
+        ]
+      }),
+      'hexbot.computers.grant_service': () => ({ ok: true })
     })
+
     render(<ConnectorsTab bot={bot} />)
-    expect(await screen.findByLabelText('Apple Calendar for Scout')).toBeInTheDocument()
-    expect(screen.getByText('On your devices')).toBeInTheDocument()
+    expect(await screen.findByText('On your devices')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Apple Calendar for Scout')).toBeNull()
+    fireEvent.click(
+      within(screen.getByTestId('connector-apple_calendar')).getByRole('button', {
+        name: 'Devices'
+      })
+    )
+    fireEvent.click(await screen.findByLabelText('Scout can use Apple Calendar on MacBook'))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('hexbot.computers.grant_service', {
+        bot: 'scout',
+        computer: 'device:mac',
+        service: 'apple_calendar',
+        on: true
+      })
+    )
   })
 
   it('flips the per-bot switch through the daemon', async () => {

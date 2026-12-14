@@ -4,7 +4,9 @@ import { beforeEach, vi } from 'vitest'
 import {
   accountsDisconnect,
   accountsSignInStart,
+  computersList,
   discordDisconnect,
+  grantDeviceService,
   pluginsConfigure,
   pluginsInstall,
   pluginsList,
@@ -25,6 +27,8 @@ vi.mock('../../lib/api', async importOriginal => ({
   accountsDisconnect: vi.fn().mockResolvedValue({ disconnected: 'gmail' }),
   accountsSignInCancel: vi.fn().mockResolvedValue({}),
   accountsSignInStart: vi.fn(),
+  computersList: vi.fn().mockResolvedValue({ computers: [], devices: [], services: [] }),
+  grantDeviceService: vi.fn().mockResolvedValue({ ok: true }),
   connectorsTest: vi.fn().mockResolvedValue({ message: 'Connected.', ok: true }),
   discordDisconnect: vi.fn().mockResolvedValue({ discord: null }),
   pluginsConfigure: vi.fn().mockResolvedValue({}),
@@ -137,8 +141,8 @@ function list(change: Partial<PluginsList> = {}): PluginsList {
 const bot = (name: string, display_name: string, primary = false) =>
   ({ display_name, name, primary }) as Bot
 
-/** Switch to one of the three kinds once the list has loaded. */
-async function show(kind: 'Connectors' | 'MCP servers' | 'Skills') {
+/** Switch to one of the plugin views once the list has loaded. */
+async function show(kind: 'My plugins' | 'Discover' | 'MCP servers' | 'Skills') {
   const kinds = await screen.findByRole('tablist', { name: 'Plugin kinds' })
   fireEvent.click(await within(kinds).findByRole('tab', { name: new RegExp(`^${kind}`) }))
 }
@@ -184,6 +188,7 @@ describe('Settings, Plugins', () => {
       list({ connectors: [{ ...search, bots: [], kind: 'connector', ready: true }, discord([])] })
     )
     render(<PluginsSettings />)
+    await show('Discover')
     const card = await screen.findByTestId('plugin-connector:discord')
     fireEvent.click(within(card).getByRole('button', { name: 'Set up' }))
     const bots = sheet('connector:discord').getByRole('group', { name: 'Bots that use Discord' })
@@ -256,8 +261,8 @@ describe('Settings, Plugins', () => {
       within(kinds)
         .getAllByRole('tab')
         .map(tab => tab.textContent)
-    ).toEqual(['Connectors1', 'MCP servers1', 'Skills1'])
-    expect(screen.queryByText('github')).not.toBeInTheDocument()
+    ).toEqual(['My plugins3', 'Discover0', 'MCP servers1', 'Skills1'])
+    expect(screen.getByText('github')).toBeInTheDocument()
     await show('MCP servers')
     expect(screen.getByText('github')).toBeInTheDocument()
     expect(screen.getByText('Needs GITHUB_TOKEN')).toBeInTheDocument()
@@ -377,7 +382,7 @@ describe('Settings, Plugins', () => {
     )
     usePlugins.getState().seek({ kind: 'skill', name: 'blocked-page-recovery' })
     render(<PluginsSettings />)
-    expect(await screen.findByLabelText('Search connectors')).toHaveValue('Web search')
+    expect(await screen.findByLabelText('Search my plugins')).toHaveValue('Web search')
     expect(screen.getByTestId('plugin-connector:web_search')).toBeInTheDocument()
   })
 
@@ -484,6 +489,7 @@ describe('Settings, Plugins', () => {
       list({ connectors: [{ ...unset, bots: [], kind: 'connector', ready: false }] })
     )
     render(<PluginsSettings />)
+    await show('Discover')
     // Not connected, it sits on its shelf with what it is for and one button.
     const card = within(await screen.findByTestId('plugin-connector:web_search'))
     expect(card.getByText('Search the web and read pages.')).toBeInTheDocument()
@@ -613,6 +619,8 @@ describe('Settings, Plugins', () => {
     expect(gmail.getByText('HexBot')).toBeInTheDocument()
     expect(gmail.queryByRole('button', { name: 'Connect' })).toBeNull()
     expect(connected.getByTestId('plugin-connector:web_search')).toBeInTheDocument()
+    expect(screen.queryByText('Google Calendar')).toBeNull()
+    await show('Discover')
     // The rest sit under their account, each with what it is for.
     const google = within(screen.getByRole('region', { name: 'Google' }))
     expect(google.getByText('Work in Google Calendar.')).toBeInTheDocument()
@@ -621,6 +629,7 @@ describe('Settings, Plugins', () => {
     expect(
       within(screen.getByRole('region', { name: 'Microsoft' })).getByText('Word')
     ).toBeInTheDocument()
+    await show('My plugins')
     // With a bot in view, a connected card carries that bot's switch.
     fireEvent.click(screen.getByRole('tab', { name: 'Owl' }))
     fireEvent.click(screen.getByRole('switch', { name: 'Gmail for Owl' }))
@@ -628,7 +637,8 @@ describe('Settings, Plugins', () => {
       expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'gmail', ['hexbot', 'owl'])
     )
     // An account's name finds its connectors.
-    fireEvent.change(screen.getByLabelText('Search connectors'), { target: { value: 'microsoft' } })
+    await show('Discover')
+    fireEvent.change(screen.getByLabelText('Search services'), { target: { value: 'microsoft' } })
     expect(screen.getByText('Word')).toBeInTheDocument()
     expect(screen.queryByText('Google Calendar')).toBeNull()
   })
@@ -642,6 +652,7 @@ describe('Settings, Plugins', () => {
       group: 'devices',
       icon: 'glyph:calendar',
       id: 'apple_calendar',
+      ready_bots: ['owl'],
       kind: 'connector',
       name: 'Apple Calendar',
       ready: true,
@@ -650,6 +661,7 @@ describe('Settings, Plugins', () => {
 
     vi.mocked(pluginsList).mockResolvedValue(list({ connectors: [calendar([])] }))
     const { unmount } = render(<PluginsSettings />)
+    await show('Discover')
     const shelf = within(await screen.findByRole('region', { name: 'On your devices' }))
     const card = within(shelf.getByTestId('plugin-connector:apple_calendar'))
     expect(card.getByText('See and change events in Calendar on your Mac.')).toBeInTheDocument()
@@ -659,10 +671,64 @@ describe('Settings, Plugins', () => {
     vi.mocked(pluginsList).mockResolvedValue(list({ connectors: [calendar(['owl'])] }))
     usePlugins.getState().reset()
     render(<PluginsSettings />)
-    const connected = within(await screen.findByRole('region', { name: 'Connected' }))
+    const connected = within(await screen.findByRole('region', { name: 'Device services' }))
     const owned = within(connected.getByTestId('plugin-connector:apple_calendar'))
     expect(owned.getByText('Ready')).toBeInTheDocument()
     expect(owned.getByText('Owl')).toBeInTheDocument()
+  })
+
+  it('lists a shared service before the first grant and never offers a global switch', async () => {
+    const plugin: PluginsList['connectors'][number] = {
+      ...search,
+      bots: [],
+      enabled_bots: [],
+      group: 'devices',
+      id: 'apple_notes',
+      kind: 'connector' as const,
+      name: 'Apple Notes',
+      ready: true
+    }
+
+    vi.mocked(pluginsList).mockResolvedValue(list({ connectors: [plugin] }))
+    vi.mocked(computersList).mockResolvedValue({
+      computers: [],
+      devices: [
+        {
+          id: 'mac',
+          name: 'MacBook',
+          platform: 'desktop',
+          created_at: null,
+          last_seen_at: null,
+          current: false
+        }
+      ],
+      services: [
+        {
+          service: 'apple_notes',
+          computer: 'device:mac',
+          name: 'Apple Notes',
+          available: true,
+          bots: [],
+          all_devices: []
+        }
+      ]
+    })
+    render(<PluginsSettings />)
+    const devices = within(await screen.findByRole('region', { name: 'Device services' }))
+    const field = screen.getByPlaceholderText('Search my plugins')
+    fireEvent.change(field, { target: { value: 'macbook' } })
+    expect(devices.getByText('MacBook')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Device services' })).toContainElement(
+      devices.getByText('Apple Notes')
+    )
+    fireEvent.click(devices.getByRole('button', { name: 'Apple Notes' }))
+    expect(screen.queryByRole('switch', { name: 'Apple Notes for Owl' })).toBeNull()
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Owl can use Apple Notes on MacBook' })
+    )
+    await waitFor(() =>
+      expect(grantDeviceService).toHaveBeenCalledWith('device:mac', 'apple_notes', 'owl', true)
+    )
   })
 
   it('connects a connector, and others of its account, in one sign-in for the bots chosen', async () => {
@@ -690,6 +756,7 @@ describe('Settings, Plugins', () => {
       url: 'https://accounts.google.com/x'
     })
     render(<PluginsSettings />)
+    await show('Discover')
     const card = within(await screen.findByTestId('plugin-connector:gmail'))
     fireEvent.click(card.getByRole('button', { name: 'Connect' }))
     const opened = sheet('connector:gmail')

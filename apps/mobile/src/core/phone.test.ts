@@ -12,6 +12,18 @@ const native = vi.hoisted(() => ({
   granted: true
 }))
 
+vi.mock('expo', () => ({
+  requireNativeModule: () => health,
+  requireOptionalNativeModule: () => ({
+    request: async () => {},
+    read: async (category: string, start: number, end: number) => ({
+      category,
+      start,
+      end,
+      samples: [{ value: 400, unit: 'count' }]
+    })
+  })
+}))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -37,7 +49,7 @@ vi.mock('expo-calendar/legacy', () => ({
   deleteEventAsync: async (...args: unknown[]) => void native.deleted.push(args)
 }))
 const health = vi.hoisted(() => ({ requestAccess: vi.fn(), today: vi.fn() }))
-vi.mock('expo', () => ({ requireNativeModule: () => health }))
+
 vi.mock('expo-location', () => ({
   Accuracy: { Balanced: 3 },
   requestForegroundPermissionsAsync: async () => ({ granted: native.granted }),
@@ -184,6 +196,29 @@ describe('what this phone shares', () => {
     expect(replies.at(-1)).toEqual({ request_id: 'r', error: 'Apple Health sharing stopped.' })
   })
 
+  it('limits Health reads to one category and one pairing', async () => {
+    const shares = await setShare(
+      'health_steps',
+      true,
+      { calendar: false, location: false },
+      'pair-a'
+    )
+    expect(await loadShares('pair-a')).toEqual(shares)
+    expect(await loadShares('pair-b')).toEqual({ calendar: false, location: false })
+    await offerPhone(rpc, shares)
+    expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({ health_steps: true })
+    const read = async (app: string, action = 'samples', args = {}) => {
+      await answerPhone(rpc, { kind: 'phone', app, action, args, request_id: 'health' }, shares)
+      return replies.at(-1)!
+    }
+    expect((await read('health_steps')).result).toMatchObject({ category: 'health_steps' })
+    expect((await read('health_sleep')).error).toMatch(/does not share/)
+    expect((await read('health_steps', 'delete')).error).toMatch(/read-only/)
+    expect(
+      (await read('health_steps', 'samples', { start: '2025-02-01', end: '2025-05-01' })).error
+    ).toMatch(/31 days/)
+  })
+
   it('answers calendar work on the phone', async () => {
     const listed = await ask('calendar', 'list', { from: '2026-12-08', to: '2026-12-08' })
     expect(listed.request_id).toBe('r1')
@@ -224,8 +259,12 @@ describe('what this phone shares', () => {
     expect(replies.at(-1)).toEqual({ error: 'This phone does not share where it is now.', request_id: 'r2' })
     await answerPhone(rpc, { action: 'list', app: 'calendar', kind: 'phone', request_id: 'r3' }, { calendar: false, location: true })
     expect(replies.at(-1)!.error).toMatch(/does not share its calendar/)
-    await answerPhone(rpc, { action: 'search', app: 'mail', kind: 'phone', request_id: 'r4' }, { calendar: true, location: true })
-    expect(replies.at(-1)!.error).toMatch(/does not share/)
+    await answerPhone(
+      rpc,
+      { action: 'search', app: 'mail', kind: 'phone', request_id: 'r4' },
+      { calendar: true, location: true }
+    )
+    expect(replies.at(-1)!.error).toMatch(/does not offer that service/)
     // Work for a computer is not the phone's.
     rpc.mockClear()
     await answerPhone(rpc, { command: 'ls', kind: 'terminal', request_id: 'r5' }, { calendar: true, location: true })

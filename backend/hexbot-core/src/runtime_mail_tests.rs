@@ -1071,14 +1071,15 @@ async fn revoking_location_before_the_phone_replies_withholds_the_position() {
         let request = &frame["params"]["payload"];
         assert_eq!(request["app"], "location");
         crate::connectors::set_enabled(h, "owl", "location", false).unwrap();
-        crate::machines::reply(
+        let late = crate::machines::reply(
             h,
             "phone",
             &json!({
                 "request_id": request["request_id"], "result":{"latitude":1}
             }),
         )
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(late.code, 4204);
     });
-    assert_eq!(answer.unwrap_err().code, 4210);
+    assert_eq!(answer.unwrap_err().code, 4302);
 }

@@ -1003,7 +1003,7 @@ try {
     'activity',
     'usage',
     'voice',
-    'network',
+    'computer',
     'connect',
     'updates'
   ]) {
@@ -1023,6 +1023,25 @@ try {
       await expect(page.getByTestId('management-sheet')).not.toBeVisible()
       await page.getByTestId('daemon-providers').click()
       await expect(page.getByTestId('default-model')).toContainText('High')
+    }
+    if (area === 'computer') {
+      await expect(page.getByTestId('device-host')).toBeVisible()
+      await expect(page.getByTestId('device-vm')).toBeVisible()
+      await page.getByTestId('devices-view-list').click()
+      await page.getByTestId('devices-search').fill('Android')
+      await expect(page.getByTestId('device-host')).not.toBeVisible()
+      await page.getByTestId('device-device:' + device.id).click()
+      await page.getByTestId('device-tabs-connection').click()
+      await expect(page.getByTestId('device-route-0')).toBeVisible()
+      await expect(page.getByTestId('device-revoke')).not.toBeVisible()
+      await settle()
+      await shot('device-connection')
+      await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('devices-search').fill('')
+      await page.getByTestId('devices-view-map').click()
+      await page.getByTestId('devices-pair').click()
+      await expect(page.getByTestId('network-lan')).toBeVisible()
+      await page.getByTestId('management-sheet-back').click()
     }
     if (area === 'voice') {
       // Looking through what there is changes nothing.
@@ -1090,6 +1109,9 @@ try {
         void popup.close()
       }
       page.on('popup', popups)
+      await page.getByTestId('plugin-pages-discover').click()
+      await page.getByTestId('plugin-search').fill('Outlook')
+      await expect(page.getByTestId('plugin-connector:gmail')).toHaveCount(0)
       await page.getByTestId('plugin-connector:outlook').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await expect(page.getByTestId('manage-connector')).toContainText('Connect')
@@ -1110,6 +1132,7 @@ try {
       await page.getByTestId('management-sheet-back').click()
       await page.getByTestId('management-sheet-back').click()
       // One plugin card chooses the bots that get it.
+      await page.getByTestId('plugin-pages-mine').click()
       await page.getByTestId('plugin-skill:pdf').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await settle()
@@ -1123,6 +1146,7 @@ try {
         )
         .toBe(false)
       await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('plugin-pages-discover').click()
       await page.getByTestId('manage-mcp').click()
       await page.getByTestId('field-name').fill('calendar')
       await page.getByTestId('mcp-http').click()
@@ -1132,6 +1156,7 @@ try {
       await shot('mcp')
       await page.getByTestId('management-sheet-action').click()
       // The server's card takes the token it needs.
+      await page.getByTestId('plugin-pages-mine').click()
       await page.getByTestId('plugin-package:calendar').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await page.getByTestId('field-new_key').fill('Authorization')
@@ -1153,6 +1178,7 @@ try {
         )
         .toEqual([])
       await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('plugin-pages-discover').click()
       await page.getByTestId('manage-skill-create').click()
       await page.getByTestId('field-name').fill('mobile-update')
       await page.getByTestId('field-description').fill('Send brief updates from your phone')

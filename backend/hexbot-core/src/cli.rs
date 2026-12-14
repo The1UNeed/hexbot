@@ -33,6 +33,10 @@ pub const USAGE: &str = concat!(
     "hexbot rooms list\n",
     "hexbot plugins [list [--bot NAME]] | assign connector|skill|package ID [BOT ...]\n",
     "hexbot devices list | revoke ID\n",
+    "hexbot devices give|take COMPUTER SERVICE BOT\n",
+    "hexbot devices prefer|unprefer COMPUTER SERVICE\n",
+    "hexbot devices access COMPUTER BOT custom|full|blocked\n",
+    "hexbot devices folders [PATH] | unshare FOLDER BOT\n",
     "hexbot connect [--name TEXT | status | disconnect]\n",
     "hexbot lan on | off\n",
     "hexbot usage-data on | off\n",
@@ -55,6 +59,40 @@ fn command(args: &[String]) -> Result<(&'static str, Value)> {
         ["usage-data", toggle @ ("on" | "off")] => Ok((
             "hexbot.settings.set",
             json!({"patch":{"usage_data":*toggle == "on"}}),
+        )),
+        [
+            "devices",
+            "access",
+            computer,
+            bot,
+            mode @ ("custom" | "full" | "blocked"),
+        ] => Ok((
+            "hexbot.computers.access",
+            json!({"computer":computer,"bot":bot,"mode":mode}),
+        )),
+        ["devices", verb @ ("prefer" | "unprefer"), computer, service] => Ok((
+            "hexbot.computers.prefer",
+            json!({"computer":computer,"service":service,"on":*verb=="prefer"}),
+        )),
+        ["devices", verb @ ("give" | "take"), computer, service, bot] => Ok((
+            "hexbot.computers.grant_service",
+            json!({"computer":computer,"service":service,"bot":bot,"on":*verb == "give"}),
+        )),
+        ["devices", "folders"] => Ok((
+            "hexbot.computers.folder",
+            json!({"computer":"host","action":"browse"}),
+        )),
+        ["devices", "folders", path] => Ok((
+            "hexbot.computers.folder",
+            json!({"computer":"host","action":"browse","path":path}),
+        )),
+        ["devices", "unshare", folder, bot] => Ok((
+            "hexbot.computers.folder",
+            json!({"computer":"host","action":"revoke","folder":folder,"bot":bot}),
+        )),
+        ["devices", action @ ("pause" | "resume"), computer] => Ok((
+            "hexbot.computers.sharing",
+            json!({"computer":computer,"on":*action=="resume"}),
         )),
         ["devices", "list"] => Ok(("hexbot.devices.list", json!({}))),
         ["devices", "revoke", id] => Ok(("hexbot.devices.revoke", json!({"id":id}))),
@@ -507,6 +545,18 @@ async fn invoke(home: &Path, socket: &mut Option<Socket>, method: &str, p: Value
     if method == "hexbot.connect.register_poll" {
         return services::register_poll(home, common::required(&p, "device_code")?, false).await;
     }
+    if matches!(
+        method,
+        "hexbot.computers.folder"
+            | "hexbot.computers.list"
+            | "hexbot.computers.grant_service"
+            | "hexbot.computers.access"
+            | "hexbot.computers.prefer"
+            | "hexbot.computers.sharing"
+    ) && let Some(result) = crate::machines::call(home, "local", method, &p).await
+    {
+        return result;
+    }
     if let Some(result) = auth::call(home, "local", method, &p)
         .or_else(|| catalog::call(home, "local", method, &p))
         .or_else(|| settings::call(home, "local", method, &p))
@@ -599,6 +649,8 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
         for device in devices {
             // The CLI keeps the Python CLI's fields; apps read `push`.
             if let Some(d) = device.as_object_mut() {
+                d.remove("connections");
+                d.remove("access");
                 d.remove("current");
                 d.remove("push");
             }
@@ -688,6 +740,22 @@ mod usage_data_tests {
         let pause = ("hexbot.computer.control", json!({"holder":"user"}));
         let resume = ("hexbot.computer.control", json!({"holder":"bot"}));
         assert_eq!(command(&args(&["computer", "pause"])).unwrap(), pause);
+        for (verb, on) in [("give", true), ("take", false)] {
+            assert_eq!(
+                command(&args(&[
+                    "devices",
+                    verb,
+                    "device:mac",
+                    "apple_notes",
+                    "owl"
+                ]))
+                .unwrap(),
+                (
+                    "hexbot.computers.grant_service",
+                    json!({"computer":"device:mac","service":"apple_notes","bot":"owl","on":on})
+                )
+            );
+        }
         assert_eq!(
             command(&args(&["computers"])).unwrap(),
             ("hexbot.computers.list", json!({}))

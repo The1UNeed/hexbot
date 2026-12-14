@@ -660,7 +660,8 @@ pub(crate) fn enabled(home: &Path, bot: &str, id: &str) -> Result<bool> {
             // Readiness only hides the skill; the bot's grant is its own.
             .any(|s| s.name == skill && s.enabled_for_bot && !s.disabled_globally));
     }
-    Ok(toolsets_on(&s, &toolsets(home, bot)?))
+    Ok(toolsets_on(&s, &toolsets(home, bot)?)
+        || (s["group"] == "devices" && crate::device_access::inherited(home, bot, id)?))
 }
 /// Whether a catalog connector's toolsets are all among `tools`.
 fn toolsets_on(spec: &Value, tools: &[String]) -> bool {
@@ -746,26 +747,92 @@ pub(crate) fn not_set_up(name: &str) -> Error {
 }
 /// Turn a catalog connector's toolsets on or off for one bot.
 pub(crate) fn set_toolsets(home: &Path, bot: &str, id: &str, on: bool) -> Result<()> {
-    switch_toolsets(home, bot, &strings(&spec(id)?["toolsets"]), on)
+    let service = spec(id)?;
+    switch_toolsets(home, bot, &strings(&service["toolsets"]), on)?;
+    if !on && service["group"] == "devices" {
+        crate::machines::cancel_service(home, bot, id, None);
+    }
+    Ok(())
 }
 /// Turn toolsets on or off for one bot, leaving its other toolsets as they are.
 pub(crate) fn switch_toolsets(home: &Path, bot: &str, sets: &[String], on: bool) -> Result<()> {
     let path = profile(home, bot)?;
     common::update_config(&path, |config| {
-        let mut tools = toolsets(home, bot)?.into_iter().collect::<BTreeSet<_>>();
-        for t in sets.iter().cloned() {
-            if on {
-                tools.insert(t);
-            } else {
-                tools.remove(&t);
-                if t == "web" {
-                    tools.remove("search");
-                }
+        update_toolsets(config, toolsets(home, bot)?, sets, on);
+        Ok(())
+    })
+}
+
+fn update_toolsets(config: &mut Value, current: Vec<String>, sets: &[String], on: bool) {
+    let mut tools = current.into_iter().collect::<BTreeSet<_>>();
+    for t in sets.iter().cloned() {
+        if on {
+            tools.insert(t);
+        } else {
+            tools.remove(&t);
+            if t == "web" {
+                tools.remove("search");
             }
         }
-        config_set(config, "tools", "enabled_toolsets", json!(tools));
-        config_set(config, "platform_toolsets", "cli", json!(tools));
-        config_set(config, "known_plugin_toolsets", "cli", json!(["hexbot"]));
+    }
+    config_set(config, "tools", "enabled_toolsets", json!(tools));
+    config_set(config, "platform_toolsets", "cli", json!(tools));
+    config_set(config, "known_plugin_toolsets", "cli", json!(["hexbot"]));
+}
+
+/// Save the source selection and the tool switch in one profile write.
+/// A missing selection preserves the all-sources meaning of older plugins.
+pub(crate) fn set_device_source(
+    home: &Path,
+    bot: &str,
+    id: &str,
+    source: &str,
+    on: bool,
+    live: &[String],
+) -> Result<()> {
+    let path = profile(home, bot)?;
+    let service = spec(id)?;
+    common::update_config(&path, |config| {
+        let tools = toolsets(home, bot)?;
+        let current = &config["device_sources"][id];
+        let mut sources = if !toolsets_on(&service, &tools) {
+            Vec::new()
+        } else if config
+            .get("device_sources")
+            .is_none_or(|scopes| scopes.is_object() && scopes.get(id).is_none())
+        {
+            live.to_vec()
+        } else {
+            strings(current)
+        };
+        if !on
+            && !sources.iter().any(|s| s == source)
+            && !strings(current).iter().any(|s| s == source)
+        {
+            return Ok(());
+        }
+        sources.retain(|s| s != source);
+        if on {
+            sources.push(source.to_owned());
+        }
+        sources.sort();
+        sources.dedup();
+        update_toolsets(
+            config,
+            tools,
+            &strings(&service["toolsets"]),
+            !sources.is_empty(),
+        );
+        config_set(
+            config,
+            "device_sources",
+            id,
+            if sources.is_empty() {
+                Value::Null
+            } else {
+                json!(sources)
+            },
+        );
         Ok(())
     })
 }
@@ -962,7 +1029,11 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
                     .iter()
                     // Readiness only hides the skill; the bot's grant is its own.
                     .any(|s| s.name == skill && s.enabled_for_bot && !s.disabled_globally),
-                _ => toolsets_on(&s, &tools[at]),
+                _ => {
+                    toolsets_on(&s, &tools[at])
+                        || (s["group"] == "devices"
+                            && crate::device_access::inherited(home, n, id)?)
+                }
             };
             let set_up = match signed_in {
                 Some(signed_in) => signed_in,
@@ -1156,7 +1227,7 @@ fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
         "phone_calendar" => Some("calendar"),
         "phone_health" => Some("health"),
         "location" => Some("location"),
-        _ => None,
+        other => crate::phone::health(other),
     };
     if let Some(app) = phone_app {
         names.extend(
@@ -1174,7 +1245,7 @@ fn devices_probe(home: &Path, owner: &str, id: &str) -> Result<Value> {
     Ok(if names.is_empty() {
         json!({
             "ok": false,
-            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Environments; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
+            "message": "No device shares it now. A Mac shares its apps under Mac apps in Settings, Devices; a phone shares under This phone in the mobile app's Settings. Each shares only while Hexbot is open on it."
         })
     } else {
         json!({"ok": true, "message": format!("Shared now by {}.", names.join(", "))})
@@ -1254,9 +1325,9 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         let host = crate::machines::host_desktop_on(home)?;
         // What to do about the bots' computer: set it up, then turn it on.
         let vm_note = match (on, cua) {
-            (false, true) => "The bots' computer is off; turn it on in Settings, Environments.",
+            (false, true) => "The bots' computer is off; turn it on in Settings, Devices.",
             (false, false) => {
-                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Environments."
+                "The bots' computer is off and needs Cua (uv tool install cua) and Docker here; then turn it on in Settings, Devices."
             }
             _ => "The bots' computer needs Cua (uv tool install cua) and Docker here.",
         };
@@ -1269,7 +1340,7 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
                 json!({"ok":true,"message":format!("This computer's screen is shared. {vm_note}")})
             }
             (false, false) => {
-                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Environments; your own computers share theirs from Hexbot there.")})
+                json!({"ok":false,"message":format!("No screen here yet. {vm_note} Or share this computer's screen in Settings, Devices; your own computers share theirs from Hexbot there.")})
             }
         });
     }

@@ -10,8 +10,8 @@
  * --direct`). The tray says while a bot is acting here and stops it.
  *
  * On a Mac it can also share Mac apps (Calendar, Reminders, Contacts, Notes,
- * Mail, Messages, and where the Mac is) with bots, each its own switch on
- * Share terminal, asked natively like the rest. A request for one runs
+ * Mail, Messages, and where the Mac is) with bots, each with its own
+ * native confirmation, independent of terminal sharing. A request for one runs
  * the daemon's own script (`backend/hexbot-core/assets/mac.js`) under
  * `osascript`, which macOS asks about once per app the first time.
  */
@@ -143,11 +143,14 @@ export function readAllowed(
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const terminal = saved.terminal === true
-    // Old screen-only files were dormant. Only a fresh confirmation can
-    // activate screen sharing without terminal access.
+    // Older builds ignored stale Mac grants with the terminal off. Only
+    // restore independent grants explicitly saved by a supporting build.
     return {
       desktop: (terminal || saved.screen_only === true) && saved.desktop === true,
-      macApps: terminal && platform === 'darwin' ? macAppsOf(saved.mac_apps) : [],
+      macApps:
+        (terminal || saved.independent_mac_apps === true) && platform === 'darwin'
+          ? macAppsOf(saved.mac_apps)
+          : [],
       terminal
     }
   } catch {
@@ -164,9 +167,9 @@ export function refusal(
   if (request.kind === 'mac') {
     const name = typeof request.app === 'string' ? MAC_APPS[request.app] : undefined
     if (platform !== 'darwin') return 'Mac apps are only on a Mac.'
-    if (!name || !Object.hasOwn(MAC_APPS, request.app!)) return 'That Mac app is not one Hexbot knows.'
-    if (!allowed.terminal || !allowed.macApps.includes(request.app!))
-      return `This Mac does not share ${name} with bots.`
+    if (!name || !Object.hasOwn(MAC_APPS, request.app!))
+      return 'That Mac app is not one Hexbot knows.'
+    if (!allowed.macApps.includes(request.app!)) return `This Mac does not share ${name} with bots.`
     if (typeof request.action !== 'string' || !/^[a-z]+$/.test(request.action))
       return 'That action is not allowed on this computer.'
     return null
@@ -833,7 +836,13 @@ export class ThisComputer {
       .then(() =>
         this.write(
           this.file,
-          JSON.stringify({ desktop, mac_apps: macApps, terminal, ...(desktop && !terminal && { screen_only: true }) })
+          JSON.stringify({
+            desktop,
+            mac_apps: macApps,
+            terminal,
+            ...(!terminal && desktop ? { screen_only: true } : {}),
+            ...(!terminal && macApps.length ? { independent_mac_apps: true } : {})
+          })
         )
       )
     await this.saving
@@ -864,11 +873,10 @@ export class ThisComputer {
     if (Array.isArray(change.mac_apps) && this.platform === 'darwin') {
       const next = macAppsOf(change.mac_apps)
       const added = next.filter(id => !this.allowed.macApps.includes(id))
-      // Taking one away never asks. Mac apps sit on Share terminal too;
-      // turning one on asks, and the answer counts only if bots weren't
-      // stopped while it was open.
+      // A Mac app can be shared without a shell. Stop still invalidates
+      // any outstanding native consent dialog.
       let macApps = this.allowed.macApps.filter(id => next.includes(id))
-      if (added.length && this.allowed.terminal) {
+      if (added.length) {
         const asked = this.generations.terminal
         const yes = await this.host.confirm(
           'mac',
@@ -878,8 +886,6 @@ export class ThisComputer {
       }
       this.allowed = { ...this.allowed, macApps }
     }
-    if (!this.allowed.terminal && this.allowed.macApps.length)
-      this.allowed = { ...this.allowed, macApps: [] }
     return this.save()
   }
 

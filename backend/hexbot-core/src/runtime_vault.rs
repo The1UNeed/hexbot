@@ -789,7 +789,7 @@ impl Runtime {
         // Only on a bots' computer this conversation started with, as
         // computer_use (a grant given mid-turn waits), and one the bot still
         // has now, before anyone is asked.
-        let frozen = self.frozen_desktops(s)?;
+        let frozen = self.frozen_computers(s)?;
         if !frozen.as_array().is_some_and(|list| {
             list.iter()
                 .any(|c| c["id"] == crate::machines::VM && c[crate::machines::DESKTOP] == true)

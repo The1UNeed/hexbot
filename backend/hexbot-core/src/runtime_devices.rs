@@ -1,0 +1,284 @@
+//! Discover shared services without disclosing their contents or other bots'
+//! permissions. An ungranted read must go through the owner's chat card.
+use super::*;
+use crate::{apple, auth, connectors, device_access as access, machines, phone};
+
+pub(super) const NAME: &str = "hexbot_devices";
+
+pub(super) fn descriptor() -> Value {
+    json!({
+        "name":NAME,"label":"Devices",
+        "description":"Find devices and their shared services with list. For a needed read such as a nearby search, use read with an exact device and service from list, an operation it offers, and a short reason. The user can approve missing access in chat. Never work around a denial. When the user has not specified a device, favor an available, allowed preferred source. Use where for location only when relevant. Calendar list takes from and to in ISO format. Apple Health samples take start and end ISO timestamps up to 31 days apart, defaulting to the last day. Empty results do not imply zero activity. Use the dedicated tools for changes. If a selected device is offline, offer to wait and set wait only if the user asks you to.",
+        "parameters":{"type":"object","properties":{
+            "action":{"type":"string","enum":["list","read","list_folder","read_file","write_file"]},
+            "folder":{"type":"string","description":"A shared folder ID from list. Use list_folder with an optional relative path. read_file and write_file take a relative path, write_file replaces UTF-8 text with content. For single_file shares omit path. To request a specific unshared file on host, use read_file without folder, with its absolute path and a reason. Never guess paths."},
+            "path":{"type":"string"},"content":{"type":"string"},
+            "device":{"type":"string"},"service":{"type":"string"},
+            "operation":{"type":"string"},"reason":{"type":"string"},
+            "input":{"type":"object","description":"Arguments such as query, id, start, end, offset or max."},
+            "wait":{"type":"boolean"}
+        },"required":["action"]}
+    })
+}
+
+pub(super) fn device_name(home: &Path, owner: &str, target: &str) -> Result<String> {
+    if target == machines::HOST {
+        return Ok(machines::host_name());
+    }
+    if let Some(device) = machines::device_id(target)
+        && let Some(name) = machines::device_row(home, owner, device)?
+    {
+        return Ok(name);
+    }
+    Err(Error::new(4204, "This device is no longer paired."))
+}
+
+fn operations(id: &str) -> &'static [&'static str] {
+    match id {
+        "location" => &["where"],
+        id if phone::health(id).is_some() => &["samples"],
+        "apple_calendar" | phone::CONNECTOR => &["calendars", "list"],
+        "apple_reminders" => &["lists", "list"],
+        "apple_notes" | "apple_contacts" | "apple_mail" => &["search", "read"],
+        "apple_messages" => &["chats", "search", "read"],
+        _ => &[],
+    }
+}
+
+fn denied() -> Error {
+    Error::new(
+        4302,
+        "Access denied. Do not try another device or bot for this information. Continue unrelated work.",
+    )
+}
+
+impl Runtime {
+    fn device_directory(&self, s: &Live) -> Result<Value> {
+        let devices = auth::devices(&self.home, &s.owner)?;
+        let services = access::list(&self.home, &devices, std::slice::from_ref(&s.bot))?;
+        let mut result = Vec::new();
+        let ids = std::iter::once(machines::HOST.to_owned()).chain(
+            devices
+                .iter()
+                .filter(|d| d["platform"] != "local")
+                .filter_map(|d| d["id"].as_str().map(machines::device_computer)),
+        );
+        for id in ids {
+            let name = device_name(&self.home, &s.owner, &id)?;
+            let online = id == machines::HOST
+                || devices.iter().any(|d| {
+                    d["id"].as_str() == machines::device_id(&id)
+                        && d["connections"].as_array().is_some_and(|v| !v.is_empty())
+                });
+            let mut shares = vec![];
+            for item in services.iter().filter(|v| v["computer"] == id) {
+                let service = required(item, "service")?;
+                let ops = operations(service);
+                if ops.is_empty()
+                    || item["access"]["blocked"]
+                        .as_array()
+                        .is_some_and(|bots| bots.iter().any(|b| b == &s.bot))
+                {
+                    continue;
+                }
+                let allowed = item["bots"]
+                    .as_array()
+                    .is_some_and(|bots| bots.iter().any(|b| b == &s.bot));
+                shares.push(json!({
+                    "id": service, "name": item["name"], "operations": ops,
+                    "available": item["available"], "allowed": allowed,
+                    "preferred": item["preferred"] == true
+                }));
+            }
+            result.push(json!({"id":id,"name":name,"online":online,"services":shares}));
+        }
+        #[cfg(unix)]
+        let folders = super::folders::visible(&self.home, &s.bot)?;
+        #[cfg(not(unix))]
+        let folders = json!([]);
+        Ok(json!({"devices":result,"folders":folders}))
+    }
+
+    async fn wait_for_service(
+        &self,
+        s: &Live,
+        target: &str,
+        service: &str,
+        wait: bool,
+    ) -> Result<()> {
+        let start = tokio::time::Instant::now();
+        let mut deadlines = [10, 20, 30, 40, 50].into_iter();
+        let mut next = deadlines.next();
+        loop {
+            let changed = machines::device_changes().notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if s.state.lock().unwrap().dialogs_cancelled() {
+                return Err(denied());
+            }
+            let permissions = access::summary(&self.home, target)?;
+            if permissions["paused"] == true
+                || machines::names(&permissions["blocked"]).contains(&s.bot)
+            {
+                return Err(denied());
+            }
+            let devices = auth::devices(&self.home, &s.owner)?;
+            device_name(&self.home, &s.owner, target)?;
+            if access::live(&self.home, &devices)?
+                .get(service)
+                .is_some_and(|ids| ids.iter().any(|id| id == target))
+            {
+                return Ok(());
+            }
+            if !wait || target == machines::HOST || next.is_none() {
+                return Err(Error::new(
+                    4210,
+                    "This device is offline or has stopped sharing the service. Nothing was sent. Ask the user before retrying.",
+                ));
+            }
+            let until = start + Duration::from_secs(next.unwrap());
+            // Only wait for availability. Never retry a submitted operation.
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                next = deadlines.next();
+            }
+        }
+    }
+
+    pub(super) async fn device_tool(&self, s: &Live, args: &Value) -> Result<Value> {
+        if !s.tools.iter().any(|t| t["name"] == NAME) {
+            return Err(Error::new(4210, "Devices are disabled in this chat."));
+        }
+        match required(args, "action")? {
+            "list" => return self.device_directory(s),
+            #[cfg(unix)]
+            op @ ("list_folder" | "read_file" | "write_file") => {
+                let label = match op {
+                    "list_folder" => "Browse folder",
+                    "read_file" => "Read file",
+                    _ => "Write file",
+                };
+                let activity =
+                    machines::activity::start(&self.home, machines::HOST, &s.bot, label, None);
+                let result = self.folder_tool(s, op, args).await;
+                activity.complete(&result);
+                return result;
+            }
+            "read" => {}
+            _ => return Err(Error::new(4202, "Expected list or read.")),
+        }
+        let service = required(args, "service")?;
+        let target = required(args, "device")?;
+        let op = required(args, "operation")?;
+        if !operations(service).contains(&op) {
+            return Err(Error::new(
+                4202,
+                "Use a read operation from the device list.",
+            ));
+        }
+        let name = device_name(&self.home, &s.owner, target)?;
+        let category = match service {
+            "apple_calendar" | phone::CONNECTOR => "calendar",
+            other => other,
+        };
+        let refused = || {
+            s.state
+                .lock()
+                .unwrap()
+                .denied_services
+                .iter()
+                .any(|v| v == category)
+        };
+        if refused() {
+            return Err(denied());
+        }
+        self.wait_for_service(s, target, service, args["wait"] == true)
+            .await?;
+        let mut once = false;
+        if access::check(&self.home, &s.bot, service, target).is_err() {
+            access::require_custom(&self.home, &s.bot, target)?;
+            let reason = required(args, "reason")?.trim();
+            if reason.is_empty() || reason.len() > 500 {
+                return Err(Error::new(4202, "Give a short reason for this request."));
+            }
+            let title = format!(
+                "Allow {} to use {} on {}?",
+                s.bot,
+                connectors::name(service),
+                name
+            );
+            let card = json!({
+                "tool": NAME, "toolCall": {"title":title},
+                "reason":format!("{reason}\nAllow once covers this read. Always allow gives this bot the service on this device until revoked."),
+                "choices": ["once","always","deny"]
+            });
+            let answer = self.ask_native(s, card, true).await?;
+            match answer.as_deref() {
+                Some("once") => once = true,
+                Some("always") => {
+                    access::grant(
+                        &self.home,
+                        &s.owner,
+                        &json!({"bot":s.bot,"service":service,"computer":target,"on":true}),
+                    )
+                    .await?;
+                    self.events
+                        .emit(&s.owner, None, "hexbot.connectors.changed", json!({}));
+                }
+                _ => {
+                    s.state
+                        .lock()
+                        .unwrap()
+                        .denied_services
+                        .push(category.to_owned());
+                    return Err(denied());
+                }
+            }
+        }
+        if refused() || s.state.lock().unwrap().dialogs_cancelled() {
+            return Err(denied());
+        }
+        let phone_app = if let Some(id) = phone::health(service) {
+            Some(id)
+        } else if service == phone::CONNECTOR {
+            Some("calendar")
+        } else if service == "location"
+            && phone::phones(&self.home, &s.owner, "location")?
+                .iter()
+                .any(|(id, _)| id == target)
+        {
+            Some("location")
+        } else {
+            None
+        };
+        let read = async {
+            let data = args["input"]
+                .as_object()
+                .cloned()
+                .map(Value::Object)
+                .unwrap_or_else(|| json!({}));
+            if let Some(app) = phone_app {
+                phone::call(&self.home, &s.owner, &s.bot, target, app, op, data).await
+            } else {
+                let app = apple::by_connector(service)
+                    .ok_or_else(|| Error::new(4202, "Unknown service."))?;
+                apple::call(&self.home, &s.owner, &s.bot, target, app, op, data).await
+            }
+        };
+        let result = if once {
+            access::ONCE
+                .scope(
+                    (
+                        self.home.clone(),
+                        s.bot.clone(),
+                        service.to_owned(),
+                        target.to_owned(),
+                    ),
+                    read,
+                )
+                .await?
+        } else {
+            read.await?
+        };
+        Ok(json!({"device":target,"device_name":name,"service":service,"result":result}))
+    }
+}

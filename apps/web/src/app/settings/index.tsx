@@ -143,6 +143,7 @@ export function SettingsPanel({ tab }: { tab: string }): React.JSX.Element {
       // Diagnostics holds tables and charts; it takes the column's full measure.
       className={cn(
         settingsPageClass,
+        (tab === 'computer' || tab === 'network') && 'max-w-[860px]',
         tab === 'diagnostics' && 'max-w-[820px]',
         // The table measures itself, so its own queries follow the page and not the window.
         table && '@container max-w-[860px]'
@@ -151,8 +152,9 @@ export function SettingsPanel({ tab }: { tab: string }): React.JSX.Element {
       {tab === 'providers' && <ProvidersSettings />}
       {tab === 'plugins' && <PluginsSettings />}
       {tab === 'vault' && <VaultSettings />}
-      {tab === 'computer' && <ComputerSettings />}
-      {tab === 'network' && <NetworkSettings />}
+      {tab === 'computer' || tab === 'network' ? (
+        <ComputerSettings pairing={<NetworkSettings />} startPairing={tab === 'network'} />
+      ) : null}
       {tab === 'connect' && <ConnectSettings />}
       {tab === 'memory' && <MemorySettings />}
       {tab === 'usage' && <UsageSettings />}
@@ -1166,8 +1168,8 @@ export function NetworkSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Pair phones and computers with this daemon over your local network.">
-        Network
+      <Heading description="Pair a phone, browser or computer over your local network. Pairing alone shares nothing with bots.">
+        Pair a device
       </Heading>
       {reconnecting ? (
         <Notice role="status">

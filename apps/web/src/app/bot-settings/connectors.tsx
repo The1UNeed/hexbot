@@ -11,6 +11,7 @@ import { connectorsTest } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import type { Bot, Connector } from '../../lib/types'
 import { useConnectors, useConnectorsForBot } from '../../stores/connectors'
+import { PluginSources } from '../settings/devices'
 
 import { ConnectorSetupSheet } from './connector-setup'
 import { errorText, fieldLabel, formatTimestamp, Group, Heading } from './shared'
@@ -19,7 +20,7 @@ import { errorText, fieldLabel, formatTimestamp, Group, Heading } from './shared
 const GROUPS: { id: string; title: string }[] = [
   { id: 'google', title: 'Google' },
   { id: 'microsoft', title: 'Microsoft' },
-  { id: 'computer', title: 'Environments' },
+  { id: 'computer', title: 'Devices' },
   { id: 'devices', title: 'On your devices' },
   { id: 'search', title: 'Search and browsing' },
   { id: 'work', title: 'Notes and work' },
@@ -210,7 +211,7 @@ function ConnectorRow({
   const [testing, setTesting] = useState(false)
   const [testError, setTestError] = useState<string | null>(null)
 
-  const control =
+  const standardControl =
     !connector.mcp && connector.state === 'error' ? (
       <Button onClick={onSetup} size="sm" variant="primary">
         Fix
@@ -255,7 +256,13 @@ function ConnectorRow({
             {connector.description}
           </span>
         </button>
-        {control}
+        {connector.group === 'devices' ? (
+          <Button onClick={onExpand} size="sm">
+            Devices
+          </Button>
+        ) : (
+          standardControl
+        )}
         <ChevronDown
           aria-hidden
           className={cn(
@@ -267,6 +274,16 @@ function ConnectorRow({
       </div>
       {expanded ? (
         <div className="hex-fade grid gap-3 px-4 pt-1 pb-4 pl-[56px] text-[length:var(--text-secondary)]">
+          {connector.group === 'devices' ? (
+            <PluginSources
+              bot={bot.name}
+              enabled={connector.enabled_for_bot ? [bot.name] : []}
+              remove={() => onToggle(false)}
+              service={connector.id}
+            >
+              {standardControl}
+            </PluginSources>
+          ) : null}
           {connector.fields.length ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
               {connector.fields.map(field => (

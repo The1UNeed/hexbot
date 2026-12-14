@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { Switch } from '../../components/ui/switch'
 import type { Bot, BotTool } from '../../lib/types'
+import { SharedFolders } from '../settings/devices'
 
 import { Group, Heading, Row, type SaveBot } from './shared'
 
@@ -75,10 +76,11 @@ export function ToolsTab({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
 
   return (
     <div>
-      <Heading description="What this bot can do here and with your other bots. The computers it works on are in Settings, Environments; Computer Use is a plugin, in Settings, Plugins.">
+      <Heading description="What this bot can do here and with your other bots. The computers it works on are in Settings, Devices; Computer Use is a plugin, in Settings, Plugins.">
         Tools
       </Heading>
       <div className="space-y-8">
+        <SharedFolders bot={bot.name} />
         {groups.map(group => (
           <Group key={group.title} title={group.title}>
             {group.rows.map(row => (

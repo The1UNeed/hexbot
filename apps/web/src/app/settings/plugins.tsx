@@ -11,10 +11,12 @@ import { Textarea } from '../../components/ui/textarea'
 import { type PluginInstallInput, skillsSave } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
+import { deviceDirectory, serviceDevices } from '../../lib/device-directory'
 import {
   canGive,
   CONNECTOR_SHELVES,
   discordBotText,
+  inMyPlugins,
   isConnected,
   isDiscord,
   namedPlugin,
@@ -24,6 +26,7 @@ import {
 import { skillContent, skillFileName } from '../../lib/skill-file'
 import type { Bot, Plugin } from '../../lib/types'
 import { useBots } from '../../stores/bots'
+import { useComputers } from '../../stores/computers'
 import { useConnection } from '../../stores/connection'
 import { usePlugins } from '../../stores/plugins'
 import { useUi } from '../../stores/ui'
@@ -54,7 +57,7 @@ function botsText(plugin: Plugin, bots: Bot[]): string {
   return `${on.length} bots`
 }
 
-type Category = 'connectors' | 'servers' | 'skills'
+type Category = 'mine' | 'discover' | 'servers' | 'skills'
 
 const CATEGORIES: {
   description: string
@@ -64,12 +67,18 @@ const CATEGORIES: {
   search: string
 }[] = [
   {
-    description:
-      'Services your bots can work in. Connect one once on this daemon, then choose the bots that get it.',
-    empty: 'No connector matches that.',
-    id: 'connectors',
-    label: 'Connectors',
-    search: 'Search connectors'
+    description: 'Choose a plugin to manage its sources and bot access.',
+    empty: 'No plugin matches that.',
+    id: 'mine',
+    label: 'My plugins',
+    search: 'Search my plugins'
+  },
+  {
+    description: 'Connect a service, share an app from a device or add your own tools.',
+    empty: 'No service matches that.',
+    id: 'discover',
+    label: 'Discover',
+    search: 'Search services'
   },
   {
     description:
@@ -89,7 +98,7 @@ const CATEGORIES: {
   }
 ]
 
-const categoryOf = (plugin: Plugin): Category =>
+const kindOf = (plugin: Plugin) =>
   plugin.category === 'mcp' ? 'servers' : plugin.kind === 'connector' ? 'connectors' : 'skills'
 
 /** Settings, Plugins: the page below, or the table once it is switched on in Settings, Experimental. */
@@ -118,7 +127,17 @@ function PluginsToday(): React.JSX.Element {
   const loading = usePlugins(state => state.loading)
   const loadError = usePlugins(state => state.error)
   const refresh = usePlugins(state => state.refresh)
-  const [category, setCategory] = useState<Category>('connectors')
+  const [category, setCategory] = useState<Category>('mine')
+  const services = useComputers(state => state.services)
+  const readDevices = useComputers(state => state.refresh)
+  const clients = useComputers(state => state.devices)
+  const computers = useComputers(state => state.computers)
+
+  const directory = useMemo(
+    () => deviceDirectory(computers ?? [], clients ?? [], services),
+    [computers, clients, services]
+  )
+
   const [query, setQuery] = useState('')
   const [focus, setFocus] = useState<null | string>(null)
   const [open, setOpen] = useState<null | string>(null)
@@ -129,10 +148,11 @@ function PluginsToday(): React.JSX.Element {
   const connects = useConnection(state => state.connects)
   useEffect(() => {
     void refresh()
+    void readDevices()
 
     // Events refresh the list only while this page is open.
     return () => usePlugins.setState({ loaded: false })
-  }, [refresh, target, epoch, connects])
+  }, [refresh, readDevices, target, epoch, connects])
 
   // A tag in a message named a plugin or a skill: show its tab, searched for it.
   const sought = usePlugins(state => state.sought)
@@ -145,43 +165,54 @@ function PluginsToday(): React.JSX.Element {
 
     const found = namedPlugin(plugins, sought.kind, sought.name)
 
-    setCategory(found ? categoryOf(found) : sought.kind === 'skill' ? 'skills' : 'connectors')
+    const kind = found ? kindOf(found) : sought.kind === 'skill' ? 'skills' : 'connectors'
+    setCategory(
+      kind === 'connectors' ? (found && !inMyPlugins(found, services) ? 'discover' : 'mine') : kind
+    )
     setQuery(found?.name ?? sought.name)
     usePlugins.setState({ sought: null })
-  }, [loaded, loading, plugins, sought])
+  }, [loaded, loading, plugins, sought, services])
 
   // A bot that was deleted while it was chosen falls back to every bot.
   const focused = bots.find(bot => bot.name === focus) ?? null
   const current = CATEGORIES.find(item => item.id === category)!
 
+  const groups = useMemo(() => {
+    const out: Record<Category, Plugin[]> = { mine: [], discover: [], servers: [], skills: [] }
+
+    for (const plugin of plugins) {
+      out[inMyPlugins(plugin, services) ? 'mine' : 'discover'].push(plugin)
+      const kind = kindOf(plugin)
+
+      if (kind !== 'connectors') {
+        out[kind].push(plugin)
+      }
+    }
+
+    return out
+  }, [plugins, services])
+
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
 
-    return plugins.filter(
+    return groups[category].filter(
       item =>
-        categoryOf(item) === category &&
-        (!needle ||
-          `${item.name} ${item.description} ${item.category} ${shelfOf(item)}`
-            .toLowerCase()
-            .includes(needle))
+        !needle ||
+        (item.category === 'devices' &&
+          serviceDevices(directory, item.id).toLowerCase().includes(needle)) ||
+        `${item.name} ${item.description} ${item.category} ${shelfOf(item)}`
+          .toLowerCase()
+          .includes(needle)
     )
-  }, [category, plugins, query])
-
-  const counts = useMemo(() => {
-    const result: Record<Category, number> = { connectors: 0, servers: 0, skills: 0 }
-
-    for (const item of plugins) {
-      result[categoryOf(item)]++
-    }
-
-    return result
-  }, [plugins])
+  }, [category, groups, query, directory])
 
   const skillPackages = visible.filter(item => item.kind === 'package')
   const skills = visible.filter(item => item.kind === 'skill')
   const builtIn = skills.filter(item => item.source === 'bundled')
   const added = skills.filter(item => item.source !== 'bundled')
-  const connected = visible.filter(item => !onShelf(item))
+  const servicesHere = visible.filter(item => kindOf(item) === 'connectors')
+  const devices = servicesHere.filter(item => item.category === 'devices')
+  const connected = servicesHere.filter(item => item.category !== 'devices')
   const opened = plugins.find(item => keyOf(item) === open)
 
   const row = (plugin: Plugin) => (
@@ -201,18 +232,17 @@ function PluginsToday(): React.JSX.Element {
       key={keyOf(plugin)}
       onOpen={() => setOpen(keyOf(plugin))}
       plugin={plugin}
+      sources={plugin.category === 'devices' ? serviceDevices(directory, plugin.id) : ''}
     />
   )
 
   return (
     <>
-      <Heading description="Connectors, MCP servers and skills your bots can use. Choose which bots get each one.">
-        Plugins
-      </Heading>
+      <Heading>Plugins</Heading>
       <div
         aria-label="Plugin kinds"
         // The same pill segments as the bot panel's tabs: no rule underneath.
-        className="mb-5 flex w-fit max-w-full gap-0.5 rounded-full bg-foreground/[0.05] p-[3px]"
+        className="mb-5 flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-full bg-foreground/[0.05] p-[3px]"
         role="tablist"
       >
         {CATEGORIES.map(item => (
@@ -228,6 +258,7 @@ function PluginsToday(): React.JSX.Element {
             key={item.id}
             onClick={() => {
               setCategory(item.id)
+              setQuery('')
               setAdding(false)
             }}
             role="tab"
@@ -236,7 +267,7 @@ function PluginsToday(): React.JSX.Element {
             {item.label}
             {plugins.length ? (
               <span className="text-[length:var(--text-meta)] font-normal text-muted tabular-nums">
-                {counts[item.id]}
+                {groups[item.id].length}
               </span>
             ) : null}
           </button>
@@ -295,8 +326,58 @@ function PluginsToday(): React.JSX.Element {
       {loading && !plugins.length ? <SkeletonLines label="Loading plugins" /> : null}
       {plugins.length ? (
         <div className="space-y-8" id="plugins-panel" role="tabpanel">
-          {category === 'connectors' ? (
+          {category === 'mine' ? (
             <>
+              {devices.length ? (
+                <section aria-label="Device services">
+                  <Group title="Device services">
+                    {devices.map(plugin => {
+                      const names = serviceDevices(directory, plugin.id)
+                      const sources = services.filter(s => s.service === plugin.id)
+                      const grants = sources.length ? sources.flatMap(s => s.bots) : plugin.bots
+                      const active = focused ? grants.includes(focused.name) : grants.length > 0
+
+                      return (
+                        <button
+                          aria-label={plugin.name}
+                          className="hex-focus flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-foreground/[0.04]"
+                          data-testid={'plugin-' + keyOf(plugin)}
+                          key={keyOf(plugin)}
+                          onClick={() => setOpen(keyOf(plugin))}
+                          type="button"
+                        >
+                          <ConnectorIcon icon={plugin.icon} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">{plugin.name}</span>
+                            <span
+                              className="block truncate text-[length:var(--text-secondary)] text-muted"
+                              title={names}
+                            >
+                              {plugin.state === 'error'
+                                ? plugin.state_text
+                                : names || plugin.state_text}
+                            </span>
+                          </span>
+                          <span className="max-w-[36%] truncate text-[length:var(--text-secondary)] text-muted">
+                            {focused ? (
+                              active ? (
+                                'On'
+                              ) : (
+                                'Off'
+                              )
+                            ) : active ? (
+                              <BotStack bots={bots} plugin={{ ...plugin, bots: grants }} />
+                            ) : (
+                              'No bots'
+                            )}
+                          </span>
+                          <ChevronRight className="text-muted" size={15} />
+                        </button>
+                      )
+                    })}
+                  </Group>
+                </section>
+              ) : null}
               {focused ? null : <VoicePluginCard query={query} />}
               {connected.length ? (
                 <Shelf
@@ -310,10 +391,43 @@ function PluginsToday(): React.JSX.Element {
                   {connected.map(card)}
                 </Shelf>
               ) : null}
+              {(['servers', 'skills'] as const).map(kind => {
+                const items = visible.filter(item => kindOf(item) === kind)
+
+                return items.length ? (
+                  <Group key={kind} title={kind === 'servers' ? 'MCP servers' : 'Skills'}>
+                    {items.map(row)}
+                  </Group>
+                ) : null
+              })}
+            </>
+          ) : null}
+          {category === 'discover' ? (
+            <>
+              {!query && (
+                <div className="flex gap-2">
+                  <Button
+                    onClick={() => {
+                      setCategory('servers')
+                      setAdding(true)
+                    }}
+                    size="sm"
+                  >
+                    Add MCP server
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setCategory('skills')
+                      setAdding(true)
+                    }}
+                    size="sm"
+                  >
+                    Add skill
+                  </Button>
+                </div>
+              )}
               {CONNECTOR_SHELVES.map(shelf => {
-                const rows = visible.filter(
-                  item => onShelf(item) && shelfOf(item) === shelf.id
-                )
+                const rows = visible.filter(item => shelfOf(item) === shelf.id)
 
                 return rows.length ? (
                   <Shelf description={shelf.description} key={shelf.id} title={shelf.title}>
@@ -378,9 +492,9 @@ function PluginsToday(): React.JSX.Element {
             </>
           ) : null}
           {!visible.length &&
-          (category === 'connectors' || query.trim()) &&
+          (category === 'mine' || query.trim()) &&
           // Voice's card above already answers a search for it.
-          !(category === 'connectors' && !focused && query.trim() && voiceMatches(query)) ? (
+          !(category === 'mine' && !focused && query.trim() && voiceMatches(query)) ? (
             <p className="px-1 text-[length:var(--text-secondary)] text-muted">
               {query.trim() ? current.empty : 'Nothing here yet.'}
             </p>
@@ -450,6 +564,7 @@ function BotStack({ bots, plugin }: { bots: Bot[]; plugin: Plugin }) {
  */
 function ConnectorCard({
   bots,
+  sources,
   focus,
   onOpen,
   plugin
@@ -458,6 +573,7 @@ function ConnectorCard({
   focus: Bot | null
   onOpen: () => void
   plugin: Plugin
+  sources: string
 }) {
   const setBots = usePlugins(state => state.setBots)
   const discordSwitch = useDiscordSwitch()
@@ -484,6 +600,10 @@ function ConnectorCard({
     plugin.state === 'error' ? (
       <Button onClick={onOpen} size="sm" variant="primary">
         Fix
+      </Button>
+    ) : plugin.connector?.group === 'devices' ? (
+      <Button onClick={onOpen} size="sm">
+        Devices
       </Button>
     ) : focus && (canGive(plugin, focus.name) || plugin.bots.includes(focus.name)) ? (
       <Switch
@@ -522,13 +642,14 @@ function ConnectorCard({
               waiting ? 'line-clamp-2' : 'truncate',
               plugin.state === 'error' ? 'text-danger' : 'text-muted'
             )}
-            title={waiting ? undefined : plugin.state_text}
+            title={sources || (waiting ? undefined : plugin.state_text)}
           >
-            {!waiting
-              ? focus && isDiscord(plugin)
-                ? discordBotText(plugin, focus.name)
-                : plugin.state_text
-              : plugin.description}
+            {sources ||
+              (!waiting
+                ? focus && isDiscord(plugin)
+                  ? discordBotText(plugin, focus.name)
+                  : plugin.state_text
+                : plugin.description)}
           </p>
         </div>
       </div>

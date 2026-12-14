@@ -184,7 +184,8 @@ export function accessOf(plugins: Plugin[], staged: Staged): Access {
     canGive: (bot, key) => {
       const plugin = byKey.get(key)
 
-      return Boolean(plugin) && canGive(plugin!, bot)
+      // A table cell has no device selection. Grant device services in the plugin sheet.
+      return Boolean(plugin && plugin.connector?.group !== 'devices' && canGive(plugin, bot))
     },
     changed: (bot, key) => {
       const wanted = staged[grantKey(bot, key)]
