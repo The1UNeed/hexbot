@@ -1153,6 +1153,68 @@ async fn device_denials_cover_dedicated_tools_until_the_turn_ends() {
 }
 
 #[tokio::test]
+async fn todays_health_summary_stays_in_the_bots_own_chat() {
+    for (surface, overrides) in [
+        ("job", Some(json!({"job":"job-one"}))),
+        ("heartbeat", Some(json!({"heartbeat":"check"}))),
+        ("dream", None),
+        ("chat", None),
+    ] {
+        let (home, runtime, _hub) = setup();
+        let h = home.path();
+        crate::connectors::set_enabled(h, "owl", "phone_health", true).unwrap();
+        let requests = paired_devices(h);
+        let tools = ["hexbot_devices"];
+        let s = runtime
+            .open_session_with_tools(
+                "alice",
+                "owl",
+                "first",
+                (surface == "dream").then_some(tools.as_slice()),
+                overrides.as_ref(),
+                false,
+            )
+            .await
+            .unwrap();
+        let list = runtime
+            .tool(&s, "hexbot_devices", &json!({"action":"list"}))
+            .await
+            .unwrap();
+        let phone = list["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|device| device["id"] == "device:phone")
+            .unwrap();
+        let services = phone["services"].as_array().unwrap();
+        let read = runtime
+            .tool(
+                &s,
+                "hexbot_devices",
+                &json!({"action":"read","device":"device:phone","service":"phone_health","operation":"today"}),
+            )
+            .await;
+        if surface == "chat" {
+            assert_eq!(read.unwrap()["result"]["steps"], 1250);
+        } else {
+            assert!(
+                requests.lock().unwrap().is_empty(),
+                "{surface} reached the phone"
+            );
+            assert!(read.is_err(), "{surface}");
+        }
+        assert_eq!(
+            services
+                .iter()
+                .any(|service| service["id"] == "phone_health"),
+            surface == "chat",
+            "{surface}"
+        );
+        assert!(services.iter().any(|service| service["id"] == "location"));
+    }
+}
+
+#[tokio::test]
 async fn health_requires_a_live_grant_even_in_an_open_chat() {
     let (home, runtime, _hub) = setup();
     let h = home.path();

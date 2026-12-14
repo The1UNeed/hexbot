@@ -28,7 +28,10 @@ impl Runtime {
     pub(super) async fn health_tool(&self, s: &Live, args: &Value) -> Result<Value> {
         let check = || {
             device_tool::check_service(s, crate::machines::PHONE_HEALTH)?;
-            if s.tools.iter().any(|t| t["name"] == NAME) && offered(&self.home, &s.bot)? {
+            if s.own_chat
+                && s.tools.iter().any(|t| t["name"] == NAME)
+                && offered(&self.home, &s.bot)?
+            {
                 Ok(())
             } else {
                 Err(Error::new(4210, "Apple Health is off for this chat."))

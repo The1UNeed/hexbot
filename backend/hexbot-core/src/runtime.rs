@@ -636,6 +636,7 @@ struct Live {
     bot: String,
     stored: String,
     peer_bot: Option<String>,
+    own_chat: bool,
     id: String,
     process: PiProcess,
     /// Only a configuration retirement may hand waiting input to its replacement.
@@ -1958,6 +1959,7 @@ impl Runtime {
             })
             .optional()?
             .flatten();
+        let own_chat = chat_options(&options) && shows_visuals(&self.home, stored)?;
         let (process, events) = PiProcess::spawn(pi).map_err(pi_error)?;
         crate::diagnostics::get().label_process(process.pid(), format!("Pi · {bot}"));
         let (settled, _) = watch::channel(0);
@@ -1966,6 +1968,7 @@ impl Runtime {
             bot: bot.into(),
             stored: stored.into(),
             peer_bot,
+            own_chat,
             id: live_id,
             process,
             replaced: AtomicBool::new(false),
@@ -2445,10 +2448,7 @@ impl Runtime {
         };
         let saved: Value =
             serde_json::from_str(&saved).map_err(|e| Error::new(5200, e.to_string()))?;
-        if ["restricted", "job", "parent_session", "heartbeat"]
-            .iter()
-            .any(|key| !saved[key].is_null())
-        {
+        if !chat_options(&saved) {
             return Ok(false);
         }
         let (tools, mcp_names) = self.fresh_tools(owner, bot, stored, None, None)?;
@@ -9181,6 +9181,13 @@ fn connected_tools_block(mcp_names: &[Value]) -> String {
     }
     block
 }
+
+fn chat_options(options: &Value) -> bool {
+    ["restricted", "job", "parent_session", "heartbeat"]
+        .iter()
+        .all(|key| options[key].is_null())
+}
+
 /// Visuals show only in a bot's own sections: not in rooms, threads between
 /// bots, or the hidden sessions behind scheduled jobs and `hexbot send`.
 fn shows_visuals(home: &Path, stored: &str) -> Result<bool> {

@@ -33,10 +33,10 @@ pub(super) fn device_name(home: &Path, owner: &str, target: &str) -> Result<Stri
     Err(Error::new(4204, "This device is no longer paired."))
 }
 
-fn operations(id: &str) -> &'static [&'static str] {
+fn operations(s: &Live, id: &str) -> &'static [&'static str] {
     match id {
         "location" => &["where"],
-        machines::PHONE_HEALTH => &["today"],
+        machines::PHONE_HEALTH if s.own_chat => &["today"],
         id if phone::health(id).is_some() => &["samples"],
         "apple_calendar" | phone::CONNECTOR => &["calendars", "list"],
         "apple_reminders" => &["lists", "list"],
@@ -207,7 +207,7 @@ impl Runtime {
             let mut shares = vec![];
             for item in services.iter().filter(|v| v["computer"] == id) {
                 let service = required(item, "service")?;
-                let ops = operations(service);
+                let ops = operations(s, service);
                 if ops.is_empty()
                     || item["access"]["blocked"]
                         .as_array()
@@ -309,7 +309,7 @@ impl Runtime {
         let service = required(args, "service")?;
         let target = required(args, "device")?;
         let op = required(args, "operation")?;
-        if !operations(service).contains(&op) {
+        if !operations(s, service).contains(&op) {
             return Err(Error::new(
                 4202,
                 "Use a read operation from the device list.",
