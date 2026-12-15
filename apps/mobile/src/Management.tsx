@@ -3233,13 +3233,15 @@ export function Management({
               </Group>
               <Text tone="muted">
                 {installed
-                  ? 'Manage access in My plugins.'
+                  ? offer.unavailable?.length
+                    ? 'Skills marked “Name in use” belong to a bot.'
+                    : 'Manage access in My plugins.'
                   : 'Choose which bots get access after installation.'}
               </Text>
               <Group
                 title={
                   installed
-                    ? 'All skills installed'
+                    ? 'No skills left to install'
                     : `${selected.length} of ${offer.skills.length} skills selected`
                 }
               >
@@ -3270,7 +3272,7 @@ export function Management({
                       key={skill}
                       testID={`market-installed-${skill}`}
                       title={skill}
-                      subtitle="Installed"
+                      subtitle={offer.unavailable?.includes(skill) ? 'Name in use' : 'Installed'}
                     />
                   )
                 )}
@@ -3419,8 +3421,7 @@ export function Management({
           ) : null}
         </>
       )
-      const showVoice =
-        mine === mobile.voiceInstalled && 'voice'.includes(pluginQuery.trim().toLowerCase())
+      const showVoice = mine && 'voice'.includes(pluginQuery.trim().toLowerCase())
       const voice = (
         <VoicePlugin
           changes={mobile.voiceChanges}
@@ -3459,7 +3460,7 @@ export function Management({
           {mine && devicePlugins.length ? (
             <Group title="Device services">{devicePlugins.map(item)}</Group>
           ) : null}
-          {mine && showVoice ? voice : null}
+          {showVoice ? voice : null}
           {mine && connected.length ? (
             <Group
               title="Connected"
@@ -3475,7 +3476,6 @@ export function Management({
                 {row('Create skill', 'skill-create')}
               </Group>
               {offers}
-              {showVoice ? voice : null}
             </>
           ) : null}
           {!mine &&

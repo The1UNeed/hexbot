@@ -198,7 +198,7 @@ pub(crate) fn list(home: &Path, caller: &str, bot: Option<&str>) -> Result<Value
         "skills": skill_rows_of(home, bot, &per_bot)?,
         // Clients from before Settings, Manuals, still read this list.
         "capabilities": [],
-        "collections": collections::catalog(),
+        "collections": collections::listed(home)?,
         "packages": package_rows_of(home, &own, bot, &per_bot)?,
     }))
 }
@@ -628,13 +628,7 @@ pub(crate) fn install(
             .into_iter()
             .map(|s| s.name)
             .collect::<BTreeSet<_>>();
-        for bot in connectors::names(home)? {
-            taken.extend(
-                skills::resolve_unlocked(home, Some(&bot))?
-                    .into_iter()
-                    .map(|s| s.name),
-            );
-        }
+        taken.extend(skills::private_names_unlocked(home)?);
         if let Some((skill, _)) = package.skills.iter().find(|(n, _)| taken.contains(n)) {
             return Err(Error::new(
                 4208,
@@ -847,7 +841,13 @@ fn set_scope(home: &Path, name: &str, bots: Option<&[String]>) -> Result<()> {
 /// without those installed for some: skills are on for new bots and
 /// servers off, so each is set to match.
 pub(crate) fn scope_new_bot(home: &Path, bot: &str) -> Result<()> {
-    for name in package_names(home)? {
+    // The bot is registered by now. Either the install sees it in the roster
+    // or this snapshot waits for the installer to publish its package.
+    let packages = {
+        let _guard = skills::read_lock()?;
+        package_names(home)?
+    };
+    for name in packages {
         let Ok(manifest) = manifest(home, &name) else {
             continue;
         };

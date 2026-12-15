@@ -172,7 +172,7 @@ function InstallDialog({
               }
               title={
                 installed
-                  ? 'All skills installed'
+                  ? 'No skills left to install'
                   : `${selected.length} of ${offer.skills.length} skills selected`
               }
             >
@@ -189,7 +189,9 @@ function InstallDialog({
                         }
                       />
                     ) : (
-                      <span className="text-muted">Installed</span>
+                      <span className="text-muted">
+                        {offer.unavailable?.includes(skill) ? 'Name in use' : 'Installed'}
+                      </span>
                     )}
                   </div>
                 ))}
@@ -234,7 +236,9 @@ function InstallDialog({
         )}
         <p className="text-muted">
           {installed
-            ? 'Manage access in My plugins.'
+            ? offer.unavailable?.length
+              ? 'Skills marked “Name in use” belong to a bot.'
+              : 'Manage access in My plugins.'
             : 'Choose which bots get access after installation.'}
         </p>
         {error ? (

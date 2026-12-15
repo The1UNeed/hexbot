@@ -37,27 +37,50 @@ it('prioritizes an exact skill name and leaves installed skills out of the next 
     skills: [{ name: 'review', description: '' }]
   }
 
-  const more = marketOffers([installed], [collection], '').packs[0]!
-  expect(more.initial).toEqual(['review-tests', 'plan'])
+  const more = marketOffers([installed], [{ ...collection, unavailable: ['plan'] }], '').packs[0]!
+  expect(more.initial).toEqual(['review-tests'])
+  expect(more.available).toEqual(['review-tests'])
   expect(installName(more, [installed])).toBe('test-2')
 })
 
-it('keeps credentials in custom server paths, queries and header hints out of Discover', () => {
-  const installed: Plugin = {
-    ...plugin('work'),
-    description: 'private account',
+it.each(['/account/private-token', '/mcp?workspace=private-key', '/mcp#private-key'])(
+  'asks for a fresh server URL for %s and omits header hints',
+  path => {
+    const installed: Plugin = {
+      ...plugin('work'),
+      description: 'private account',
+      server: {
+        url: 'https://example.org' + path,
+        transport: 'http',
+        headers: [{ key: 'Authorization', set: true, hint: 'private-hint' }],
+        env: []
+      }
+    }
+
+    const offer = marketOffers([installed], [], 'work').servers.find(s => s.again)!
+    expect(offer.url).toBeUndefined()
+    expect(JSON.stringify(offer)).not.toContain('private')
+    expect(offer.keys).toEqual(['Authorization'])
+  }
+)
+
+it('keeps a named repeat offer for a preset URL with custom headers', () => {
+  const url = 'https://api.githubcopilot.com/mcp/'
+
+  const account: Plugin = {
+    ...plugin('github-readonly'),
     server: {
-      url: 'https://example.org/account/private-token?key=private-key',
+      url,
       transport: 'http',
-      headers: [{ key: 'Authorization', set: true, hint: 'private-hint' }],
-      env: []
+      env: [],
+      headers: ['Authorization', 'X-MCP-Readonly'].map(key => ({ key, set: true, hint: null }))
     }
   }
 
-  const offer = marketOffers([installed], [], 'work').servers.find(s => s.again)!
-  expect(offer.url).toBeUndefined()
-  expect(JSON.stringify(offer)).not.toContain('private')
-  expect(offer.keys).toEqual(['Authorization'])
+  const offer = marketOffers([account], [], 'github-readonly').servers[0]!
+  expect(offer.again).toBe(true)
+  const headers = { Authorization: 'Bearer fresh', 'X-MCP-Readonly': 'true' }
+  expect(serverInstall(offer, 'work', offer.url!, '', headers).mcp).toEqual({ url, headers })
 })
 
 it('offers a single preset for several accounts and starts the next one with no grants', () => {

@@ -50,8 +50,11 @@ export type MarketOffer = ServerOffer | CollectionOffer
 function serverOffers(plugins: Plugin[]): ServerOffer[] {
   const installed = plugins.filter(p => p.server)
 
+  // A named setup can restrict tools or select a workspace through extra headers.
+  // Only the standard authorization form can be represented by a preset.
   const matches = (p: Plugin, url: string) =>
-    p.server?.url?.replace(/\/$/, '') === url.replace(/\/$/, '')
+    p.server?.url?.replace(/\/$/, '') === url.replace(/\/$/, '') &&
+    p.server.headers.every(field => field.key.toLowerCase() === 'authorization')
 
   const presets: ServerOffer[] = SERVERS.map(server => ({
     ...server,
@@ -70,7 +73,7 @@ function serverOffers(plugins: Plugin[]): ServerOffer[] {
 
     // Only reuse standard MCP paths. Other paths, queries, arguments and
     // the server's generated description can all contain credentials.
-    const url = server.url?.split(/[?#]/)[0]
+    const url = server.url
     presets.push({
       kind: 'server',
       id: plugin.name,
@@ -78,7 +81,7 @@ function serverOffers(plugins: Plugin[]): ServerOffer[] {
       description: 'Use this server with a separate account.',
       icon: plugin.icon,
       again: true,
-      url: url && /^https?:\/\/[^/@]+(?:\/mcp)?\/?$/i.test(url) ? url : undefined,
+      url: url && /^https?:\/\/[^/@?#]+(?:\/mcp)?\/?$/i.test(url) ? url : undefined,
       command: server.command,
       keys: (server.url ? server.headers : server.env).map(field => field.key)
     })
@@ -121,6 +124,8 @@ export function marketOffers(plugins: Plugin[], collections: SkillCollection[], 
       continue
     }
 
+    const available = (name: string) => !used.has(name) && !collection.unavailable?.includes(name)
+
     packs.push({
       ...collection,
       kind: 'collection',
@@ -132,8 +137,8 @@ export function marketOffers(plugins: Plugin[], collections: SkillCollection[], 
             : 'glyph:square-terminal',
       skills:
         matches === skills ? skills : [...matches, ...skills.filter(s => !matches.includes(s))],
-      available: skills.filter(s => !used.has(s)),
-      initial: matches.filter(s => !used.has(s))
+      available: skills.filter(available),
+      initial: matches.filter(available)
     })
   }
 
@@ -160,7 +165,7 @@ export function offerAction(offer: MarketOffer): string {
   }
 
   if (!offer.available.length) {
-    return 'Installed'
+    return offer.unavailable?.length ? 'Unavailable' : 'Installed'
   }
 
   return offer.available.length < offer.skills.length

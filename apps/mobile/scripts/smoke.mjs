@@ -1135,13 +1135,11 @@ try {
       await expect(page.getByTestId('plugin-package:linear-2')).toBeVisible()
       await settle()
       await shot('accounts')
-      await page.getByTestId('plugin-pages-discover').click()
+      await page.getByTestId('plugin-search').fill('')
       // Voice installs here, the user's and no bot's; then Settings has Voice.
       // The row around the button is not pressable itself, which React Native
       // Web marks aria-disabled; Playwright counts that for the button too.
       await page.getByTestId('plugin-voice-install').click({ force: true })
-      await expect(page.getByTestId('plugin-voice-install')).toHaveCount(0)
-      await page.getByTestId('plugin-pages-mine').click()
       await expect(page.getByTestId('plugin-voice')).toContainText('Installed')
       assert.equal((await rpc('hexbot.voice.status')).installed, true)
       // Gmail's panel says who is signed in, and Disconnect shows it at once.

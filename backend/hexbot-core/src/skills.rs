@@ -255,6 +255,18 @@ pub(crate) fn bundled_names() -> Result<std::collections::BTreeSet<String>> {
     Ok(found.into_keys().collect())
 }
 
+/// Private skills also reserve a name when installing a shared package.
+/// The caller holds the skills lock.
+pub(crate) fn private_names_unlocked(home: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let mut found = BTreeMap::new();
+    for bot in crate::connectors::names(home)? {
+        let root = catalog::profile(home, &bot)?.join("skills");
+        safe_path(home, &root)?;
+        discover(&root, &root, "bot", &mut found)?;
+    }
+    Ok(found.into_keys().collect())
+}
+
 /// Why a skill can't be added under a bundled skill's name.
 pub(crate) fn built_in(name: &str) -> Error {
     Error::new(

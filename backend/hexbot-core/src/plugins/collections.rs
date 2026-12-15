@@ -23,11 +23,31 @@ pub(super) struct Collection {
 
 // Only self-contained skill directories. Agent Scripts also links to
 // other checkouts, and its xurl skill already comes with Hexbot.
-pub(super) fn catalog() -> &'static [Collection] {
+fn catalog() -> &'static [Collection] {
     static INDEX: OnceLock<Vec<Collection>> = OnceLock::new();
     INDEX.get_or_init(|| {
         serde_json::from_str(include_str!("collections.json")).expect("collection index")
     })
+}
+
+/// Report only name conflicts in the public index, never the bot or its other skills.
+pub(super) fn listed(home: &Path) -> Result<Vec<Value>> {
+    let _guard = skills::read_lock()?;
+    let private = skills::private_names_unlocked(home)?;
+    Ok(catalog()
+        .iter()
+        .map(|collection| {
+            let mut row = json!(collection);
+            row["unavailable"] = json!(
+                collection
+                    .skills
+                    .iter()
+                    .filter(|name| private.contains(*name))
+                    .collect::<Vec<_>>()
+            );
+            row
+        })
+        .collect())
 }
 
 fn download_error(_: reqwest::Error) -> Error {

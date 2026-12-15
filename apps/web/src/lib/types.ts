@@ -703,6 +703,8 @@ export interface SkillCollection {
   revision: string
   prefix: string
   skills: string[]
+  /** Catalog names already in use by a bot's private skills. */
+  unavailable?: string[]
 }
 
 /** `hexbot.plugins.list`: each kind with the bots it is given to. */

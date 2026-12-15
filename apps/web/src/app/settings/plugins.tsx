@@ -33,7 +33,6 @@ import { useComputers } from '../../stores/computers'
 import { useConnection } from '../../stores/connection'
 import { usePlugins } from '../../stores/plugins'
 import { useUi } from '../../stores/ui'
-import { useVoiceInstalled } from '../../stores/voice'
 import { cardClass, errorText, fieldLabel, Group, Heading } from '../bot-settings/shared'
 
 import { PluginMarket } from './plugin-market'
@@ -132,7 +131,6 @@ function PluginsToday(): React.JSX.Element {
   const [open, setOpen] = useState<null | string>(null)
   const [adding, setAdding] = useState<'server' | 'skill' | null>(null)
   const collections = usePlugins(state => state.collections)
-  const voiceInstalled = useVoiceInstalled()
   const market = marketOffers(plugins, collections, query)
   // Load again after any reconnect or a switch to another daemon.
   const target = useConnection(state => state.target)
@@ -191,8 +189,7 @@ function PluginsToday(): React.JSX.Element {
     )
   }, [category, groups, query, directory])
 
-  const showVoice =
-    !focused && (category === 'mine' ? voiceInstalled : !voiceInstalled) && voiceMatches(query)
+  const showVoice = category === 'mine' && !focused && voiceMatches(query)
 
   const discoverCount = groups.discover.length + market.total
 
@@ -261,9 +258,7 @@ function PluginsToday(): React.JSX.Element {
               {item.label}
               {plugins.length ? (
                 <span className="text-[length:var(--text-meta)] font-normal text-muted tabular-nums">
-                  {item.id === 'mine'
-                    ? groups.mine.length + Number(voiceInstalled)
-                    : discoverCount + Number(!voiceInstalled)}
+                  {item.id === 'mine' ? groups.mine.length : discoverCount}
                 </span>
               ) : null}
             </button>
@@ -422,7 +417,6 @@ function PluginsToday(): React.JSX.Element {
           {category === 'discover' ? (
             <>
               <PluginMarket market={market} onInstalled={name => installed(`package:${name}`)} />
-              {showVoice ? <VoicePluginCard query={query} /> : null}
               {CONNECTOR_SHELVES.map(shelf => {
                 const rows = visible.filter(item => shelfOf(item) === shelf.id)
 

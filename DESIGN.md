@@ -140,7 +140,7 @@ the same on both apps.
 
 - **My plugins** groups installed MCP servers, skills, connected services
   and shared device services. A service appears as soon as a device offers
-  it, even before the first grant. Voice appears here once installed.
+  it, even before the first grant.
 - **Discover** is the marketplace. Search by service, collection, author
   or skill. Install a collection or select individual skills. The daemon
   downloads the pinned source only on install and verifies it before

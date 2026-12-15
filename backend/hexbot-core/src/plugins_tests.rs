@@ -999,12 +999,17 @@ fn installs_are_checked_before_anything_is_written() {
         error(json!({"name":"mine","skills":[{"name":"notion","content":SKILL}]}))
             .contains("notion is a skill built into Hexbot")
     );
-    let private = home.path().join("profiles/owl/skills/house-style");
+    let private = home.path().join("profiles/owl/skills/file-pr");
     fs::create_dir_all(&private).unwrap();
     fs::write(private.join("SKILL.md"), SKILL).unwrap();
+    let listed = call(home.path(), "alice", "hexbot.plugins.list", json!({})).unwrap();
+    assert_eq!(
+        row(&listed, "collections", "tstack")["unavailable"],
+        json!(["file-pr"])
+    );
     assert!(
-        error(json!({"name":"style","skills":[{"name":"house-style","content":SKILL}]}))
-            .contains("A skill named house-style already exists")
+        error(json!({"name":"style","skills":[{"name":"file-pr","content":SKILL}]}))
+            .contains("A skill named file-pr already exists")
     );
     // So does a server a bot keeps in its own profile, even another person's
     // bot: giving the package's server to bots would drop that copy.
