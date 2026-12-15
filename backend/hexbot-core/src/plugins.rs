@@ -9,6 +9,8 @@
 //! several skills, as one plugin. It lives in `plugins/<name>/` as
 //! `plugin.json` and a `skills/` folder; its server is a daemon-level entry
 //! in `mcp_servers` marked `plugin: <name>`, given to bots like any other.
+pub(crate) mod collections;
+
 use crate::{
     Error, Result,
     common::{self, *},
@@ -196,6 +198,7 @@ pub(crate) fn list(home: &Path, caller: &str, bot: Option<&str>) -> Result<Value
         "skills": skill_rows_of(home, bot, &per_bot)?,
         // Clients from before Settings, Manuals, still read this list.
         "capabilities": [],
+        "collections": collections::catalog(),
         "packages": package_rows_of(home, &own, bot, &per_bot)?,
     }))
 }
@@ -458,6 +461,8 @@ pub(crate) struct Package {
     pub description: String,
     pub server: Option<Value>,
     pub skills: Vec<(String, String)>,
+    /// Verified collection files, including scripts, references and license.
+    files: Option<tempfile::TempDir>,
 }
 
 impl Package {
@@ -568,6 +573,7 @@ pub(crate) fn parse(p: &Value) -> Result<Package> {
         description: description.to_owned(),
         server,
         skills: list,
+        files: None,
     })
 }
 
@@ -639,10 +645,20 @@ pub(crate) fn install(
         skills::safe_path(home, &packages_root(home))?;
         let stage = tempfile::tempdir_in(packages_root(home))?;
         let work = stage.path().join("work");
-        fs::create_dir_all(work.join("skills"))?;
-        for (skill, content) in &package.skills {
-            fs::create_dir(work.join("skills").join(skill))?;
-            fs::write(work.join("skills").join(skill).join("SKILL.md"), content)?;
+        if let Some(files) = &package.files {
+            skills::copy_tree(files.path(), &work)?;
+            // Imported instructions are off before they become visible, even
+            // to a bot reading its skills during installation.
+            let parts: Vec<_> = package.skills.iter().map(|(s, _)| s.clone()).collect();
+            for bot in connectors::names(home)? {
+                skills::set_many(home, Some(&bot), &parts, false)?;
+            }
+        } else {
+            fs::create_dir_all(work.join("skills"))?;
+            for (skill, content) in &package.skills {
+                fs::create_dir(work.join("skills").join(skill))?;
+                fs::write(work.join("skills").join(skill).join("SKILL.md"), content)?;
+            }
         }
         let manifest = json!({
             "name": package.name,
@@ -671,6 +687,9 @@ pub(crate) fn install(
                 return Err(error);
             }
         }
+    }
+    if package.files.is_some() {
+        return Ok(());
     }
     let chosen = bots.map(<[String]>::to_vec).unwrap_or(own);
     if let Err(error) = assign_package(home, caller, &package.name, &chosen) {
@@ -733,9 +752,7 @@ fn assign_package(home: &Path, caller: &str, name: &str, chosen: &[String]) -> R
         .write()
         .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
     for bot in &own {
-        for skill in &parts {
-            skills::set_enabled(home, Some(bot), skill, chosen.contains(bot))?;
-        }
+        skills::set_many(home, Some(bot), &parts, chosen.contains(bot))?;
     }
     Ok(())
 }
@@ -796,9 +813,7 @@ pub(crate) fn set_for_bot(
     }
     match kind {
         "package" => {
-            for skill in package_skills(home, id)? {
-                skills::set_enabled(home, Some(bot), &skill, on)?;
-            }
+            skills::set_many(home, Some(bot), &package_skills(home, id)?, on)?;
             let mut manifest = manifest(home, id)?;
             if let Some(scope) = manifest["bots"].as_array_mut() {
                 scope.retain(|b| b != bot);
@@ -850,9 +865,7 @@ pub(crate) fn scope_new_bot(home: &Path, bot: &str) -> Result<()> {
             })?;
         }
         if !on {
-            for skill in package_skills(home, &name)? {
-                skills::set_enabled(home, Some(bot), &skill, false)?;
-            }
+            skills::set_many(home, Some(bot), &package_skills(home, &name)?, false)?;
         }
     }
     Ok(())

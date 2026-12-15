@@ -85,6 +85,15 @@ import {
   shownBots,
   withWaiting
 } from '../../web/src/lib/plugin-rows'
+import {
+  collectionUrl,
+  installName,
+  offerAction,
+  offerKey,
+  type MarketOffer,
+  marketOffers,
+  serverInstall
+} from '../../web/src/lib/plugin-market'
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
 import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
 import {
@@ -151,6 +160,7 @@ export type Panel = {
     | 'job-create'
     | 'jobs'
     | 'licenses'
+    | 'market'
     | 'mcp'
     | 'memory'
     | 'network'
@@ -180,6 +190,7 @@ export type Panel = {
   bot?: Bot
   room?: Room
   data?: Record<string, unknown>
+  onInstalled?: () => void
   title?: string
 }
 type Values = Record<string, string | boolean>
@@ -936,6 +947,7 @@ export function Management({
       await mobile.refresh()
       if (current !== epoch.current) return
       setNotice(previous => previous ?? 'Saved')
+      if (kind === 'market') panel?.onInstalled?.()
       onSaved?.()
       if (close) (onBack ?? onClose)()
       else if (
@@ -1139,10 +1151,20 @@ export function Management({
           if (!bot && pluginRoster[0] && !pluginsTable) fields[`give:${pluginRoster[0].name}`] = true
         }
         break
-      case 'plugins':
+      case 'plugins': {
         void mobile.loadComputers().catch(() => {})
-        data = pluginRows(await rpc<PluginsList>('hexbot.plugins.list')) as unknown as RowData[]
+        const list = await rpc<PluginsList>('hexbot.plugins.list')
+        data = pluginRows(list) as unknown as RowData[]
+        detail = { collections: list.collections ?? [] }
         break
+      }
+      case 'market': {
+        const offer = panel!.data!.offer as MarketOffer
+        fields = { name: str(panel!.data!.name) }
+        if (offer.kind === 'server') fields.target = offer.url ?? offer.command ?? ''
+        else for (const skill of offer.initial) fields[`pick:${skill}`] = true
+        break
+      }
       case 'vault': {
         const list = await rpc<{ items: VaultItem[]; store: string | null }>('hexbot.vault.list')
         // Icons only decorate the list: one that fails to load leaves letters.
@@ -1713,6 +1735,8 @@ export function Management({
   )
 
   let save: (() => Promise<unknown>) | undefined
+  let saveDisabled = false
+  let saveLabel = kind === 'bot-create' ? 'Create' : 'Save'
   let content: React.ReactNode
   switch (kind) {
     case 'settings':
@@ -3169,6 +3193,122 @@ export function Management({
         </>
       )
       break
+    case 'market': {
+      const offer = panel!.data!.offer as MarketOffer
+      const name = str(values.name).trim()
+      const pack = offer.kind === 'collection'
+      const selected = pack ? offer.available.filter(s => values[`pick:${s}`]) : []
+      const installed = pack && !offer.available.length
+      saveLabel = !pack && offer.again ? 'Add account' : 'Install'
+      const target = str(values.target)
+      const keys = Object.fromEntries(
+        pack ? [] : offer.keys.map(key => [key, str(values[`value:${key}`])])
+      )
+      saveDisabled =
+        !name ||
+        (pack ? !selected.length : !target.trim() || offer.keys.some(key => !keys[key]?.trim()))
+      if (!installed)
+        save = () =>
+          rpc(
+            'hexbot.plugins.install',
+            pack
+              ? { name, bots: [], collection: offer.id, selected }
+              : serverInstall(offer, name, target, str(values.args), keys),
+            90_000
+          )
+      content = (
+        <>
+          <Text tone="muted">{offer.description}</Text>
+          {installed ? null : field('name', pack ? 'Package name' : 'Server name')}
+          {pack ? (
+            <>
+              <Group footer="Review the instructions and scripts on GitHub before installing. Some skills need other tools or accounts.">
+                <Row
+                  testID="market-source"
+                  title={offer.repo}
+                  subtitle={offer.revision.slice(0, 7)}
+                  onPress={() => void Linking.openURL(collectionUrl(offer))}
+                  chevron
+                />
+              </Group>
+              <Text tone="muted">
+                {installed
+                  ? 'Manage access in My plugins.'
+                  : 'Choose which bots get access after installation.'}
+              </Text>
+              <Group
+                title={
+                  installed
+                    ? 'All skills installed'
+                    : `${selected.length} of ${offer.skills.length} skills selected`
+                }
+              >
+                {installed ? null : (
+                  <Row
+                    title={
+                      selected.length === offer.available.length ? 'Clear selection' : 'Select all'
+                    }
+                    testID="market-select-all"
+                    onPress={() =>
+                      setValues(v => ({
+                        ...v,
+                        ...Object.fromEntries(
+                          offer.available.map(s => [
+                            `pick:${s}`,
+                            selected.length !== offer.available.length
+                          ])
+                        )
+                      }))
+                    }
+                  />
+                )}
+                {offer.skills.map(skill =>
+                  offer.available.includes(skill) ? (
+                    toggle(`pick:${skill}`, skill)
+                  ) : (
+                    <Row
+                      key={skill}
+                      testID={`market-installed-${skill}`}
+                      title={skill}
+                      subtitle="Installed"
+                    />
+                  )
+                )}
+              </Group>
+            </>
+          ) : (
+            <>
+              {offer.again ? (
+                <Text tone="muted">
+                  Use a new name and credentials. The existing account keeps its bots.
+                </Text>
+              ) : null}
+              {offer.bearer ? (
+                <Text selectable tone="muted">
+                  {target}
+                </Text>
+              ) : (
+                field('target', offer.command ? 'Command' : 'Server URL')
+              )}
+              {offer.command
+                ? field('args', 'Re-enter arguments', true, 'One argument per line.')
+                : null}
+              {offer.keys.map(key =>
+                field(
+                  `value:${key}`,
+                  offer.bearer ? 'Access token or API key' : key,
+                  false,
+                  undefined,
+                  true
+                )
+              )}
+              <Text tone="muted">Choose which bots get access after installation.</Text>
+            </>
+          )}
+        </>
+      )
+      break
+    }
     case 'plugins': {
       const bots = pluginRoster
       const plugins = rows as unknown as Plugin[]
@@ -3185,6 +3325,8 @@ export function Management({
             p.name,
             p.description,
             p.category,
+            p.connector?.account?.email,
+            p.skills?.map(s => s.name).join(' '),
             shelfOf(p),
             p.category === 'devices' ? serviceDevices(directory, p.id) : ''
           ]
@@ -3206,7 +3348,8 @@ export function Management({
           sources.length ? { ...p, bots: sources.flatMap(s => s.bots) } : p,
           bots
         )
-        const waits = p.kind === 'connector' && p.category !== 'mcp' && who === 'Off'
+        const waits =
+          who === 'Off' && (p.category === 'mcp' ? p.ready : p.kind === 'connector')
         return (
           <Row
             key={keyOf(p)}
@@ -3239,6 +3382,45 @@ export function Management({
           onPress={() => navigate('plugin', p as unknown as RowData)}
         />
       )
+      const market = marketOffers(
+        plugins,
+        (extra.collections as PluginsList['collections']) ?? [],
+        pluginsTable ? '' : pluginQuery
+      )
+      const marketRow = (o: MarketOffer) => (
+        <Row
+          key={offerKey(o)}
+          leading={<PluginIcon icon={o.icon} />}
+          title={o.title}
+          subtitle={o.kind === 'collection' ? o.author : o.description}
+          subtitleLines={2}
+          meta={offerAction(o)}
+          testID={`market-${offerKey(o)}`}
+          chevron
+          onPress={() =>
+            onNavigate({
+              kind: 'market',
+              data: { offer: o, name: installName(o, plugins) },
+              onInstalled() {
+                setPluginPage('mine')
+                setPluginQuery('')
+              }
+            })
+          }
+        />
+      )
+      const offers = (
+        <>
+          {market.packs.length ? (
+            <Group title="Skill collections">{market.packs.map(marketRow)}</Group>
+          ) : null}
+          {market.servers.length ? (
+            <Group title="MCP servers">{market.servers.map(marketRow)}</Group>
+          ) : null}
+        </>
+      )
+      const showVoice =
+        mine === mobile.voiceInstalled && 'voice'.includes(pluginQuery.trim().toLowerCase())
       const voice = (
         <VoicePlugin
           changes={mobile.voiceChanges}
@@ -3272,12 +3454,12 @@ export function Management({
             testID="plugin-search"
             autoCapitalize="none"
           />
+          {servers.length ? <Group title="MCP servers">{servers.map(item)}</Group> : null}
+          {skills.length ? <Group title="Skills">{skills.map(item)}</Group> : null}
           {mine && devicePlugins.length ? (
             <Group title="Device services">{devicePlugins.map(item)}</Group>
           ) : null}
-          {mine && (!pluginQuery.trim() || 'voice'.includes(pluginQuery.toLowerCase().trim()))
-            ? voice
-            : null}
+          {mine && showVoice ? voice : null}
           {mine && connected.length ? (
             <Group
               title="Connected"
@@ -3286,12 +3468,16 @@ export function Management({
               {connected.map(item)}
             </Group>
           ) : null}
-          {!mine && !pluginQuery && (
-            <Group>
-              {row('Add MCP server', 'mcp')}
-              {row('Create skill', 'skill-create')}
-            </Group>
-          )}
+          {!mine ? (
+            <>
+              <Group>
+                {row('Add MCP server', 'mcp')}
+                {row('Create skill', 'skill-create')}
+              </Group>
+              {offers}
+              {showVoice ? voice : null}
+            </>
+          ) : null}
           {!mine &&
             CONNECTOR_SHELVES.map(shelf => {
               const waiting = connectors.filter(p => shelfOf(p) === shelf.id)
@@ -3301,11 +3487,7 @@ export function Management({
                 </Group>
               ) : null
             })}
-          {servers.length ? <Group title="MCP servers">{servers.map(item)}</Group> : null}
-          {skills.length ? <Group title="Skills">{skills.map(item)}</Group> : null}
-          {!visible.length &&
-          pluginQuery.trim() &&
-          !(mine && 'voice'.includes(pluginQuery.toLowerCase().trim())) ? (
+          {!visible.length && pluginQuery.trim() && !showVoice && (mine || !market.count) ? (
             <Text tone="muted">No matching plugins</Text>
           ) : null}
         </>
@@ -3315,6 +3497,7 @@ export function Management({
         <>
           {voice}
           <PluginAccess
+            market={offers}
             bots={mobile.bots}
             daemon={mobile.active?.id ?? ''}
             // The pages that add a server or a skill are the list's own.
@@ -4701,6 +4884,7 @@ export function Management({
     usage: 'Usage',
     connectors: 'Connectors',
     connector: str(panel?.data?.name),
+    market: (panel?.data?.offer as MarketOffer | undefined)?.title ?? 'Install plugin',
     mcp: 'Add MCP server',
     plugins: 'Plugins',
     experimental: 'Experimental',
@@ -4739,7 +4923,7 @@ export function Management({
     plugins:
       pluginsTable
         ? 'Every bot against every plugin, under the account it comes from. Changes wait until you review them.'
-        : 'Connectors, MCP servers and skills your bots can use. Choose which bots get each one.',
+        : '',
     experimental:
       'Features still being tried. Each is off until you switch it on, applies to this phone only, and may change or go.',
     providers:
@@ -4763,9 +4947,9 @@ export function Management({
   const sheetAction: SheetAction | undefined =
     save && !panelLoading
       ? {
-          label: kind === 'bot-create' ? 'Create' : 'Save',
+          label: saveLabel,
           busy,
-          disabled: mobile.connection !== 'connected',
+          disabled: saveDisabled || mobile.connection !== 'connected',
           onPress: () => void run(save!, true)
         }
       : undefined

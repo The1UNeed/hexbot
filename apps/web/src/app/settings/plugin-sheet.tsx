@@ -252,7 +252,7 @@ export function PluginSheet({
               <p className={label}>
                 {plugin.kind === 'connector' ? 'Skills that come with it' : 'Skills'}
               </p>
-              <ul className="grid gap-1">
+              <ul className="grid max-h-[30dvh] gap-1 overflow-y-auto">
                 {plugin.skills.map(skill => (
                   <li key={skill.name}>
                     <span className="font-medium">{skill.name}</span>

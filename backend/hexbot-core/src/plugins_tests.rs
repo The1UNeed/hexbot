@@ -161,7 +161,7 @@ fn recreated_bot_does_not_inherit_grants_after_cleanup_error() {
 }
 
 /// Alice owns owl and cat; Bob owns fox.
-fn setup() -> tempfile::TempDir {
+pub(super) fn setup() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     db::migrate(home.path()).unwrap();
     db::open(home.path()).unwrap().execute_batch("INSERT INTO users(id,display_name,role,created_at) VALUES ('alice','Alice','admin',0),('bob','Bob','member',0); INSERT INTO bots(name,owner_id) VALUES ('owl','alice'),('cat','alice'),('fox','bob');").unwrap();
@@ -1539,4 +1539,45 @@ async fn built_in_skill_names_stay_hexbots() {
         &json!({"name": "house-style"}),
     )
     .unwrap();
+}
+
+#[test]
+fn two_accounts_at_one_mcp_url_keep_separate_credentials_and_grants() {
+    let home = setup();
+    let home = home.path();
+    for (name, key, bot) in [
+        ("work", "work-secret", "owl"),
+        ("personal", "other-secret", "cat"),
+    ] {
+        let params = json!({"name": name, "bots": [], "mcp": {
+            "url":"https://example.com/mcp", "headers":{"Authorization":key}
+        }});
+        let result = call(home, "alice", "hexbot.plugins.install", params).unwrap();
+        assert_eq!(result["plugin"]["bots"], json!([]));
+        assert_eq!(result["plugin"]["state_text"], "Configured");
+        assert!(!result.to_string().contains(key));
+        call(
+            home,
+            "alice",
+            "hexbot.plugins.set_bots",
+            json!({"kind":"package","id":name,"bots":[bot]}),
+        )
+        .unwrap();
+    }
+    assert_eq!(servers(home, "owl"), ["work"]);
+    assert_eq!(servers(home, "cat"), ["personal"]);
+    let credentials = |bot, name: &str| {
+        connectors::mcp_servers(home, bot).unwrap()[name]["headers"]["Authorization"].clone()
+    };
+    assert_eq!(credentials("owl", "work"), "work-secret");
+    assert_eq!(credentials("cat", "personal"), "other-secret");
+    call(
+        home,
+        "alice",
+        "hexbot.plugins.remove",
+        json!({"kind":"package","id":"work"}),
+    )
+    .unwrap();
+    assert!(servers(home, "owl").is_empty());
+    assert_eq!(credentials("cat", "personal"), "other-secret");
 }

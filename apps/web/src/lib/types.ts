@@ -694,8 +694,20 @@ export interface PluginServer {
   url?: string
 }
 
+export interface SkillCollection {
+  id: string
+  title: string
+  author: string
+  description: string
+  repo: string
+  revision: string
+  prefix: string
+  skills: string[]
+}
+
 /** `hexbot.plugins.list`: each kind with the bots it is given to. */
 export interface PluginsList {
+  collections?: SkillCollection[]
   /** Connectors and MCP servers; a server also carries `server`. */
   connectors: (Connector & {
     bots: string[]

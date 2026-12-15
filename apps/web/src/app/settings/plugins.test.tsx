@@ -142,7 +142,7 @@ const bot = (name: string, display_name: string, primary = false) =>
   ({ display_name, name, primary }) as Bot
 
 /** Switch to one of the plugin views once the list has loaded. */
-async function show(kind: 'My plugins' | 'Discover' | 'MCP servers' | 'Skills') {
+async function show(kind: 'My plugins' | 'Discover') {
   const kinds = await screen.findByRole('tablist', { name: 'Plugin kinds' })
   fireEvent.click(await within(kinds).findByRole('tab', { name: new RegExp(`^${kind}`) }))
 }
@@ -252,7 +252,7 @@ describe('Settings, Plugins', () => {
     await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'discord', []))
   })
 
-  it('splits plugins into connectors, MCP servers and skills', async () => {
+  it('keeps installed MCP servers and skills together in My plugins', async () => {
     render(<PluginsSettings />)
     expect(await screen.findByText('Web search')).toBeInTheDocument()
     expect(screen.getByText('Every bot', { selector: 'span' })).toBeInTheDocument()
@@ -261,14 +261,12 @@ describe('Settings, Plugins', () => {
       within(kinds)
         .getAllByRole('tab')
         .map(tab => tab.textContent)
-    ).toEqual(['My plugins3', 'Discover0', 'MCP servers1', 'Skills1'])
-    expect(screen.getByText('github')).toBeInTheDocument()
-    await show('MCP servers')
+    ).toEqual(['My plugins3', 'Discover5'])
     expect(screen.getByText('github')).toBeInTheDocument()
     expect(screen.getByText('Needs GITHUB_TOKEN')).toBeInTheDocument()
-    expect(screen.queryByText('Web search')).not.toBeInTheDocument()
-    await show('Skills')
-    expect(screen.getByText('Built into Hexbot')).toBeInTheDocument()
+    expect(screen.getByText('Web search')).toBeInTheDocument()
+    expect(screen.getByText('MCP servers')).toBeInTheDocument()
+    expect(screen.getByText('Skills')).toBeInTheDocument()
     expect(screen.getByText('pdf')).toBeInTheDocument()
     // Hexbot's own tools aren't plugins: they come with every bot.
     expect(screen.queryByText('Built-in tools')).not.toBeInTheDocument()
@@ -283,7 +281,7 @@ describe('Settings, Plugins', () => {
 
   it('adds a skill of your own for the bot in view, then opens it', async () => {
     render(<PluginsSettings />)
-    await show('Skills')
+    await show('Discover')
     fireEvent.click(screen.getByRole('tab', { name: 'Owl' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add skill' }))
     const add = screen.getByRole('button', { name: 'Add skill' })
@@ -352,7 +350,7 @@ describe('Settings, Plugins', () => {
     fireEvent.click(sheet('connector:web_search').getByRole('button', { name: 'Turn on' }))
     await waitFor(() => expect(skillsSetGlobal).toHaveBeenCalledWith('blocked-page-recovery', true))
     fireEvent.click(sheet('connector:web_search').getByRole('button', { name: 'Done' }))
-    await show('Skills')
+    await show('My plugins')
     fireEvent.click(screen.getByRole('button', { name: 'pdf' }))
     expect(sheet('skill:pdf').queryByRole('button', { name: 'Delete skill' })).toBeNull()
   })
@@ -361,7 +359,7 @@ describe('Settings, Plugins', () => {
     usePlugins.getState().seek({ kind: 'plugin', name: 'GitHub' })
     render(<PluginsSettings />)
     // Its tab, searched for it, once the list is in.
-    expect(await screen.findByLabelText('Search MCP servers')).toHaveValue('github')
+    expect(await screen.findByLabelText('Search my plugins')).toHaveValue('github')
     expect(screen.getByText('Needs GITHUB_TOKEN')).toBeInTheDocument()
     expect(usePlugins.getState().sought).toBeNull()
   })
@@ -386,17 +384,76 @@ describe('Settings, Plugins', () => {
     expect(screen.getByTestId('plugin-connector:web_search')).toBeInTheDocument()
   })
 
-  it('searches only the kind you are looking at', async () => {
+  it('finds packages by the skills inside them', async () => {
     render(<PluginsSettings />)
-    await show('Skills')
-    fireEvent.change(screen.getByLabelText('Search skills'), { target: { value: 'web' } })
-    expect(screen.getByText('No skill matches that.')).toBeInTheDocument()
+    await screen.findByText('Web search')
+    fireEvent.change(screen.getByLabelText('Search my plugins'), {
+      target: { value: 'github-issues' }
+    })
+    expect(screen.getByText('github')).toBeInTheDocument()
     expect(screen.queryByText('Web search')).not.toBeInTheDocument()
+  })
+
+  it('finds a collection by skill and installs only the chosen skills with no grants', async () => {
+    vi.mocked(pluginsList).mockResolvedValue(
+      list({
+        collections: [
+          {
+            author: 'Theo Browne',
+            title: 'tstack',
+            id: 'tstack',
+            description: 'Pull requests',
+            repo: 't3dotgg/tstack',
+            revision: 'abc123',
+            prefix: '',
+            skills: ['babysit-pr', 'file-pr']
+          }
+        ]
+      })
+    )
+    render(<PluginsSettings />)
+    await show('Discover')
+    fireEvent.change(screen.getByLabelText('Search Discover'), { target: { value: 'babysit-pr' } })
+    fireEvent.click(await screen.findByTestId('market-collection-tstack'))
+    expect(screen.getByRole('link')).toHaveAttribute(
+      'href',
+      'https://github.com/t3dotgg/tstack/tree/abc123/skills'
+    )
+    expect(screen.getByRole('switch', { name: 'file-pr' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'babysit-pr' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Install 1 skill' }))
+    await waitFor(() =>
+      expect(pluginsInstall).toHaveBeenCalledWith({
+        name: 'tstack',
+        collection: 'tstack',
+        selected: ['babysit-pr'],
+        bots: []
+      })
+    )
+  })
+
+  it('creates another MCP account without reusing arguments, values or bots', async () => {
+    render(<PluginsSettings />)
+    await show('Discover')
+    fireEvent.click(await screen.findByTestId('market-custom-github'))
+    expect(screen.getByLabelText('Server name')).toHaveValue('github-2')
+    expect(screen.getByLabelText('GITHUB_TOKEN')).toHaveValue('')
+    fireEvent.change(screen.getByLabelText('GITHUB_TOKEN'), { target: { value: 'fresh' } })
+    fireEvent.change(screen.getByLabelText(/Re-enter arguments/), { target: { value: 'new-mcp' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add account' }))
+    await waitFor(() =>
+      expect(pluginsInstall).toHaveBeenCalledWith({
+        name: 'github-2',
+        description: '',
+        bots: [],
+        mcp: { command: 'npx', args: ['new-mcp'], env: { GITHUB_TOKEN: 'fresh' } }
+      })
+    )
   })
 
   it('chooses the bots that get a package', async () => {
     render(<PluginsSettings />)
-    await show('MCP servers')
+    await show('My plugins')
     fireEvent.click(await screen.findByRole('button', { name: 'github' }))
     const picker = screen.getByRole('group', { name: 'Bots that use github' })
     const hexbot = within(picker).getByRole('switch', { name: 'github for HexBot' })
@@ -417,7 +474,7 @@ describe('Settings, Plugins', () => {
   it('shows one switch per plugin for the bot you pick', async () => {
     render(<PluginsSettings />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Owl' }))
-    await show('Skills')
+    await show('My plugins')
     const toggle = screen.getByRole('switch', { name: 'pdf for Owl' })
     expect(toggle).not.toBeChecked()
     fireEvent.click(toggle)
@@ -428,7 +485,7 @@ describe('Settings, Plugins', () => {
 
   it('fills in a server value without sending the others back', async () => {
     render(<PluginsSettings />)
-    await show('MCP servers')
+    await show('My plugins')
     fireEvent.click(await screen.findByRole('button', { name: 'github' }))
     fireEvent.change(screen.getByLabelText('GITHUB_TOKEN for github'), {
       target: { value: 'ghp_0123456789' }
@@ -443,7 +500,7 @@ describe('Settings, Plugins', () => {
 
   it('adds a server with a skill for your bots', async () => {
     render(<PluginsSettings />)
-    await show('MCP servers')
+    await show('Discover')
     fireEvent.click(await screen.findByRole('button', { name: 'Add MCP server' }))
     fireEvent.change(screen.getByLabelText('MCP server name'), { target: { value: 'linear' } })
     fireEvent.change(screen.getByLabelText('MCP command or URL'), {
@@ -474,7 +531,7 @@ describe('Settings, Plugins', () => {
 
   it('removes a package for every bot', async () => {
     render(<PluginsSettings />)
-    await show('MCP servers')
+    await show('My plugins')
     fireEvent.click(await screen.findByRole('button', { name: 'github' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(pluginsRemove).toHaveBeenCalledWith('github'))
@@ -594,7 +651,7 @@ describe('Settings, Plugins', () => {
       skills: [{ ...base.skills[0]!, bots: [], disabled_globally: true }]
     })
     render(<PluginsSettings />)
-    await show('Skills')
+    await show('My plugins')
     fireEvent.click(await screen.findByRole('button', { name: 'pdf' }))
     fireEvent.click(screen.getByRole('button', { name: 'Undo Off for every bot' }))
     await waitFor(() => expect(skillsSetGlobal).toHaveBeenCalledWith('pdf', true))
@@ -638,7 +695,7 @@ describe('Settings, Plugins', () => {
     )
     // An account's name finds its connectors.
     await show('Discover')
-    fireEvent.change(screen.getByLabelText('Search services'), { target: { value: 'microsoft' } })
+    fireEvent.change(screen.getByLabelText('Search Discover'), { target: { value: 'microsoft' } })
     expect(screen.getByText('Word')).toBeInTheDocument()
     expect(screen.queryByText('Google Calendar')).toBeNull()
   })

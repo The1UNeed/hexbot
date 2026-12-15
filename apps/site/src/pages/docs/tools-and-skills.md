@@ -8,7 +8,16 @@ Tools let a bot act in its workspace and on its own computer. Plugins are everyt
 
 ## Plugins
 
-Open **Settings**, then **Plugins**. **My plugins** includes device services, connected services, MCP servers and skills. Choose a plugin to manage which bots can use it. For device services, choose the source for each bot. **Discover** lists services you can connect and lets you add an MCP server or create a skill. On desktop, **MCP servers** and **Skills** each have a dedicated tab too.
+Open **Settings**, then **Plugins**. **My plugins** lists installed MCP servers and skills alongside connected services and shared devices. Open an entry to test it, change its settings or choose which bots can use it. Search for a skill by name to find the package or connector it comes with.
+
+### Discover
+
+Search **Discover** for a service, an MCP server, a collection, an author or a skill. You can also add a custom server or write a skill here.
+
+- **Skill collections.** Browse [Peter Steinberger’s Agent Scripts](https://github.com/steipete/agent-scripts), [Lauren Tan’s pstack at Cursor](https://cursor.com/marketplace/cursor/pstack) and [Theo Browne’s tstack](https://github.com/t3dotgg/tstack). Open a collection to review its source and choose skills. Searching for a specific skill preselects matching skills. Names already in use stay untouched.
+- **Installation.** The daemon downloads the pinned version from GitHub, verifies its checksum and saves your selection as one package with its scripts, references and license. Only skills included in the repository are offered. Hexbot already includes `xurl`. Review third-party instructions before giving a package to a bot. Some skills depend on other skills, command-line tools, accounts or features of the original app.
+- **MCP servers.** Choose GitHub, Linear or Context7 and enter a token or API key. To use another account, choose **Add account** in Discover. Give it a distinct name such as `linear-work` and enter its own credentials. For custom servers, re-enter command arguments and check the server URL. The original installation keeps its credentials and bots.
+- **Bot access.** Collections and servers installed from marketplace entries start with no bots. Open them in **My plugins** to give access. Removing one account leaves the others in place. Skills use the tools and accounts available to each bot.
 
 ### Plugins as a table (experimental)
 
@@ -108,7 +117,7 @@ Your model provider and your connectors may bill separately. A model key does no
 
 ## Speak instead of typing
 
-Voice turns what you say into text. It is for you alone, so no bot can use it. Install it in **Settings, Plugins**, where it is the one card under **For you**; nothing downloads until you choose a model or a service. Settings, Voice appears once it is installed, and the microphone button once you choose a model or a service there. **Uninstall** on the same card removes its keys, choices, runtimes and models.
+Voice turns what you say into text. It is for you alone, so no bot can use it. Install it in **Settings → Plugins → Discover**, under **For you**. It then moves to **My plugins**. Nothing downloads until you choose a model or a service. Settings, Voice appears once it is installed, and the microphone button once you choose a model or a service there. **Uninstall** on the same card removes its keys, choices, runtimes and models.
 
 Press the microphone button beside Send and speak. Bars show that the microphone hears you. Press **Done** and your words go into the message where the cursor is, for you to edit; Hexbot never sends them for you. **Cancel** throws the recording away and keeps your message. On a computer, Enter is Done and Esc cancels. A recording can be up to 5 minutes.
 
@@ -135,11 +144,11 @@ Browsers allow the microphone only over HTTPS or on the daemon computer itself. 
 
 ## Add an MCP server
 
-Add a server in Settings, Plugins, or in Bot settings, Connectors. Enter a name and a **Command or URL**. A command launches a local server on the daemon computer; an HTTP URL connects to a remote server. Make sure the local command and its dependencies exist on that computer. Servers that sign in through a browser (OAuth) and SSE-only servers are not supported.
+For a custom server, choose **Add MCP server** in **Settings → Plugins → Discover** or in **Bot settings → Connectors**. Enter a name and a **Command or URL**. A command launches a local server on the daemon computer; an HTTP URL connects to a remote server. Make sure the local command and its dependencies exist on that computer. Servers that sign in through a browser (OAuth) and SSE-only servers are not supported.
 
-From Settings, Plugins, add a line on what the server is for and, if your bots need know-how to use it, a skill: which tools to call, in what order, and what to avoid. The server and its skill are installed together as one package, given to every bot. Then open the server to add the values it needs: environment values for a command, headers such as `Authorization` for a URL. Values stay on the daemon, and Hexbot shows only their last four characters. A server with an empty value shows **Needs** and the value's name. Removing a package removes its server and skills for every bot.
+From Settings, Plugins, add a line on what the server is for and, if your bots need know-how to use it, a skill: which tools to call, in what order, and what to avoid. The custom server and its skill are installed together as one package for the selected bot or, by default, every bot. Then open the server to add the values it needs: environment values for a command, headers such as `Authorization` for a URL. Values stay on the daemon, and Hexbot shows only their last four characters. A server with an empty value shows **Needs** and the value's name. Removing a package removes its server and skills for every bot.
 
-Hexbot registers the server once for the daemon. A server you add from a bot's settings goes to that bot; give it to other bots with their own switches or with `hexbot plugins assign connector mcp:NAME BOT ...`. A new bot starts with no servers. The bot's chat can use a server from your next message after you add or enable it. Removing a server removes it for every bot, so check whether another bot uses it first.
+Each installation has its own server name on the daemon. A server you add from a bot's settings goes to that bot; give it to other bots with their own switches or with `hexbot plugins assign connector mcp:NAME BOT ...`. A new bot starts with no servers. The bot's chat can use a server from your next message after you add or enable it. Removing a server removes it for every bot, so check whether another bot uses it first.
 
 Use the server's own instructions for credentials and permissions. Its tools can act on the account you give it, and outside-service calls follow that service's rules. The workspace sandbox describes local commands; it does not limit what an authenticated service can do in its own account.
 
@@ -157,7 +166,7 @@ Hexbot gives each bot only the skills it needs, so its conversations stay short:
 
 - **Built into Hexbot**: a few skills every bot has, for Hexbot's own tools: `computer-use` for the bots' computer, `mcp` for installing MCP servers, `skill-creator` and `skill-installer` for writing and installing skills, and `pdf` for PDF files. You can turn one off for a bot, but not change or delete it.
 - **Skills that come with a connector**: a bot has these while it has the connector. Excel brings `xlsx`, Word `docx`, PowerPoint `powerpoint`; each Google connector brings `google-workspace` and each Microsoft one `microsoft-365`; Gmail, Outlook and IMAP mail bring `email`; X search brings `xurl`, and web search `blocked-page-recovery`. Open a connector in Settings, Plugins to see its skills.
-- **Yours**: skills you add in Settings, Plugins, Skills, with **Add skill**: write when to use it and the instructions, or load a `SKILL.md`. It starts on for the bot you are looking at, or for every bot, and you choose its bots from there. A skill can't take the name of one built into Hexbot.
+- **Yours** are skills you add in **Settings → Plugins → Discover**. Choose **Add skill** on desktop or **Create skill** on a phone. Write when to use it and the instructions, or load a `SKILL.md` on desktop. It starts on for the bot you are looking at, or for every bot. A skill can't take the name of one built into Hexbot.
 
 Open Bot settings, Skills to see a bot's skills and turn them on or off. A connector's skill says which connector it comes with until the bot has it.
 

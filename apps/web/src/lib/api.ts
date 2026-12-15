@@ -582,6 +582,9 @@ export function pluginsSetBots(kind: PluginKind, id: string, bots: string[]): Pr
 }
 
 export interface PluginInstallInput {
+  /** A pinned collection and the skills selected from it in Discover. */
+  collection?: string
+  selected?: string[]
   /** The bots it starts on for; every bot when left out. */
   bots?: string[]
   description?: string
@@ -597,7 +600,7 @@ export interface PluginInstallInput {
 }
 
 export function pluginsInstall(input: PluginInstallInput): Promise<unknown> {
-  return rpcCall('hexbot.plugins.install', { ...input })
+  return rpcCall('hexbot.plugins.install', { ...input }, 0, input.collection ? 90_000 : undefined)
 }
 
 /** Values set to null are removed; names left out keep their value. */

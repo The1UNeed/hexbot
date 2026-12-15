@@ -1126,7 +1126,7 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
             } else if disabled {
                 ("not_set_up", "Disabled".to_string())
             } else {
-                ("ready", "Running".to_string())
+                ("ready", "Configured".to_string())
             };
             let description = entry["url"].as_str().map(str::to_owned).unwrap_or_else(|| {
                 std::iter::once(entry["command"].as_str().unwrap_or("").to_string())

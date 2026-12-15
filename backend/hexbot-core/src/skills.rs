@@ -593,6 +593,19 @@ pub fn read_body(home: &Path, bot: &str, name: &str) -> Result<String> {
 }
 
 pub fn set_enabled(home: &Path, bot: Option<&str>, name: &str, enabled: bool) -> Result<()> {
+    set_many(home, bot, &[name.to_owned()], enabled)
+}
+
+/// A collection changes all its skills in one config write per bot.
+pub(crate) fn set_many(
+    home: &Path,
+    bot: Option<&str>,
+    names: &[String],
+    enabled: bool,
+) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let root = bot
         .map(|bot| catalog::profile(home, bot))
         .transpose()?
@@ -604,9 +617,12 @@ pub fn set_enabled(home: &Path, bot: Option<&str>, name: &str, enabled: bool) ->
         .as_array()
         .cloned()
         .unwrap_or_default();
-    disabled.retain(|v| !v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name)));
+    disabled.retain(|v| {
+        !v.as_str()
+            .is_some_and(|v| names.iter().any(|n| v.eq_ignore_ascii_case(n)))
+    });
     if !enabled {
-        disabled.push(json!(name));
+        disabled.extend(names.iter().map(|name| json!(name)));
     }
     if !config["skills"].is_object() {
         config["skills"] = json!({});
