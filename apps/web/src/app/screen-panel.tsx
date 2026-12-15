@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ChevronDown, GripVertical, Monitor, Scan, X } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, GripVertical, Monitor, X } from 'lucide-react'
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
 
 import { Avatar } from '../components/ui/avatar'
@@ -7,23 +7,37 @@ import { botFace } from '../lib/avatar-builder'
 import type { ScreenBot, ScreenResult } from '../lib/bridge'
 import { cn } from '../lib/cn'
 
-type Rect = { x: number; y: number; width: number; height: number; name: string; image?: string }
+type Point = { x: number; y: number }
+type Rect = Point & {
+  width: number
+  height: number
+  name: string
+  image?: string
+  icon?: string
+  title?: string
+  id?: number
+}
 type Permission = {
   kind: 'permission'
   name: string
   icon: string
-  target: 'driver' | 'screen' | 'disk'
+  target: 'computer' | 'screen' | 'disk'
 }
 type Capture = {
   kind: 'capture'
-  windows: Rect[]
+  windows: (Rect & ({ id: number; image: string } | { image?: never }))[]
+  cursor?: Point
+  display?: { width: number; height: number }
   image: string
   bots: ScreenBot[]
   mac: boolean
 }
 type Panel = {
   mount: (callback: (data: Permission | Capture) => void) => () => void
-  action: (kind: 'drag' | 'finish' | 'pane', value?: ScreenResult | string) => void
+  action: (
+    kind: 'drag' | 'finish' | 'pane',
+    value?: (Omit<ScreenResult, 'images'> & { images: (number | string)[] }) | string
+  ) => void
 }
 
 declare global {
@@ -52,7 +66,7 @@ export function ScreenPanel({ panel }: { panel: Panel }) {
 
 function PermissionGuide({ data, panel }: { data: Permission; panel: Panel }) {
   const [second, setSecond] = useState(false)
-  const access = data.target === 'driver' && !second
+  const access = data.target === 'computer' && !second
   const pane = access ? 'accessibility' : data.target === 'disk' ? 'disk' : 'screen'
 
   const label = {
@@ -139,21 +153,41 @@ export function crop(image: HTMLImageElement, area: Rect, width: number, height:
 function Picker({ data, panel }: { data: Capture; panel: Panel }) {
   const image = useRef<HTMLImageElement>(null)
   const field = useRef<HTMLInputElement>(null)
-  const start = useRef<{ x: number; y: number } | null>(null)
-  const [hover, setHover] = useState<Rect>()
+  const start = useRef<Point | null>(null)
+  const sx = innerWidth / (data.display?.width ?? innerWidth)
+  const sy = innerHeight / (data.display?.height ?? innerHeight)
+
+  const [pointer, setPointer] = useState<Point | undefined>(
+    () =>
+      data.cursor && {
+        x: data.cursor.x * sx,
+        y: data.cursor.y * sy
+      }
+  )
+
   const [areas, setAreas] = useState<Rect[]>([])
+  const [preview, setPreview] = useState<Rect>()
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [bot, setBot] = useState(data.bots[0])
   const [ready, setReady] = useState(false)
   const hasWindows = data.windows.some(window => window.image)
-  const whole = { x: 0, y: 0, width: innerWidth, height: innerHeight, name: 'Entire screen' }
 
-  const selection = (event: PointerEvent) => {
-    const x = Math.round(Math.max(0, Math.min(innerWidth, event.clientX)))
-    const y = Math.round(Math.max(0, Math.min(innerHeight, event.clientY)))
-    const from = start.current
+  const whole = {
+    x: 0,
+    y: 0,
+    width: innerWidth,
+    height: innerHeight,
+    name: 'Entire screen',
+    image: data.image
+  }
 
+  const point = (event: PointerEvent) => ({
+    x: Math.round(Math.max(0, Math.min(innerWidth, event.clientX))),
+    y: Math.round(Math.max(0, Math.min(innerHeight, event.clientY)))
+  })
+
+  const selection = ({ x, y }: Point, from: Point | null): Rect | undefined => {
     if (from && Math.hypot(x - from.x, y - from.y) > 4) {
       const width = Math.abs(x - from.x),
         height = Math.abs(y - from.y)
@@ -168,19 +202,39 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
     }
 
     const hit = data.windows.find(
-      w => x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
+      w => x >= w.x * sx && x < (w.x + w.width) * sx && y >= w.y * sy && y < (w.y + w.height) * sy
     )
 
-    return hit?.image ? hit : undefined
+    return hit?.image && hit.id !== undefined
+      ? { ...hit, x: hit.x * sx, y: hit.y * sy, width: hit.width * sx, height: hit.height * sy }
+      : undefined
   }
+
+  const [hover, setHover] = useState<Rect | undefined>(() => pointer && selection(pointer, null))
 
   const select = (area?: Rect, more = false) => {
     if (!area || area.width < 3 || area.height < 3) {
       return
     }
 
-    setAreas(current => (more ? [...current, area].slice(0, 8) : [area]))
+    if (!ready || (more && areas.length >= 8)) {
+      return
+    }
+
+    try {
+      // Capture a drag from the original image before drawing any controls.
+      const selected = area.image
+        ? area
+        : { ...area, image: crop(image.current!, area, innerWidth, innerHeight) }
+
+      setAreas(current => (more ? [...current, selected] : [selected]))
+      setError('')
+    } catch {
+      setError('Could not capture this selection. Pick a smaller area.')
+    }
+
     setHover(undefined)
+    setPointer(undefined)
     field.current?.focus()
   }
 
@@ -189,15 +243,11 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
       return
     }
 
-    try {
-      panel.action('finish', {
-        text: text.trim(),
-        bot: bot?.name,
-        images: areas.map(area => area.image ?? crop(image.current!, area, innerWidth, innerHeight))
-      })
-    } catch {
-      setError('Could not capture this selection. Pick a smaller area.')
-    }
+    panel.action('finish', {
+      text: text.trim(),
+      bot: bot?.name,
+      images: areas.map(area => area.id ?? area.image!)
+    })
   }
 
   return (
@@ -211,7 +261,7 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
         src={data.image}
       />
       <div
-        className="absolute inset-0 cursor-crosshair bg-black/35 backdrop-blur-[3px]"
+        className="absolute inset-0 cursor-crosshair touch-none"
         onPointerCancel={() => {
           start.current = null
           setHover(undefined)
@@ -223,42 +273,102 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
 
           event.preventDefault()
           event.currentTarget.setPointerCapture(event.pointerId)
-          start.current = { x: Math.round(event.clientX), y: Math.round(event.clientY) }
+          start.current = point(event)
         }}
-        onPointerLeave={() => setHover(undefined)}
-        onPointerMove={event => setHover(selection(event))}
+        onPointerLeave={() => {
+          setHover(undefined)
+          setPointer(undefined)
+        }}
+        onPointerMove={event => {
+          const at = point(event)
+          setPointer(at)
+          setHover(selection(at, start.current))
+        }}
         onPointerUp={event => {
           if (!start.current) {
             return
           }
 
-          select(selection(event), data.mac ? event.metaKey : event.ctrlKey)
+          select(selection(point(event), start.current), data.mac ? event.metaKey : event.ctrlKey)
           start.current = null
         }}
       />
-      {[...areas, ...(hover ? [hover] : [])].map((area, index) => (
+      {[
+        ...areas,
+        ...(hover && !areas.some(a => a.id !== undefined && a.id === hover.id) ? [hover] : [])
+      ].map((area, index) => (
         <div
-          className="pointer-events-none absolute overflow-hidden rounded-[6px] ring-1 ring-white"
+          className={cn(
+            'pointer-events-none absolute rounded-[10px] ring-2 ring-background shadow-popup outline outline-foreground/70',
+            index === areas.length && 'bg-foreground/10'
+          )}
           key={index}
           style={{ left: area.x, top: area.y, width: area.width, height: area.height }}
         >
-          <img
-            alt=""
-            className={
-              area.image
-                ? 'size-full bg-black object-contain'
-                : 'absolute h-screen w-screen max-w-none'
-            }
-            src={area.image ?? data.image}
-            style={area.image ? undefined : { left: -area.x, top: -area.y }}
-          />
-          <div className="hex-glass-strong absolute top-2 left-2 flex max-w-full items-center gap-2 truncate rounded-[10px] px-3 py-1.5 text-[length:var(--text-secondary)]">
-            {index < areas.length ? <Check size={14} /> : <Scan size={14} />}
-            {area.name}
+          <div className="hex-glass-strong absolute top-2 left-2 flex max-w-[min(320px,96%)] items-center gap-1.5 overflow-hidden rounded-[10px] px-2 py-1 text-[length:var(--text-secondary)]">
+            {index < areas.length && <Check className="shrink-0" size={14} />}
+            {area.icon && <img alt="" className="size-4" src={area.icon} />}
+            <span className="shrink-0 font-semibold">{area.name}</span>
+            {area.title && <span className="truncate text-muted">{area.title}</span>}
           </div>
         </div>
       ))}
-      <div className="absolute inset-x-0 top-[8vh] mx-auto flex w-fit max-w-[94vw] flex-col items-center gap-2">
+      {pointer && !areas.length && (
+        <div
+          className="pointer-events-none absolute rounded-full bg-foreground px-2 py-1 text-[length:var(--text-meta)] text-background shadow-card"
+          style={{
+            left: Math.max(8, Math.min(pointer.x + 12, innerWidth - 202)),
+            top: pointer.y > innerHeight - 60 ? pointer.y - 40 : pointer.y + 20
+          }}
+        >
+          {hover?.image ? 'Click to select this window' : 'Drag to select an area'}
+        </div>
+      )}
+      {preview && areas.includes(preview) && (
+        <img
+          alt={`Preview of ${preview.name}`}
+          className="pointer-events-none absolute top-[calc(26vh+60px)] left-1/2 max-h-[55vh] max-w-[70vw] -translate-x-1/2 rounded-xl shadow-popup"
+          src={preview.image}
+        />
+      )}
+      <div className="absolute inset-x-0 top-[26vh] mx-auto flex w-fit max-w-[94vw] flex-col items-center gap-2">
+        {areas.length > 0 && (
+          <div className="hex-glass-strong absolute bottom-full mb-2 flex max-w-[94vw] gap-2 overflow-x-auto rounded-[15px] p-2">
+            {areas.map((area, i) => (
+              <button
+                aria-label={area.name}
+                className="hex-focus relative flex shrink-0 items-center gap-2 rounded-[8px] text-left"
+                key={i}
+                onBlur={() => setPreview(undefined)}
+                onClick={() => {
+                  setPreview(undefined)
+                  setAreas(areas.filter((_, j) => i !== j))
+                }}
+                onFocus={() => setPreview(area)}
+                onMouseEnter={() => setPreview(area)}
+                onMouseLeave={() => setPreview(undefined)}
+                title={`Remove ${area.name}`}
+                type="button"
+              >
+                <img
+                  alt=""
+                  className="h-14 w-20 rounded-[8px] bg-foreground/5 object-contain"
+                  src={area.image}
+                />
+                {areas.length === 1 && (
+                  <span className="max-w-44 truncate pr-3 text-[length:var(--text-secondary)]">
+                    <span className="block truncate font-medium">{area.name}</span>
+                    {area.title && <span className="text-muted">{area.title}</span>}
+                  </span>
+                )}
+                <X
+                  className="absolute -top-1 -right-1 rounded-full bg-foreground p-0.5 text-background"
+                  size={16}
+                />
+              </button>
+            ))}
+          </div>
+        )}
         <div className="hex-glass-field hex-glass flex items-center gap-2 rounded-full p-2">
           {bot ? (
             <Menu
@@ -295,7 +405,7 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
                   submit()
                 }
               }}
-              placeholder={`Ask ${bot.display_name}`}
+              placeholder={`Message ${bot.display_name}`}
               ref={field}
               value={text}
             />
@@ -336,19 +446,6 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
           >
             <X size={16} />
           </button>
-        </div>
-        <div className="flex flex-wrap justify-center gap-1.5">
-          {areas.map((area, i) => (
-            <button
-              className="hex-focus hex-glass-strong flex items-center gap-2 rounded-full px-3 py-1.5"
-              key={i}
-              onClick={() => setAreas(areas.filter((_, j) => i !== j))}
-              type="button"
-            >
-              {area.name}
-              <X size={13} />
-            </button>
-          ))}
         </div>
       </div>
       <div className="hex-glass-strong pointer-events-none absolute inset-x-0 bottom-8 mx-auto w-fit rounded-full px-4 py-2 text-[length:var(--text-secondary)]">

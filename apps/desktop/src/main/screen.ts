@@ -1,7 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -26,8 +24,10 @@ import { guardWindow, isTrustedSender } from './window-security'
 // Match front-to-back bounds to native window captures by ID, never by title.
 const WINDOW_BOUNDS = `
 ObjC.import("CoreGraphics")
+// Include floating app windows, excluding the menu bar and system overlays.
+const menuBar = $.CGWindowLevelForKey($.kCGMainMenuWindowLevelKey)
 const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
-JSON.stringify(windows.filter(w => w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0)
+JSON.stringify(windows.filter(w => w.kCGWindowLayer >= 0 && w.kCGWindowLayer < menuBar && w.kCGWindowAlpha > 0)
   .map(w => ({ ...w.kCGWindowBounds, id: w.kCGWindowNumber, name: w.kCGWindowOwnerName })))
 `
 async function windowBounds(bounds: Rectangle) {
@@ -44,11 +44,46 @@ async function windowBounds(bounds: Rectangle) {
       const y = Math.max(w.Y - bounds.y, 0)
       const width = Math.min(w.X + w.Width - bounds.x, bounds.width) - x
       const height = Math.min(w.Y + w.Height - bounds.y, bounds.height) - y
-      return width > 40 && height > 40 ? [{ x, y, width, height, id: w.id, name: w.name }] : []
+      return width > 0 && height > 0 ? [{ x, y, width, height, id: w.id, name: w.name }] : []
     })
   } catch {
     return [] // Drag selection and the entire screen still work.
   }
+}
+
+// Only send small window previews to the picker. The original native
+// images stay here until Send, and are discarded on cancel.
+export function prepareWindows(
+  windows: Awaited<ReturnType<typeof windowBounds>>,
+  sources: Electron.DesktopCapturerSource[]
+) {
+  const shots = new Map<number, Electron.NativeImage>()
+  const previews = windows.map(({ id, ...rect }) => {
+    const item = sources.find(source => source.id.startsWith(`window:${id}:`))
+    // Keep unavailable windows in the hit test to prevent clicks falling through.
+    if (!item || item.thumbnail.isEmpty()) return rect
+    const shot = item.thumbnail
+    shots.set(id, shot)
+    const { width, height } = shot.getSize()
+    const preview = shot.resize(width > height ? { width: 360 } : { height: 360 })
+    return {
+      ...rect,
+      id,
+      image: preview.toDataURL(),
+      title: item.name !== rect.name ? item.name : undefined,
+      icon: item.appIcon && !item.appIcon.isEmpty()
+        ? item.appIcon.resize({ width: 32 }).toDataURL()
+        : undefined
+    }
+  })
+  const resolve = (images: (number | string)[]) =>
+    images.map(image => {
+      if (typeof image === 'string') return image
+      const shot = shots.get(image)
+      if (!shot) throw new Error('Could not capture this window.')
+      return shot.toDataURL()
+    })
+  return { previews, resolve }
 }
 
 const panes = {
@@ -56,13 +91,12 @@ const panes = {
   disk: 'Privacy_AllFiles',
   accessibility: 'Privacy_Accessibility'
 }
+const appBundle = () => dirname(dirname(dirname(process.execPath)))
 const hasAccess = () => systemPreferences.getMediaAccessStatus('screen') === 'granted'
-const driver = () =>
-  ['/Applications/CuaDriver.app', join(homedir(), 'Applications/CuaDriver.app')].find(existsSync)
 
-// A launch agent reads Messages independently of the desktop app.
-export async function hostMessagesReader(state: string, bundle: string) {
-  requireRuntime('Allowing Messages on this Mac')
+// A login service needs its own Mac permissions, independently of the app.
+export async function hostPermissionTarget(state: string, bundle: string) {
+  requireRuntime('Allowing Hexbot on this Mac')
   if (state === 'running') return bundle
   if (state === 'external') {
     const { running, pid } = await launchAgentStatus()
@@ -97,7 +131,7 @@ export function installScreenTools(
     if (panel) return close()
     main()?.webContents.send('hexbot:screen:shortcut')
   }
-  const state = () => ({ shortcut, failure, granted: hasAccess(), driver: !!driver() })
+  const state = () => ({ shortcut, failure, granted: hasAccess() })
   function register(next: string) {
     if (next === shortcut) return
     if (
@@ -158,6 +192,9 @@ export function installScreenTools(
       ...bounds,
       show: false,
       frame: false,
+      acceptFirstMouse: true,
+      enableLargerThanScreen: true,
+      roundedCorners: false,
       transparent: true,
       resizable: false,
       hasShadow: false,
@@ -177,7 +214,7 @@ export function installScreenTools(
     if (mac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     if (mac) win.setAlwaysOnTop(true, 'screen-saver')
     guardWindow(win.webContents, async () => {}, devUrl)
-    const icon = file ? app.getFileIcon(file, { size: 'normal' }) : null
+    const icon = file ? app.getFileIcon(appBundle(), { size: 'normal' }) : null
     const url = new URL('/', owner.webContents.getURL()).href
     const end = () => {
       if (!win.isDestroyed()) win.destroy()
@@ -232,16 +269,16 @@ export function installScreenTools(
       })
     })
   }
-  async function permissions(target: 'driver' | 'screen' | 'disk', host = false) {
-    let file = target === 'driver' ? driver() : dirname(dirname(dirname(process.execPath)))
-    if (!file || !file.endsWith('.app')) throw new Error('Set up Cua on this Mac first.')
-    if (host) file = await hostMessagesReader(daemonState(), file)
+  async function permissions(target: 'computer' | 'screen' | 'disk', host = false) {
+    const bundle = appBundle()
+    if (!bundle.endsWith('.app')) throw new Error('Could not find the Hexbot app.')
+    const file = host ? await hostPermissionTarget(daemonState(), bundle) : bundle
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const width = 360,
       height = 156
     await shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?' +
-        (target === 'driver' ? panes.accessibility : panes[target])
+        (target === 'computer' ? panes.accessibility : panes[target])
     )
     void show(
       {
@@ -250,14 +287,15 @@ export function installScreenTools(
         width,
         height
       },
-      { kind: 'permission', name: basename(file, '.app'), target },
+      { kind: 'permission', name: 'Hexbot', target },
       file
     )?.catch(error => console.warn('Could not show permission guide', error))
   }
   if (mac)
     handle('permissions', value => {
+      if (value === 'host-computer') return permissions('computer', true)
       if (value === 'host-disk') return permissions('disk', true)
-      if (value !== 'screen' && value !== 'driver' && value !== 'disk')
+      if (value !== 'screen' && value !== 'computer' && value !== 'disk')
         throw new Error('Unknown permission')
       return permissions(value)
     })
@@ -270,11 +308,13 @@ export function installScreenTools(
         return null
       }
       close()
-      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const cursor = screen.getCursorScreenPoint()
+      const display = screen.getDisplayNearestPoint(cursor)
       const { bounds, scaleFactor } = display
       const [sources, windows] = await Promise.all([
         desktopCapturer.getSources({
           types: mac ? ['screen', 'window'] : ['screen'],
+          fetchWindowIcons: mac,
           thumbnailSize: {
             width: Math.round(bounds.width * scaleFactor),
             height: Math.round(bounds.height * scaleFactor)
@@ -290,18 +330,18 @@ export function installScreenTools(
         throw new Error(
           'Could not capture this display. Check Screen Recording in System Settings.'
         )
-      return await show(bounds, {
+      const capture = prepareWindows(windows, sources)
+      const selection = await show(bounds, {
         kind: 'capture',
         image: source.thumbnail.toDataURL(),
-        // Never substitute the display crop for a window. It could contain
-        // pixels from other apps sitting on top of the selected one.
-        windows: windows.map(({ id, ...rect }) => {
-          const shot = sources.find(item => item.id.startsWith(`window:${id}:`))?.thumbnail
-          return { ...rect, image: shot && !shot.isEmpty() ? shot.toDataURL() : undefined }
-        }),
+        display: { width: bounds.width, height: bounds.height },
+        cursor: { x: cursor.x - bounds.x, y: cursor.y - bounds.y },
+        windows: capture.previews,
         mac,
         bots
-      })
+      }) as { images: (number | string)[] } | null
+      if (!selection) return null
+      return { ...selection, images: capture.resolve(selection.images) }
     } finally {
       pending = false
     }

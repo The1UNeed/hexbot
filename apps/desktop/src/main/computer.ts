@@ -5,9 +5,9 @@
  * on. The switch is saved here, off by default; turning the terminal or the
  * desktop on asks with a native dialog, so neither the daemon nor the page
  * can turn it on. Every request from the daemon is checked against it again
- * before it runs: a command in the user's shell, or one Cua desktop action
- * through Cua's direct connection to this computer (`cua host setup
- * --direct`). The tray says while a bot is acting here and stops it.
+ * before it runs: a command in the user's shell, or one desktop action
+ * through Hexbot's Mac tools or Cua's direct connection elsewhere.
+ * The tray says while a bot is acting here and stops it.
  *
  * On a Mac it can also share Mac apps (Calendar, Reminders, Contacts, Notes,
  * Mail, Messages, and where the Mac is) with bots, each with its own
@@ -27,7 +27,10 @@ import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 
 import { folderAction, scopeOf, selectedRoot, type SharedRoot } from './shared-folders'
+import MAC_DESKTOP_SCRIPT from '../../../../backend/hexbot-core/assets/mac-desktop.js?raw'
 import MAC_SCRIPT from '../../../../backend/hexbot-core/assets/mac.js?raw'
+
+const MAC_DESKTOP = 'hexbot:mac'
 
 export interface ComputerShare {
   sharingFolders?: boolean
@@ -440,7 +443,7 @@ export function localTarget(listing: string): null | string {
   }
 }
 
-/** One line-delimited JSON-RPC client for `cua mcp` on this computer. */
+/** One line-delimited JSON-RPC client for desktop actions on this computer. */
 export class DesktopClient {
   private child: ChildProcessWithoutNullStreams | null = null
   /** Cua answered its initialize: the session a final action may use. */
@@ -463,7 +466,7 @@ export class DesktopClient {
   private generation = 0
 
   constructor(
-    private readonly cua: string,
+    private readonly program: string,
     private readonly target: string
   ) {}
 
@@ -548,17 +551,19 @@ export class DesktopClient {
       // A Cua still exiting finishes first: two never run at once.
       await this.exiting
       if (generation !== this.generation) throw new Error('The desktop connection closed.')
-      await this.spawnCua()
+      await this.spawnServer()
     })()
     return this.ready
   }
 
-  private async spawnCua(): Promise<void> {
+  private async spawnServer(): Promise<void> {
     // Only the tool groups desktop actions use: never Cua's shell, files,
     // clipboard or accessibility actions on this computer.
     const child = spawn(
-      this.cua,
-      ['mcp', '--sandbox', this.target, '--permissions', DESKTOP_PERMISSIONS],
+      this.program,
+      this.target === MAC_DESKTOP
+        ? ['-l', 'JavaScript', '-e', MAC_DESKTOP_SCRIPT]
+        : ['mcp', '--sandbox', this.target, '--permissions', DESKTOP_PERMISSIONS],
       {
         env: { ...process.env, CUA_TELEMETRY: '0', DO_NOT_TRACK: '1' },
         windowsHide: true
@@ -599,7 +604,9 @@ export class DesktopClient {
     // Each ends only this Cua and only its calls; the next request starts
     // another once it has exited.
     child.on('close', () => void this.shutdown(child, 'The desktop connection closed.'))
-    child.on('error', error => void this.shutdown(child, `Cua could not start: ${error.message}`))
+    child.on('error', error =>
+      void this.shutdown(child, `The desktop connection could not start: ${error.message}`)
+    )
     child.stdin.on(
       'error',
       error => void this.shutdown(child, `The desktop connection broke: ${error.message}`)
@@ -609,7 +616,7 @@ export class DesktopClient {
       clientInfo: { name: 'Hexbot', version: '1' },
       protocolVersion: '2024-11-05'
     })
-    if (reply.error) throw new Error(reply.error.message ?? 'Cua did not start.')
+    if (reply.error) throw new Error(reply.error.message ?? 'The desktop connection did not start.')
     await this.send('notifications/initialized', {}, true)
     if (this.child === child) this.initialized = true
   }
@@ -626,7 +633,7 @@ export class DesktopClient {
   ): Promise<unknown> {
     if (final && !this.initialized) {
       throw new Error(
-        'The connection to Cua changed before this ran. Take a screenshot and try again.'
+        'The desktop connection changed before this ran. Take a screenshot and try again.'
       )
     }
     await this.start()
@@ -767,6 +774,7 @@ export class ThisComputer {
   }
 
   private async desktopTarget(): Promise<{ note: null | string; target: null | string }> {
+    if (this.platform === 'darwin') return { note: null, target: MAC_DESKTOP }
     if (this.readyCache && Date.now() - this.readyCache.at < 15_000) return this.readyCache
     const cua = findCua()
     let found: { note: null | string; target: null | string }
@@ -974,6 +982,7 @@ export class ThisComputer {
 
   /** Sets Cua up to share this desktop; the system asks for its permissions then. */
   async setupDesktop(): Promise<ComputerShare> {
+    if (this.platform === 'darwin') return this.state()
     const cua = findCua()
     if (!cua)
       throw new Error(
@@ -1074,7 +1083,7 @@ export class ThisComputer {
           // or start in between, or not at all.
           if (!this.client) {
             throw new Error(
-              'The connection to Cua changed before this ran. Take a screenshot and try again.'
+              'The desktop connection changed before this ran. Take a screenshot and try again.'
             )
           }
         } else {
@@ -1083,11 +1092,10 @@ export class ThisComputer {
           await this.closing
           still()
           if (!target) throw new Error("This computer's desktop is not set up for bots.")
-          // Only a new connection needs Cua's program; one already up keeps going.
           if (!this.client) {
-            const cua = findCua()
-            if (!cua) throw new Error("This computer's desktop is not set up for bots.")
-            this.client = new DesktopClient(cua, target)
+            const program = target === MAC_DESKTOP ? '/usr/bin/osascript' : findCua()
+            if (!program) throw new Error("This computer's desktop is not set up for bots.")
+            this.client = new DesktopClient(program, target)
           }
         }
         const client = this.client

@@ -5,9 +5,8 @@
 //!   runs without the OS sandbox; Auto runs commands there without checks,
 //!   and Manual asks.
 //! - `host`, this computer: the daemon's own. Its terminal is Pi's bash in
-//!   the OS sandbox, as before; its desktop goes through Cua's direct
-//!   connection to this computer (`cua host setup --direct`), once the user
-//!   turns it on.
+//!   the OS sandbox. Once the user shares its desktop, Hexbot uses the
+//!   built-in Mac tools or Cua's direct connection on other platforms.
 //! - `device:<id>`, the user's computers: a paired desktop app that allowed
 //!   bots on that computer. The app attaches over its own WebSocket
 //!   (`hexbot.computers.attach`); the daemon sends it work as events on that
@@ -2458,11 +2457,24 @@ fn not_granted(computer: &str, what: &str) -> Error {
 
 // ---------------------------------------------------------------- desktops
 
+// The same private, stdio-only Mac tools run under the paired app or
+// under the daemon here. Respect an explicitly configured desktop provider.
+const MAC_DESKTOP: &str = "hexbot:mac";
+pub(crate) fn mac_desktop(cfg: &Value) -> bool {
+    cfg!(target_os = "macos")
+        && cfg["computer_use"]["command"]
+            .as_str()
+            .is_none_or(str::is_empty)
+}
+
 /// This computer's Cua target: the direct connection `cua host setup
 /// --direct` serves on loopback. Looked up at most every 30 s.
 type HostFound = Option<(Instant, Option<String>)>;
 static HOST_TARGET: OnceLock<Mutex<HostFound>> = OnceLock::new();
 async fn host_target(home: &Path) -> Result<String> {
+    if cfg!(target_os = "macos") && mac_desktop(&common::read_config_cached(home)?) {
+        return Ok(MAC_DESKTOP.to_owned());
+    }
     let cache = HOST_TARGET.get_or_init(Default::default);
     if let Some((at, found)) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone()
         && at.elapsed() < Duration::from_secs(30)
@@ -2497,9 +2509,7 @@ fn host_not_set_up() -> Error {
         "This computer's desktop is not set up for bots yet. The user sets it up in Settings, Devices.",
     )
 }
-/// Sets this computer up so Cua can use its desktop: a direct connection on
-/// loopback that never joins Cua's relay. macOS then asks once for Screen
-/// Recording and Accessibility.
+/// Macs have built-in desktop tools. Other hosts use Cua on loopback.
 pub async fn setup_host_desktop(home: &Path) -> Result<Value> {
     if host_target(home).await.is_ok() {
         return Ok(json!({"ok":true}));
@@ -2626,18 +2636,27 @@ async fn desktop_send_checked(
             Some(target) => target.to_owned(),
             None => host_target(home).await?,
         };
-        let (cfg, env) = crate::computers::setup(home)?;
-        let program =
-            crate::computers::command(&cfg, &env).ok_or_else(crate::computers::unavailable)?;
-        let server = json!({
-            "command": program,
-            // Only the tool groups desktop actions use: never Cua's shell,
-            // files, clipboard or accessibility actions on a real computer.
-            "args": ["mcp", "--sandbox", target, "--permissions", DESKTOP_PERMISSIONS],
-            "isolated_env": true,
-            "env": crate::computers::overrides(&cfg),
-            "client_name": "Hexbot",
-        });
+        let server = if target == MAC_DESKTOP {
+            json!({
+                "command": "/usr/bin/osascript",
+                "args": ["-l", "JavaScript", "-e", include_str!("../assets/mac-desktop.js")],
+                "isolated_env": true,
+                "client_name": "Hexbot",
+            })
+        } else {
+            let (cfg, env) = crate::computers::setup(home)?;
+            let program =
+                crate::computers::command(&cfg, &env).ok_or_else(crate::computers::unavailable)?;
+            json!({
+                "command": program,
+                // Only the tool groups desktop actions use: never Cua's shell,
+                // files, clipboard or accessibility actions on a real computer.
+                "args": ["mcp", "--sandbox", target, "--permissions", DESKTOP_PERMISSIONS],
+                "isolated_env": true,
+                "env": crate::computers::overrides(&cfg),
+                "client_name": "Hexbot",
+            })
+        };
         // Once this computer's session is up and held: the chat wasn't
         // stopped, and its approval mode, app permission, switch and grant
         // are still valid under dispatch_gate.
@@ -3757,7 +3776,7 @@ pub async fn act_checked(
             .map_err(|_| Error::new(4209, "Another bot kept that computer busy. Try again."))?,
     );
     let (action, tool, params) = crate::computers::translate(args)?;
-    // This computer's Cua target is found first, so nothing waits on it later.
+    // Find the desktop target first so nothing waits on it later.
     let target = if computer == HOST {
         Some(host_target(home).await?)
     } else {
@@ -4080,6 +4099,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
     };
     let (cfg, env) = crate::computers::setup(home)?;
     let cua = crate::computers::command(&cfg, &env).is_some();
+    let host_tools = mac_desktop(&cfg) || cua;
     let local_desktop = cfg!(unix);
     let vm_on = vm_on(home)?;
     let mut out = vec![json!({
@@ -4119,7 +4139,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         "available": true,
         "terminal": {"available": true, "assigned": config.as_ref().and_then(|c| c[HOST][TERMINAL].as_array()), "bots": bots_for(HOST, TERMINAL)?, "sandboxed": !cfg!(windows)},
         "desktop": {
-            "available": local_desktop && host_screen && cua,
+            "available": local_desktop && host_screen && host_tools,
             "assigned": config.as_ref().and_then(|c| c[HOST][SCREEN].as_array()),
             "computer_use": config.as_ref().map(|c| names(&c[COMPUTER_USE])),
             "on": host_desktop,
@@ -4127,7 +4147,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             "bots": if local_desktop { bots_for(HOST, DESKTOP)? } else { vec![] },
             "note": if !local_desktop { Some("Computer Use is unavailable when Hexbot runs on Windows.".to_owned()) }
                 else if !host_screen { Some(format!("{} has no screen. Use the bots' computer for a desktop.", host_name())) }
-                else if !cua { Some(format!("Install Cua on {} to share its desktop.", host_name())) }
+                else if !host_tools { Some(format!("Install Cua on {} to share its desktop.", host_name())) }
                 else { None },
         },
         "apps": apps(HOST),

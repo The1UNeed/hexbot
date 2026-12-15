@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>app.hexbot.daemon</string>
+	<key>CFBundleName</key>
+	<string>Hexbot</string>
+	<key>CFBundleDisplayName</key>
+	<string>Hexbot</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hexbot turns what you say into text when you press the microphone button.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hexbot reads and drafts in Notes, Mail and Messages for bots you gave them, only while you share them with bots.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Hexbot shows and changes your events for bots you gave Apple Calendar, only while you share Calendar with bots.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Hexbot shows and changes your events for bots you gave Apple Calendar, only while you share Calendar with bots.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Hexbot shows and changes your reminders for bots you gave Reminders, only while you share Reminders with bots.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Hexbot shows and changes your reminders for bots you gave Reminders, only while you share Reminders with bots.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Hexbot looks people up for bots you gave Contacts, only while you share Contacts with bots.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Hexbot tells bots you gave Location where this Mac is when they ask, only while you share Location with bots.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Hexbot tells bots you gave Location where this Mac is when they ask, only while you share Location with bots.</string>
+</dict>
+</plist>

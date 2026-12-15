@@ -19,7 +19,7 @@ it('crops only the selected rectangle in physical pixels on a Retina display', (
   expect(drawImage).toHaveBeenCalledWith(img, 26, 40, 200, 160, 0, 0, 200, 160)
 })
 
-it('offers a native drag, then guides the driver through both permission panes', () => {
+it('offers a native drag, then guides Hexbot through both permission panes', () => {
   const action = vi.fn()
 
   render(
@@ -27,14 +27,14 @@ it('offers a native drag, then guides the driver through both permission panes',
       panel={{
         action,
         mount: receive => {
-          receive({ kind: 'permission', target: 'driver', icon: 'icon.png', name: 'CuaDriver' })
+          receive({ kind: 'permission', target: 'computer', icon: 'icon.png', name: 'Hexbot' })
 
           return () => {}
         }
       }}
     />
   )
-  fireEvent.dragStart(screen.getByText('CuaDriver'))
+  fireEvent.dragStart(screen.getByText('Hexbot'))
   expect(action).toHaveBeenCalledWith('drag')
   fireEvent.click(screen.getByText('Open Accessibility'))
   expect(action).toHaveBeenLastCalledWith('pane', 'accessibility')
@@ -70,7 +70,7 @@ it('attaches only after confirmation and allows a selection to be removed', () =
   expect(action.mock.calls).toEqual([['finish']])
 })
 
-it('previews and sends just the clicked window even when another app covers part of it', () => {
+it('highlights the initial window at display scale and sends its ID, never the preview', () => {
   const action = vi.fn()
 
   const { container } = render(
@@ -83,9 +83,21 @@ it('previews and sends just the clicked window even when another app covers part
             mac: true,
             image: 'display.png',
             bots: [],
+            display: { width: innerWidth * 2, height: innerHeight * 2 },
+            cursor: { x: 300, y: 240 },
             windows: [
-              { x: 0, y: 0, width: 100, height: 100, name: 'Messages', image: 'private.png' },
-              { x: 0, y: 0, width: 400, height: 300, name: 'Notes', image: 'notes.png' }
+              { x: 0, y: 0, width: 200, height: 200, name: 'Unavailable' },
+              { x: 0, y: 0, width: 250, height: 250, name: 'Mail', id: 7, image: 'private.png' },
+              {
+                x: 0,
+                y: 0,
+                width: 400,
+                height: 300,
+                name: 'Notes',
+                title: 'Travel',
+                image: 'preview.png',
+                id: 42
+              }
             ]
           })
 
@@ -95,13 +107,30 @@ it('previews and sends just the clicked window even when another app covers part
     />
   )
 
+  expect(screen.getByText('Travel')).toBeVisible()
+  expect(screen.getByText('Notes').parentElement?.parentElement).toHaveStyle({
+    width: '200px',
+    height: '150px'
+  })
   fireEvent.load(screen.getByRole('presentation'))
   const layer = container.querySelector('.cursor-crosshair')!
-  const point = { button: 0, clientX: 130, clientY: 120 }
   layer.setPointerCapture = vi.fn()
-  fireEvent.pointerDown(layer, point)
-  fireEvent.pointerUp(layer, point)
-  expect(container.querySelector('img[src="notes.png"]')).not.toBeNull()
+
+  const click = (x: number, y: number) => {
+    const point = { button: 0, clientX: x, clientY: y }
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+  }
+
+  click(40, 40)
+  expect(screen.getByText('Attach')).toBeDisabled()
+  click(150, 120)
+  expect(container.querySelector('button img[src="preview.png"]')).not.toBeNull()
+  expect(action).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByLabelText('Select entire screen'), { metaKey: true })
   fireEvent.click(screen.getByText('Attach'))
-  expect(action).toHaveBeenCalledWith('finish', expect.objectContaining({ images: ['notes.png'] }))
+  expect(action).toHaveBeenCalledWith(
+    'finish',
+    expect.objectContaining({ images: [42, 'display.png'] })
+  )
 })

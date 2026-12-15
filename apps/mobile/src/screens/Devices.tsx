@@ -23,7 +23,8 @@ import {
   deviceIcon,
   deviceStatus,
   type DeviceView,
-  findDevices,
+  directorySections,
+  signInCaption,
   scopeWarning,
   sharedServices
 } from '../../../web/src/lib/device-directory'
@@ -78,7 +79,8 @@ export function Devices({
       active = false
     }
   }, [])
-  const found = findDevices(entries, query)
+  const { main: found, other } = directorySections(entries, query)
+  const [expanded, setExpanded] = useState(false)
   const host = found.find(e => e.id === 'host')
   const map = view === 'map' && Boolean(host)
   const node = (entry: DeviceEntry) => {
@@ -177,6 +179,33 @@ export function Devices({
       ) : (
         <Text tone="muted">No matching devices</Text>
       )}
+      {other.length ? (
+        <Group>
+          <Row
+            testID="devices-other"
+            title={`Other sign-ins (${other.length})`}
+            trailing={
+              <Ionicons
+                name={expanded ? 'chevron-up' : 'chevron-down'}
+                size={16}
+                color={theme.muted}
+              />
+            }
+            onPress={() => setExpanded(!expanded)}
+          />
+          {expanded &&
+            other.map(entry => (
+              <Row
+                key={entry.id}
+                testID={'device-' + entry.id}
+                title={entry.name}
+                subtitle={signInCaption(entry)}
+                chevron
+                onPress={() => open(entry)}
+              />
+            ))}
+        </Group>
+      ) : null}
       <Group>
         <Row
           testID="devices-pair"

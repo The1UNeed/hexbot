@@ -33,6 +33,7 @@ pub const USAGE: &str = concat!(
     "hexbot rooms list\n",
     "hexbot plugins [list [--bot NAME]] | assign connector|skill|package ID [BOT ...]\n",
     "hexbot devices list | revoke ID\n",
+    "hexbot devices permissions (Headless Mac)\n",
     "hexbot devices give|take COMPUTER SERVICE BOT\n",
     "hexbot devices prefer|unprefer COMPUTER SERVICE\n",
     "hexbot devices access COMPUTER BOT custom|full|blocked\n",
@@ -570,6 +571,28 @@ async fn invoke(home: &Path, socket: &mut Option<Socket>, method: &str, p: Value
 }
 /// Execute without printing the resulting JSON, useful to embedding clients and tests.
 pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    if args == ["devices", "permissions"] {
+        if daemon_info(home)
+            .await?
+            .is_none_or(|info| info["update_capability"] != "service")
+        {
+            return Err(Error::new(
+                4208,
+                "Start the Hexbot service with `hexbot service start` first.",
+            ));
+        }
+        let target =
+            services::recorded_native_runtime(&home.canonicalize()?.join("runtime/native"))?
+                .filter(|path| path.file_name().is_some_and(|name| name == "hexbot-core"))
+                .ok_or_else(|| {
+                    Error::new(4208, "Could not identify the running Hexbot service.")
+                })?;
+        return Ok(json!({"text":format!(
+            "Open System Settings → Privacy & Security. Add the running Hexbot service to Accessibility and Screen Recording. In each file picker, press Command-Shift-G and paste this path.\n{}\nTurn on Hexbot in both lists, then run `hexbot service restart`.",
+            target.display()
+        )}));
+    }
     let (method, p) = command(args)?;
     let mut socket = socket(home).await?;
     let _guard = if socket.is_none() {
@@ -649,6 +672,7 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
         for device in devices {
             // The CLI keeps the Python CLI's fields; apps read `push`.
             if let Some(d) = device.as_object_mut() {
+                d.remove("installation_id");
                 d.remove("connections");
                 d.remove("direct_lan");
                 d.remove("access");

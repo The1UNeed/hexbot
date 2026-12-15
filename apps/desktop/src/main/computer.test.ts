@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import MAC_DESKTOP_SCRIPT from '../../../../backend/hexbot-core/assets/mac-desktop.js?raw'
 
 import {
   capOutput,
@@ -275,6 +277,43 @@ describe('this computer', () => {
     expect(result.output.trim()).toBe('done')
     expect(result.timed_out).toBe(false)
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+
+  it.runIf(process.platform === 'darwin')('types Unicode into a Mac text field', () => {
+    // Deliver only to a disposable field, never to the user's focused app.
+    const script = MAC_DESKTOP_SCRIPT + `
+      function run() {
+        $.NSApplication.sharedApplication
+        const field = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 80))
+        field.keyDown($.NSEvent.eventWithCGEvent(keyEvent(0, 0, true, 'café 💡 你好')))
+        return field.string.js
+      }`
+    const value = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
+      encoding: 'utf8'
+    })
+    expect(value.trim()).toBe('café 💡 你好')
+  })
+
+  it.runIf(process.platform === 'darwin')('uses Hexbot’s Mac tools only while the desktop is shared', async () => {
+    const computer = new ThisComputer(join(temp(), 'c.json'), {
+      acting: () => {},
+      changed: () => {},
+      confirm: async () => true
+    })
+    const request = { kind: 'desktop', tool: 'computer_get_screen_size' }
+    expect(await computer.setupDesktop()).toMatchObject({ desktopReady: true, desktop: false })
+    await expect(computer.run(request)).rejects.toThrow(/does not let/)
+    await computer.allow({ desktop: true })
+    try {
+      const result = await computer.run(request) as { content: { text: string }[] }
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+        width: expect.any(Number), height: expect.any(Number)
+      })
+      await expect(computer.run({ ...request, tool: 'computer_shell' })).rejects.toThrow(/not allowed/)
+    } finally {
+      await computer.allow({ desktop: false })
+    }
+    await expect(computer.run(request)).rejects.toThrow(/does not let/)
   })
 
   it('starts Cua with only the desktop tool groups', async () => {

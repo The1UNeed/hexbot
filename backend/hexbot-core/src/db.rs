@@ -190,6 +190,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("sections", "purpose", "TEXT"),
     ("devices", "push_token", "TEXT"),
     ("devices", "push_platform", "TEXT"),
+    ("devices", "sign_in", "TEXT"),
     ("bots", "pinned_at", "REAL"),
     ("bot_messages", "waited", "INTEGER NOT NULL DEFAULT 1"),
     ("bot_messages", "failed", "INTEGER NOT NULL DEFAULT 0"),
@@ -280,6 +281,8 @@ pub fn migrate(home: &Path) -> Result<()> {
     }
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_bot_messages_source ON bot_messages(source_section,created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_sign_in ON devices(owner_id,jkt,sign_in)
+            WHERE revoked_at IS NULL AND jkt <> '';
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_primary ON bots(owner_id) WHERE is_primary=1;",
     )?;
     // Threads from before `peer_bot` are known by the messages bots sent into

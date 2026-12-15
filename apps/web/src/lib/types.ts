@@ -900,6 +900,8 @@ export interface ComputerList {
 }
 
 export interface Device {
+  /** A shared pairing ID for sign-ins verified with the same key. */
+  installation_id?: string | null
   access?: DeviceAccess
   direct_lan?: boolean
   connections?: {

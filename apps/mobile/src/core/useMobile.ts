@@ -1739,9 +1739,14 @@ export function useMobile() {
   }, [activate, readOpenChat])
   const accept = useCallback(
     async (result: { daemon: SavedDaemon; token: string }) => {
-      await saveDaemon(result.daemon, result.token)
+      const daemon = result.daemon
+      const saved = (await loadDaemons()).find(
+        d => d.origin === daemon.origin && d.deviceId && d.deviceId === daemon.deviceId
+      )
+      const next = saved ? { ...daemon, id: saved.id } : daemon
+      await saveDaemon(next, result.token)
       setSaved(await loadDaemons())
-      await activate(result.daemon, result.token)
+      await activate(next, result.token)
     },
     [activate]
   )

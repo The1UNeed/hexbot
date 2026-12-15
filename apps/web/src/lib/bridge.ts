@@ -55,7 +55,7 @@ export interface BridgeHttpResponse {
  */
 export interface ComputerShare {
   desktop: boolean
-  /** Cua is installed and this computer's desktop is set up for it. */
+  /** This computer's desktop is set up for bots. */
   desktopReady: boolean
   /** Why the desktop can't be shared yet, when it can't. */
   desktopNote?: null | string
@@ -75,7 +75,6 @@ export interface ScreenResult {
   images: string[]
 }
 export interface ScreenSettings {
-  driver: boolean
   failure: string
   granted: boolean
   shortcut: string
@@ -87,7 +86,7 @@ export interface HexbotBridge {
     showChat(): Promise<void>
     state(): Promise<ScreenSettings>
     register(value: string): Promise<ScreenSettings>
-    permissions(target: 'driver' | 'screen' | 'disk' | 'host-disk'): Promise<void>
+    permissions(target: 'computer' | 'host-computer' | 'screen' | 'disk' | 'host-disk'): Promise<void>
     onShortcut(callback: () => void): () => void
   }
   /** This computer as one of the user's computers; apps from before computers leave it out. */
@@ -108,7 +107,7 @@ export interface HexbotBridge {
     cancel?(requestId: string): Promise<void>
     /** Run one request from the daemon; refused unless allowed here. */
     run(request: ComputerRequest): Promise<unknown>
-    /** Set up Cua so bots can use this computer's desktop. */
+    /** Set up Computer Use so bots can use this computer's desktop. */
     setupDesktop(): Promise<ComputerShare>
     state(): Promise<ComputerShare>
   }
@@ -303,9 +302,11 @@ export function hasLocalRuntime(): boolean {
 /** Default device name for the connect screen. */
 export function defaultDeviceName(): string {
   const bridge = getBridge()
-  const platform = bridge?.platform ?? guessBrowserPlatform()
+  const names: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 
-  return bridge ? `Hexbot on ${platform}` : `Hexbot web on ${platform}`
+  return bridge
+    ? `Hexbot on ${names[bridge.platform] ?? bridge.platform}`
+    : `Hexbot web on ${guessBrowserPlatform()}`
 }
 
 function guessBrowserPlatform(): string {

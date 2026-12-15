@@ -29,7 +29,7 @@ const platforms: Record<string, string> = {
   win32: 'Windows'
 }
 
-/** One row per installation. Only the daemon's local client folds into the host.
+/** One row per credential. Only the daemon's local client folds into the host.
  * Never match by display name, address, OS or the current route. */
 export function deviceDirectory(
   computers: Computer[],
@@ -41,7 +41,20 @@ export function deviceDirectory(
 
   const add = (id: string, client?: Device) => {
     const computer = byId.get(id)
-    const os = computer?.os || client?.platform || ''
+    const name = computer?.name || client?.name || 'Unnamed device'
+    const reported = name.match(/^Hexbot on (.+)$/)?.[1]
+    const browser = /^(Chrome|Edge|Firefox|Opera|Safari|Browser|Hexbot web) on /.test(name)
+
+    // A desktop app paired by code also reports "browser". Only cookie
+    // sessions get the browser treatment when the daemon can tell us.
+    const generic = client?.platform === 'connect' || client?.platform === 'browser'
+
+    const web =
+      client?.installation_id === null || (client?.installation_id === undefined && browser)
+
+    const platform = reported || (generic ? (web ? 'Browser' : 'Desktop') : client?.platform)
+
+    const os = computer?.os || platform || ''
     const offered = services.filter(s => s.computer === id)
     const screen = computer?.desktop
 
@@ -68,7 +81,10 @@ export function deviceDirectory(
       computer,
       current: Boolean(client?.current),
       id,
-      name: computer?.name || client?.name || 'Unnamed device',
+      name:
+        reported && platforms[reported.toLowerCase()]
+          ? 'Hexbot on ' + platforms[reported.toLowerCase()]
+          : name,
       online:
         id === 'host' ||
         Boolean(client?.current || client?.connections?.length || computer?.online),
@@ -98,6 +114,74 @@ export function deviceDirectory(
   return entries
 }
 
+/** Display only. Keep every ID independently searchable and revocable.
+ * Always show live devices and those with sharing or access configured. */
+export function directorySections(entries: DeviceEntry[], query: string) {
+  if (query.trim()) {
+    return { main: findDevices(entries, query), other: [] }
+  }
+
+  const main: DeviceEntry[] = []
+  const other: DeviceEntry[] = []
+  const recent = new Map<string, DeviceEntry>()
+  const seen = (e: DeviceEntry) => e.client?.last_seen_at ?? e.client?.created_at ?? 0
+
+  for (const entry of entries) {
+    if (!entry.client || entry.id === 'host') {
+      continue
+    }
+
+    for (const key of [entry.client.installation_id, 'name:' + entry.name]) {
+      if (!key) {
+        continue
+      }
+
+      const previous = recent.get(key)
+
+      if (!previous || entry.online || (!previous.online && seen(entry) > seen(previous))) {
+        recent.set(key, entry)
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    const access = entry.access
+
+    const keep =
+      entry.online ||
+      !entry.client ||
+      entry.computer ||
+      entry.services.length ||
+      access?.paused ||
+      access?.blocked.length ||
+      access?.full.length ||
+      access?.transfers?.length ||
+      entry.client.direct_lan
+
+    const installation = entry.client?.installation_id
+
+    const older =
+      (installation && recent.get(installation) !== entry) ||
+      (entry.name.startsWith('Hexbot on ') && recent.get('name:' + entry.name) !== entry)
+
+    if (!keep && (older || deviceIcon(entry) === 'browser')) {
+      other.push(entry)
+    } else {
+      main.push(entry)
+    }
+  }
+
+  return { main, other: other.sort((a, b) => seen(b) - seen(a)) }
+}
+
+export function signInCaption(entry: DeviceEntry) {
+  const last = entry.client?.last_seen_at
+
+  return last
+    ? 'Last seen ' + new Date(last * (last < 1e10 ? 1000 : 1)).toLocaleString()
+    : 'Offline'
+}
+
 export function serviceDevices(entries: DeviceEntry[], service: string) {
   const names = entries.flatMap(entry => {
     const source = entry.services.find(s => s.service === service)
@@ -123,16 +207,16 @@ export function deviceIcon(entry: DeviceEntry) {
     return 'vm'
   }
 
+  if (/browser|web/i.test(entry.os)) {
+    return 'browser'
+  }
+
   if (/ipad|tablet/i.test(entry.os + ' ' + entry.name)) {
     return 'tablet'
   }
 
   if (/ios|iphone|android|phone/i.test(entry.os)) {
     return 'phone'
-  }
-
-  if (/browser|web/i.test(entry.os)) {
-    return 'browser'
   }
 
   return 'computer'

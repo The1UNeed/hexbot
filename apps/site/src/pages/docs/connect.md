@@ -34,7 +34,7 @@ You can also register from the app: open Settings, choose Connect, and press **S
 
 On your daemons page, press **Open in browser** next to an online daemon. Connect sends the browser to the daemon, which asks Connect to confirm who you are, and you land in your bots and rooms. Nothing to install: this works on a phone, a tablet, or someone else's computer.
 
-The browser then appears in that daemon's Settings under Devices with a name like "Safari on iPhone", and you can revoke it there like any paired device. Going straight to the daemon's address shows a sign-in page with the same **Sign in with Hex Connect** button.
+Hex Connect reuses your current browser session when you are already signed in. The browser appears in that daemon's Settings under Devices with a name like "Safari on iPhone", and you can revoke it there like any paired device. Going straight to the daemon's address shows a sign-in page with the same **Sign in with Hex Connect** button.
 
 Starting browser sign-in from a LAN, Tailscale, or localhost address first redirects to the daemon's tunnel hostname. Sign-in finishes on that hostname.
 
