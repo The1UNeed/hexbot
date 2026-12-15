@@ -34,8 +34,10 @@ import type { Rpc } from './types'
  */
 /** The Android channel bot messages use; Connect names it in each push. Kept from check-ins. */
 export const CHANNEL = 'checkins'
-/** The last token acknowledged by each daemon device, including token rotations. */
-const registered = new Map<string, { token: string; at: number; sounds: SoundChoices }>()
+// Activating a second pairing of the same daemon moves the token. Only
+// the most recent pairing can safely skip a repeat registration.
+let registered: { device: string; token: string; at: number; sounds: SoundChoices } | undefined
+const synced = new Map<string, SoundChoices>()
 const SOUND_KEY = 'hexbot.notificationSounds'
 let choices: Promise<SoundChoices> | undefined
 const subscribers = new Map<string, () => void>()
@@ -62,7 +64,7 @@ export async function savePhoneSounds(next: SoundChoices): Promise<void> {
 let syncing = false
 let retry: ReturnType<typeof setTimeout> | undefined
 async function syncOtherDaemons(attempt = 0): Promise<void> {
-  if (syncing || !pushProject()) return
+  if (!choices || syncing || !pushProject()) return
   clearTimeout(retry)
   const snapshot = choices
   syncing = true
@@ -70,19 +72,23 @@ async function syncOtherDaemons(attempt = 0): Promise<void> {
   try {
     if ((await Notifications.getPermissionsAsync()).status !== 'granted') return
     const sounds = await snapshot
+    if (Platform.OS === 'android')
+      await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
     const daemons = await loadDaemons()
     const results = await Promise.allSettled(daemons.map(async daemon => {
       const device = daemon.deviceId
-      if (subscribers.has(device) || registered.get(device)?.sounds === sounds) return
+      if (subscribers.has(device) || synced.get(device) === sounds) return
       const token = await loadToken(daemon.id)
       if (!token) return
       const client = new JsonRpcGatewayClient({ requestTimeoutMs: 15000, inflate: gunzipSync })
       try {
         await openGateway(client, daemon, token)
-        if (!subscribers.has(device))
-          await registerPush((method, params) => client.request(method, params), device)
+        if (subscribers.has(device)) return
+        // Never send a token here. LAN and Connect may reach the same daemon.
+        await client.request('hexbot.devices.set_push_sounds', { sounds })
+        synced.set(device, sounds)
       } catch (error) {
-        if (!(error instanceof RevokedError)) throw error
+        if (!(error instanceof RevokedError) && !unsupportedPush(error)) throw error
       } finally {
         client.close()
       }
@@ -122,6 +128,10 @@ function pushProject(): string | undefined {
     (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId
   )
 }
+function unsupportedPush(error: unknown): boolean {
+  return /unknown method|method not found/i.test(String((error as Error)?.message ?? error))
+}
+
 export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   const projectId = pushProject()
   if (!projectId) return
@@ -142,22 +152,22 @@ export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   }
   const token = cached.token
   const sounds = await phoneSounds()
-  const previous = registered.get(device)
   if (
-    previous?.token === token &&
-    previous.sounds === sounds &&
-    Date.now() - previous.at < REFRESH_MS
+    registered?.device === device &&
+    registered.token === token &&
+    registered.sounds === sounds &&
+    Date.now() - registered.at < REFRESH_MS
   )
     return
   if (Platform.OS === 'android')
     await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
   try {
     await rpc('hexbot.devices.set_push', { token, platform: Platform.OS, sounds })
-    registered.set(device, { token, at: Date.now(), sounds })
+    registered = { device, token, at: Date.now(), sounds }
+    synced.set(device, sounds)
   } catch (error) {
     // A daemon from before phone pushes has no such method; there is nothing to register with.
-    if (!/unknown method|method not found/i.test(String((error as Error)?.message ?? error)))
-      throw error
+    if (!unsupportedPush(error)) throw error
   }
 }
 

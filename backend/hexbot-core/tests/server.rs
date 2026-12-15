@@ -1034,6 +1034,33 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
     let mut again = fixture
         .socket(other["device_token"].as_str().unwrap())
         .await;
+    // A sound change reaches both pairings. Only an explicit registration
+    // can move push delivery away from the one the phone is using.
+    let choices = json!({"message":6,"ask":0,"done":1,"stopped":1});
+    for connection in [&mut socket, &mut again] {
+        let saved = request(
+            connection,
+            "sounds",
+            "hexbot.devices.set_push_sounds",
+            json!({"sounds":choices}),
+        )
+        .await;
+        assert_eq!(saved["result"]["ok"], true, "{saved}");
+    }
+    assert_eq!(
+        token(&phone["device_id"]).as_deref(),
+        Some("ExponentPushToken[abc-123_X]")
+    );
+    assert_eq!(token(&other["device_id"]), None);
+    let saved: String = db::open(&fixture.home)
+        .unwrap()
+        .query_row(
+            "SELECT push_sounds FROM devices WHERE id=?",
+            [phone["device_id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), choices);
     request(
         &mut again,
         "move",

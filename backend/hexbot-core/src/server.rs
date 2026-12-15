@@ -2928,6 +2928,8 @@ async fn handle_request(
         Err(Error::new(-32602, "params must be an object"))
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
+    } else if method == "hexbot.devices.set_push_sounds" {
+        set_push_sounds(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.devices.routes" {
         crate::machines::report_routes(&app.home, &device_id, computer.1, &params)
     } else if method == "hexbot.computers.attach" {
@@ -2983,6 +2985,27 @@ async fn handle_request(
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc_value()}),
     })
 }
+fn push_sounds(choices: &Value) -> Result<String> {
+    if choices.as_object().is_none_or(|map| map.len() != 4)
+        || ["message", "done", "ask", "stopped"]
+            .iter()
+            .any(|kind| choices[kind].as_u64().is_none_or(|id| id > 20))
+    {
+        return Err(Error::new(4202, "invalid notification sounds"));
+    }
+    Ok(choices.to_string())
+}
+
+/// A phone can have both LAN and Connect pairings to this daemon. Updating
+/// sounds on an inactive pairing must never claim the active one's token.
+fn set_push_sounds(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Result<Value> {
+    let sounds = push_sounds(&p["sounds"])?;
+    db::open(home)?.execute(
+        "UPDATE devices SET push_sounds=? WHERE id=? AND owner_id=? AND revoked_at IS NULL AND push_token IS NOT NULL",
+        rusqlite::params![sounds, device, owner],
+    )?;
+    Ok(json!({"ok":true}))
+}
 /// A phone's push token, for heartbeat messages and unread replies. Only the calling device's own
 /// row changes; a null token stops pushes to it.
 fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Result<Value> {
@@ -2998,15 +3021,7 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     }
     // Only phones with the bundled sounds supply these four indices.
     let sounds = if token.is_some() && !p["sounds"].is_null() {
-        let choices = &p["sounds"];
-        if choices.as_object().is_none_or(|map| map.len() != 4)
-            || ["message", "done", "ask", "stopped"]
-                .iter()
-                .any(|kind| choices[kind].as_u64().is_none_or(|id| id > 20))
-        {
-            return Err(Error::new(4202, "invalid notification sounds"));
-        }
-        Some(choices.to_string())
+        Some(push_sounds(&p["sounds"])?)
     } else {
         None
     };

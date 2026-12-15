@@ -4890,9 +4890,9 @@ impl Runtime {
             // The room event or the job's optional report owns the alert.
             // Keep this incident for diagnostics and the stopped card.
             let reported_elsewhere = incident["room_id"].is_string()
-                || self
-                    .session_policy(s)
-                    .is_ok_and(|(opts, ..)| opts["job"].is_string());
+                || self.session_policy(s).is_ok_and(|(opts, ..)| {
+                    opts["job"].is_string() && !opts["heartbeat"].is_string()
+                });
             self.events.emit(
                 &s.owner,
                 None,

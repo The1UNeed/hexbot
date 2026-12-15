@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JsonRpcGatewayClient } from '@hermes/shared'
 import { remoteShows, resetNoticesForTests } from './notices'
 const mock = vi.hoisted(() => ({
+  getItem: vi.fn(async (): Promise<string | null> => null),
   daemons: vi.fn(async () => [] as { id: string; deviceId: string }[]),
   gateway: vi.fn(),
   os: 'ios',
@@ -18,7 +19,7 @@ const mock = vi.hoisted(() => ({
 vi.mock('./storage', () => ({ loadDaemons: mock.daemons, loadToken: async (id: string) => id }))
 vi.mock('./transport', () => ({ openGateway: mock.gateway, RevokedError: class extends Error {} }))
 vi.mock('@react-native-async-storage/async-storage', () => ({
-  default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) }
+  default: { getItem: mock.getItem, setItem: vi.fn(async () => undefined) }
 }))
 vi.mock('react-native', () => ({
   Linking: { openSettings: mock.openSettings },
@@ -39,6 +40,7 @@ vi.mock('expo-notifications', () => ({
   getPermissionsAsync: () =>
     Promise.resolve({ status: mock.status, canAskAgain: mock.canAskAgain }),
   scheduleNotificationAsync: mock.schedule,
+  setNotificationHandler: vi.fn(),
   requestPermissionsAsync: mock.request,
   getExpoPushTokenAsync: mock.token,
   setNotificationChannelAsync: mock.channel,
@@ -265,12 +267,45 @@ it('updates an inactive pairing once it is reachable without reopening the activ
     expect(other).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(5000)
     expect(mock.gateway.mock.calls.map(call => call[2])).toEqual(['b', 'b'])
-    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
     expect(close).toHaveBeenCalledTimes(2)
   } finally {
     stop()
     other.mockRestore()
     close.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('reclaims the token after switching between two pairings of one daemon', async () => {
+  const lan = vi.fn()
+  const connect = vi.fn()
+  await registerPush(lan, 'lan')
+  await registerPush(connect, 'connect')
+  await registerPush(lan, 'lan')
+  expect(lan).toHaveBeenCalledTimes(2)
+})
+
+it('syncs saved sounds on native startup even if the selected daemon is offline', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  const { JsonRpcGatewayClient } = await import('@hermes/shared')
+  const rpc = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  try {
+    const sounds = { message: 0, done: 12, ask: 8, stopped: 1 }
+    mock.os = 'android'
+    mock.getItem.mockResolvedValueOnce(JSON.stringify(sounds))
+    mock.daemons.mockResolvedValue([{ id: 'offline', deviceId: 'a' }, { id: 'online', deviceId: 'b' }])
+    mock.gateway.mockImplementation(async (_client, daemon) => {
+      if (daemon.id === 'offline') throw new Error('offline')
+    })
+    await import('./tapped.native')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+    expect(mock.channel).toHaveBeenCalledWith('hex_done_12', expect.objectContaining({ sound: 'hex_done_12.wav' }))
+    expect(mock.token).not.toHaveBeenCalled()
+  } finally {
+    rpc.mockRestore()
     vi.useRealTimers()
   }
 })

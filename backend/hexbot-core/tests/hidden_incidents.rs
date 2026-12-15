@@ -130,6 +130,25 @@ async fn hidden_job_failure_keeps_stopped_status_but_leaves_notification_to_the_
 }
 
 #[tokio::test]
+async fn heartbeat_failure_alerts_even_though_it_runs_unattended() {
+    let (_home, app) = fixture().await;
+    let mut events = app.events.subscribe();
+    app.runtime
+        .run_hidden_job(
+            "local",
+            "owl",
+            "heartbeat-run",
+            "Fail",
+            &json!({"job":"heartbeat-run","heartbeat":"run"}),
+        )
+        .await
+        .unwrap_err();
+    let failure = event(&mut events, "hexbot.bots.incident").await;
+    assert_eq!(failure["notification"], "stopped");
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn cli_provider_failure_keeps_stopped_status_and_notification() {
     let (_home, app) = fixture().await;
     let mut events = app.events.subscribe();
