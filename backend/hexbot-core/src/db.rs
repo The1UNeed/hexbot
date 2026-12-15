@@ -168,7 +168,6 @@ CREATE INDEX IF NOT EXISTS idx_room_sessions_stored ON room_sessions(stored_sess
 
 const COLUMNS: &[(&str, &str, &str)] = &[
     ("devices", "jkt", "TEXT"),
-    ("devices", "sign_in", "TEXT"),
     ("sections", "title_dirty", "INTEGER NOT NULL DEFAULT 0"),
     ("bots", "dream_enabled", "INTEGER NOT NULL DEFAULT 1"),
     ("bots", "tools_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -191,6 +190,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("sections", "purpose", "TEXT"),
     ("devices", "push_token", "TEXT"),
     ("devices", "push_platform", "TEXT"),
+    ("devices", "sign_in", "TEXT"),
     ("bots", "pinned_at", "REAL"),
     ("bot_messages", "waited", "INTEGER NOT NULL DEFAULT 1"),
     ("bot_messages", "failed", "INTEGER NOT NULL DEFAULT 0"),
