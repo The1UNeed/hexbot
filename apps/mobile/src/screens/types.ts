@@ -96,7 +96,7 @@ export interface ApprovalRequestView {
   reason?: string | null
   toolLabel?: string | null
   choices: ApprovalChoice[]
-  /** Set once answered; the card stays and shows the answer. */
+  /** Set once answered; the card leaves a line in the chat that shows the answer. */
   decision?: ApprovalChoice | null
   /** The user agreed, but what the card was for didn't work. */
   failed?: boolean

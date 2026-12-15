@@ -89,7 +89,17 @@ describe('MessageRow', () => {
     row({ parts: ['I will check.'], streaming: true, text: 'Do' })
     expect(screen.getByText('I will check.')).toBeInTheDocument()
     expect(screen.getByText('Do')).toBeVisible()
-    expect(screen.getByRole('status')).toBeInTheDocument()
+  })
+
+  it('leaves the live line to the foot of the chat', () => {
+    const typing = message({ streaming: true, text: 'Do' })
+    const view = row(typing)
+    expect(screen.queryByRole('status')).toBeNull()
+    // Before its first words it draws nothing, so a card after it joins the bubble before.
+    view.rerender(
+      <MessageRow message={message({ streaming: true })} onImage={() => {}} onRetry={() => {}} />
+    )
+    expect(view.container).toBeEmptyDOMElement()
   })
 
   it('does not load a visual ahead of the first words, and allows a visual-only reply', () => {
@@ -264,6 +274,10 @@ describe('TurnStatus', () => {
     const asking = message({ toolCalls: [{ ...ask, status: 'running' }] })
     rerender(<TurnStatus messages={[asking, message({})]} working />)
     expect(screen.queryByRole('status')).toBeNull()
+    // A step still running on an earlier message keeps its line.
+    const step = { ...ask, name: 'terminal', status: 'running' as const, toolId: 'step' }
+    rerender(<TurnStatus messages={[message({ toolCalls: [step] }), asking]} working />)
+    expect(screen.getByRole('status')).toBeVisible()
   })
 
   it('stays working after a card ends the message while a step is checked, until the clear', () => {
@@ -279,9 +293,8 @@ describe('TurnStatus', () => {
 
     actions.messageStart('s')
     actions.statusUpdate('s', { kind: 'checking', text: 'Checking this step' })
-    // While a message streams, its own row shows the line.
     const { rerender } = render(row())
-    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Bot is working' })).toBeVisible()
     // A card ends the message while the review still runs.
     actions.approvalRequest('s', { request_id: 'a' })
     resetTranscriptEffects()
@@ -290,33 +303,6 @@ describe('TurnStatus', () => {
     actions.statusUpdate('s', { kind: 'checking', text: '' })
     rerender(row())
     expect(screen.queryByRole('status')).toBeNull()
-  })
-
-  it('leaves the line to the message while one of its steps still runs', () => {
-    useTranscripts.setState({ bySession: {} })
-    setTranscriptEffects({ ackApproval: vi.fn(), notify: vi.fn(), touchSection: vi.fn() })
-    const actions = useTranscripts.getState()
-    actions.messageStart('s')
-    actions.toolStart('s', { name: 'terminal', tool_id: 'a' })
-    actions.toolStart('s', { name: 'terminal', tool_id: 'b' })
-    actions.statusUpdate('s', { kind: 'checking', text: 'Checking this step' })
-    // Review A's card ends the message while review B still runs.
-    actions.approvalRequest('s', { request_id: 'a' })
-    resetTranscriptEffects()
-    const transcript = useTranscripts.getState().bySession.s!
-
-    render(
-      <>
-        <MessageRow
-          message={transcript.messages.findLast(item => item.role === 'assistant')!}
-          onImage={() => {}}
-          onRetry={() => {}}
-        />
-        <TurnStatus checking={transcript.checking} messages={transcript.messages} working />
-      </>
-    )
-
-    expect(screen.getAllByRole('status')).toHaveLength(1)
   })
 })
 

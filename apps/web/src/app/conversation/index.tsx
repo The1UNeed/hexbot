@@ -859,16 +859,16 @@ export const MessageRow = memo(function MessageRow({
   // padding would push the card after it away from the message before.
   if (
     !column.length &&
-    !(assistant && (isWorking(message) || asks(message).length)) &&
+    !(assistant && asks(message).length) &&
     !(delivery === 'failed' && resend && !lined)
   ) {
     return null
   }
 
-  // The column reads in order: the bot's messages, then at the foot the live
-  // status while the turn runs. Nothing stays for how it got there. The bots
-  // it asked get their own row under the turn, two faces turned toward each
-  // other.
+  // The column reads in order: the bot's messages. Nothing stays for how it
+  // got there, and the live status is `TurnStatus`, under the whole
+  // conversation. The bots it asked get their own row under the turn, two
+  // faces turned toward each other.
   return (
     <TagScope onFile={onFile} speaker={assistant ? (bot?.name ?? null) : null}>
       <article
@@ -910,22 +910,6 @@ export const MessageRow = memo(function MessageRow({
               }
             />
           ) : null}
-          {assistant && isWorking(message) ? (
-            <LiveStatus
-              face={
-                showFace ? undefined : (
-                  <Avatar
-                    {...botFace(bot)}
-                    mood={emotion ?? liveMood(message) ?? 'working'}
-                    name={name}
-                    size="sm"
-                  />
-                )
-              }
-              message={message}
-              name={name}
-            />
-          ) : null}
         </div>
       </article>
       {assistant ? <AskingRow fresh={fresh} message={message} sender={bot?.name ?? null} /> : null}
@@ -933,7 +917,12 @@ export const MessageRow = memo(function MessageRow({
   )
 })
 
-/** Keep one line at the foot of a turn even when the chat opened between steps. */
+/**
+ * The one live line of a running turn, under everything else in the chat: a
+ * card the bot waits on or one you answered sits above it, never below. It
+ * says what the running step does, and "Working…" between steps or when the
+ * chat opened partway through a turn.
+ */
 export function TurnStatus({
   bot,
   checking,
@@ -945,27 +934,44 @@ export function TurnStatus({
   messages: TranscriptMessage[]
   working?: boolean
 }) {
-  // A streaming message, running step or live teammate row already shows the work.
+  // The newest message still at work says what the bot is doing.
+  const live = messages.findLast(message => message.role === 'assistant' && isWorking(message))
+
+  // A live face shows what the bot feels over what it is doing.
+  const emotion = useEmotion(live?.streaming ? bot?.name : undefined)
+  const name = bot?.display_name ?? 'Bot'
+
+  const face = (
+    <Avatar
+      {...botFace(bot)}
+      mood={(live && (emotion ?? liveMood(live))) ?? 'working'}
+      name={name}
+      size="sm"
+    />
+  )
+
+  if (live) {
+    return (
+      <div className="flex pt-1">
+        <LiveStatus face={face} message={live} name={name} />
+      </div>
+    )
+  }
+
+  // A turn that only waits on a teammate leaves the line to its ask row.
   if (
     !(checking || working) ||
-    messages.findLast(
+    messages.some(
       message =>
-        message.role === 'assistant' &&
-        (message.streaming || message.toolCalls.some(call => call.status === 'running'))
+        message.role === 'assistant' && message.toolCalls.some(call => call.status === 'running')
     )
   ) {
     return null
   }
 
-  const name = bot?.display_name ?? 'Bot'
-
   return (
     <div className="flex pt-1">
-      <StatusLine
-        face={<Avatar {...botFace(bot)} mood="working" name={name} size="sm" />}
-        label={phaseLabel('working')}
-        name={name}
-      />
+      <StatusLine face={face} label={phaseLabel('working')} name={name} />
     </div>
   )
 }
@@ -1049,8 +1055,9 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     </pre>
   ) : null
 
-  // Once answered, collapse to the compact footprint of a normal bot message bubble.
-  // Clicking opens the details (reason, command, saved rule) in place.
+  // Once answered, the card leaves one small line in the middle of the chat,
+  // like the time between messages: a record of what you chose, not something
+  // the bot said. Clicking opens the details (reason, command, saved rule).
   if (approval.decision) {
     const denied = approval.decision === 'deny'
     const summary = approval.title || approval.command?.trim().split('\n')[0] || approval.reason
@@ -1061,70 +1068,47 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     )
 
     return (
-      <div
-        className={cn(
-          'hex-bubble min-w-0 max-w-[min(85%,28rem)] rounded-[20px] bg-bubble transition-colors duration-[var(--hex-motion-fast)]',
-          open ? 'w-full ring-1 ring-inset ring-foreground/[0.07]' : 'w-fit hover:bg-surface-2'
-        )}
-      >
+      <div className="my-2 min-w-0 flex-1 px-6 text-[length:var(--text-meta)] text-muted">
         <button
           aria-expanded={open}
-          className="group/approval hex-focus flex w-full items-center gap-2 rounded-[20px] px-3.5 py-2 text-left leading-[1.4]"
+          className="group/approval hex-focus mx-auto flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 leading-[1.4] transition-colors duration-[var(--hex-motion-fast)] hover:text-foreground"
           onClick={() => setOpen(!open)}
           type="button"
         >
           {denied ? (
-            <X aria-hidden className="shrink-0 text-danger" size={14} strokeWidth={2.25} />
+            <X aria-hidden className="shrink-0 text-danger" size={13} strokeWidth={2.5} />
           ) : (
-            <Check aria-hidden className="shrink-0 text-success" size={14} strokeWidth={2.25} />
+            <Check aria-hidden className="shrink-0 text-success" size={13} strokeWidth={2.5} />
           )}
-          <span
-            className={cn(
-              'shrink-0 text-[length:var(--text-secondary)] font-medium',
-              denied ? 'text-danger' : 'text-foreground'
-            )}
-          >
+          <span className={cn('shrink-0', denied ? 'text-danger' : 'text-foreground/85')}>
             {APPROVAL_CHOICES[approval.decision]}
           </span>
           {summary ? (
-            <span
-              className={cn(
-                'min-w-0 truncate text-[length:var(--text-secondary)] text-muted',
-                open && 'flex-1',
-                mono && 'font-mono text-[length:var(--text-meta)]'
-              )}
-            >
-              {summary}
-            </span>
-          ) : open ? (
-            <span className="flex-1" />
+            <>
+              <span aria-hidden className="shrink-0 opacity-60">
+                ·
+              </span>
+              <span className={cn('min-w-0 truncate', mono && 'font-mono')}>{summary}</span>
+            </>
           ) : null}
           {hasDetails ? (
             <ChevronDown
               aria-hidden
               className={cn(
-                'ml-0.5 shrink-0 text-muted/60 transition-[color,transform] duration-[var(--hex-motion-fast)] group-hover/approval:text-muted',
-                open && 'rotate-180 text-muted'
+                'shrink-0 opacity-60 transition-transform duration-[var(--hex-motion-fast)]',
+                open && 'rotate-180'
               )}
-              size={13}
+              size={12}
             />
           ) : null}
         </button>
         {open && hasDetails ? (
-          <div className="hex-unfold border-t border-foreground/[0.07] px-3.5 pt-2.5 pb-3">
-            <div className="space-y-2">
-              {approval.reason ? (
-                <p className="text-[length:var(--text-secondary)] leading-[1.45] text-muted">
-                  {approval.reason}
-                </p>
-              ) : null}
-              {commandBlock}
-              {approval.decision === 'always' && approval.rule ? (
-                <p className="border-t border-foreground/[0.06] pt-2 text-[length:var(--text-meta)] text-muted">
-                  Saved rule: {approval.rule}
-                </p>
-              ) : null}
-            </div>
+          <div className="hex-unfold mx-auto mt-2 max-w-[26rem] space-y-2 rounded-[12px] bg-foreground/[0.04] px-3 py-2.5">
+            {approval.reason ? <p className="leading-[1.45]">{approval.reason}</p> : null}
+            {commandBlock}
+            {approval.decision === 'always' && approval.rule ? (
+              <p className="leading-[1.45]">Saved rule: {approval.rule}</p>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -2040,10 +2024,6 @@ const botBefore = (timeline: TimelineItem[], position: number) => {
     // Earlier words stay in parts when the last step only used a tool.
     if (bubbleShown(message) || message.parts?.some(part => part.trim())) {
       return !message.streaming
-    }
-
-    if (isWorking(message) || message.attachments.length) {
-      return false
     }
   }
 

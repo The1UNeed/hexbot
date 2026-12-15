@@ -457,7 +457,9 @@ function ChatBody(props: ChatScreenProps) {
               previous.author?.name === entry.author?.name)
       })
       if (shown) botLast = entry.role === 'bot' && !entry.error
-      else if (entry.kind !== 'message') botLast = entry.kind === 'approval'
+      // An answered card is a line in the middle of the column, not the bot's card.
+      else if (entry.kind !== 'message')
+        botLast = entry.kind === 'approval' && !entry.request.decision
     }
     list.reverse()
 
@@ -1366,8 +1368,9 @@ export function ApprovalCard({
   const allow = request.choices.filter(choice => choice !== 'deny')
   const hideCommandByDefault = Boolean(request.title && request.command)
 
-  // Once answered, fold down to the compact footprint of a normal bot message;
-  // tapping opens the reason, command, and saved rule in place.
+  // Once answered, the card leaves one small line in the middle of the chat,
+  // like the time between messages: a record of what you chose, not something
+  // the bot said. Tapping opens the reason, command, and saved rule.
   if (decided) {
     const denied = decided === 'deny'
     const summary = request.title || request.command?.trim().split('\n')[0] || request.reason
@@ -1376,38 +1379,37 @@ export function ApprovalCard({
     )
 
     return (
-      <View
-        style={[
-          styles.approvalSettled,
-          open && styles.approvalSettledOpen,
-          joined && styles.joined,
-          { backgroundColor: theme.fill }
-        ]}
-        testID={`approval-${request.requestId}`}
-      >
+      <View style={styles.approvalSettled} testID={`approval-${request.requestId}`}>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
+          hitSlop={10}
           onPress={() => hasDetails && setOpen(value => !value)}
           style={styles.approvalSettledRow}
         >
           <Ionicons
             color={denied ? theme.danger : theme.success}
-            name={denied ? 'close-circle' : 'checkmark-circle'}
-            size={16}
+            name={denied ? 'close' : 'checkmark'}
+            size={14}
           />
-          <Text variant="footnote">{DECISION_LABELS[decided]}</Text>
+          <Text
+            style={styles.approvalDecision}
+            tone={denied ? 'danger' : undefined}
+            variant="caption"
+          >
+            {DECISION_LABELS[decided]}
+          </Text>
           {summary ? (
-            <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="footnote">
-              {summary}
+            <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="caption">
+              · {summary}
             </Text>
           ) : null}
           {hasDetails ? (
-            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={14} />
+            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={12} />
           ) : null}
         </Pressable>
         {open && hasDetails ? (
-          <View style={[styles.approvalDetails, { borderTopColor: theme.hairline }]}>
+          <View style={[styles.approvalDetails, { backgroundColor: theme.fill }]}>
             {request.reason ? (
               <Text tone="muted" variant="footnote">
                 {request.reason}
@@ -1805,23 +1807,12 @@ const styles = StyleSheet.create({
   approval: { borderRadius: radius.bubble, gap: 10, marginTop: 14, maxWidth: '92%', padding: 14 },
   approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   approvalButton: { minHeight: 44, paddingHorizontal: 18 },
-  approvalDetails: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-    marginTop: 8,
-    paddingTop: 8
-  },
+  approvalDecision: { flexShrink: 0 },
+  approvalDetails: { alignSelf: 'stretch', borderRadius: 12, gap: 8, marginTop: 8, padding: 12 },
   approvalHead: { alignItems: 'center', flexDirection: 'row', gap: 8 },
-  approvalSettled: {
-    alignSelf: 'flex-start',
-    borderRadius: radius.bubble,
-    marginTop: 14,
-    maxWidth: '82%',
-    paddingHorizontal: 14,
-    paddingVertical: 9
-  },
-  approvalSettledOpen: { width: '82%' },
-  approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
+  // In the middle of the column, like the time between messages.
+  approvalSettled: { alignItems: 'center', marginTop: 12, paddingHorizontal: 8 },
+  approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 5, maxWidth: '100%' },
   approvalSummary: { flexShrink: 1 },
   archived: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 },
   dock: { bottom: 0, left: 0, position: 'absolute', right: 0 },
