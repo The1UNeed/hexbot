@@ -62,16 +62,21 @@ export async function savePhoneSounds(next: SoundChoices): Promise<void> {
 // Sounds belong to the phone. Update other pairings without changing the
 // selected daemon. Retry offline ones, including on the next app start.
 let syncing = false
+let syncAgain = false
 let retry: ReturnType<typeof setTimeout> | undefined
 async function syncOtherDaemons(attempt = 0): Promise<void> {
-  if (!choices || syncing || !pushProject()) return
+  if (!choices || !pushProject()) return
+  if (syncing) {
+    syncAgain = true
+    return
+  }
   clearTimeout(retry)
-  const snapshot = choices
   syncing = true
+  syncAgain = false
   let failed = false
   try {
     if ((await Notifications.getPermissionsAsync()).status !== 'granted') return
-    const sounds = await snapshot
+    const sounds = await choices
     if (Platform.OS === 'android')
       await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
     const daemons = await loadDaemons()
@@ -98,7 +103,7 @@ async function syncOtherDaemons(attempt = 0): Promise<void> {
     failed = true
   } finally {
     syncing = false
-    if (snapshot !== choices) void syncOtherDaemons()
+    if (syncAgain) void syncOtherDaemons()
     else if (failed)
       retry = setTimeout(() => void syncOtherDaemons(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
   }
@@ -188,9 +193,15 @@ export function watchPush(rpc: Rpc, device: string): () => void {
   subscribers.set(device, register)
   register()
   return () => {
-    if (subscribers.get(device) === register) subscribers.delete(device)
     stopped = true
     clearTimeout(timer)
+    if (subscribers.get(device) !== register) return
+    subscribers.delete(device)
+    // A switch cancels the live retry. Hand an unacknowledged save to
+    // the other pairings, even if their current pass already skipped us.
+    void choices?.then(sounds => {
+      if (!subscribers.has(device) && synced.get(device) !== sounds) void syncOtherDaemons()
+    })
   }
 }
 

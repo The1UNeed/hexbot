@@ -277,6 +277,34 @@ it('updates an inactive pairing once it is reachable without reopening the activ
   }
 })
 
+it('retries a failed sound change when switching daemons during sync', async () => {
+  vi.useFakeTimers()
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  let stop = watchPush(active, 'first')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'first' }, { id: 'b', deviceId: 'second' }])
+    let connected!: () => void
+    mock.gateway.mockClear().mockReturnValueOnce(new Promise<void>(resolve => { connected = resolve }))
+    active.mockRejectedValueOnce(new Error('connection lost'))
+    const sounds = { message: 0, done: 2, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(active).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    stop()
+    stop = watchPush(vi.fn(), 'second')
+    connected()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mock.gateway.mock.calls.map(call => call[2])).toEqual(['b', 'a'])
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+  } finally {
+    stop()
+    other.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
 it('reclaims the token after switching between two pairings of one daemon', async () => {
   const lan = vi.fn()
   const connect = vi.fn()
