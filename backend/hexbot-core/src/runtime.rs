@@ -172,6 +172,7 @@ struct State {
     landing: usize,
     /// The bot-to-bot chain this turn belongs to; a fresh turn starts a fresh one.
     chain: Chain,
+    used_tool: bool,
     tool_started: HashMap<(String, String), VecDeque<std::time::Instant>>,
     /// Argument previews by tool call id, kept until the tool result row is written.
     tool_context: HashMap<String, String>,
@@ -349,6 +350,7 @@ impl State {
         self.last_model = None;
         self.on_computer = None;
         self.computer_calls.clear();
+        self.used_tool = false;
         self.turn_asks.clear();
         self.live_tool_contexts.clear();
         self.announced_occurrences.clear();
@@ -1222,7 +1224,8 @@ impl Runtime {
             if let Some(request) = payload["request_id"].as_str() {
                 match kind {
                     "approval.request" | "clarify.request" => {
-                        heartbeat::push_card_later(&self.home, &s.stored, request)
+                        heartbeat::push_card_later(&self.home, &s.stored, request);
+                        payload["notice_id"] = json!(heartbeat::card_id(request));
                     }
                     "approval.resolved" | "approval.expire" | "clarify.resolved"
                     | "clarify.expire" => heartbeat::card_settled(&self.home, request),
@@ -2009,6 +2012,7 @@ impl Runtime {
                 staged: std::mem::take(&mut uploads.uploads),
                 landing: 0,
                 chain: Chain::default(),
+                used_tool: false,
                 tool_started: HashMap::new(),
                 tool_context: HashMap::new(),
                 live_tool_contexts: HashMap::new(),
@@ -2818,7 +2822,7 @@ impl Runtime {
             }
             s.run_ended.send_modify(|v| *v += 1);
             let now = common::now();
-            if let Err(error) = self.mark_done(&s, now, false) {
+            if let Err(error) = self.mark_done(&s, now, None) {
                 eprintln!(
                     "Compaction of {} not marked done: {}",
                     s.stored, error.message
@@ -3147,7 +3151,7 @@ impl Runtime {
                     drop(state);
                     if !closed {
                         let now = common::now();
-                        if let Err(stamp) = runtime.mark_done(&s, now, false) {
+                        if let Err(stamp) = runtime.mark_done(&s, now, Some("stopped")) {
                             eprintln!(
                                 "Failed turn in {} not marked done: {}",
                                 s.stored, stamp.message
@@ -3155,7 +3159,13 @@ impl Runtime {
                         }
                         let provider = Self::configured_provider(&s);
                         let model = Self::configured_model(&s);
-                        runtime.incident(&s, &error.message, provider.as_deref(), model.as_deref());
+                        runtime.incident(
+                            &s,
+                            &error.message,
+                            provider.as_deref(),
+                            model.as_deref(),
+                            now,
+                        );
                         runtime.emit(
                             &s,
                             "message.complete",
@@ -4794,7 +4804,7 @@ impl Runtime {
     /// until someone sees it. Called before the turn's `message.complete`,
     /// because an app with the chat on screen marks it read at once and a
     /// later stamp would undo that.
-    fn mark_done(&self, s: &Live, now: f64, reply: bool) -> Result<()> {
+    fn mark_done(&self, s: &Live, now: f64, notification: Option<&str>) -> Result<()> {
         let mut conn = db::open(&self.home)?;
         let tx = conn.transaction()?;
         tx.execute(
@@ -4802,10 +4812,13 @@ impl Runtime {
             params![now, now, s.stored],
         )?;
         crate::catalog::stamp_chat_activity(&tx, &s.stored, now)?;
-        let queued = reply && heartbeat::queue_reply(&tx, &s.stored, now)?;
+        let queued = match notification {
+            Some(kind) => heartbeat::queue_reply(&tx, &s.stored, now, kind)?,
+            None => false,
+        };
         tx.commit()?;
         if queued {
-            heartbeat::push_reply_later(&self.home, &s.stored);
+            heartbeat::push_reply_later(&self.home, &s.stored, now);
         }
         Ok(())
     }
@@ -4844,7 +4857,14 @@ impl Runtime {
             .map(str::to_owned)
     }
 
-    fn incident(&self, s: &Live, text: &str, provider: Option<&str>, model: Option<&str>) {
+    fn incident(
+        &self,
+        s: &Live,
+        text: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        now: f64,
+    ) {
         let mut context = json!({"section_id":s.stored,"session_id":s.id});
         if let Some(provider) = provider.filter(|p| !p.is_empty()) {
             context["provider"] = json!(provider);
@@ -4871,7 +4891,7 @@ impl Runtime {
                 &s.owner,
                 None,
                 "hexbot.bots.incident",
-                json!({"bot":s.bot,"section_id":s.stored,"room_id":incident["room_id"],"session_id":s.id,"incident":incident}),
+                json!({"bot":s.bot,"section_id":s.stored,"room_id":incident["room_id"],"session_id":s.id,"incident":incident,"notice_id":heartbeat::reply_id(now)}),
             );
         }
     }
@@ -7141,7 +7161,7 @@ impl Runtime {
             .as_ref()
             .map(|end| end.fields.clone())
             .unwrap_or_else(|| json!({}));
-        let (text, error, pending, last_provider, last_model, superseded) = {
+        let (text, error, pending, last_provider, last_model, superseded, used_tool) = {
             let mut state = s.state.lock().unwrap();
             if !state.display.is_empty() {
                 // A newer prompt may already be starting. Only inputs Pi
@@ -7181,6 +7201,7 @@ impl Runtime {
             }
             let last_provider = state.last_provider.take();
             let last_model = state.last_model.take();
+            let used_tool = state.used_tool;
             if s.end_turn(&mut state) {
                 self.reload(s);
             }
@@ -7214,9 +7235,11 @@ impl Runtime {
                 last_provider,
                 last_model,
                 superseded,
+                used_tool,
             )
         };
         self.expired(s, pending);
+        let now = common::now();
         match error.as_deref() {
             Some("The turn was interrupted") => {}
             Some(error) => {
@@ -7227,7 +7250,13 @@ impl Runtime {
                         .then(|| Self::configured_model(s))
                         .flatten()
                 });
-                self.incident(s, error, error_provider.as_deref(), error_model.as_deref());
+                self.incident(
+                    s,
+                    error,
+                    error_provider.as_deref(),
+                    error_model.as_deref(),
+                    now,
+                );
             }
             None => {
                 if !superseded && let Some(provider) = last_provider.as_deref() {
@@ -7262,13 +7291,21 @@ impl Runtime {
             eprintln!("Usage unavailable for {}: {}", s.stored, error.message);
             json!({})
         });
-        let now = common::now();
-        let stamped = self.mark_done(s, now, error.is_none() && !superseded && !stopped);
+        let interrupted =
+            superseded || stopped || error.as_deref() == Some("The turn was interrupted");
+        let notification = if error.is_some() {
+            "stopped"
+        } else if used_tool || text.trim().is_empty() {
+            "done"
+        } else {
+            "message"
+        };
+        let stamped = self.mark_done(s, now, (!interrupted).then_some(notification));
         // A reply in a bot's own chat notifies every app, whichever chat it shows.
         let chat = db::open(&self.home)
             .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
             .unwrap_or(false);
-        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now}), &fields));
+        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now,"interrupted":interrupted,"notification":notification,"notice_id":heartbeat::reply_id(now)}), &fields));
         self.emit_usage(s, false);
         self.emit(s, "status.update", json!({"kind":"idle","text":""}));
         s.settled.send_modify(|v| *v += 1);
@@ -7881,6 +7918,7 @@ impl Runtime {
                         .filter(|p| !p.is_empty())
                         .map(str::to_owned);
                     let raw_name = event["toolName"].as_str().unwrap_or("").to_owned();
+                    state.used_tool = true;
                     state
                         .tool_started
                         .entry((id.to_owned(), raw_name))
@@ -8900,7 +8938,7 @@ fn pump(
                 runtime.expired(&s, pending);
                 if busy {
                     let now = common::now();
-                    if let Err(stamp) = runtime.mark_done(&s, now, false) {
+                    if let Err(stamp) = runtime.mark_done(&s, now, Some("stopped")) {
                         eprintln!(
                             "Failed turn in {} not marked done: {}",
                             s.stored, stamp.message
@@ -8913,7 +8951,13 @@ fn pump(
                             .then(|| Runtime::configured_model(&s))
                             .flatten()
                     });
-                    runtime.incident(&s, &error.message, provider.as_deref(), model.as_deref());
+                    runtime.incident(
+                        &s,
+                        &error.message,
+                        provider.as_deref(),
+                        model.as_deref(),
+                        now,
+                    );
                     runtime.emit(
                         &s,
                         "error",

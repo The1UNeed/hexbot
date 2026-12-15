@@ -35,8 +35,6 @@ Faces have two capsule eyes, as on the Hexbot icon. In the web and desktop apps,
 
 Faces also react to what happens. A bot looks shy when you thank it, sheepish when you correct it, determined when you ask it to try again, surprised when something is urgent, amused when you laugh, excited at good news, cheerful when you greet it, and curious about other requests. It looks confused when a step fails and frustrated after several, sad when a reply fails or it has to apologise, relieved when it gets there after a failed step, proud after a long job, and it celebrates passing tests, merges, and deploys. Left alone in an open chat it gets bored, then drowsy, and wakes when something happens. Hexbot reads these from the conversation; it never asks the model, so they cost nothing. The mobile app shows them in a bot's chat.
 
-To hear when a bot starts, finishes, or needs you, turn on **Sounds** in Settings, Appearance. The tones play for the conversation you have open while the window is in view; otherwise notifications speak for the bot. Sounds are off by default and set for each app or browser. The mobile app has no Sounds switch yet.
-
 ## The primary bot
 
 HexBot is your primary bot. Setup creates it, and it looks after the rest: in its chat it can list, create, change, and delete your bots, create rooms and change who is in them, schedule jobs for any bot, and change settings, skills, and connectors. It always asks before it deletes a bot, room, or job, removes a room's last bot (which deletes the room), changes a bot's or room's approval mode or a bot's or job's working folder, changes a setting, or turns a skill or connector on or off, even in Bypass. It never sees API keys or connector credentials, and it can't change network or service settings.
@@ -66,7 +64,22 @@ The heartbeat replaced your primary bot's check-ins. If it sent you any, its Che
 
 ## Notifications
 
-Hexbot notifies you when a bot finishes a reply, asks for approval, has a question, stops, or writes from its heartbeat: in the app, in a browser tab you allowed (browsers notify only over HTTPS, such as through Hex Connect), and on your phone. It stays quiet only about the chat you have in front of you; a Hexbot window behind another app, or another chat, still notifies. Settings, Notifications shows whether this computer or browser can notify and sends a test, lists the phones that take notifications, and has a Notify me switch for each bot. Until you turn them on, a banner under the chat's header offers to.
+If you’re chatting with one bot and another replies, you get an alert. Only the chat or room you’re looking at stays quiet. A window behind another app or a chat covered by Settings still gets alerts.
+
+In **Settings → Notifications**, send a test, see which phones receive alerts, or turn off **Notify me** for a bot across all devices. A browser needs permission and a secure connection such as Hex Connect or localhost.
+
+### Choose your sounds
+
+Open **Settings → Notifications** on each device. Pick an event, choose a sound to hear it, then select **Save**. Each event has 20 sounds. **Silent** keeps the alert on screen without playing a sound.
+
+| Event | Default sound | When you hear it |
+| --- | --- | --- |
+| New message | Velvet | A bot replies, writes to you in a room, or sends a heartbeat message. |
+| Task complete | Daybreak | A bot finishes using tools in your chat or sends a scheduled result. |
+| Waiting for you | Look up | A bot asks a question or needs your approval. |
+| Bot stopped | Dusk | An error stops a bot or a scheduled job. |
+
+### Allow notifications on a Mac
 
 On a Mac, macOS decides whether the app's notifications show, and the app cannot see its answer. macOS asks when you first open Hexbot; if you did not choose Allow, it hides every notification without saying so. That is why the banner sends a test and asks whether it appeared. If it did not, choose Open System Settings, allow Hexbot under Notifications, and try again. Settings, Notifications has the same test and button.
 

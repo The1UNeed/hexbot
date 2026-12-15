@@ -97,8 +97,7 @@ CREATE TABLE IF NOT EXISTS heartbeat_messages(
  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, bot TEXT NOT NULL, section_id TEXT NOT NULL,
  heartbeat_id TEXT, text TEXT NOT NULL, created_at REAL NOT NULL, offered_at REAL, context_at REAL,
  push_due_at REAL);
--- One outstanding reply per chat (message_id=''), plus each heartbeat or job
--- message. After a partial delivery only the remaining device ids are kept.
+-- Each reply, heartbeat or job message has its own delivery and retry list.
 CREATE TABLE IF NOT EXISTS chat_pushes(
  section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
  message_id TEXT NOT NULL, created_at REAL NOT NULL, due_at REAL NOT NULL,
@@ -191,6 +190,12 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("devices", "push_token", "TEXT"),
     ("devices", "push_platform", "TEXT"),
     ("devices", "sign_in", "TEXT"),
+    ("devices", "push_sounds", "TEXT"),
+    (
+        "chat_pushes",
+        "notification",
+        "TEXT NOT NULL DEFAULT 'message'",
+    ),
     ("bots", "pinned_at", "REAL"),
     ("bot_messages", "waited", "INTEGER NOT NULL DEFAULT 1"),
     ("bot_messages", "failed", "INTEGER NOT NULL DEFAULT 0"),

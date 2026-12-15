@@ -11,10 +11,14 @@
  * and asks you (`useNotificationsPrompt`).
  */
 
+import type { SoundKind } from '@hermes/shared'
 import { useCallback, useState } from 'react'
+
+import { useUi } from '../stores/ui'
 
 import { getBridge } from './bridge'
 import { pageFocused, sectionShown } from './page-visible'
+import { canPlaySound, playSound } from './sounds'
 
 /** A browser notification asks the app shell to open a section (routes/__root.tsx). */
 export const OPEN_SECTION_EVENT = 'hexbot:open-section'
@@ -22,6 +26,7 @@ export const OPEN_SECTION_EVENT = 'hexbot:open-section'
 export const NOTIFY_BODY = 1_000
 
 export interface NotifyInput {
+  kind?: SoundKind
   body: string
   sectionId?: string
   title: string
@@ -35,21 +40,45 @@ export function notifyUser(input: NotifyInput): void {
   const shown = sectionShown(input.sectionId)
   const bridge = getBridge()
 
+  const { kind = 'message', title, sectionId } = input
+  const sound = useUi.getState().notificationSounds[kind]
+
   if (bridge) {
-    // The app checks its window's focus again as it shows it, so a switch
-    // away in between still notifies. It refuses what it cannot show; nothing waits on it.
-    void Promise.resolve(bridge.notify({ ...input, backgroundOnly: shown, body })).catch(
-      () => undefined
-    )
+    // Only the app knows if its window is still in front at delivery time.
+    const silent = sound === 0 || canPlaySound()
+    void Promise.resolve(bridge.notify({ backgroundOnly: shown, body, sectionId, silent, title }))
+      .then(delivered => {
+        if (delivered && silent) {
+          playSound(kind, sound)
+        }
+      })
+      .catch(() => undefined)
 
     return
   }
 
-  if ((shown && pageFocused()) || browserPermission() !== 'granted') {
+  if (shown && pageFocused()) {
     return
   }
 
-  const notification = new Notification(input.title, { body })
+  const silent = sound === 0 || canPlaySound()
+
+  if (silent) {
+    playSound(kind, sound)
+  }
+
+  if (browserPermission() !== 'granted') {
+    return
+  }
+
+  let notification: Notification
+
+  try {
+    notification = new Notification(title, { body, silent })
+  } catch {
+    // Some mobile browsers expose Notification but disallow its constructor.
+    return
+  }
 
   notification.onclick = () => {
     window.focus()

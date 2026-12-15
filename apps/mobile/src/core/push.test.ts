@@ -12,6 +12,9 @@ const mock = vi.hoisted(() => ({
   channel: vi.fn(),
   badge: vi.fn()
 }))
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) }
+}))
 vi.mock('react-native', () => ({
   Linking: { openSettings: mock.openSettings },
   Platform: {
@@ -43,6 +46,7 @@ import {
   presentNotice,
   pushPermission,
   registerPush,
+  savePhoneSounds,
   setAppBadge,
   testNotification,
   watchPush
@@ -71,7 +75,8 @@ describe('check-in push', () => {
     expect(mock.token).toHaveBeenCalledWith({ projectId: 'project-1' })
     expect(rpc).toHaveBeenCalledWith('hexbot.devices.set_push', {
       token: 'ExponentPushToken[abc]',
-      platform: 'ios'
+      platform: 'ios',
+      sounds: { message: 6, done: 1, ask: 8, stopped: 1 }
     })
   })
   it('retries Expo and daemon failures while online, reusing an issued token', async () => {
@@ -113,7 +118,8 @@ describe('check-in push', () => {
     mock.channel.mockImplementation(async () => order.push('channel'))
     mock.request.mockImplementation(async () => (order.push('ask'), { status: 'granted' }))
     await registerPush(vi.fn().mockResolvedValue({ ok: true }), 'android-device')
-    expect(order).toEqual(['channel', 'ask'])
+    expect(order.slice(0, 2)).toEqual(['channel', 'ask'])
+    expect(mock.channel).toHaveBeenCalledWith('hex_ask_8', expect.objectContaining({ sound: 'hex_ask_8.wav' }))
     expect(mock.channel).toHaveBeenCalledWith('checkins', { name: 'Bot messages', importance: 4 })
   })
   it('asks once, and does nothing when the user says no', async () => {
@@ -155,14 +161,15 @@ describe('notices while the app is open', () => {
   it('shows the bot and its words on this phone only, and opens that chat', async () => {
     await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')
     expect(mock.schedule).toHaveBeenCalledWith({
-      content: { title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
+      content: { sound: 'hex_message_6.wav', title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
       trigger: null
     })
     expect(remoteShows({ section: 's1' })).toBe(false)
   })
   it('allows the remote push if scheduling the local notice failed', async () => {
     mock.schedule.mockRejectedValueOnce(new Error('scheduling failed'))
-    await expect(presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')).rejects.toThrow()
+    await expect(presentNotice({ title: 'Owl', body: 'Done.', section: 's1', id: 'reply' }, 'd1')).rejects.toThrow()
+    expect(remoteShows({ section: 's1', device: 'd1', notice: 'reply' })).toBe(true)
     expect(remoteShows({ section: 's1' })).toBe(true)
   })
   it('shows nothing the system would not, and none in a build without pushes', async () => {
@@ -211,4 +218,27 @@ describe('turning notifications on', () => {
       trigger: null
     })
   })
+})
+
+it('updates a live registration and plays only the chosen sound once per reply', async () => {
+  const rpc = vi.fn().mockResolvedValue({ ok: true })
+  const stop = watchPush(rpc, 'phone-sounds')
+  await vi.waitFor(() => expect(rpc).toHaveBeenCalledOnce())
+  const sounds = { message: 12, done: 20, ask: 0, stopped: 9 }
+  await savePhoneSounds(sounds)
+  await vi.waitFor(() => expect(rpc).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds })))
+  stop()
+  const item = { title: 'Owl', body: 'Done', section: 'chat', kind: 'done' as const }
+  await Promise.all(['first', 'second', 'first'].map(id =>
+    presentNotice({ ...item, id }, 'phone-sounds')
+  ))
+  expect(mock.schedule).toHaveBeenCalledTimes(2)
+  expect(mock.schedule.mock.calls[0]![0].content.sound).toBe('hex_done_20.wav')
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'second' })).toBe(false)
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'first' })).toBe(false)
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'other' })).toBe(true)
+  mock.os = 'android'
+  await presentNotice({ ...item, kind: 'ask', id: 'third' }, 'phone-sounds')
+  expect(mock.channel).toHaveBeenCalledWith('hex_ask_0', expect.objectContaining({ sound: null }))
+  expect(mock.schedule.mock.calls[2]![0]).toMatchObject({ content: { sound: false }, trigger: { channelId: 'hex_ask_0' } })
 })

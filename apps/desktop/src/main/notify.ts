@@ -2,6 +2,7 @@ import { BrowserWindow, Notification } from 'electron'
 
 export interface NotificationOptions {
   backgroundOnly?: boolean
+  silent?: boolean
   title: string
   body: string
   /** The chat a click opens; a room's card has none. */
@@ -85,10 +86,14 @@ export function notify(
   options: NotificationOptions,
   getWindow: () => BrowserWindow | null,
   failed: (error: string) => void = () => undefined
-): void {
+): boolean {
   const window = getWindow()
-  if (options.backgroundOnly && windowInFront(window)) return
-  const notification = new Notification({ title: options.title, body: options.body })
+  if (options.backgroundOnly && windowInFront(window)) return false
+  const notification = new Notification({
+    title: options.title,
+    body: options.body,
+    silent: options.silent
+  })
   const forget = () => {
     const index = shown.indexOf(notification)
     if (index >= 0) shown.splice(index, 1)
@@ -111,4 +116,5 @@ export function notify(
   shown.push(notification)
   if (shown.length > SHOWN_MAX) shown.shift()
   notification.show()
+  return true
 }

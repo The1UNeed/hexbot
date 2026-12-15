@@ -16,6 +16,7 @@ export {
   type LinkState,
   type RequestOptions
 } from './json-rpc-gateway'
+export * from './notification-sounds'
 export {
   sendUsageEvent,
   USAGE_CAPTURE_URL,
@@ -26,7 +27,7 @@ export {
   type UsageProperties,
   type UsageSurface
 } from './usage-data'
-export { buildHermesWebSocketUrl } from './websocket-url'
 
 /** Keep automatic reads with large tool results from delaying other replies on slow links. */
 export const SCROLL_HISTORY_BYTES = 192 * 1024
+export { buildHermesWebSocketUrl } from './websocket-url'

@@ -8,11 +8,14 @@
  * Like the web app's (`apps/web/src/lib/events.ts`), each bot's Notify me
  * switch silences it.
  */
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, messageSound, type SoundKind } from '@hermes/shared'
 import { previewLine } from '../../../web/src/lib/preview'
+import { roomNotification } from '../../../web/src/lib/room-notification'
 import type { Bot, Room, RoomEvent } from './types'
 
 export interface Notice {
+  kind?: SoundKind
+  id?: string
   title: string
   body: string
   /** The bot chat or room a tap opens. */
@@ -44,6 +47,16 @@ const body = (text: unknown, fallback: string) => {
   return (line.length > BODY ? `${line.slice(0, BODY - 1)}…` : line) || fallback
 }
 
+const noticeEvents = new Set([
+  'message.complete',
+  'hexbot.heartbeat.message',
+  'hexbot.checkins.message',
+  'approval.request',
+  'clarify.request',
+  'hexbot.bots.incident',
+  'hexbot.rooms.event'
+])
+
 /**
  * The notice an event calls for, or null. `open` is the conversation on
  * screen (a section or room id), null when a page covers it.
@@ -52,103 +65,104 @@ export function noticeFor(
   event: GatewayEvent,
   context: { bots: Bot[]; rooms: Room[]; open: string | null }
 ): Notice | null {
+  if (!noticeEvents.has(event.type)) return null
   const p = (event.payload ?? {}) as Record<string, unknown>
   const botOf = (name: unknown) => context.bots.find(b => b.name === name)
-  const notifies = (bot?: Bot) => Boolean(bot) && bot!.notify !== false
-  if (event.type === 'message.complete') {
-    // A reply in a bot's own chat; a failed or stopped turn shows in the chat.
-    if (p.chat !== true || p.status !== 'complete' || p.error || typeof p.section_id !== 'string')
-      return null
+  const notifies = (bot?: Bot): bot is Bot => !!bot && bot.notify !== false
+  if (event.type !== 'hexbot.rooms.event') {
     const bot = botOf(p.bot)
-    if (p.section_id === context.open || !notifies(bot)) return null
-    return {
-      title: bot!.display_name || bot!.name,
-      body: body(p.text, 'Finished.'),
-      section: p.section_id
+    if (!notifies(bot)) return null
+    const title = bot.display_name || bot.name
+    const room = typeof p.room_id === 'string' ? p.room_id : null
+    const section = typeof p.section_id === 'string' ? p.section_id : null
+    const destination = room || section
+    if (!destination || destination === context.open) return null
+    const target = {
+      ...(typeof p.notice_id === 'string' && { id: p.notice_id }),
+      ...(room ? { room } : { section: destination })
+    }
+    switch (event.type) {
+      case 'message.complete':
+        if (p.chat !== true || p.status !== 'complete' || p.error || p.interrupted || p.partial)
+          return null
+        return { ...target, kind: messageSound(p), title, body: body(p.text, 'Finished.') }
+      case 'hexbot.heartbeat.message':
+      case 'hexbot.checkins.message':
+        return { ...target, kind: messageSound(p), title, body: body(p.text, 'New message.') }
+      case 'approval.request':
+      case 'clarify.request': {
+        if (typeof p.request_id !== 'string') return null
+        const question = Array.isArray(p.questions) ? p.questions[0]?.question : p.question
+        const detail = event.type === 'approval.request' ? p.title || 'Approval needed.' : question
+        return { ...target, kind: 'ask', title, body: body(detail, 'Waiting for you.') }
+      }
+      case 'hexbot.bots.incident': {
+        const incident = p.incident as Record<string, unknown> | undefined
+        if (!incident || incident.resolved_at) return null
+        return {
+          ...target,
+          kind: 'stopped',
+          title: `${title} stopped`,
+          body: body(incident.text, 'The bot stopped.')
+        }
+      }
+      default:
+        return null
     }
   }
-  if (event.type === 'hexbot.heartbeat.message' || event.type === 'hexbot.checkins.message') {
-    const bot = botOf(p.bot)
-    if (typeof p.section_id !== 'string' || p.section_id === context.open || !notifies(bot))
-      return null
-    return {
-      title: bot!.display_name || bot!.name,
-      body: body(p.text, 'New message.'),
-      section: p.section_id
-    }
-  }
-  if (event.type === 'hexbot.rooms.event') {
-    const e = p.event as RoomEvent | undefined
-    if (!e || typeof p.room_id !== 'string') return null
-    // A daemon that waited on you for a message held back below: it is yours after all.
-    if (e.kind === 'waiting.human') {
-      const kept = held.get(p.room_id) ?? []
-      const asked = kept.find(item => item.seq === Number(e.payload?.trigger_seq))
-      if (!asked) return null
-      held.set(
-        p.room_id,
-        kept.filter(item => item !== asked)
-      )
-      return p.room_id === context.open ? null : asked.notice
-    }
-    if (e.kind !== 'message.bot') return null
-    const room = context.rooms.find(r => r.id === p.room_id)
-    const bot = botOf(e.actor_id)
-    if (!room || room.archived_at || room.discord || p.room_id === context.open || !notifies(bot))
-      return null
-    const notice = {
-      title: `${bot!.display_name || bot!.name} in ${room.name}`,
-      body: body(e.payload?.text, 'New message.'),
-      room: room.id
-    }
-    // Held, not dropped: an older daemon may still wait on you for it.
-    if (asksABot(room, e.actor_id, e.payload)) {
-      held.set(room.id, [...(held.get(room.id) ?? []), { seq: e.seq, notice }].slice(-SEEN_KEPT))
-      return null
-    }
-    return notice
-  }
-  return null
-}
 
-/**
- * Whether a bot's room message asks another bot and no person, as the daemon
- * routes it (`select_responders` in rooms.rs): that bot answers, not the user.
- * A bot its question tool asked (`payload.to`) answers whoever else it tags.
- */
-function asksABot(
-  room: Room,
-  speaker: unknown,
-  payload: RoomEvent['payload'] | undefined
-): boolean {
-  if (Array.isArray(payload?.to) && payload.to.length) return true
-  if (typeof payload?.text !== 'string') return false
-  // `@handle` after anything but a letter, digit, `_` or `-`, as `typed_handles` reads it
-  // (Rust's alphanumeric is Unicode Alphabetic or a number, marks included).
-  const tagged = new Set(
-    [...payload.text.matchAll(/(?:^|[^\p{Alphabetic}\p{N}_-])@([\p{Alphabetic}\p{N}_-]+)/gu)].map(
-      m => m[1]!.toLowerCase()
+  const e = p.event as RoomEvent | undefined
+  if (!e || typeof p.room_id !== 'string') return null
+  // A daemon that waited on you for a message held back below: it is yours after all.
+  if (e.kind === 'waiting.human') {
+    const kept = held.get(p.room_id) ?? []
+    const asked = kept.find(item => item.seq === Number(e.payload?.trigger_seq))
+    if (!asked) return null
+    held.set(
+      p.room_id,
+      kept.filter(item => item !== asked)
     )
-  )
-  const here = (kind: 'bot' | 'human') =>
-    (room.members ?? []).filter(m => m.member_kind === kind && m.left_at == null)
-  const bots = here('bot').map(m => m.member_id.toLowerCase())
-  // A person goes by their id, or by a one-word name; a bot here keeps its own handle (`person_handles`).
-  const people = here('human')
-    .flatMap(m => {
-      const name = (m.display_name ?? '').trim().toLowerCase()
-      return /^[\p{Alphabetic}\p{N}_-]+$/u.test(name)
-        ? [m.member_id.toLowerCase(), name]
-        : [m.member_id.toLowerCase()]
-    })
-    .filter(handle => !bots.includes(handle))
-  if (tagged.has('user') || people.some(person => tagged.has(person))) return false
-  const own = typeof speaker === 'string' ? speaker.toLowerCase() : ''
-  return bots.some(bot => bot !== own && tagged.has(bot))
+    return p.room_id === context.open ? null : { ...asked.notice, kind: 'ask' }
+  }
+  if (e.kind !== 'message.bot') return null
+  const room = context.rooms.find(r => r.id === p.room_id)
+  const bot = botOf(e.actor_id)
+  if (!room || room.archived_at || room.discord || p.room_id === context.open || !notifies(bot))
+    return null
+  const kind = roomNotification(room, e.actor_id, e.payload)
+  const notice: Notice = {
+    id: `room-${e.seq}`,
+    kind: kind === 'ask' ? 'ask' : 'message',
+    title: `${bot.display_name || bot.name} in ${room.name}`,
+    body: body(e.payload?.text, 'New message.'),
+    room: room.id
+  }
+  // Held, not dropped: an older daemon may still wait on you for it.
+  if (kind === 'none') {
+    held.set(room.id, [...(held.get(room.id) ?? []), { seq: e.seq, notice }].slice(-SEEN_KEPT))
+    return null
+  }
+  return notice
 }
 
 /** Chats a notice was shown for while the app was open, and when. */
 const shown = new Map<string, number>()
+// A room, a card and two rapid replies can all be pending at once. Match
+// the daemon's opaque id before falling back to older, unkeyed pushes.
+const delivered = new Map<string, number>()
+export function noticeKey(device: unknown, conversation: unknown, id: unknown): string | null {
+  return typeof id === 'string' ? JSON.stringify([device, conversation, id]) : null
+}
+export function alreadyDelivered(key: string, now = Date.now()): boolean {
+  return now - (delivered.get(key) ?? -Infinity) < 6 * 3600_000
+}
+export function forgetNotice(key: string): void {
+  delivered.delete(key)
+}
+export function rememberNotice(key: string, now = Date.now()): void {
+  delivered.set(key, now)
+  if (delivered.size > 512) delivered.delete(delivered.keys().next().value!)
+}
 /** Rooms that started waiting on you while the app was open, and when. */
 const waits = new Map<string, number>()
 /** Each room's recent bot messages held back as asking another bot, with their notices. */
@@ -160,8 +174,10 @@ const SEEN_KEPT = 20
 /** The conversation on screen, a section or room id; null under a page or on the list. */
 let onScreen: string | null = null
 
-export function setOnScreen(id: string | null): void {
+let onDevice: string | null = null
+export function setOnScreen(id: string | null, device: string | null = null): void {
   onScreen = id
+  onDevice = device
 }
 /** When the app last came to the front or its connection came back. */
 let settledFrom = 0
@@ -211,13 +227,19 @@ export const settled = (now = Date.now()) => now - settledFrom >= SETTLE_MS
  * one push that follows a notice that just showed for it.
  */
 export function remoteShows(
-  target: { room?: unknown; section?: unknown },
+  target: { room?: unknown; section?: unknown; notice?: unknown; device?: unknown },
   now = Date.now()
 ): boolean {
   const room = target.section === undefined
   const id = room ? target.room : target.section
   if (typeof id !== 'string') return true
-  if (id === onScreen) return false
+  if (id === onScreen && (!onDevice || !target.device || target.device === onDevice)) return false
+  const key = noticeKey(target.device, id, target.notice)
+  if (key) {
+    if (alreadyDelivered(key, now)) return false
+    rememberNotice(key, now)
+    return true
+  }
   const seen = room ? waits : shown
   const at = seen.get(id)
   seen.delete(id)
@@ -226,9 +248,10 @@ export function remoteShows(
 
 export function resetNoticesForTests(): void {
   shown.clear()
+  delivered.clear()
   waits.clear()
   seenSeq.clear()
   held.clear()
   settledFrom = 0
-  onScreen = null
+  setOnScreen(null)
 }

@@ -40,6 +40,7 @@ const event = (seq: number) =>
   }) as unknown as RoomEvent
 
 beforeEach(async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   await resetDeviceCacheForTests()
   vi.stubGlobal('indexedDB', new IDBFactory())
   vi.stubGlobal('IDBKeyRange', IDBKeyRange)
@@ -56,6 +57,7 @@ afterEach(async () => {
   stopRosterWrites()
   setActiveRpc(null)
   await resetDeviceCacheForTests()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 

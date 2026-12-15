@@ -1021,7 +1021,7 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
         &mut socket,
         "set",
         "hexbot.devices.set_push",
-        json!({"token":"ExponentPushToken[abc-123_X]","platform":"ios"}),
+        json!({"token":"ExponentPushToken[abc-123_X]","platform":"ios","sounds":{"done":20,"message":0,"stopped":1,"ask":10}}),
     )
     .await;
     assert_eq!(set["result"]["ok"], true, "{set}");
@@ -1058,6 +1058,8 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
         json!({"token":"ExponentPushToken[]","platform":"ios"}),
         json!({"token":format!("ExpoPushToken[{}]", "x".repeat(161)),"platform":"ios"}),
         json!({"token":"ExponentPushToken[abc]","platform":"web"}),
+        json!({"token":"ExponentPushToken[abc]","platform":"ios","sounds":{"message":1,"done":21,"stopped":2,"ask":1}}),
+        json!({"token":"ExponentPushToken[abc]","platform":"ios","sounds":{"message":"abc.wav"}}),
         json!({"token":123,"platform":"ios"}),
     ] {
         let refused = request(&mut socket, "bad", "hexbot.devices.set_push", bad).await;

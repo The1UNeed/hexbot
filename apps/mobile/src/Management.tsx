@@ -48,6 +48,7 @@ import {
 import { SharedFolders } from './screens/ResourceSheet'
 import { Licenses } from './Licenses'
 import { UpdateEverything } from './UpdateEverything'
+import { NotificationSounds } from './screens/NotificationSounds'
 import { Usage } from './Usage'
 import { ModelPill, useCurrentModel } from './screens/ModelMenu'
 import { SubscriptionSignIn } from './screens/SubscriptionSignIn'
@@ -2751,8 +2752,9 @@ export function Management({
               />
             )}
           </Group>
+          <NotificationSounds />
           <Group
-            footer="A reply nobody has seen within a few seconds, or a bot waiting on you, wakes these phones through Hex Connect. The push names no bot and holds no message; the icon shows how many are unread. With the app open, it shows the bot and its words at once."
+            footer="Hex Connect alerts these phones about unread messages and unanswered requests. The bot’s name and message stay private."
             title="Phones"
           >
             {rows.length ? (

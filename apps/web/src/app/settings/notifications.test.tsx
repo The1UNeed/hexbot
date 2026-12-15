@@ -6,6 +6,7 @@ import type { HexbotBridge } from '../../lib/bridge'
 import type { Bot, Device } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useSettings } from '../../stores/settings'
+import { useUi } from '../../stores/ui'
 
 import { NotificationsSettings } from './notifications'
 
@@ -51,6 +52,22 @@ describe('Settings, Notifications', () => {
     // Only phones that take pushes.
     expect(await screen.findByText('Alex’s iPhone')).toBeVisible()
     expect(screen.queryByText('Browser')).toBeNull()
+  })
+
+  it('previews, cancels and saves each sound independently on this device', async () => {
+    useBots.setState({ byName: {}, order: [] })
+    render(<NotificationsSettings />)
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /New message sound,/ }))
+    open()
+    expect(await screen.findAllByRole('radio')).toHaveLength(21)
+    fireEvent.click(screen.getByRole('radio', { name: 'Ripple' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(useUi.getState().notificationSounds.message).toBe(6)
+    open()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Ripple' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(useUi.getState().notificationSounds).toEqual({ message: 4, done: 1, ask: 8, stopped: 1 })
+    expect(JSON.parse(localStorage.getItem('hexbot.ui')!).state.notificationSounds.message).toBe(4)
   })
 
   it('sends a test from the app', () => {

@@ -36,6 +36,7 @@ describe('what pops up while the app is open', () => {
   it('a reply in a bot chat that is not on screen, with its name and words as one plain line', () => {
     expect(noticeFor(reply({}), context)).toEqual({
       title: 'Owl',
+      kind: 'message',
       body: 'All done. More',
       section: 's1'
     })
@@ -46,6 +47,18 @@ describe('what pops up while the app is open', () => {
     expect(noticeFor(reply({ text: '' }), context)?.body).toBe('Finished.')
     expect(noticeFor(reply({ text: 'x'.repeat(400) }), context)?.body).toHaveLength(300)
   })
+  it('alerts for another bot while you chat, including questions, approvals and failures', () => {
+    const elsewhere = { ...context, open: 's2' }
+    const payload = { bot: 'owl', section_id: 's1', request_id: 'id', notice_id: 'card' }
+    expect(noticeFor(reply({ notification: 'done' }), elsewhere)?.kind).toBe('done')
+    expect(noticeFor(reply({ interrupted: true }), elsewhere)).toBeNull()
+    for (const type of ['approval.request', 'clarify.request']) {
+      expect(noticeFor({ type, payload }, elsewhere)).toMatchObject({ section: 's1', kind: 'ask', id: 'card' })
+      expect(noticeFor({ type, payload }, { ...context, open: 's1' })).toBeNull()
+      expect(noticeFor({ type, payload: { ...payload, bot: 'fox' } }, elsewhere)).toBeNull()
+    }
+    expect(noticeFor({ type: 'hexbot.bots.incident', payload: { ...payload, incident: { text: 'Failed' } } }, elsewhere)?.kind).toBe('stopped')
+  })
   it('a heartbeat message, and a bot speaking in a room that is not on screen', () => {
     const heartbeat = {
       type: 'hexbot.heartbeat.message' as const,
@@ -53,6 +66,7 @@ describe('what pops up while the app is open', () => {
     }
     expect(noticeFor(heartbeat, context)).toEqual({
       title: 'Owl',
+      kind: 'message',
       body: 'Your flight moved.',
       section: 's1'
     })
@@ -65,6 +79,8 @@ describe('what pops up while the app is open', () => {
     })
     expect(noticeFor(said('message.bot'), context)).toEqual({
       title: 'Owl in Plans',
+      kind: 'message',
+      id: 'room-3',
       body: 'Plan ready',
       room: 'r1'
     })
@@ -119,6 +135,8 @@ describe('what pops up while the app is open', () => {
     expect(noticeFor(waited(2), at)).toBeNull()
     expect(noticeFor(waited(3), at)).toEqual({
       title: 'Owl in Plans',
+      kind: 'ask',
+      id: 'room-3',
       body: '@fox do you know the date?',
       room: 'r1'
     })
@@ -177,6 +195,9 @@ describe('the push that follows', () => {
     setOnScreen('s2')
     expect(remoteShows({ section: 's2' }, 1000)).toBe(false)
     expect(remoteShows({}, 1000)).toBe(true)
+    setOnScreen('s2', 'first')
+    expect(remoteShows({ section: 's2', device: 'second', notice: 'reply' })).toBe(true)
+    expect(remoteShows({ section: 's2', device: 'first', notice: 'reply' })).toBe(false)
   })
   it('stays quiet for the push half a minute after a wait you saw, and only that one', () => {
     const roomEvent = (kind: string, seq: number, trigger?: number) =>

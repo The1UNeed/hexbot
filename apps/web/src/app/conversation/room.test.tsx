@@ -4,7 +4,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { routeEvent } from '../../lib/events'
 import { setActiveRpc } from '../../lib/rpc'
-import * as sounds from '../../lib/sounds'
 import type { Bot, Room, RoomEvent, RoomMember } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
@@ -87,6 +86,10 @@ describe('a room you can no longer see', () => {
 })
 
 describe('reading a room', () => {
+  beforeEach(() => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  })
+  afterEach(() => vi.restoreAllMocks())
   it('marks the latest message read once, not on every stored room', async () => {
     Element.prototype.scrollIntoView = vi.fn()
     const room = { id: 'r1', members: [], name: 'Lab', owner_id: 'local' } as unknown as Room
@@ -546,13 +549,13 @@ describe('approvals and questions in a room', () => {
   })
   afterEach(resetTranscriptEffects)
 
-  it('includes live pending approvals and partially answered questions in sound cues', async () => {
-    const cues = vi.spyOn(sounds, 'useTurnCues')
+  it('notifies once per new room card even as the open conversation rerenders', async () => {
+    const notify = vi.fn()
+    setTranscriptEffects({ notify })
     render(<RoomConversation />)
     act(() => routeEvent(approval('sound-approval')))
-    await waitFor(() =>
-      expect(cues).toHaveBeenLastCalledWith('r1', expect.objectContaining({ waiting: 1 }))
-    )
+    await screen.findByText('Approval needed')
+    act(() => routeEvent(approval('sound-approval')))
     act(() =>
       useTranscripts.getState().clarifyRequest('live-1', {
         request_id: 'sound-question',
@@ -563,10 +566,8 @@ describe('approvals and questions in a room', () => {
         answers: { one: 'Yes' }
       })
     )
-    expect(cues).toHaveBeenLastCalledWith('r1', expect.objectContaining({ waiting: 2 }))
     act(() => useTranscripts.getState().clarifyExpire('live-1', 'sound-question'))
-    expect(cues).toHaveBeenLastCalledWith('r1', expect.objectContaining({ waiting: 1 }))
-    cues.mockRestore()
+    expect(notify.mock.calls.map(([notice]) => notice.kind)).toEqual(['ask', 'ask'])
   })
 
   it.each([
@@ -617,15 +618,12 @@ describe('approvals and questions in a room', () => {
     expect(screen.queryByRole('status', { name: /is working$/ })).toBeNull()
   })
 
-  it('cues a failed turn as failed, though its failure event comes after it ends', () => {
-    const cues = vi.spyOn(sounds, 'useTurnCues')
+  it('does not report success when a room turn fails before its failure event arrives', () => {
+    const notify = vi.fn()
+    setTranscriptEffects({ notify })
     render(<RoomConversation />)
     act(() => useRooms.getState().handleTurn({ ...turn, status: 'failed' }))
-    expect(cues).toHaveBeenLastCalledWith(
-      'r1',
-      expect.objectContaining({ failed: true, streaming: false })
-    )
-    cues.mockRestore()
+    expect(notify).not.toHaveBeenCalled()
   })
 
   it('drops an open card when the turn ends, so the next turn starts clean', async () => {

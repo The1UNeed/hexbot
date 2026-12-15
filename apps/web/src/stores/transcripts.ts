@@ -2276,6 +2276,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       }
 
       effects.notify({
+        kind: 'ask',
         body:
           payload.title ?? payload.command ?? payload.reason ?? 'A bot is asking for permission.',
         sectionId: payload.room_id ? `room:${payload.room_id}` : transcript?.sectionId,
@@ -2331,6 +2332,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       }
 
       effects.notify({
+        kind: 'ask',
         body: questions[0]?.question ?? 'A bot has a question for you.',
         sectionId: payload.room_id
           ? `room:${payload.room_id}`

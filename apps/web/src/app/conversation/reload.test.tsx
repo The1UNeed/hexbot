@@ -6,7 +6,6 @@ import { promptSubmit } from '../../lib/api'
 import { activeCacheScope, authorizeCache, resetDeviceCacheForTests } from '../../lib/device-cache'
 import { routeEvent } from '../../lib/events'
 import { setActiveRpc } from '../../lib/rpc'
-import * as sounds from '../../lib/sounds'
 import type { Bot, DaemonInfo, Section } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
@@ -601,8 +600,7 @@ it.each(['loaded', 'unloaded'])(
   }
 )
 
-it('cues one turn through the card that closes its bubble', async () => {
-  const cues = vi.spyOn(sounds, 'useTurnCues')
+it('keeps the turn running through the card that closes its bubble', async () => {
   await useSections.getState().open('chat')
   render(<ConversationColumn />)
 
@@ -619,8 +617,7 @@ it('cues one turn through the card that closes its bubble', async () => {
     event('approval.request', { message_id: 'before-card', request_id: 'card', command: 'ls' })
   })
   expect(useTranscripts.getState().bySession.chat?.streamingMessageId).toBeNull()
-  expect(cues).toHaveBeenLastCalledWith('chat', expect.objectContaining({ streaming: true }))
-  cues.mockRestore()
+  expect(useTranscripts.getState().bySession.chat?.turnActive).toBe(true)
 })
 
 it('keeps the live line under a card, waiting or answered', async () => {

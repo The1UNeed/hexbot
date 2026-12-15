@@ -16,6 +16,8 @@ A room may also have a main bot. When you send a message without mentioning any 
 
 Bots can mention other room members. When a main bot brings in other bots, it waits for their replies and gets one turn to collect the result. A bot can write `(pass)` when it has nothing useful to add.
 
+When a bot writes to you in a room, you get a [new message alert](/docs/bots-and-sections#notifications) unless you’re looking at that room. Messages between bots stay quiet.
+
 ## Waiting on you
 
 A bot can mention `@user`, or your handle, or direct a question to you. Hexbot stops the bot chain and shows a "waiting on you" card above the message box. Your next message starts a new room turn.

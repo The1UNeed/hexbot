@@ -106,7 +106,7 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
     for (table, columns) in &mut expected {
         let names: &[&str] = match table.as_str() {
             "bots" => &["auto_description", "auto_description_key"],
-            "devices" => &["jkt", "push_token", "push_platform", "sign_in"],
+            "devices" => &["jkt", "push_token", "push_platform", "sign_in", "push_sounds"],
             "sections" => &["peer_bot", "purpose"],
             "bot_messages" => &["source_section"],
             "bot_incidents" => &["provider", "category", "model"],
@@ -171,6 +171,13 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
             real("created_at", true),
             real("due_at", true),
             text("pending_devices", false),
+            (
+                "notification".into(),
+                "TEXT".into(),
+                true,
+                Some("'message'".into()),
+                0,
+            ),
         ],
     ));
     expected.push((

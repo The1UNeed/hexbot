@@ -2996,11 +2996,25 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     if !valid || (token.is_some() && !matches!(platform, Some("ios" | "android"))) {
         return Err(Error::new(4202, "invalid push token"));
     }
+    // Only phones with the bundled sounds supply these four indices.
+    let sounds = if token.is_some() && !p["sounds"].is_null() {
+        let choices = &p["sounds"];
+        if choices.as_object().is_none_or(|map| map.len() != 4)
+            || ["message", "done", "ask", "stopped"]
+                .iter()
+                .any(|kind| choices[kind].as_u64().is_none_or(|id| id > 20))
+        {
+            return Err(Error::new(4202, "invalid notification sounds"));
+        }
+        Some(choices.to_string())
+    } else {
+        None
+    };
     let mut conn = db::open(home)?;
     let tx = conn.transaction()?;
     let changed = tx.execute(
-        "UPDATE devices SET push_token=?,push_platform=? WHERE id=? AND owner_id=? AND revoked_at IS NULL",
-        rusqlite::params![token, token.and(platform), device, owner],
+        "UPDATE devices SET push_token=?,push_platform=?,push_sounds=? WHERE id=? AND owner_id=? AND revoked_at IS NULL",
+        rusqlite::params![token, token.and(platform), sounds, device, owner],
     )?;
     if changed == 0 {
         return Err(Error::new(4302, "this connection has no paired device"));
@@ -3009,7 +3023,7 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     // the phone gets each push once.
     if let Some(token) = token {
         tx.execute(
-            "UPDATE devices SET push_token=NULL,push_platform=NULL WHERE push_token=? AND id<>?",
+            "UPDATE devices SET push_token=NULL,push_platform=NULL,push_sounds=NULL WHERE push_token=? AND id<>?",
             rusqlite::params![token, device],
         )?;
     }

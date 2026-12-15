@@ -1354,7 +1354,7 @@ fn tell(home: &Path, why: &str) -> bool {
         let (Some(bot), Some(owner)) = (row["name"].as_str(), row["owner_id"].as_str()) else {
             continue;
         };
-        match crate::dreaming::heartbeat::notice(home, &events, owner, bot, &message) {
+        match crate::dreaming::heartbeat::notice(home, &events, owner, bot, &message, "stopped") {
             Ok(()) => told = true,
             Err(error) => eprintln!("Computer notice: {}", error.message),
         }

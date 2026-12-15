@@ -21,7 +21,6 @@ import type { BotStatus, Room, RoomEvent, RoomTurn, ToolCall } from '../lib/type
 import { connectionRead } from './connection'
 import { useMe } from './me'
 import { useTranscripts } from './transcripts'
-import { useUi } from './ui'
 
 export interface RoomsState {
   addMember: (id: string, bot: string) => Promise<void>
@@ -784,14 +783,8 @@ export const useRooms = create<RoomsState>((set, get) => ({
           ...mergeLog(state, id, update, nextTurns)
         }
       })
-      const seq = messageSeq(get().eventsByRoom[id] ?? [])
-      const ui = useUi.getState()
-      const hidden = ui.openingBot !== null || ui.thread !== null
 
-      if (seq && !hidden) {
-        void get().markRead(id, seq)
-      }
-
+      // Only the focused room view can acknowledge what was actually seen.
       return 'present'
     }
 

@@ -1702,7 +1702,7 @@ impl RoomEngine {
             json!({"room_id":room,"event":event}),
         );
         if let Some(bot) = bot {
-            crate::dreaming::heartbeat::push_room_wait_later(&self.home, room, bot, trigger);
+            crate::dreaming::heartbeat::push_room_later(&self.home, room, bot, trigger, true);
         }
         Ok(true)
     }
@@ -2172,7 +2172,28 @@ impl RoomEngine {
                 };
                 // Always set, empty or not: it marks a reply routed by these rules.
                 payload["to"] = json!(asked);
-                self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
+                // Classify once with the room's routing rules. A reply for another
+                // bot never alerts the owner, and a wait has its own push.
+                let (responders, waiting) = select_responders(
+                    room,
+                    &json!({"kind":"message.bot","actor_id":bot,"payload":payload}),
+                    &HashSet::new(),
+                );
+                let notify = responders.is_empty() && !room["discord"].is_object();
+                payload["notification"] = json!(if !notify {
+                    "none"
+                } else if waiting {
+                    "ask"
+                } else {
+                    "message"
+                });
+                let sent = self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
+                if notify
+                    && !waiting
+                    && let Some(seq) = sent["seq"].as_i64()
+                {
+                    crate::dreaming::heartbeat::push_room_later(&self.home, rid, bot, seq, false);
+                }
                 Ok(Some((bot.into(), answer.into())))
             }
             other => {

@@ -5,6 +5,7 @@
  * persisted.
  */
 
+import { type SoundChoices, soundChoices, type SoundKind } from '@hermes/shared'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
@@ -60,11 +61,10 @@ export interface UiState {
   setOpeningShown: (bot: null | string) => void
   setPeerRoute: (sectionId: null | string) => void
   setSidebarWidth: (width: number) => void
-  setSounds: (on: boolean) => void
+  setSound: (kind: SoundKind, id: number) => void
   setTheme: (theme: ThemePreference) => void
   sidebarWidth: number
-  /** Soft cues when a bot starts, finishes, or needs you. Off by default. */
-  sounds: boolean
+  notificationSounds: SoundChoices
   theme: ThemePreference
   thread: null | ThreadRef
   /** Bumped when the daemon reports a section changed while a thread is open: read it again. */
@@ -91,7 +91,7 @@ export const useUi = create<UiState>()(
       peerRoute: null,
       rightPanelOpen: true,
       sidebarWidth: 280,
-      sounds: false,
+      notificationSounds: soundChoices(),
       theme: 'system',
       thread: null,
       threadChanged: 0,
@@ -102,8 +102,8 @@ export const useUi = create<UiState>()(
         applyTheme(theme)
       },
 
-      setSounds(sounds) {
-        set({ sounds })
+      setSound(kind, id) {
+        set(state => ({ notificationSounds: { ...state.notificationSounds, [kind]: id } }))
       },
 
       setAccessTable(accessTable) {
@@ -194,7 +194,7 @@ export const useUi = create<UiState>()(
         panelTab,
         rightPanelOpen,
         sidebarWidth,
-        sounds,
+        notificationSounds,
         theme
       }) => ({
         accessTable,
@@ -203,7 +203,7 @@ export const useUi = create<UiState>()(
         panelTab,
         rightPanelOpen,
         sidebarWidth,
-        sounds,
+        notificationSounds,
         theme
       }),
       version: 1

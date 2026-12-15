@@ -1,8 +1,11 @@
+import { soundGroups, type SoundKind, soundKinds, soundNames } from '@hermes/shared'
 import { useNavigate } from '@tanstack/react-router'
+import { ChevronRight, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { Avatar } from '../../components/ui/avatar'
 import { Button } from '../../components/ui/button'
+import { Dialog } from '../../components/ui/dialog'
 import { Switch } from '../../components/ui/switch'
 import { type ConnectStatus, connectStatus } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
@@ -12,9 +15,11 @@ import {
   systemNotificationSettings,
   useBrowserNotifications
 } from '../../lib/notify'
+import { playSound } from '../../lib/sounds'
 import { useBots } from '../../stores/bots'
 import { useSettings } from '../../stores/settings'
-import { errorText, Group, Heading, Row } from '../bot-settings/shared'
+import { useUi } from '../../stores/ui'
+import { ChoiceRow, errorText, Group, Heading, Row } from '../bot-settings/shared'
 
 function systemName(platform?: string): string {
   if (platform === 'darwin') {
@@ -110,6 +115,93 @@ function ThisDevice() {
   )
 }
 
+function NotificationSounds() {
+  const choices = useUi(state => state.notificationSounds)
+  const save = useUi(state => state.setSound)
+  const [draft, setDraft] = useState<{ kind: SoundKind; id: number } | null>(null)
+
+  return (
+    <Group title="Sounds on this device">
+      {soundKinds.map(kind => {
+        const id = choices[kind]
+        const name = soundNames(kind)[id]
+
+        return (
+          <Row
+            control={
+              <>
+                <Button
+                  aria-label={`Preview ${soundGroups[kind]} sound`}
+                  disabled={!id}
+                  onClick={() => playSound(kind, id, true)}
+                  size="icon"
+                  variant="ghost"
+                >
+                  {id ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                </Button>
+                <Button
+                  aria-label={`${soundGroups[kind]} sound, ${name}`}
+                  className="min-w-36 justify-between"
+                  onClick={() => setDraft({ kind, id })}
+                  size="sm"
+                >
+                  {name}
+                  <ChevronRight size={14} />
+                </Button>
+              </>
+            }
+            key={kind}
+            title={soundGroups[kind]}
+          />
+        )
+      })}
+      {draft ? (
+        <Dialog
+          description="Choose a sound to hear it."
+          onOpenChange={() => setDraft(null)}
+          open
+          title={soundGroups[draft.kind]}
+          toolbar={
+            <div className="flex gap-2">
+              <Button onClick={() => setDraft(null)} size="sm" variant="ghost">
+                Cancel
+              </Button>
+              <Button
+                onClick={() => {
+                  save(draft.kind, draft.id)
+                  setDraft(null)
+                }}
+                size="sm"
+                variant="primary"
+              >
+                Save
+              </Button>
+            </div>
+          }
+        >
+          <div
+            aria-label="Sound"
+            className="grid grid-cols-2 p-3 max-sm:grid-cols-1"
+            role="radiogroup"
+          >
+            {soundNames(draft.kind).map((name, id) => (
+              <ChoiceRow
+                checked={draft.id === id}
+                key={name}
+                onSelect={() => {
+                  setDraft({ kind: draft.kind, id })
+                  playSound(draft.kind, id, true)
+                }}
+                title={name}
+              />
+            ))}
+          </div>
+        </Dialog>
+      ) : null}
+    </Group>
+  )
+}
+
 /** Paired phones that take pushes, and whether Hex Connect can reach them. */
 function Phones() {
   const devices = useSettings(state => state.devices)
@@ -126,7 +218,7 @@ function Phones() {
 
   return (
     <Group
-      description="A reply nobody has seen within a few seconds, or a bot waiting on you, wakes your phones. The push names no bot and holds no message; the icon shows how many are unread."
+      description="Hex Connect alerts these phones about unread messages and unanswered requests. The bot’s name and message stay private."
       title="Phones"
     >
       {connect && !connect.registered ? (
@@ -177,13 +269,14 @@ export function NotificationsSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Hexbot notifies you when a bot replies, asks for approval, has a question, stops, or posts from its heartbeat. Never about the chat you have in front of you.">
+      <Heading description="Get alerts from every bot except in the chat or room you’re looking at.">
         Notifications
       </Heading>
       <div className="space-y-8">
         <Group title="This device">
           <ThisDevice />
         </Group>
+        <NotificationSounds />
         <Phones />
         <Group
           description="For every device. A bot you turn off still shows what it did in its chat."

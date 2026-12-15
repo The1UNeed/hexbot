@@ -213,49 +213,57 @@ pub(crate) fn notify(
             format!("Keep the message under {MESSAGE_CAP} characters."),
         ));
     }
-    post(home, events, owner, bot, Some(run), message, |tx| {
-        let row: Option<(String, Option<String>, String)> = tx
+    post(
+        home,
+        events,
+        owner,
+        bot,
+        (Some(run), "message"),
+        message,
+        |tx| {
+            let row: Option<(String, Option<String>, String)> = tx
             .query_row(
                 "SELECT status,message_id,kind FROM heartbeats WHERE id=? AND owner_id=? AND bot=?",
                 params![run, owner, bot],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        // Turned off while it ran: a scheduled heartbeat stays quiet. One the user
-        // asked for with Run now may still answer.
-        if row.as_ref().is_some_and(|(_, _, kind)| kind != "manual")
-            && settings::get(home)?["heartbeat_enabled"] != true
-        {
-            return Err(Error::new(
-                4245,
-                "The heartbeat was turned off. Do not message the user.",
-            ));
-        }
-        match row {
-            Some((status, None, _)) if status == "running" => {}
-            Some((_, Some(_), _)) => {
+            // Turned off while it ran: a scheduled heartbeat stays quiet. One the user
+            // asked for with Run now may still answer.
+            if row.as_ref().is_some_and(|(_, _, kind)| kind != "manual")
+                && settings::get(home)?["heartbeat_enabled"] != true
+            {
                 return Err(Error::new(
                     4245,
-                    "You already messaged the user in this heartbeat. Put everything in one message.",
+                    "The heartbeat was turned off. Do not message the user.",
                 ));
             }
-            _ => return Err(Error::new(4245, "This heartbeat has ended.")),
-        }
-        let sent: i64 = tx.query_row(
+            match row {
+                Some((status, None, _)) if status == "running" => {}
+                Some((_, Some(_), _)) => {
+                    return Err(Error::new(
+                        4245,
+                        "You already messaged the user in this heartbeat. Put everything in one message.",
+                    ));
+                }
+                _ => return Err(Error::new(4245, "This heartbeat has ended.")),
+            }
+            let sent: i64 = tx.query_row(
             "SELECT COUNT(*) FROM heartbeat_messages WHERE bot=? AND heartbeat_id IS NOT NULL AND created_at>?",
             params![bot, common::now() - 86_400.0],
             |r| r.get(0),
         )?;
-        if sent >= DAILY_MESSAGES {
-            return Err(Error::new(
-                4245,
-                format!(
-                    "You posted {DAILY_MESSAGES} heartbeat messages in the last day. Keep this for a later heartbeat."
-                ),
-            ));
-        }
-        Ok(())
-    })
+            if sent >= DAILY_MESSAGES {
+                return Err(Error::new(
+                    4245,
+                    format!(
+                        "You posted {DAILY_MESSAGES} heartbeat messages in the last day. Keep this for a later heartbeat."
+                    ),
+                ));
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Something the daemon itself must tell the user, such as the bots' computer
@@ -267,8 +275,18 @@ pub(crate) fn notice(
     owner: &str,
     bot: &str,
     message: &str,
+    notification: &str,
 ) -> Result<()> {
-    post(home, events, owner, bot, None, message, |_| Ok(())).map(|_| ())
+    post(
+        home,
+        events,
+        owner,
+        bot,
+        (None, notification),
+        message,
+        |_| Ok(()),
+    )
+    .map(|_| ())
 }
 
 /// Posts `message` in the bot's chat once `check` passes in the same
@@ -278,7 +296,7 @@ fn post(
     events: &EventHub,
     owner: &str,
     bot: &str,
-    run: Option<&str>,
+    (run, notification): (Option<&str>, &str),
     message: &str,
     check: impl FnOnce(&rusqlite::Transaction) -> Result<()>,
 ) -> Result<Value> {
@@ -301,8 +319,8 @@ fn post(
         params![id, owner, bot, section, run, message, now],
     )?;
     tx.execute(
-        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at) VALUES (?,?,?,?)",
-        params![section, id, now, now],
+        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification) VALUES (?,?,?,?,?)",
+        params![section, id, now, now + REPLY_PUSH_DELAY.as_secs_f64(), notification],
     )?;
     if let Some(run) = run {
         tx.execute(
@@ -354,9 +372,9 @@ fn post(
         "hexbot.heartbeat.message",
         // Whole: the notification is meant to be enough to act on, and an open
         // chat shows it under its history row id.
-        json!({"bot":bot,"section_id":section,"id":id,"row_id":row_id,"timestamp":now,"text":message}),
+        json!({"bot":bot,"section_id":section,"id":id,"row_id":row_id,"timestamp":now,"text":message,"notification":notification,"notice_id":id}),
     );
-    push_later(home, &section, &id, Duration::ZERO);
+    push_later(home, &section, &id, REPLY_PUSH_DELAY);
     Ok(json!({"sent":true,"section":section}))
 }
 
@@ -418,19 +436,19 @@ async fn forget_removed_apps(home: &Path, tickets: Vec<Value>) -> Result<()> {
 async fn send_push(home: &Path, section: &str, message: &str, now: f64) -> Result<Vec<Value>> {
     let (created, owner, targets, badge) = {
         let conn = db::open(home)?;
-        let claimed: Option<(f64, Option<String>)> = conn
+        let claimed: Option<(f64, Option<String>, String)> = conn
             .query_row(
                 "UPDATE chat_pushes SET due_at=?1+MIN(?2,MAX(60,?1-created_at))
              WHERE section_id=?3 AND message_id=?4 AND due_at<=?1 AND created_at>?5
-             RETURNING created_at,pending_devices",
+             RETURNING created_at,pending_devices,notification",
                 params![now, PUSH_RETRY_MAX, section, message, now - PUSH_GRACE],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((created, pending)) = claimed else {
+        let Some((created, pending, notification)) = claimed else {
             return Ok(vec![]);
         };
-        let owner = if message.is_empty() {
+        let owner = if message.is_empty() || message.starts_with("reply-") {
             unread_reply(&conn, section, Some(created))?
         } else {
             card_owner(&conn, section)?
@@ -439,7 +457,7 @@ async fn send_push(home: &Path, section: &str, message: &str, now: f64) -> Resul
             finish_push(&conn, section, message, created, &[])?;
             return Ok(vec![]);
         };
-        let mut targets = phones(&conn, &owner)?;
+        let mut targets = phones(&conn, &owner, &notification, message)?;
         if let Some(pending) = pending {
             let devices: Vec<String> = serde_json::from_str(&pending)
                 .map_err(|_| Error::new(5200, "Invalid queued phone ids"))?;
@@ -487,14 +505,30 @@ fn push_target(row: Value) -> Option<Value> {
 
 /// The owner's phones that take pushes. Each learns which of its saved
 /// daemons to open from its own device id.
-fn phones(conn: &rusqlite::Connection, owner: &str) -> Result<Vec<Value>> {
+fn phones(
+    conn: &rusqlite::Connection,
+    owner: &str,
+    kind: &str,
+    notice: &str,
+) -> Result<Vec<Value>> {
     Ok(common::rows(
         conn,
-        "SELECT id,push_token FROM devices WHERE owner_id=? AND revoked_at IS NULL AND push_token IS NOT NULL",
-        &[&owner],
+        "SELECT id,push_token,json_extract(push_sounds,'$.' || ?1) AS sound FROM devices
+         WHERE owner_id=?2 AND revoked_at IS NULL AND push_token IS NOT NULL",
+        &[&kind, &owner],
     )?
     .into_iter()
-    .filter_map(push_target)
+    .filter_map(|row| {
+        let id = row["sound"].as_u64();
+        let mut target = push_target(row)?;
+        if let Some(id) = id {
+            target["sound"] = json!(format!("hex_{kind}_{id}"));
+            if !notice.is_empty() {
+                target["notice"] = json!(notice);
+            }
+        }
+        Some(target)
+    })
     .collect())
 }
 
@@ -780,30 +814,34 @@ const REPLY_PUSH_DELAY: Duration = Duration::from_secs(4);
 /// A card waits longer: answering one on a computer takes a moment of thought.
 const CARD_PUSH_DELAY: Duration = Duration::from_secs(30);
 
-/// Queue in the same transaction that marks the chat unread. A later reply
-/// replaces the earlier one, including any phones left to retry.
+/// The live event and the delayed phone push use the same opaque key.
+pub(crate) fn reply_id(done_at: f64) -> String {
+    format!("reply-{:x}", done_at.to_bits())
+}
+
+/// Queue every reply in the transaction that marks the chat unread.
 pub(crate) fn queue_reply(
     conn: &rusqlite::Connection,
     section: &str,
     done_at: f64,
+    notification: &str,
 ) -> Result<bool> {
     if unread_reply(conn, section, None)?.is_none() {
         return Ok(false);
     }
     conn.execute(
-        "INSERT OR REPLACE INTO chat_pushes(section_id,message_id,created_at,due_at) VALUES (?,'',?,?)",
-        params![section, done_at, done_at + REPLY_PUSH_DELAY.as_secs_f64()],
+        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification) VALUES (?,?,?,?,?)",
+        params![section, reply_id(done_at), done_at, done_at + REPLY_PUSH_DELAY.as_secs_f64(), notification],
     )?;
     Ok(true)
 }
 
-pub(crate) fn push_reply_later(home: &Path, section: &str) {
-    push_later(home, section, "", REPLY_PUSH_DELAY);
+pub(crate) fn push_reply_later(home: &Path, section: &str, now: f64) {
+    push_later(home, section, &reply_id(now), REPLY_PUSH_DELAY);
 }
 
-/// A failed or stopped follow-up also stamps done_at. Only reading the
-/// chat or replacing the queued reply retires the previous successful one.
-/// Recheck the claimed row in case either happened after the claim.
+/// A later turn also stamps done_at. Check that the original row survived
+/// any read that raced this claim.
 fn unread_reply(
     conn: &rusqlite::Connection,
     section: &str,
@@ -815,7 +853,7 @@ fn unread_reply(
          WHERE s.id=?1 AND s.done_at IS NOT NULL AND s.peer_bot IS NULL
          AND s.purpose IS NULL AND s.archived_at IS NULL AND b.notify=1
          AND (?2 IS NULL OR EXISTS (SELECT 1 FROM chat_pushes
-             WHERE section_id=s.id AND message_id='' AND created_at=?2))",
+             WHERE section_id=s.id AND created_at=?2))",
         &[&section, &claimed],
     )?
     .pop()
@@ -859,24 +897,30 @@ fn room_card_owner(conn: &rusqlite::Connection, stored: &str) -> Result<Option<(
     .and_then(|row| Some((row["owner_id"].as_str()?.to_owned(), row["id"].as_str()?.to_owned()))))
 }
 
-/// A room started waiting on its owner for `bot`'s message `trigger`
-/// (`waiting.human`, rooms.rs). Still waiting after CARD_PUSH_DELAY, with
-/// nothing said since, it wakes the owner's phones to open the room, as a
-/// card does; `bot`'s Notify me switch silences it.
-pub(crate) fn push_room_wait_later(home: &Path, room: &str, bot: &str, trigger: i64) {
+/// Ordinary room replies wait for a read, questions for an answer.
+pub(crate) fn push_room_later(home: &Path, room: &str, bot: &str, trigger: i64, waiting: bool) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
     let (home, room, bot) = (home.to_owned(), room.to_owned(), bot.to_owned());
     handle.spawn(async move {
-        tokio::time::sleep(CARD_PUSH_DELAY).await;
+        tokio::time::sleep(if waiting {
+            CARD_PUSH_DELAY
+        } else {
+            REPLY_PUSH_DELAY
+        })
+        .await;
         let result = async {
             let (owner, targets, badge) = {
                 let conn = db::open(&home)?;
-                let Some(owner) = room_wait_owner(&conn, &room, &bot, trigger)? else {
-                    return Ok(());
+                let owner = if waiting {
+                    room_wait_owner(&conn, &room, &bot, trigger)?
+                } else {
+                    unread_room_owner(&conn, &room, &bot, trigger)?
                 };
-                let targets = phones(&conn, &owner)?;
+                let Some(owner) = owner else { return Ok(()) };
+                let kind = if waiting { "ask" } else { "message" };
+                let targets = phones(&conn, &owner, kind, &format!("room-{trigger}"))?;
                 let badge = unread_total(&conn, &owner)?;
                 (owner, targets, badge)
             };
@@ -884,9 +928,26 @@ pub(crate) fn push_room_wait_later(home: &Path, room: &str, bot: &str, trigger: 
             forget_removed_apps(&home, delivery.tickets).await
         };
         if let Err(error) = result.await {
-            eprintln!("Room wait push: {}", error.message);
+            eprintln!("Room push: {}", error.message);
         }
     });
+}
+
+fn unread_room_owner(
+    conn: &rusqlite::Connection,
+    room: &str,
+    bot: &str,
+    trigger: i64,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT r.owner_id FROM rooms r JOIN bots b ON b.name=?2 AND b.notify=1
+         JOIN room_members m ON m.room_id=r.id AND m.member_kind='human' AND m.member_id=r.owner_id
+         WHERE r.id=?1 AND r.archived_at IS NULL AND m.left_at IS NULL AND m.last_read_seq<?3",
+            params![room, bot, trigger],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// The owner a room still waits on for `trigger`: its latest event is that
@@ -944,6 +1005,12 @@ pub(crate) fn card_settled(home: &Path, request: &str) {
         .remove(&(home.to_owned(), request.to_owned()));
 }
 
+/// Never pass a tool's request id through Connect.
+pub(crate) fn card_id(request: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(request.as_bytes()))
+}
+
 /// An approval or question card in `section`. Still unanswered after
 /// CARD_PUSH_DELAY, it wakes the owner's phones, as an unread reply does:
 /// answered at once on a computer, it wakes nothing. Like the others, the push
@@ -974,7 +1041,7 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
                         None => return Ok(()),
                     },
                 };
-                let targets = phones(&conn, &owner)?;
+                let targets = phones(&conn, &owner, "ask", &card_id(&key.1))?;
                 let badge = unread_total(&conn, &owner)?;
                 (owner, room, targets, badge)
             };
@@ -1559,6 +1626,29 @@ mod tests {
     }
 
     #[test]
+    fn alerts_pick_each_phones_sound_without_changing_older_targets() {
+        let home = phones_fixture();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute(
+            "UPDATE devices SET push_sounds=? WHERE id='first'",
+            [r#"{"message":2,"ask":0,"done":20,"stopped":1}"#],
+        )
+        .unwrap();
+        for (kind, id) in [("message", 2), ("ask", 0), ("done", 20), ("stopped", 1)] {
+            let targets = phones(&conn, "local", kind, "test").unwrap();
+            for target in targets {
+                if target["device"] == "first" {
+                    assert_eq!(target["sound"], format!("hex_{kind}_{id}"));
+                    assert_eq!(target["notice"], "test");
+                } else {
+                    assert!(target.get("sound").is_none());
+                    assert!(target.get("notice").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_old_invalid_token_cannot_block_other_phones() {
         let home = phones_fixture();
         let conn = db::open(home.path()).unwrap();
@@ -1567,24 +1657,28 @@ mod tests {
             [format!("ExpoPushToken[{}]", "x".repeat(161))],
         )
         .unwrap();
-        assert_eq!(phones(&conn, "local").unwrap().len(), 2);
+        assert_eq!(phones(&conn, "local", "message", "test").unwrap().len(), 2);
         assert!(badge_phones(&conn, "local").unwrap().is_empty());
     }
 
     #[test]
-    fn only_the_latest_reply_is_due_even_when_the_previous_one_finishes_sending() {
+    fn each_unread_reply_is_due_even_if_the_bot_finishes_twice_in_four_seconds() {
         let home = phones_fixture();
         let conn = db::open(home.path()).unwrap();
-        assert!(queue_reply(&conn, "chat", 5.).unwrap());
+        assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
         conn.execute("UPDATE sections SET done_at=6", []).unwrap();
-        assert!(queue_reply(&conn, "chat", 6.).unwrap());
-        finish_push(&conn, "chat", "", 5., &[]).unwrap();
+        assert!(queue_reply(&conn, "chat", 6., "done").unwrap());
+        assert_eq!(
+            due_pushes(&conn, 10.).unwrap(),
+            vec![("chat".into(), reply_id(5.)), ("chat".into(), reply_id(6.))]
+        );
+        finish_push(&conn, "chat", &reply_id(5.), 5., &[]).unwrap();
         assert!(due_pushes(&conn, 9.).unwrap().is_empty());
         assert_eq!(
             due_pushes(&conn, 10.).unwrap(),
-            vec![("chat".into(), "".into())]
+            vec![("chat".into(), reply_id(6.))]
         );
-        finish_push(&conn, "chat", "", 6., &[]).unwrap();
+        finish_push(&conn, "chat", &reply_id(6.), 6., &[]).unwrap();
         assert!(due_pushes(&conn, 10.).unwrap().is_empty());
     }
 
@@ -1596,9 +1690,11 @@ mod tests {
         relay.configure(home.path());
         relay.persist_registration(home.path());
         let conn = db::open(home.path()).unwrap();
-        assert!(queue_reply(&conn, "chat", 5.).unwrap());
+        assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
         *relay.data.bad.lock().await = true;
-        send_push(home.path(), "chat", "", 9.).await.unwrap();
+        send_push(home.path(), "chat", &reply_id(5.), 9.)
+            .await
+            .unwrap();
         let (body, _) = relay.event(PATH).await;
         assert_eq!(body["section"], "chat");
         assert_eq!(body["targets"].as_array().unwrap().len(), 3);
@@ -1618,7 +1714,7 @@ mod tests {
         let conn = db::open(home.path()).unwrap();
         assert_eq!(
             due_pushes(&conn, 69.).unwrap(),
-            vec![("chat".into(), "".into())]
+            vec![("chat".into(), reply_id(5.))]
         );
         *relay.data.bad.lock().await = false;
         relay.data.overrides.lock().await.insert(
@@ -1629,13 +1725,14 @@ mod tests {
                    "gone":["ExpoPushToken[c]"], "failed":1}),
             ),
         );
+        let message = reply_id(5.);
         let (a, b) = tokio::join!(
-            send_push(home.path(), "chat", "", 69.),
-            send_push(home.path(), "chat", "", 69.)
+            send_push(home.path(), "chat", &message, 69.),
+            send_push(home.path(), "chat", &message, 69.)
         );
         assert_eq!(a.unwrap().len() + b.unwrap().len(), 1);
         relay.event(PATH).await;
-        assert_eq!(phones(&conn, "local").unwrap().len(), 2);
+        assert_eq!(phones(&conn, "local", "message", "test").unwrap().len(), 2);
         // A rotated token is picked up, and previously accepted devices
         // get no duplicate even when two workers raced to send.
         conn.execute(
@@ -1646,7 +1743,7 @@ mod tests {
         relay.data.overrides.lock().await.insert(PATH.into(), (200,
             json!({"tickets":[{"id":"new", "token":"ExpoPushToken[new]"}], "gone":[], "failed":0})));
         assert_eq!(
-            send_push(home.path(), "chat", "", 135.)
+            send_push(home.path(), "chat", &reply_id(5.), 135.)
                 .await
                 .unwrap()
                 .len(),
@@ -1673,12 +1770,16 @@ mod tests {
             let mut relay = connect_mock::Mock::new().await;
             relay.persist_registration(home.path());
             let conn = db::open(home.path()).unwrap();
-            assert!(queue_reply(&conn, "chat", 5.).unwrap());
+            assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
             *relay.data.bad.lock().await = true;
-            send_push(home.path(), "chat", "", 9.).await.unwrap();
+            send_push(home.path(), "chat", &reply_id(5.), 9.)
+                .await
+                .unwrap();
             relay.event("/api/daemons/daemon-1/push").await;
             conn.execute(change, []).unwrap();
-            send_push(home.path(), "chat", "", 69.).await.unwrap();
+            send_push(home.path(), "chat", &reply_id(5.), 69.)
+                .await
+                .unwrap();
             assert!(due_pushes(&conn, 300.).unwrap().is_empty(), "{change}");
             assert!(relay.events.try_recv().is_err(), "{change}");
         }
@@ -1766,6 +1867,26 @@ mod tests {
             assert!(!bot_chat(&conn, section).unwrap(), "{section}");
             assert_eq!(card_owner(&conn, section).unwrap(), None, "{section}");
         }
+    }
+
+    #[test]
+    fn only_unread_room_messages_from_an_unmuted_bot_wake_the_phone() {
+        let home = tempfile::tempdir().unwrap();
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO bots(name,owner_id,notify) VALUES ('owl','alice',1),('fox','alice',0);
+             INSERT INTO rooms(id,name,owner_id) VALUES ('room','Plans','alice');
+             INSERT INTO room_members(room_id,member_kind,member_id,last_read_seq)
+              VALUES ('room','human','alice',3);",
+        )
+        .unwrap();
+        let owner = |bot, seq| unread_room_owner(&conn, "room", bot, seq).unwrap();
+        assert_eq!(owner("owl", 3), None);
+        assert_eq!(owner("owl", 4).as_deref(), Some("alice"));
+        assert_eq!(owner("fox", 4), None);
+        conn.execute("UPDATE rooms SET archived_at=6", []).unwrap();
+        assert_eq!(owner("owl", 4), None);
     }
 
     #[test]
@@ -1882,6 +2003,7 @@ mod tests {
             "alice",
             "owl",
             "The computer is down.",
+            "stopped",
         )
         .unwrap();
         let activity: f64 = db::open(home.path())
@@ -1937,6 +2059,7 @@ mod tests {
             "alice",
             "owl",
             "The computer is down.",
+            "stopped",
         )
         .unwrap();
         let chat = crate::catalog::chat_section(home.path(), "alice", "owl").unwrap();

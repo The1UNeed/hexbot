@@ -35,8 +35,12 @@ import { cn } from '../../lib/cn'
 import { connectStatusMessage } from '../../lib/connect-status'
 import { connectBaseUrl } from '../../lib/connect-url'
 import { pairWithDaemon, targetOrigin } from '../../lib/connection'
-import { SERVER_DESCRIPTION, SERVER_PROVIDER, SERVER_TITLE, serverSubtitle } from '../../lib/servers'
-import { primeSounds } from '../../lib/sounds'
+import {
+  SERVER_DESCRIPTION,
+  SERVER_PROVIDER,
+  SERVER_TITLE,
+  serverSubtitle
+} from '../../lib/servers'
 import type { DaemonInfo, PairingCode, Provider, Settings } from '../../lib/types'
 import { daemonBehind } from '../../lib/version-skew'
 import { useApprovalRules } from '../../stores/approval-rules'
@@ -1547,12 +1551,10 @@ export function ApprovalsSettings(): React.JSX.Element {
 export function AppearanceSettings(): React.JSX.Element {
   const theme = useUi(state => state.theme)
   const setTheme = useUi(state => state.setTheme)
-  const sounds = useUi(state => state.sounds)
-  const setSounds = useUi(state => state.setSounds)
 
   return (
     <>
-      <Heading description="How this window looks and sounds.">Appearance</Heading>
+      <Heading description="How this window looks.">Appearance</Heading>
       <Group>
         <Row
           control={
@@ -1582,23 +1584,6 @@ export function AppearanceSettings(): React.JSX.Element {
           }
           description="System follows the computer's setting."
           title="Theme"
-        />
-        <Row
-          control={
-            <Switch
-              aria-label="Sounds"
-              checked={sounds}
-              onCheckedChange={on => {
-                setSounds(on)
-
-                if (on) {
-                  primeSounds()
-                }
-              }}
-            />
-          }
-          description="A soft tone when a bot starts, finishes, or needs you."
-          title="Sounds"
         />
       </Group>
     </>

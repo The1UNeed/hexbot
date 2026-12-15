@@ -3113,7 +3113,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                         params![id, p.get("done_at").is_none(), p["done_at"].as_f64()],
                     )? > 0 {
                         tx.execute(
-                            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=''",
+                            "DELETE FROM chat_pushes WHERE section_id=?",
                             [id],
                         )?;
                     }
@@ -3658,7 +3658,7 @@ mod parity_tests {
             [],
         )
         .unwrap();
-        assert!(crate::dreaming::heartbeat::queue_reply(&conn, "first", 1.).unwrap());
+        assert!(crate::dreaming::heartbeat::queue_reply(&conn, "first", 1., "message").unwrap());
         let pending = || {
             !rows(
                 &conn,

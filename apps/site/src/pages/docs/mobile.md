@@ -139,21 +139,21 @@ fails to load, the app tries again and then offers a reload button.
 
 ## Notifications
 
-When a bot's [heartbeat](/docs/bots-and-sections#heartbeat) writes to you, a
-bot finishes a reply nobody has seen within a few seconds on any device, or a
-bot has waited 30 seconds for your approval or answer, the phone gets a
-notification, if you allowed notifications, the bot's Notify me is on and the
-daemon is on Hex Connect. The app's icon shows how many messages are unread.
-While the app is open, a reply or heartbeat message in another chat, or a bot
-speaking in a room, shows at once with the bot's name and its words, which
-never leave the phone. A reply counts as read only once you look at it: a
-computer whose Hexbot window sits behind another app does not count. Settings,
-Notifications shows whether this phone takes them, sends a test, and has each
-bot's Notify me; while they are off, a banner over the chat list offers to
-turn them on. The notification from the daemon only says one of your
-bots has a message;
-the message stays on your daemon until you open it. Tap it to open that bot's
-chat, on the right daemon if you have several.
+While Hexbot is open, you get an alert as soon as a bot writes to you in
+another chat or room, has a question, needs approval or stops with an error.
+The alert shows the bot’s name and its message. Tap it to open the right
+conversation, even if you use several daemons.
+
+In **Settings → Notifications**, allow notifications, send a test and
+[choose a sound for each event](/docs/bots-and-sections#choose-your-sounds).
+Each phone remembers its own sounds. Turning off **Notify me** for a bot
+silences that bot on all your devices.
+
+With Hex Connect, your phone can also alert you while the app is closed.
+A new message gets four seconds for you to read it on any device.
+Questions and approvals get 30 seconds for you to answer.
+These alerts keep the bot’s name and message private. The app icon shows
+your unread count.
 
 If Hex Connect cannot accept a notification for an unread reply, a heartbeat
 or a scheduled job's message, the daemon retries for up to six hours, even
