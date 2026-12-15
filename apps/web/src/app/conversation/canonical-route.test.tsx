@@ -1339,6 +1339,7 @@ it('rolls back only the screenshots staged by a failed Send and keeps the draft 
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus())
   fireEvent.click(sendButton())
   await waitFor(() => expect(calls('attachments.remove')).toHaveLength(1))
+  await waitFor(() => expect(sendButton()).toBeEnabled())
   expect(calls('attachments.remove')[0]?.[1]).toEqual({ session_id: 'canonical', id: 'first-shot' })
   expect(calls('prompt.submit')).toHaveLength(0)
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
@@ -1346,7 +1347,6 @@ it('rolls back only the screenshots staged by a failed Send and keeps the draft 
   )
   expect(stagedChip()).toBeVisible()
   expect(screen.getAllByRole('button', { name: 'Remove Screenshot.png' })).toHaveLength(2)
-  expect(sendButton()).toBeEnabled()
 })
 
 it('adds the recent window from + and removes it without uploading or opening the picker', async () => {
