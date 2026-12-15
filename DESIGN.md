@@ -223,12 +223,18 @@ the same on both apps.
   heart rate, including synced Watch data, in a bot's own chat.
 - Device availability and routing never change a conversation's prompt.
   Resolve and check a bot's device permissions on every call.
-- **Ask Hexbot on this Mac** has an optional global shortcut, set in
-  Devices. Freeze the display at full clarity. Hover to outline a
-  window and show its app and title. Click to select the whole window
-  or drag a rectangle. Hold Command to add more. Show previews above
-  the message field. The bot face picks the chat. Only Send shares the
-  selected pixels. For Computer Use on a Mac, Hexbot provides the desktop
+- **Window screenshots on this Mac** lets you set a global shortcut in
+  Settings, Devices. Capture the active window before bringing Hexbot
+  forward. Focus the open bot draft, keeping its words and files, or
+  return to the last bot chat. **Attach recent window** in the + menu
+  selects the frontmost visible window outside Hexbot. Capture by window
+  ID only. The app name, icon and window title stay on the Mac.
+  Screenshots stay in the draft until Send.
+- **Choose window or area…** freezes the display at full clarity. Hover to
+  outline a window and show its app and title. Select the whole window,
+  drag a rectangle or choose the entire display. Hold Command to add more.
+  Preview the selections before attaching them to the draft.
+- For Computer Use on a Mac, Hexbot provides the desktop
   tools. The permission guide opens System Settings and offers the
   Hexbot app or the running Hexbot service to drag into the list.
   On a Headless Mac, `hexbot devices permissions` prints the path and

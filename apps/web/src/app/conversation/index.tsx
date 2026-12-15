@@ -46,6 +46,7 @@ import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
+import { Screenshot } from '../../lib/screen'
 import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type {
@@ -1208,7 +1209,7 @@ export function suggestedPrompts(description: string, name = 'this bot'): string
  * `input_id`. The daemon reserves that key on first sight, so a copy that did
  * arrive answers "already reserved" and is never taken twice.
  */
-export async function submitOrReopen(
+async function submitOrReopen(
   sessionId: string,
   sectionId: string | null,
   text: string,
@@ -1518,21 +1519,12 @@ function Composer({
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
   const draft = useDraftFiles(sending ? null : sessionId)
-  const { files } = draft
+  const { add, files } = draft
   // Comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
   const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
-
-  // A picture marked up beside the chat joins the composer's files.
-  useEffect(() => {
-    if (chat && outbox) {
-      draft.add(fileCommentsActions().takeFiles(chat))
-    }
-    // `draft.add` is new each render; each file is taken once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat, outbox])
 
   // One page copy per file, so opening it again goes back to its tab.
   const copies = useRef(new Map<string, string>())
@@ -1549,8 +1541,23 @@ function Composer({
   const [queued, setQueued] = useState(false)
   // The newest send owns `sending`: an earlier one ending never unlocks it.
   const sends = useRef(0)
-  const flushing = useRef(false)
+  const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+
+  // A screenshot arriving during an earlier Send waits for the next draft.
+  useEffect(() => {
+    if (chat && outbox && !sending && !queued && !flushing) {
+      const incoming = fileCommentsActions().takeFiles(chat)
+      add(incoming)
+
+      if (incoming.some(file => file instanceof Screenshot)) {
+        setCaptureError('')
+        const field = document.getElementById('conversation-composer')
+        // Wait for the + menu to finish returning focus to its trigger.
+        requestAnimationFrame(() => field?.focus({ preventScroll: true }))
+      }
+    }
+  }, [add, chat, flushing, outbox, queued, sending])
 
   // The send that runs once open files are saved, with what the composer holds then.
   const sendRef = useRef<() => Promise<void>>(async () => {})
@@ -1572,15 +1579,12 @@ function Composer({
     // second Send while the files save does nothing; the send itself then
     // takes what the composer holds, typing done while it waited included.
     if (!flushed) {
-      if (flushing.current) {
+      if (flushing) {
         return
       }
 
-      flushing.current = true
-
-      const saved = await flushOpenFiles().finally(() => {
-        flushing.current = false
-      })
+      setFlushing(true)
+      const saved = await flushOpenFiles().finally(() => setFlushing(false))
 
       // Only while this composer is still on screen: leaving the chat drops it.
       if (saved && picker.current?.isConnected) {
@@ -1608,9 +1612,7 @@ function Composer({
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
 
-      // Each file was staged as it arrived; `ready` says each is in this
-      // session. One kept here for a daemon from before part uploads goes
-      // now, as before.
+      // Screenshots and files kept for an older daemon only upload on Send.
       const answers: AttachResult[] = []
 
       for (const item of files) {
@@ -1894,7 +1896,19 @@ function Composer({
           onError={setCaptureError}
           onRequest={insert}
           onResource={bot ? setResource : undefined}
-          onScreen={draft.add}
+          onScreen={files => {
+            if (!(files[0] instanceof Screenshot)) {
+              add(files)
+
+              return
+            }
+
+            if (chat && picker.current?.isConnected) {
+              for (const file of files) {
+                fileCommentsActions().attach(chat, file)
+              }
+            }
+          }}
         />
       }
       canSend={(Boolean(text.trim()) || files.length > 0 || comments.length > 0) && draft.ready}

@@ -7,6 +7,7 @@ import {
   Paperclip,
   Plus,
   Puzzle,
+  Scan,
   Sparkles
 } from 'lucide-react'
 import { useState } from 'react'
@@ -63,12 +64,14 @@ export function AddMenu({
     }
   }
 
-  const capture = async () => {
+  const screen = getBridge()?.screen
+
+  const capture = async (target: 'pick' | 'recent') => {
     const current = connectionRead()
     onError('')
 
     try {
-      const files = await pickScreen()
+      const files = await pickScreen(target)
 
       if (current() && files.length) {
         onScreen(files)
@@ -79,7 +82,11 @@ export function AddMenu({
       }
 
       if (current()) {
-        onError('Could not capture the screen. Check screen recording access and try again.')
+        onError(
+          target === 'recent'
+            ? 'Could not attach the recent window. Open it and try again, or choose a window or area.'
+            : 'Could not capture the screen. Check screen recording access and try again.'
+        )
       }
     }
   }
@@ -118,11 +125,17 @@ export function AddMenu({
                 </Menu.Item>
               </>
             )}
+            {screen?.captureWindow && (
+              <Menu.Item className={row} onClick={() => void capture('recent')}>
+                <Monitor size={16} />
+                Attach recent window
+              </Menu.Item>
+            )}
             {getBridge()?.pickScreen ||
             typeof navigator.mediaDevices?.getDisplayMedia === 'function' ? (
-              <Menu.Item className={row} onClick={() => void capture()}>
-                <Monitor size={16} />
-                Attach screen
+              <Menu.Item className={row} onClick={() => void capture('pick')}>
+                {screen?.captureWindow ? <Scan size={16} /> : <Monitor size={16} />}
+                {screen?.captureWindow ? 'Choose window or area…' : 'Attach screen'}
               </Menu.Item>
             ) : null}
             {bot ? <Menu.Separator className="my-1 h-px bg-foreground/[0.08]" /> : null}

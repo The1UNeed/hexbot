@@ -20,7 +20,7 @@ import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 import { useVisuals } from '../../stores/visuals'
 import { ChatChooser } from '../chat-chooser'
-import { QuickAsk } from '../quick-ask'
+import { WindowShortcut } from '../window-shortcut'
 
 import { ConversationColumn } from './index'
 
@@ -97,7 +97,7 @@ async function mount(initial = '/b/owl/s/old', shortcut = false) {
     component: () => (
       <>
         <Roster />
-        {shortcut && <QuickAsk />}
+        {shortcut && <WindowShortcut />}
         <ChatChooser />
         <Outlet />
       </>
@@ -1239,13 +1239,23 @@ it('direct peer Close Chat does not navigate to / when superseded by a newer bot
   expect((chosen as null | Section)?.id).toBe('yak-chat')
 })
 
-function shortcut(pickScreen: ReturnType<typeof vi.fn>) {
+const shot = {
+  app: 'Notes',
+  title: 'Train options',
+  image: 'data:image/png;base64,AQID'
+}
+
+function shortcut() {
   let trigger!: () => Promise<void>
+  const captureWindow = vi.fn().mockResolvedValue(shot)
+  const showChat = vi.fn()
+  const pickScreen = vi.fn()
 
   vi.stubGlobal('hexbot', {
     pickScreen,
     screen: {
-      showChat: vi.fn(),
+      captureWindow,
+      showChat,
       onShortcut: (run: typeof trigger) => {
         trigger = run
 
@@ -1256,80 +1266,122 @@ function shortcut(pickScreen: ReturnType<typeof vi.fn>) {
   useBots.setState({ order: ['owl'] })
   useConnection.setState({ status: 'connected' })
 
-  return () => act(() => trigger())
+  return { trigger: () => trigger(), captureWindow, showChat, pickScreen }
 }
 
-it('refuses the shortcut before capture if the daemon could send the existing draft attachments', async () => {
-  const pickScreen = vi.fn()
-  const trigger = shortcut(pickScreen)
+afterEach(() => vi.unstubAllGlobals())
 
-  try {
-    await mount('/search', true)
-    await trigger()
-    expect(screen.getByText('Update the daemon to use the screenshot shortcut.')).toBeVisible()
-    expect(pickScreen).not.toHaveBeenCalled()
-    expect(calls('prompt.submit')).toHaveLength(0)
-  } finally {
-    vi.unstubAllGlobals()
-  }
+it('captures before raising the app and keeps the window in the focused draft until Send', async () => {
+  const { captureWindow, showChat, trigger, pickScreen } = shortcut()
+  const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+  useConnection.setState({ daemon })
+  call.mockImplementation(async (method, input) => {
+    if (method === 'hexbot.info') {
+      return daemon
+    }
+
+    if (method === 'image.attach_bytes') {
+      return { id: 'window-image' }
+    }
+
+    return reply(method, input)
+  })
+
+  const view = await mount('/b/owl/s/canonical', true)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(field, { target: { value: 'Keep my draft' } })
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {
+    target: { files: [new File(['text'], 'memo.txt', { type: 'text/plain' })] }
+  })
+  await screen.findByRole('button', { name: 'Preview memo.txt' })
+  field.blur()
+  await act(trigger)
+  expect(captureWindow).toHaveBeenCalledWith('active')
+  expect(captureWindow).toHaveBeenCalledBefore(showChat)
+  expect(pickScreen).not.toHaveBeenCalled()
+  expect(screen.getByText('Train options')).toBeVisible()
+  expect(field).toHaveValue('Keep my draft')
+  await waitFor(() => expect(field).toHaveFocus())
+  expect(screen.getByRole('button', { name: 'Remove memo.txt' })).toBeVisible()
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  expect(calls('attachments.part')).toHaveLength(1)
+  expect(calls('prompt.submit')).toHaveLength(0)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('image.attach_bytes')).toHaveLength(1)
+  expect(calls('image.attach_bytes')[0]?.[1]).toMatchObject({ filename: 'Screenshot.png' })
+  expect(calls('attachments.part').at(-1)?.[1].data).toBe('AQID')
+  expect(calls('prompt.submit')[0]?.[1].attachments).toEqual(['upload-canonical', 'window-image'])
+  expect(JSON.stringify(call.mock.calls)).not.toContain('Train options')
 })
 
-it.each(['canonical', 'replacement'])(
-  'recovers shortcut text and screenshots after reopening session %s without replacing the chat draft',
-  async live => {
-    const image = 'data:image/png;base64,AQID'
+it('adds the recent window from + and removes it without uploading or opening the picker', async () => {
+  const { captureWindow, pickScreen } = shortcut()
+  await mount('/b/owl/s/canonical', true)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.click(screen.getByRole('button', { name: /Add files, screenshots/ }))
+  fireEvent.click(await screen.findByText('Attach recent window'))
+  await screen.findByText('Train options')
+  expect(captureWindow).toHaveBeenCalledWith('recent')
+  expect(pickScreen).not.toHaveBeenCalled()
+  await waitFor(() => expect(field).toHaveFocus())
+  fireEvent.click(screen.getByRole('button', { name: 'Remove Screenshot.png' }))
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  expect(calls('attachments.part')).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+})
 
-    const trigger = shortcut(
-      vi.fn().mockResolvedValue({ bot: 'owl', images: [image], text: 'Read this' })
-    )
+it('keeps a shortcut capture out of an earlier message waiting for its chat to open', async () => {
+  const { trigger } = shortcut()
+  const state = holdLookups()
+  await mount('/b/owl/s/canonical', true)
+  await screen.findByText('canonical history')
+  state.hold = true
+  await act(async () => useConnection.getState().setDaemon(null))
+  await act(async () => useConnection.getState().setDaemon({ one_chat: true } as DaemonInfo))
+  await waitFor(() => expect(state.lookups.length).toBeGreaterThan(0))
+  const field = screen.getByRole('textbox', { name: 'Message' })
+  fireEvent.change(field, { target: { value: 'First message' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await act(trigger)
+  await act(async () => state.release())
+  await screen.findByText('Train options')
+  expect(calls('prompt.submit')).toHaveLength(1)
+  expect(calls('prompt.submit')[0]?.[1].text).toBe('First message')
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  expect(calls('attachments.part')).toHaveLength(0)
+  await waitFor(() => expect(field).toHaveFocus())
+})
 
-    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
-    useConnection.setState({ daemon })
-    let uploads = 0
+it('returns to the last bot draft from outside a chat, without sending', async () => {
+  const { trigger } = shortcut()
+  const view = await mount('/search', true)
+  await act(trigger)
+  expect(await screen.findByText('Train options')).toBeVisible()
+  expect(view.router.state.location.pathname).toBe('/b/owl/s/canonical')
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus())
+  expect(calls('prompt.submit')).toHaveLength(0)
+})
 
-    call.mockImplementation(async (method, input) => {
-      if (method === 'hexbot.info') {
-        return daemon
-      }
-
-      if (method === 'prompt.submit') {
-        throw new JsonRpcGatewayError('session not found', { code: 4001 })
-      }
-
-      if (method === 'hexbot.sections.open' && uploads) {
-        return { section: section('canonical', { live_session_id: live }), messages: [] }
-      }
-
-      if (method === 'image.attach_bytes') {
-        if (++uploads === 2) {
-          throw new Error('Could not restage screenshot')
-        }
-
-        return { id: 'shot-' + uploads }
-      }
-
-      return reply(method, input)
-    })
-
-    try {
-      await mount('/b/owl/s/canonical', true)
-      const field = await screen.findByRole('textbox', { name: 'Message' })
-      fireEvent.change(field, { target: { value: 'Keep my draft' } })
-      await trigger()
-      await waitFor(() =>
-        expect(screen.getByTestId('stopped-card')).toHaveTextContent('Could not restage screenshot')
-      )
-      expect(field).toHaveValue('Keep my draft')
-      expect(screen.queryByTestId('draft-files')).toBeNull()
-      fireEvent.change(field, { target: { value: '' } })
-      await waitFor(() => expect(field).toHaveValue('Read this'))
-      expect(await screen.findByRole('button', { name: 'Remove Screenshot 1.png' })).toBeVisible()
-      await waitFor(() => expect(uploads).toBe(3))
-      expect(calls('image.attach_bytes').at(-1)?.[1].session_id).toBe(live)
-      expect(calls('attachments.part').at(-1)?.[1].data).toBe('AQID')
-      expect(calls('prompt.submit')).toHaveLength(1)
-    } finally {
-      vi.unstubAllGlobals()
+it.each(['chat', 'daemon'])('discards a shortcut capture if the %s changes', async change => {
+  const { trigger, captureWindow, showChat } = shortcut()
+  const pending = deferred()
+  captureWindow.mockReturnValueOnce(pending.promise)
+  const view = await mount('/b/owl/s/canonical', true)
+  await screen.findByRole('textbox', { name: 'Message' })
+  const finished = trigger()
+  await act(async () => {
+    if (change === 'chat') {
+      view.router.history.back()
+    } else {
+      useConnection.setState({ epoch: 'different' })
     }
-  }
-)
+
+    pending.resolve(shot)
+    await finished
+  })
+  expect(showChat).not.toHaveBeenCalled()
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  expect(calls('prompt.submit')).toHaveLength(0)
+})

@@ -6,7 +6,7 @@
 
 import type { PairingReply } from '@hermes/shared'
 
-import type { Bot, ComputerRequest } from './types'
+import type { ComputerRequest } from './types'
 
 export interface DaemonProgress {
   message: string
@@ -68,10 +68,13 @@ export interface ComputerShare {
   terminal: boolean
 }
 
-export type ScreenBot = Pick<Bot, 'avatar' | 'display_name' | 'face' | 'name'>
+export interface CapturedWindow {
+  app: string
+  title: string
+  icon?: string
+  image: string
+}
 export interface ScreenResult {
-  bot?: string
-  text: string
   images: string[]
 }
 export interface ScreenSettings {
@@ -80,9 +83,10 @@ export interface ScreenSettings {
   shortcut: string
 }
 export interface HexbotBridge {
-  pickScreen?(bots: ScreenBot[]): Promise<ScreenResult | null>
+  pickScreen?(): Promise<ScreenResult | null>
   /** The macOS keyboard shortcut and System Settings guides. */
   screen?: {
+    captureWindow(target: 'active' | 'recent'): Promise<CapturedWindow | null>
     showChat(): Promise<void>
     state(): Promise<ScreenSettings>
     register(value: string): Promise<ScreenSettings>
