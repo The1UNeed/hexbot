@@ -147,9 +147,13 @@ the same on both apps.
   returns to the test.
 - **Devices** shows the daemon computer, the bots’ shared Linux desktop
   and every paired client, including those sharing nothing. Map and List
-  show the same devices. Each installation has its own identity, so two
-  operating systems on one laptop appear separately. A device can have
-  several live connections. Its Connection tab shows the current route,
+  show the same devices. Signing in again with the same verified key
+  and address keeps that sign-in and its grants. A LAN pairing and a
+  Hex Connect sign-in remain independently revocable. Two operating systems on one
+  laptop have separate identities. Group offline browsers and older
+  sign-ins for the same key or default name under Other sign-ins unless they
+  have sharing or access configured. Search and revocation include them.
+  A device can have several live connections. Its Connection tab shows the current route,
   latency, standby routes and failed probes. Paired apps check only addresses
   advertised by the daemon. Verify a signed challenge before using a new
   route. Prefer the lowest latency at connection time and preserve a live
@@ -214,11 +218,15 @@ the same on both apps.
 - Device availability and routing never change a conversation's prompt.
   Resolve and check a bot's device permissions on every call.
 - **Ask Hexbot on this Mac** has an optional global shortcut, set in
-  Devices. In a frozen view of the display, hover to preview a
-  window, click to select or drag a rectangle. Hold Command to add more.
-  The bot face picks the chat. Only Send shares the selected pixels.
-  The local permission guide opens System Settings and offers the app
-  to drag into the appropriate list. macOS decides access.
+  Devices. Freeze the display at full clarity. Hover to outline a
+  window and show its app and title. Click to select the whole window
+  or drag a rectangle. Hold Command to add more. Show previews above
+  the message field. The bot face picks the chat. Only Send shares the
+  selected pixels. For Computer Use on a Mac, Hexbot provides the desktop
+  tools. The permission guide opens System Settings and offers the
+  Hexbot app or the running Hexbot service to drag into the list.
+  On a Headless Mac, `hexbot devices permissions` prints the path and
+  manual setup steps. macOS decides access.
 
 ## 4. Bots
 

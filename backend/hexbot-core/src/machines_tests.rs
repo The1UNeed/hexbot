@@ -401,6 +401,26 @@ fn allowed_apps_last_for_the_conversation_or_always() {
     assert!(!app_allowed(h, HOST, "owl", "s1", "Notes").unwrap());
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_can_use_its_own_desktop_tools_without_installing_a_driver() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    assert_eq!(host_target(h).await.unwrap(), MAC_DESKTOP);
+    setup_host_desktop(h).await.unwrap();
+    common::update_config(h, |c| {
+        c["computers"][HOST]["desktop_on"] = json!(true);
+        Ok(())
+    })
+    .unwrap();
+    desk(h, HOST, "owl", true).unwrap();
+    let (width, height) = screen_points(h, "alice", "owl", None, HOST).await.unwrap();
+    assert!(width > 0. && height > 0.);
+    desk(h, HOST, "owl", false).unwrap();
+    assert!(screen_points(h, "alice", "owl", None, HOST).await.is_none());
+}
+
 #[tokio::test]
 async fn desktop_checks_refuse_what_is_not_granted_or_set_up() {
     let home = setup();

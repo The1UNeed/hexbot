@@ -3,6 +3,7 @@ import { type KeyboardEvent, useEffect, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { getBridge, type ScreenSettings } from '../../lib/bridge'
+import { useConnection } from '../../stores/connection'
 import { Group, Row } from '../bot-settings/shared'
 
 const symbols: Record<string, string> = { Command: '⌘', Control: '⌃', Alt: '⌥', Shift: '⇧' }
@@ -25,16 +26,13 @@ export function accelerator(event: KeyboardEvent) {
     .join('+')
 }
 
-export async function guideComputerUse() {
-  const screen = getBridge()?.screen
-
-  if (screen && (await screen.state()).driver) {
-    await screen.permissions('driver')
-  }
+export async function guideComputerUse(host = false) {
+  await getBridge()?.screen?.permissions(host ? 'host-computer' : 'computer')
 }
 
 export function ScreenShortcut() {
   const screen = getBridge()?.screen
+  const local = useConnection(s => s.target?.kind === 'local')
   const [state, setState] = useState<ScreenSettings>()
   const [record, setRecord] = useState(false)
   const [error, setError] = useState('')
@@ -70,7 +68,7 @@ export function ScreenShortcut() {
     }
   }
 
-  const settings = (target: 'driver' | 'screen') => (
+  const settings = (target: 'computer' | 'host-computer' | 'screen') => (
     <Button
       onClick={() =>
         void screen.permissions(target).catch(() => setError('Could not open System Settings.'))
@@ -163,13 +161,11 @@ export function ScreenShortcut() {
         }
         title="Screen Recording"
       />
-      {state?.driver ? (
-        <Row
-          control={settings('driver')}
-          description="Allow CuaDriver to see and control this Mac in Accessibility and Screen Recording."
-          title="Computer Use permissions"
-        />
-      ) : null}
+      <Row
+        control={settings(local ? 'host-computer' : 'computer')}
+        description="Allow Hexbot to see and control this Mac in Accessibility and Screen Recording."
+        title="Computer Use permissions"
+      />
     </Group>
   )
 }

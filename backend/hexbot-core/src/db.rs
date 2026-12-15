@@ -168,6 +168,7 @@ CREATE INDEX IF NOT EXISTS idx_room_sessions_stored ON room_sessions(stored_sess
 
 const COLUMNS: &[(&str, &str, &str)] = &[
     ("devices", "jkt", "TEXT"),
+    ("devices", "sign_in", "TEXT"),
     ("sections", "title_dirty", "INTEGER NOT NULL DEFAULT 0"),
     ("bots", "dream_enabled", "INTEGER NOT NULL DEFAULT 1"),
     ("bots", "tools_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -280,6 +281,8 @@ pub fn migrate(home: &Path) -> Result<()> {
     }
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_bot_messages_source ON bot_messages(source_section,created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_sign_in ON devices(owner_id,jkt,sign_in)
+            WHERE revoked_at IS NULL AND jkt <> '';
         CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_primary ON bots(owner_id) WHERE is_primary=1;",
     )?;
     // Threads from before `peer_bot` are known by the messages bots sent into

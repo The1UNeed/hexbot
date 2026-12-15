@@ -1635,7 +1635,7 @@ pub fn prune_current_native(home: &Path, first: bool) -> Result<()> {
 
 // Unknown running state defers cleanup. Setup can run from a different bundle
 // than the daemon which still owns this home's lock.
-fn recorded_native_runtime(native: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn recorded_native_runtime(native: &Path) -> Result<Option<PathBuf>> {
     let runtime = native
         .parent()
         .ok_or_else(|| Error::new(5243, "Missing runtime directory"))?;

@@ -181,6 +181,50 @@ describe('Settings, Devices', () => {
     expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
   })
 
+  it('keeps older offline sign-ins searchable and revocable without hiding live or configured clients', async () => {
+    const client = {
+      current: false,
+      name: 'Hexbot on iPhone',
+      platform: 'connect',
+      created_at: 1,
+      last_seen_at: 2
+    }
+
+    vi.mocked(computersList).mockResolvedValue({
+      computers: computers(),
+      devices: [
+        { ...client, id: 'older' },
+        { ...client, id: 'other', current: true },
+        { ...client, id: 'live', connections: [{ route: 'LAN', latency_ms: 5 }] },
+        { ...client, id: 'paused', access: { paused: true, blocked: [], full: [] } },
+        { ...client, id: 'web', name: 'Chrome on macOS', installation_id: null },
+        { ...client, id: 'safari', name: 'Safari on iPad', installation_id: null },
+        {
+          ...client,
+          id: 'named',
+          name: 'Study Mac',
+          platform: 'browser',
+          installation_id: 'mac-old'
+        },
+        { ...client, id: 'mac-old', name: 'Old name', installation_id: 'mac-old', last_seen_at: 1 },
+        { ...client, id: 'linux', name: 'Hexbot on linux' }
+      ]
+    })
+    render(<ComputerSettings />)
+    const other = await screen.findByRole('button', { name: 'Other sign-ins (4)' })
+    expect(screen.getAllByRole('button', { name: client.name })).toHaveLength(3)
+    expect(screen.getByText('Hexbot on Linux')).toBeVisible()
+    expect(screen.getByText('Study Mac')).toBeVisible()
+    expect(screen.queryByText('Old name')).toBeNull()
+    expect(screen.queryByText('Chrome on macOS')).toBeNull()
+    expect(screen.queryByText('Safari on iPad')).toBeNull()
+    fireEvent.click(other)
+    fireEvent.click(screen.getByRole('button', { name: /Chrome on macOS.*Last seen/ }))
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('Find a device'), { target: { value: 'iPhone' } })
+    expect(screen.getAllByRole('button', { name: client.name })).toHaveLength(4)
+  })
+
   it('restores sharing on the selected device and shows which bots inherit access', async () => {
     vi.mocked(computersList).mockResolvedValue({
       computers: computers({

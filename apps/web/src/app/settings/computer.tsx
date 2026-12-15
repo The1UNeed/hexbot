@@ -364,15 +364,20 @@ function AllowedApps({ computer }: { computer: Computer }) {
 /** One switch for each Mac app a Mac shares with bots. */
 function MacAppSwitches({
   disabled,
+  host = false,
   macName,
   on,
   onChange
 }: {
   disabled: boolean
+  host?: boolean
   macName: string
   on: string[]
   onChange: (next: string[]) => void
 }) {
+  const local = useConnection(s => s.target?.kind === 'local')
+  const screen = getBridge()?.screen
+
   return (
     <>
       {MAC_APPS.map(app => (
@@ -391,6 +396,29 @@ function MacAppSwitches({
           title={app.name}
         />
       ))}
+      {screen && (!host || local) && on.includes('messages') && (
+        <Row
+          control={
+            <Button
+              onClick={() =>
+                void screen
+                  .permissions(host ? 'host-disk' : 'disk')
+                  .catch(() =>
+                    useComputers.setState({
+                      error: 'Could not open Full Disk Access in System Settings.'
+                    })
+                  )
+              }
+              size="sm"
+              variant="secondary"
+            >
+              Open settings
+            </Button>
+          }
+          description="Allow Hexbot in Full Disk Access to read Messages on this Mac."
+          title="Messages permissions"
+        />
+      )}
     </>
   )
 }
@@ -408,6 +436,7 @@ function HostMacApps({ computer }: { computer: Computer }) {
     <Group description={MAC_APPS_HELP} title={`Mac apps on ${computer.name}`}>
       <MacAppSwitches
         disabled={busy}
+        host
         macName={computer.name}
         on={on}
         onChange={next => {
@@ -619,10 +648,10 @@ function HostDesktop({ computer }: { computer: Computer }) {
             setBusy(true)
 
             if (next && useConnection.getState().target?.kind === 'local') {
-              void guideComputerUse().catch(() =>
+              void guideComputerUse(true).catch(() =>
                 useComputers.setState({
                   error:
-                    'Open Accessibility and Screen Recording in System Settings to allow CuaDriver.'
+                    'Open Accessibility and Screen Recording in System Settings to allow Hexbot.'
                 })
               )
             }
@@ -634,8 +663,8 @@ function HostDesktop({ computer }: { computer: Computer }) {
       description={
         desktop.note ??
         (desktop.on && !desktop.ready
-          ? `Waiting for Cua. Allow Screen Recording and Accessibility on ${computer.name} if it asks.`
-          : `Bots with Computer Use see its screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot. Turning it on sets up Cua on ${computer.name}.`)
+          ? `Allow Hexbot in Screen Recording and Accessibility on ${computer.name} if it asks.`
+          : `Bots with Computer Use see its screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot.`)
       }
       title="Computer Use here"
     />

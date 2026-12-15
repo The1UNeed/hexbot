@@ -47,13 +47,14 @@ import {
   deviceIcon,
   deviceStatus,
   type DeviceView,
+  directorySections,
   filterActivity,
-  findDevices,
   fullWarning,
   modeNote,
   routeDetail,
   scopeWarning,
   sharedServices,
+  signInCaption,
   watchActivity
 } from '../../lib/device-directory'
 import { rpcCall } from '../../lib/rpc'
@@ -913,7 +914,8 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
     return () => window.clearInterval(timer)
   }, [refreshPresence])
   const entries = deviceDirectory(computers ?? [], devices ?? [], services)
-  const found = findDevices(entries, query)
+  const { main: found, other } = directorySections(entries, query)
+  const [expanded, setExpanded] = useState(false)
   const active = entries.find(e => e.id === selected)
 
   const pick = (id: string) => {
@@ -973,6 +975,40 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
             </div>
           </div>
           <Directory entries={found} pick={pick} selected={active?.id} view={view} />
+          {other.length > 0 && (
+            <div className="border-t border-foreground/10">
+              <button
+                aria-expanded={expanded}
+                className="hex-focus flex w-full items-center gap-2 px-4 py-3 text-left text-muted hover:bg-foreground/[0.06]"
+                onClick={() => setExpanded(!expanded)}
+                type="button"
+              >
+                <ChevronRight className={expanded ? 'rotate-90' : ''} size={15} />
+                Other sign-ins ({other.length})
+              </button>
+              {expanded &&
+                other.map(entry => (
+                  <button
+                    className="hex-focus flex w-full items-center gap-2 px-4 py-2 text-left hover:bg-foreground/[0.06]"
+                    key={entry.id}
+                    onClick={() => {
+                      setSelected(entry.id)
+                      setTab('Connection')
+                    }}
+                    type="button"
+                  >
+                    <DeviceIcon entry={entry} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {entry.name}
+                      <span className="block text-[length:var(--text-meta)] text-muted">
+                        {signInCaption(entry)}
+                      </span>
+                    </span>
+                    <ChevronRight className="text-muted" size={14} />
+                  </button>
+                ))}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-4 border-t border-foreground/10 px-4 py-3 text-[length:var(--text-meta)] text-muted">
             <span className="mr-auto">
               {found.length} {found.length === 1 ? 'device' : 'devices'}

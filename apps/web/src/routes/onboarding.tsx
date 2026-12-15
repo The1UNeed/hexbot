@@ -1571,7 +1571,7 @@ export function ComputersStep({
 
       if (share) {
         if (useConnection.getState().target?.kind === 'local') {
-          await guideComputerUse()
+          await guideComputerUse(true)
         }
 
         await computersSet('host', { desktop: true })

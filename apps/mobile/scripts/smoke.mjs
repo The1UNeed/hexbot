@@ -378,6 +378,11 @@ try {
     )
   }
   const section = bots.owl.section.id
+  const clients = new DatabaseSync(path.join(home, 'hexbot.db'))
+  clients.exec(`INSERT INTO devices(id,name,platform,created_at,last_seen_at) VALUES
+     ('browser','Chrome on macOS','connect',1,2),
+     ('laptop','Hexbot on linux','connect',1,3)`)
+  clients.close()
   // Give Fern more than one page without making the model run 60 turns.
   const db = new DatabaseSync(path.join(home, 'hexbot-runtime.db'))
   const insert = db.prepare(
@@ -1027,6 +1032,10 @@ try {
     if (area === 'computer') {
       await expect(page.getByTestId('device-host')).toBeVisible()
       await expect(page.getByTestId('device-vm')).toBeVisible()
+      await expect(page.getByTestId('device-device:laptop')).toBeVisible()
+      await expect(page.getByTestId('device-device:browser')).not.toBeVisible()
+      await page.getByTestId('devices-other').click()
+      await expect(page.getByTestId('device-device:browser')).toBeVisible()
       await page.getByTestId('devices-view-list').click()
       await page.getByTestId('devices-search').fill('Android')
       await expect(page.getByTestId('device-host')).not.toBeVisible()

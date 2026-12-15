@@ -1284,6 +1284,28 @@ async fn browser_login(
             target.query_pairs_mut().extend_pairs(p.iter());
             return Ok(axum::response::Redirect::to(target.as_str()).into_response());
         }
+        let next = safe_next(p.get("next").map(String::as_str).unwrap_or("/"));
+        // Coming from another site, the browser withholds the Strict session
+        // cookie for the whole redirect chain. Start a same-origin navigation
+        // before deciding that this browser needs a new pairing.
+        if !p.contains_key("resume")
+            && headers
+                .get("sec-fetch-site")
+                .is_some_and(|v| v == "cross-site")
+        {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("provider", "connect")
+                .append_pair("resume", "1")
+                .append_pair("next", &next)
+                .finish();
+            let url = escape_html(&format!("/auth/login?{query}"));
+            return Ok(Html(format!(
+                r#"<!doctype html><meta http-equiv="refresh" content="0;url={url}"><title>Hexbot</title><a href="{url}">Continue to Hexbot</a>"#,
+            )).into_response());
+        }
+        if page_session(&app, &headers).is_some() {
+            return Ok(axum::response::Redirect::to(&next).into_response());
+        }
         let client = client_address(&app, peer, &headers);
         let state = format!("{}{}", common::id(), common::id());
         let verifier = format!("{}{}", common::id(), common::id());
@@ -1313,7 +1335,7 @@ async fn browser_login(
             BrowserLogin {
                 client,
                 verifier: verifier.clone(),
-                next: safe_next(p.get("next").map(String::as_str).unwrap_or("/")),
+                next,
                 expires: common::now() + 600.,
                 redirect_uri,
             },
@@ -1825,13 +1847,14 @@ async fn login(
         if let Some(grant) = password.strip_prefix("cg_") {
             services::redeem_grant(&app.home, grant, &name, "connect", jkt.as_deref()).await
         } else {
-            auth::redeem_code_from(
+            auth::redeem_code_at(
                 &app.home,
                 password,
                 &name,
                 "browser",
                 &client,
                 jkt.as_deref(),
+                headers.get("host").and_then(|h| h.to_str().ok()),
             )
         }
     }
@@ -1974,13 +1997,19 @@ async fn pair(
 ) -> Response {
     match common::required(&p, "code").and_then(|code| {
         let jkt = proof_key(&app, &headers, "POST", "/hexbot/pair", None, None)?;
-        auth::redeem_code_from(
+        auth::redeem_code_at(
             &app.home,
             code,
             p["device_name"].as_str().unwrap_or("Unnamed device"),
-            p["platform"].as_str().unwrap_or("browser"),
+            // Only the daemon may create a local client. Those fold into
+            // the host in Devices and cannot be revoked from the list.
+            p["platform"]
+                .as_str()
+                .filter(|p| *p != "local")
+                .unwrap_or("browser"),
             &client_address(&app, peer, &headers),
             jkt.as_deref(),
+            headers.get("host").and_then(|h| h.to_str().ok()),
         )
     }) {
         Ok(value) => Json(value).into_response(),
@@ -3473,6 +3502,66 @@ mod auth_tests {
             tasks.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(ids.len(), 1);
         assert!(home.path().join("install_id").is_file());
+    }
+    #[tokio::test]
+    async fn connect_reuses_an_existing_browser_session_before_starting_pkce() {
+        let (home, app) = connect_fixture();
+        let code = auth::new_code(home.path(), "local").unwrap();
+        let browser = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Chrome",
+            "connect",
+            "fixture",
+            None,
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "owl.hexbot.app".parse().unwrap());
+        let params = HashMap::from([
+            ("provider".into(), "connect".into()),
+            ("next".into(), "/rooms?x=1".into()),
+        ]);
+        headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        let landing = browser_login(
+            State(app.clone()),
+            None,
+            headers.clone(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(landing.status(), 200);
+        assert!(app.logins.lock().unwrap().is_empty());
+        headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        headers.insert(
+            "cookie",
+            format!(
+                "__Host-hermes_session_at={}",
+                browser["device_token"].as_str().unwrap()
+            )
+            .parse()
+            .unwrap(),
+        );
+        let resume = browser_login(
+            State(app.clone()),
+            None,
+            headers.clone(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(resume.headers()["location"], "/rooms?x=1");
+        assert!(app.logins.lock().unwrap().is_empty());
+        auth::call(
+            home.path(),
+            "local",
+            "hexbot.devices.revoke",
+            &json!({"id":browser["device_id"]}),
+        )
+        .unwrap()
+        .unwrap();
+        let login = browser_login(State(app.clone()), None, headers, Query(params)).await;
+        assert!(login.headers().contains_key("set-cookie"));
+        assert_eq!(app.logins.lock().unwrap().len(), 1);
     }
     #[tokio::test]
     async fn lan_signin_redirects_before_setting_cookie_and_tunnel_logins_are_bounded() {
