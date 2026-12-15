@@ -52,7 +52,7 @@ it('attaches only after confirmation and allows a selection to be removed', () =
       panel={{
         action,
         mount: receive => {
-          receive({ kind: 'capture', mac: true, image: 'example.png', windows: [], bots: [] })
+          receive({ kind: 'capture', mac: true, image: 'example.png', windows: [] })
 
           return () => {}
         }
@@ -82,7 +82,6 @@ it('highlights the initial window at display scale and sends its ID, never the p
             kind: 'capture',
             mac: true,
             image: 'display.png',
-            bots: [],
             display: { width: innerWidth * 2, height: innerHeight * 2 },
             cursor: { x: 300, y: 240 },
             windows: [

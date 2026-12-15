@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { promisify } from 'node:util'
 import {
   app,
   BrowserWindow,
@@ -17,28 +15,13 @@ import { lockedDaemonPid } from './backend/manager'
 import { canonicalRuntimePath, hexbotExecutable, nativeDir, runtimeDir } from './backend/paths'
 import { changeDesktopState, readDesktopState } from './desktop-state'
 import { requireRuntime } from './edition'
+import { captureMacWindow, macWindows } from './mac-window'
 import { launchAgentStatus } from './service'
 import { guardWindow, isTrustedSender } from './window-security'
 
-// Core Graphics uses the same top-left origin and point units as Electron.
-// Match front-to-back bounds to native window captures by ID, never by title.
-const WINDOW_BOUNDS = `
-ObjC.import("CoreGraphics")
-// Include floating app windows, excluding the menu bar and system overlays.
-const menuBar = $.CGWindowLevelForKey($.kCGMainMenuWindowLevelKey)
-const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
-JSON.stringify(windows.filter(w => w.kCGWindowLayer >= 0 && w.kCGWindowLayer < menuBar && w.kCGWindowAlpha > 0)
-  .map(w => ({ ...w.kCGWindowBounds, id: w.kCGWindowNumber, name: w.kCGWindowOwnerName })))
-`
 async function windowBounds(bounds: Rectangle) {
   try {
-    const { stdout } = await promisify(execFile)(
-      '/usr/bin/osascript',
-      ['-l', 'JavaScript', '-e', WINDOW_BOUNDS],
-      { timeout: 1500 }
-    )
-    const windows: { X: number; Y: number; Width: number; Height: number; id: number; name: string }[] =
-      JSON.parse(stdout)
+    const { windows } = await macWindows()
     return windows.flatMap(w => {
       const x = Math.max(w.X - bounds.x, 0)
       const y = Math.max(w.Y - bounds.y, 0)
@@ -52,7 +35,7 @@ async function windowBounds(bounds: Rectangle) {
 }
 
 // Only send small window previews to the picker. The original native
-// images stay here until Send, and are discarded on cancel.
+// images stay here until Attach, and are discarded on cancel.
 export function prepareWindows(
   windows: Awaited<ReturnType<typeof windowBounds>>,
   sources: Electron.DesktopCapturerSource[]
@@ -299,7 +282,7 @@ export function installScreenTools(
         throw new Error('Unknown permission')
       return permissions(value)
     })
-  handle('pick', async bots => {
+  const capture = async (target: 'active' | 'recent' | 'pick') => {
     if (pending) return null
     pending = true
     try {
@@ -308,6 +291,7 @@ export function installScreenTools(
         return null
       }
       close()
+      if (target !== 'pick') return await captureMacWindow(target)
       const cursor = screen.getCursorScreenPoint()
       const display = screen.getDisplayNearestPoint(cursor)
       const { bounds, scaleFactor } = display
@@ -330,22 +314,28 @@ export function installScreenTools(
         throw new Error(
           'Could not capture this display. Check Screen Recording in System Settings.'
         )
-      const capture = prepareWindows(windows, sources)
+      const picker = prepareWindows(windows, sources)
       const selection = await show(bounds, {
         kind: 'capture',
         image: source.thumbnail.toDataURL(),
         display: { width: bounds.width, height: bounds.height },
         cursor: { x: cursor.x - bounds.x, y: cursor.y - bounds.y },
-        windows: capture.previews,
-        mac,
-        bots
+        windows: picker.previews,
+        mac
       }) as { images: (number | string)[] } | null
       if (!selection) return null
-      return { ...selection, images: capture.resolve(selection.images) }
+      return { images: picker.resolve(selection.images) }
     } finally {
       pending = false
     }
-  })
+  }
+  handle('pick', () => capture('pick'))
+  if (mac) {
+    handle('window', value => {
+      if (value !== 'recent' && value !== 'active') throw new Error('Unknown window selection')
+      return capture(value)
+    })
+  }
   app.on('will-quit', () => {
     if (shortcut) globalShortcut.unregister(shortcut)
   })

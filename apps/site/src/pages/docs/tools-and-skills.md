@@ -40,13 +40,17 @@ Open Bot settings, Tools. Each switch controls one capability. Terminal acts on 
 
 Tools execute where the daemon runs, even when you use the client app on another computer. The terminal and Computer Use are the exception: they act on the [computers](#environments) a bot works on, which can be the bots' computer or one of your own. A tool that needs something the daemon computer doesn't have is hidden from this list and from the bot until it's set up: vision needs a key or endpoint for its vision model, and voice needs edge-tts or a voice provider key. Adding or removing a provider key refreshes tool availability in connected apps. A hidden tool that was switched on is switched off the next time you save the bot's tools. Full and Headless install Python for the voice tools. Neither installs Poppler: to render PDF pages, install it on the daemon computer (`brew install poppler` or `sudo apt install poppler-utils`).
 
+In a bot's chat, choose **+** to attach files. **Skills** and **Plugins** list what the bot can use. Pick one to add a request to the draft, then add instructions and send.
+
 ### Ask about your screen
 
-In a bot's chat, choose **+** to attach files or choose **Attach screen**. In a browser, pick a tab, window or screen when prompted. On a phone, choose **Screenshot from Photos**. **Skills** and **Plugins** list what the bot can use. Pick one to add a request to the draft, then add instructions and send.
+In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.
 
-On a Mac, open **Settings → Devices → Ask Hexbot on this Mac**. Allow Screen Recording for Hexbot and record a shortcut. Press it from any app to freeze the display under the pointer. Hover over a window to see its outline, app and title. Click to select the whole window, including parts covered by other apps, or drag to capture only the visible area inside a rectangle. Check the previews above the message field and click × to remove a selection. Hold Command to add up to eight selections. Check for anything private in each area. Click the bot's face to switch chats, type your question and send. Escape cancels. The shortcut leaves existing chat drafts alone. Remove the shortcut with the × beside it.
+For a shortcut, open **Settings → Devices → Window screenshots on this Mac**. Allow Screen Recording and record a key combination. Press it while working in another app. Hexbot captures the active window and brings your chat forward with the screenshot beside your existing draft. If you were outside a bot's chat, Hexbot returns to the last one or opens your primary bot's chat. Remove the shortcut with the × beside it.
 
-A screenshot shares only the areas you send. To let a bot control the screen, set up Computer Use below.
+Select a thumbnail to check the image or use × to remove it. A window capture includes parts covered by other windows. Only the image goes to the bot when you press **Send**. Hexbot doesn't extract text from the app.
+
+In a browser, choose **Attach screen** and pick a tab, window or screen. On a phone, use **Screenshot from Photos**. To let a bot control the screen, set up Computer Use below.
 
 ### Environments
 

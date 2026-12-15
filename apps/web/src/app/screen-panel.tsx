@@ -1,10 +1,6 @@
-import { ArrowUp, Check, ChevronDown, GripVertical, Monitor, X } from 'lucide-react'
+import { Check, GripVertical, Monitor, X } from 'lucide-react'
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
 
-import { Avatar } from '../components/ui/avatar'
-import { Menu } from '../components/ui/menu'
-import { botFace } from '../lib/avatar-builder'
-import type { ScreenBot, ScreenResult } from '../lib/bridge'
 import { cn } from '../lib/cn'
 
 type Point = { x: number; y: number }
@@ -29,14 +25,13 @@ type Capture = {
   cursor?: Point
   display?: { width: number; height: number }
   image: string
-  bots: ScreenBot[]
   mac: boolean
 }
 type Panel = {
   mount: (callback: (data: Permission | Capture) => void) => () => void
   action: (
     kind: 'drag' | 'finish' | 'pane',
-    value?: (Omit<ScreenResult, 'images'> & { images: (number | string)[] }) | string
+    value?: { images: (number | string)[] } | string
   ) => void
 }
 
@@ -152,7 +147,6 @@ export function crop(image: HTMLImageElement, area: Rect, width: number, height:
 
 function Picker({ data, panel }: { data: Capture; panel: Panel }) {
   const image = useRef<HTMLImageElement>(null)
-  const field = useRef<HTMLInputElement>(null)
   const start = useRef<Point | null>(null)
   const sx = innerWidth / (data.display?.width ?? innerWidth)
   const sy = innerHeight / (data.display?.height ?? innerHeight)
@@ -167,9 +161,7 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
 
   const [areas, setAreas] = useState<Rect[]>([])
   const [preview, setPreview] = useState<Rect>()
-  const [text, setText] = useState('')
   const [error, setError] = useState('')
-  const [bot, setBot] = useState(data.bots[0])
   const [ready, setReady] = useState(false)
   const hasWindows = data.windows.some(window => window.image)
 
@@ -235,17 +227,14 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
 
     setHover(undefined)
     setPointer(undefined)
-    field.current?.focus()
   }
 
   const submit = () => {
-    if (!ready || (!areas.length && !text.trim())) {
+    if (!ready || !areas.length) {
       return
     }
 
     panel.action('finish', {
-      text: text.trim(),
-      bot: bot?.name,
       images: areas.map(area => area.id ?? area.image!)
     })
   }
@@ -370,52 +359,11 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
           </div>
         )}
         <div className="hex-glass-field hex-glass flex items-center gap-2 rounded-full p-2">
-          {bot ? (
-            <Menu
-              items={data.bots.map(item => ({
-                label: (
-                  <span className="flex items-center gap-2">
-                    <Avatar {...botFace(item)} name={item.display_name} size="sm" />
-                    {item.display_name}
-                    {item.name === bot.name && <Check size={14} />}
-                  </span>
-                ),
-                onSelect: () => setBot(item)
-              }))}
-              trigger={
-                <button
-                  aria-label={`Change bot, ${bot.display_name}`}
-                  className="hex-focus flex items-center gap-1 rounded-full pl-1"
-                  type="button"
-                >
-                  <Avatar {...botFace(bot)} name={bot.display_name} size="sm" />
-                  <ChevronDown size={12} />
-                </button>
-              }
-            />
-          ) : null}
-          {bot ? (
-            <input
-              aria-label="Message"
-              autoFocus
-              className="w-[clamp(180px,22vw,380px)] bg-transparent px-1 text-[16px] outline-none placeholder:text-muted"
-              onChange={event => setText(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  submit()
-                }
-              }}
-              placeholder={`Message ${bot.display_name}`}
-              ref={field}
-              value={text}
-            />
-          ) : (
-            <span className="px-2 font-medium">
-              {hasWindows
-                ? 'Select a window or drag an area'
-                : 'Drag an area or select the entire screen'}
-            </span>
-          )}
+          <span className="px-2 font-medium">
+            {hasWindows
+              ? 'Select a window or drag an area'
+              : 'Drag an area or select the entire screen'}
+          </span>
           <button
             aria-label="Select entire screen"
             className={round}
@@ -426,17 +374,16 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
             <Monitor size={17} />
           </button>
           <button
-            aria-label={bot ? 'Send' : 'Attach'}
             className={cn(
               round,
               'bg-foreground text-background hover:bg-foreground/85 disabled:opacity-40',
-              !bot && 'w-auto px-3'
+              'w-auto px-3'
             )}
-            disabled={!ready || (!areas.length && !text.trim())}
+            disabled={!ready || !areas.length}
             onClick={submit}
             type="button"
           >
-            {bot ? <ArrowUp size={18} /> : 'Attach'}
+            Attach
           </button>
           <button
             aria-label="Cancel"

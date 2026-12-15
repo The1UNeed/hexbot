@@ -82,7 +82,7 @@ export function ScreenShortcut() {
 
   return (
     <Group
-      description="Select a window or drag an area, choose a bot and send. Only the areas you attach go to the bot."
+      description="Capture the active window and return to your chat. The screenshot stays on this Mac until you send it."
       footer={
         error || state?.failure ? (
           <span className="text-danger" role="alert">
@@ -90,7 +90,7 @@ export function ScreenShortcut() {
           </span>
         ) : undefined
       }
-      title="Ask Hexbot on this Mac"
+      title="Window screenshots on this Mac"
     >
       <Row
         control={
@@ -148,7 +148,7 @@ export function ScreenShortcut() {
         description={
           record
             ? 'Press a letter, number or Space with ⌘, ⌥ or ⌃. Esc cancels.'
-            : 'Open the screen picker from any app.'
+            : 'Attach the active window to your draft from any app.'
         }
         title="Keyboard shortcut"
       />
@@ -156,7 +156,7 @@ export function ScreenShortcut() {
         control={state?.granted ? 'Allowed' : settings('screen')}
         description={
           state?.granted
-            ? 'Hexbot can capture the areas you choose.'
+            ? 'Hexbot can capture a window or an area you choose.'
             : 'Allow Hexbot to take screenshots. You may need to reopen the app.'
         }
         title="Screen Recording"

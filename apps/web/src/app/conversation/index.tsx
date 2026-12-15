@@ -32,6 +32,7 @@ import { StatusDot } from '../../components/ui/status-dot'
 import {
   approvalRespond,
   attachFile,
+  attachmentRemove,
   type AttachResult,
   botsClearStatus,
   newInputId,
@@ -46,6 +47,7 @@ import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
+import { Screenshot } from '../../lib/screen'
 import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type {
@@ -1208,7 +1210,7 @@ export function suggestedPrompts(description: string, name = 'this bot'): string
  * `input_id`. The daemon reserves that key on first sight, so a copy that did
  * arrive answers "already reserved" and is never taken twice.
  */
-export async function submitOrReopen(
+async function submitOrReopen(
   sessionId: string,
   sectionId: string | null,
   text: string,
@@ -1477,6 +1479,7 @@ function Composer({
   draftVersion,
   onFile,
   onImage,
+  onScreenshot,
   sectionId,
   sessionId,
   status,
@@ -1492,6 +1495,7 @@ function Composer({
   onFile: (file: FileTarget) => void
   /** Opens an uploaded picture over the chat. */
   onImage: ImageOpener
+  onScreenshot: () => void
   sectionId: string | null
   sessionId: string | null
   status?: BotStatus
@@ -1518,21 +1522,12 @@ function Composer({
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
   const draft = useDraftFiles(sending ? null : sessionId)
-  const { files } = draft
+  const { add, files } = draft
   // Comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
   const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
-
-  // A picture marked up beside the chat joins the composer's files.
-  useEffect(() => {
-    if (chat && outbox) {
-      draft.add(fileCommentsActions().takeFiles(chat))
-    }
-    // `draft.add` is new each render; each file is taken once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat, outbox])
 
   // One page copy per file, so opening it again goes back to its tab.
   const copies = useRef(new Map<string, string>())
@@ -1549,8 +1544,30 @@ function Composer({
   const [queued, setQueued] = useState(false)
   // The newest send owns `sending`: an earlier one ending never unlocks it.
   const sends = useRef(0)
-  const flushing = useRef(false)
+  const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+
+  // A screenshot arriving during an earlier Send waits for the next draft.
+  useEffect(() => {
+    if (chat && outbox) {
+      const busy = sending || queued || flushing
+
+      const incoming = fileCommentsActions().takeFiles(
+        chat,
+        busy ? file => !(file instanceof Screenshot) : undefined
+      )
+
+      add(incoming)
+
+      if (incoming.some(file => file instanceof Screenshot)) {
+        setCaptureError('')
+        onScreenshot()
+        const field = document.getElementById('conversation-composer')
+        // Wait for the + menu to finish returning focus to its trigger.
+        requestAnimationFrame(() => field?.focus({ preventScroll: true }))
+      }
+    }
+  }, [add, chat, flushing, onScreenshot, outbox, queued, sending])
 
   // The send that runs once open files are saved, with what the composer holds then.
   const sendRef = useRef<() => Promise<void>>(async () => {})
@@ -1572,15 +1589,12 @@ function Composer({
     // second Send while the files save does nothing; the send itself then
     // takes what the composer holds, typing done while it waited included.
     if (!flushed) {
-      if (flushing.current) {
+      if (flushing) {
         return
       }
 
-      flushing.current = true
-
-      const saved = await flushOpenFiles().finally(() => {
-        flushing.current = false
-      })
+      setFlushing(true)
+      const saved = await flushOpenFiles().finally(() => setFlushing(false))
 
       // Only while this composer is still on screen: leaving the chat drops it.
       if (saved && picker.current?.isConnected) {
@@ -1597,20 +1611,20 @@ function Composer({
     const { target, epoch, daemon } = useConnection.getState()
     const source = picker.current
 
-    const current = () =>
+    const sameDaemon = () =>
       target === useConnection.getState().target &&
       epoch === useConnection.getState().epoch &&
       daemon?.install_id === useConnection.getState().daemon?.install_id &&
       daemon?.one_chat === useConnection.getState().daemon?.one_chat &&
-      daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity &&
-      Boolean(source?.isConnected)
+      daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity
+
+    const current = () => sameDaemon() && Boolean(source?.isConnected)
+    const staged: string[] = []
 
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
 
-      // Each file was staged as it arrived; `ready` says each is in this
-      // session. One kept here for a daemon from before part uploads goes
-      // now, as before.
+      // Screenshots and files kept for an older daemon only upload on Send.
       const answers: AttachResult[] = []
 
       for (const item of files) {
@@ -1622,12 +1636,14 @@ function Composer({
 
         const uploaded = await attachFile(sessionId, item.file)
 
-        if (!current()) {
-          return
+        if (typeof uploaded.id === 'string') {
+          staged.push(uploaded.id)
+        } else if (identified) {
+          throw new Error('The daemon did not return an attachment ID. Attach the file again.')
         }
 
-        if (identified && typeof uploaded.id !== 'string') {
-          throw new Error('The daemon did not return an attachment ID. Attach the file again.')
+        if (!current()) {
+          return
         }
 
         answers.push(uploaded)
@@ -1684,6 +1700,9 @@ function Composer({
         setSending(false)
       }
 
+      // From here the submitted message owns the uploads, including on retry.
+      staged.length = 0
+
       if (
         !(await submitOrReopen(sessionId, sectionId, said, {
           current,
@@ -1714,6 +1733,11 @@ function Composer({
         )
       }
     } finally {
+      // A later upload failed or the chat closed before we could submit.
+      if (staged.length && sameDaemon()) {
+        await Promise.all(staged.map(id => attachmentRemove(sessionId, id)))
+      }
+
       if (sends.current === own) {
         setSending(false)
       }
@@ -1894,7 +1918,19 @@ function Composer({
           onError={setCaptureError}
           onRequest={insert}
           onResource={bot ? setResource : undefined}
-          onScreen={draft.add}
+          onScreen={files => {
+            if (!(files[0] instanceof Screenshot)) {
+              add(files)
+
+              return
+            }
+
+            if (chat && picker.current?.isConnected) {
+              for (const file of files) {
+                fileCommentsActions().attach(chat, file)
+              }
+            }
+          }}
         />
       }
       canSend={(Boolean(text.trim()) || files.length > 0 || comments.length > 0) && draft.ready}
@@ -2157,6 +2193,8 @@ function BotConversation() {
     (src, name, whole) => setLightbox({ name, src, whole }),
     []
   )
+
+  const closeImage = useCallback(() => setLightbox(null), [])
 
   // Files dragged over the chat, on their way to the composer. Enters and
   // leaves are counted: every child the drag crosses sends both, and Safari
@@ -3556,6 +3594,7 @@ function BotConversation() {
               key={params.section}
               onFile={openBeside}
               onImage={showImage}
+              onScreenshot={closeImage}
               sectionId={params.section ?? null}
               sessionId={liveId}
               // A stopped turn is its card above the field; the field stays calm.
@@ -3567,7 +3606,7 @@ function BotConversation() {
         ) : null}
       </div>
       <Dialog
-        onOpenChange={open => !open && setLightbox(null)}
+        onOpenChange={open => !open && closeImage()}
         open={Boolean(lightbox)}
         toolbar={
           <>
@@ -3620,7 +3659,7 @@ function BotConversation() {
             <button
               aria-label="Close image"
               className="hex-glass hex-glass-press hex-focus grid size-9 shrink-0 place-items-center rounded-full text-foreground/70 hover:text-foreground"
-              onClick={() => setLightbox(null)}
+              onClick={closeImage}
               type="button"
             >
               <X size={16} />

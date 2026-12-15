@@ -41,10 +41,12 @@ function validUpdateState(value: unknown): boolean {
 }
 const hexbot = Object.freeze({
   ...metadata,
-  pickScreen: (bots: unknown) => ipcRenderer.invoke('hexbot:screen:pick', bots),
+  pickScreen: () => ipcRenderer.invoke('hexbot:screen:pick'),
   ...(metadata?.platform === 'darwin' && {
     screen: Object.freeze({
       state: () => ipcRenderer.invoke('hexbot:screen:state'),
+      captureWindow: (target: 'active' | 'recent') =>
+        ipcRenderer.invoke('hexbot:screen:window', target),
       showChat: () => ipcRenderer.invoke('hexbot:screen:show'),
       register: (value: string) => ipcRenderer.invoke('hexbot:screen:register', value),
       permissions: (target: string) => ipcRenderer.invoke('hexbot:screen:permissions', target),
