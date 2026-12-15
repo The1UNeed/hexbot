@@ -492,6 +492,23 @@ try {
   await expect(page.getByPlaceholder('Message Owl', { exact: true })).toBeVisible({
     timeout: 30000
   })
+  // A paired device without a live connection stays searchable but cannot be selected.
+  const offline = page.getByTestId('choose-device:laptop')
+  await page.getByTestId('chat-attach').click()
+  await page.getByTestId('chat-attach-device').click()
+  await expect(offline).toBeDisabled()
+  await expect(offline).toContainText('Offline')
+  await settle()
+  await shot('choose-device')
+  await page.getByTestId('resource-search').fill('hexbot on linux')
+  await expect(offline).toBeDisabled()
+  await expect(page.getByTestId('choose-host')).not.toBeVisible()
+  await page.getByTestId('resource-search-clear').click()
+  await page.getByTestId('choose-device:' + device.id).click()
+  await expect(page.getByTestId('chat-input')).toHaveValue(
+    `Use "${device.name}" (device:${device.id}) for this message. `
+  )
+  await page.getByTestId('chat-input').fill('')
   await page.getByTestId('chat-settings').click()
   await page.getByTestId('manage-models').click()
   // The menu asks each connected provider for its current list: mobile-live
@@ -1336,6 +1353,7 @@ try {
     openChat,
     scenarios: [
       'pairing with device proof',
+      'chat device search disables offline devices and inserts the selected online device ID',
       'bot chat and streaming',
       'batched questions, multiple choices and explicit retention of attached files',
       'sandboxed bot visual',

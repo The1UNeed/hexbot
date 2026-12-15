@@ -195,8 +195,9 @@ the same on both apps.
   screen access. Shared folders include
   existing and future subfolders and allow changes to the originals.
   Existing file protections still apply. Paired Windows folders are
-  read-only in Auto and Manual. A device selection includes its
-  stable ID so two computers with the same name remain distinct.
+  read-only in Auto and Manual. The chat picker keeps offline devices
+  searchable but disables them until they reconnect. Choosing an online
+  device adds its name and stable ID to the draft without changing access.
   Bot settings and Devices both revoke access. Screenshots share only
   the selected pixels. Choosing an enabled skill or plugin inserts a
   request into the draft using the bot's existing permissions.
