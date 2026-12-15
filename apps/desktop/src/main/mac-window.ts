@@ -10,6 +10,7 @@ type MacWindow = {
   id: number
   pid: number
   layer: number
+  regular: boolean
   name: string
   title: string
   path?: string | null
@@ -30,11 +31,27 @@ const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1
 const windows = list.filter(w => w.kCGWindowLayer >= 0 && w.kCGWindowLayer < menuBar && w.kCGWindowAlpha > 0).map(w => {
   const pid = w.kCGWindowOwnerPID
   const owner = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
+  const regular = !owner.isNil() && owner.activationPolicy === $.NSApplicationActivationPolicyRegular
   const path = owner.isNil() || owner.bundleURL.isNil() ? null : ObjC.unwrap(owner.bundleURL.path)
-  return { ...w.kCGWindowBounds, id: w.kCGWindowNumber, pid, path, layer: w.kCGWindowLayer,
+  return { ...w.kCGWindowBounds, id: w.kCGWindowNumber, pid, path, regular, layer: w.kCGWindowLayer,
     name: w.kCGWindowOwnerName, title: w.kCGWindowName || "" }
 })
 JSON.stringify({ active, windows })
+`
+
+// screencapture can fail for an obscured window. Core Graphics can read its
+// backing image directly, still restricted to the exact same window ID.
+const CAPTURE_WINDOW = `
+ObjC.import("AppKit")
+ObjC.import("CoreGraphics")
+function run([id, file]) {
+  const image = $.CGWindowListCreateImage($.CGRectNull, $.kCGWindowListOptionIncludingWindow,
+    Number(id), $.kCGWindowImageBoundsIgnoreFraming)
+  if (!image || !Number($.CGImageGetWidth(image))) throw Error("Window is unavailable")
+  const bitmap = $.NSBitmapImageRep.alloc.initWithCGImage(image)
+  const png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)
+  if (!png.writeToFileAtomically(file, true)) throw Error("Could not save the window")
+}
 `
 
 export async function macWindows(): Promise<{ active: number; windows: MacWindow[] }> {
@@ -49,7 +66,8 @@ export function windowToCapture(windows: MacWindow[], active: number, target: 'a
   // must never silently capture a different app if the active one has no window.
   return windows.find(
     w =>
-      w.layer === 0 &&
+      // Floating notes use NSFloatingWindowLevel (3), as do some system overlays.
+      (w.layer === 0 || (w.layer === 3 && w.regular)) &&
       (target === 'active' ? w.pid === active : w.pid !== process.pid) &&
       w.Width > 40 &&
       w.Height > 40 &&
@@ -67,9 +85,14 @@ export async function captureMacWindow(target: 'active' | 'recent') {
   const dir = await mkdtemp(join(tmpdir(), 'hexbot-window-'))
   try {
     const file = join(dir, 'window.png')
-    await run('/usr/sbin/screencapture', ['-x', '-o', '-l', String(window.id), '-t', 'png', file], {
-      timeout: 15000
-    })
+    const id = String(window.id)
+    const options = { timeout: 15000 }
+    try {
+      await run('/usr/sbin/screencapture', ['-x', '-o', '-l', id, '-t', 'png', file], options)
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 1)) throw error
+      await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', CAPTURE_WINDOW, id, file], options)
+    }
     let image = nativeImage.createFromPath(file)
     if (image.isEmpty()) throw new Error('Could not capture this window')
     const { width, height } = image.getSize()

@@ -49,6 +49,7 @@ export function WindowShortcut() {
           return
         }
 
+        setError('')
         await screen.showChat()
 
         if (!current()) {

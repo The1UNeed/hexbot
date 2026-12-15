@@ -24,7 +24,7 @@ interface FileCommentsState {
   /** Puts comments back, as a send that failed returns its draft. */
   restore: (chat: string, comments: FileComment[]) => void
   attach: (chat: string, file: File) => void
-  takeFiles: (chat: string) => File[]
+  takeFiles: (chat: string, include?: (file: File) => boolean) => File[]
 }
 
 let made = 0
@@ -69,11 +69,13 @@ export const useFileComments = create<FileCommentsState>()((set, get) => ({
     set(state => ({ outbox: { ...state.outbox, [chat]: [...(state.outbox[chat] ?? []), file] } }))
   },
 
-  takeFiles(chat) {
-    const taken = get().outbox[chat] ?? []
+  takeFiles(chat, include) {
+    const files = get().outbox[chat] ?? []
+    const taken = include ? files.filter(include) : files
 
     if (taken.length) {
-      set(state => ({ outbox: { ...state.outbox, [chat]: [] } }))
+      const remaining = include ? files.filter(file => !include(file)) : []
+      set(state => ({ outbox: { ...state.outbox, [chat]: remaining } }))
     }
 
     return taken

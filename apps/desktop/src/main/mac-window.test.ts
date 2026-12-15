@@ -7,6 +7,7 @@ const hexbot = {
   id: 1,
   pid: process.pid,
   layer: 0,
+  regular: true,
   X: 0,
   Y: 0,
   Width: 800,
@@ -15,11 +16,11 @@ const hexbot = {
   title: 'Chat'
 }
 const other = { ...hexbot, pid: process.pid + 1, id: 2, name: 'Notes', title: 'Trip' }
-const front = { ...other, id: 3, X: -900 }
+const front = { ...other, id: 3, X: -900, layer: 3 }
 const strip = { ...front, id: 4, Height: 25 }
-const windows = [hexbot, strip, { ...other, layer: 3 }, front, other]
+const windows = [hexbot, strip, { ...front, regular: false }, front, other]
 
-it('the menu skips Hexbot and the sharing indicator and takes the front window even on another display', () => {
+it('the menu skips Hexbot and system overlays but keeps floating app windows', () => {
   expect(windowToCapture(windows, hexbot.pid, 'recent')).toBe(front)
   expect(windowToCapture([hexbot], hexbot.pid, 'recent')).toBeUndefined()
 })

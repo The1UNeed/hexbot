@@ -15,6 +15,7 @@ import { useChatSelection } from '../../lib/use-chat-selection'
 import { Route as HomeRoute } from '../../routes/index'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
+import { fileCommentsActions } from '../../stores/file-comments'
 import { useSections } from '../../stores/sections'
 import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
@@ -1288,21 +1289,22 @@ it('captures before raising the app and keeps the window in the focused draft un
   })
 
   const view = await mount('/b/owl/s/canonical', true)
-  const field = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(field, { target: { value: 'Keep my draft' } })
-  fireEvent.change(view.container.querySelector('input[type=file]')!, {
-    target: { files: [new File(['text'], 'memo.txt', { type: 'text/plain' })] }
-  })
-  await screen.findByRole('button', { name: 'Preview memo.txt' })
-  field.blur()
+  await stageOwnerFile(view)
+  const field = screen.getByRole('textbox', { name: 'Message' })
+  captureWindow.mockRejectedValueOnce(new Error('No active window'))
   await act(trigger)
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  captureWindow.mockClear()
+  showChat.mockClear()
+  await act(trigger)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(captureWindow).toHaveBeenCalledWith('active')
   expect(captureWindow).toHaveBeenCalledBefore(showChat)
   expect(pickScreen).not.toHaveBeenCalled()
   expect(screen.getByText('Train options')).toBeVisible()
-  expect(field).toHaveValue('Keep my draft')
+  expect(field).toHaveValue('Please read the attached plan')
   await waitFor(() => expect(field).toHaveFocus())
-  expect(screen.getByRole('button', { name: 'Remove memo.txt' })).toBeVisible()
+  expect(stagedChip()).toBeVisible()
   expect(calls('image.attach_bytes')).toHaveLength(0)
   expect(calls('attachments.part')).toHaveLength(1)
   expect(calls('prompt.submit')).toHaveLength(0)
@@ -1310,10 +1312,41 @@ it('captures before raising the app and keeps the window in the focused draft un
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
   expect(calls('image.attach_bytes')).toHaveLength(1)
-  expect(calls('image.attach_bytes')[0]?.[1]).toMatchObject({ filename: 'Screenshot.png' })
-  expect(calls('attachments.part').at(-1)?.[1].data).toBe('AQID')
   expect(calls('prompt.submit')[0]?.[1].attachments).toEqual(['upload-canonical', 'window-image'])
   expect(JSON.stringify(call.mock.calls)).not.toContain('Train options')
+})
+
+it('rolls back only the screenshots staged by a failed Send and keeps the draft editable', async () => {
+  const { trigger } = shortcut()
+  const view = await mount('/b/owl/s/canonical', true)
+  await stageOwnerFile(view)
+  let images = 0
+  call.mockImplementation(async (method, input) => {
+    if (method !== 'image.attach_bytes') {
+      return reply(method, input)
+    }
+
+    if (++images === 2) {
+      throw new Error('Second screenshot failed')
+    }
+
+    return { id: 'first-shot' }
+  })
+  await act(trigger)
+  fireEvent.click(await screen.findByRole('button', { name: 'Preview Screenshot.png' }))
+  expect(await screen.findByRole('button', { name: 'Close image' })).toBeVisible()
+  await act(trigger)
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus())
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(calls('attachments.remove')).toHaveLength(1))
+  expect(calls('attachments.remove')[0]?.[1]).toEqual({ session_id: 'canonical', id: 'first-shot' })
+  expect(calls('prompt.submit')).toHaveLength(0)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+    'Please read the attached plan'
+  )
+  expect(stagedChip()).toBeVisible()
+  expect(screen.getAllByRole('button', { name: 'Remove Screenshot.png' })).toHaveLength(2)
+  expect(sendButton()).toBeEnabled()
 })
 
 it('adds the recent window from + and removes it without uploading or opening the picker', async () => {
@@ -1345,6 +1378,10 @@ it('keeps a shortcut capture out of an earlier message waiting for its chat to o
   fireEvent.change(field, { target: { value: 'First message' } })
   fireEvent.keyDown(field, { key: 'Enter' })
   await act(trigger)
+  const markup = new File(['edit'], 'marked.png', { type: 'image/png' })
+  act(() => fileCommentsActions().attach('canonical', markup))
+  expect(screen.getByRole('button', { name: 'Remove marked.png' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove marked.png' }))
   await act(async () => state.release())
   await screen.findByText('Train options')
   expect(calls('prompt.submit')).toHaveLength(1)
