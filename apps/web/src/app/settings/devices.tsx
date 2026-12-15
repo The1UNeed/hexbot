@@ -55,7 +55,8 @@ import {
   scopeWarning,
   sharedServices,
   signInCaption,
-  watchActivity
+  watchActivity,
+  watchDevicePresence
 } from '../../lib/device-directory'
 import { rpcCall } from '../../lib/rpc'
 import type { AccessMode, DeviceService } from '../../lib/types'
@@ -904,15 +905,7 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [tab, setTab] = useState('Sharing')
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) {
-        void refreshPresence()
-      }
-    }, 8000)
-
-    return () => window.clearInterval(timer)
-  }, [refreshPresence])
+  useEffect(() => watchDevicePresence(refreshPresence), [refreshPresence])
   const entries = deviceDirectory(computers ?? [], devices ?? [], services)
   const { main: found, other } = directorySections(entries, query)
   const [expanded, setExpanded] = useState(false)
@@ -937,8 +930,8 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
             active && 'hidden @min-[720px]:block'
           )}
         >
-          <div className="flex items-center justify-between gap-2 border-b border-foreground/10 p-3">
-            <label className="relative min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/10 p-3">
+            <label className="relative min-w-0 grow basis-40">
               <Search className="absolute top-1/2 left-3 -translate-y-1/2 text-muted" size={14} />
               <Input
                 aria-label="Find a device"
@@ -1026,7 +1019,7 @@ export function Devices({ controls }: { controls: (entry: DeviceEntry) => ReactN
         {active && (
           <section
             aria-label={active.name + ' details'}
-            className="min-w-0 space-y-4 @min-[720px]:max-h-[520px] @min-[720px]:overflow-y-auto"
+            className="min-w-0 space-y-4 @min-[720px]:max-h-[520px] @min-[720px]:overflow-y-auto @min-[720px]:px-1"
             key={active.id}
           >
             <div className="flex items-center gap-3 px-1">

@@ -1,24 +1,27 @@
-import { ArrowUp, ChevronRight, Folder, Monitor } from 'lucide-react'
+import { ArrowUp, ChevronRight, Folder, Monitor, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { Dialog } from '../../components/ui/dialog'
 import { Input } from '../../components/ui/input'
+import { ScrollArea } from '../../components/ui/scroll-area'
 import { computersList } from '../../lib/api'
 import { getBridge } from '../../lib/bridge'
 import { canOfferComputer, offerThisComputer } from '../../lib/computer-endpoint'
 import {
   deviceCaption,
   deviceDirectory,
-  type DeviceEntry,
   deviceHint,
+  devicePickerNote,
   findDevices,
+  findFolders,
   folderGrant,
   folderHint,
   folderNotice,
   type FolderPage,
   folderPath,
-  offeredFolders
+  offeredFolders,
+  watchDevicePresence
 } from '../../lib/device-directory'
 import { rpcCall } from '../../lib/rpc'
 import type { Bot } from '../../lib/types'
@@ -42,13 +45,22 @@ export function ResourceDialog({
   const [remote, setRemote] = useState<FolderPage>()
   const page = remote ?? host
   const picker = getBridge()?.computer?.pickFolder
-  const [devices, setDevices] = useState<DeviceEntry[]>([])
+  const directory = useComputers()
+  const { refresh, refreshPresence } = directory
+  const connects = useConnection(s => s.connects)
+  const [loaded, setLoaded] = useState(false)
   const [path, setPath] = useState<string>()
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const current = useConnection(s => s.target)
   const folder = kind === 'folder'
+  useEffect(() => {
+    if (!folder && current === target) {
+      return watchDevicePresence(refreshPresence)
+    }
+  }, [current, folder, refreshPresence, target])
+
   useEffect(() => {
     let live = true
 
@@ -76,10 +88,10 @@ export function ResourceDialog({
           setPage(result)
         }
       } else {
-        const result = await computersList()
+        await refresh()
 
         if (live) {
-          setDevices(deviceDirectory(result.computers, result.devices ?? [], result.services ?? []))
+          setLoaded(true)
         }
       }
     }
@@ -93,7 +105,7 @@ export function ResourceDialog({
     return () => {
       live = false
     }
-  }, [current, folder, path, target])
+  }, [connects, current, folder, path, refresh, target])
 
   const open = (next: string) => {
     if (next === page?.path) {
@@ -163,16 +175,23 @@ export function ResourceDialog({
     }
   }
 
+  const searchLabel = folder ? 'Find a folder' : 'Find a device'
+  const ready = loaded && directory.answered === connects && !directory.older
+
+  const devices = ready
+    ? deviceDirectory(directory.computers ?? [], directory.devices ?? [], directory.services)
+    : []
+
+  const found = findDevices(devices, query)
+  const folders = page && findFolders(page, query)
+  const failure = folder ? error : directory.older ? directory.error : directory.listFailed?.message
+
   const row =
-    'hex-focus flex items-center gap-3 w-full px-3 py-2.5 text-left rounded-lg hover:bg-foreground/[0.06]'
+    'hex-focus flex items-center gap-3 w-full px-3 py-2.5 text-left rounded-lg enabled:hover:bg-foreground/[0.06] disabled:text-muted'
 
   return (
     <Dialog
-      description={
-        folder
-          ? page?.name
-          : 'Give ' + bot.display_name + ' a target for this message. Permissions stay the same.'
-      }
+      description={folder ? page?.name : devicePickerNote}
       onOpenChange={v => {
         if (!v) {
           close()
@@ -182,12 +201,12 @@ export function ResourceDialog({
       title={folder ? 'Share a folder' : 'Choose a device'}
     >
       {current !== target ? (
-        <p>Connection changed. Reopen this chat.</p>
+        <p className="px-6 pb-5">Connection changed. Reopen this chat.</p>
       ) : (
-        <div className="space-y-3">
-          {error && (
+        <div className="space-y-3 px-6 pt-1 pb-5">
+          {failure && (
             <p className="text-danger" role="alert">
-              {error}
+              {failure}
             </p>
           )}
           {folder && !remote && (roots.length > 0 || (picker && canOfferComputer())) && (
@@ -233,60 +252,79 @@ export function ResourceDialog({
           )}
           {!remote && (
             <>
-              <Input
-                aria-label={folder ? 'Find a folder' : 'Find a device'}
-                onChange={e => setQuery(e.target.value)}
-                placeholder={folder ? 'Find a folder' : 'Find a device'}
-                value={query}
-              />
-              <div className="max-h-[35vh] overflow-y-auto">
+              <label className="relative block">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted"
+                  size={15}
+                />
+                <Input
+                  aria-label={searchLabel}
+                  className="rounded-full pl-9"
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder={searchLabel}
+                  value={query}
+                />
+              </label>
+              <ScrollArea className="-mx-1 max-h-[45dvh]" viewportClassName="p-1">
                 {folder
-                  ? page?.entries
-                      .filter(name => name.toLowerCase().includes(query.trim().toLowerCase()))
-                      .map(name => (
-                        <button
-                          className={row}
-                          disabled={saving}
-                          key={name}
-                          onClick={() => open(folderPath(page, name))}
-                          type="button"
-                        >
-                          <Folder className="shrink-0 text-muted" size={17} />
-                          <span className="flex-1 truncate">{name.slice(0, -1)}</span>
-                          <ChevronRight size={14} />
-                        </button>
-                      ))
-                  : findDevices(devices, query).map(device => (
+                  ? page &&
+                    folders?.map(name => (
                       <button
                         className={row}
+                        disabled={saving}
+                        key={name}
+                        onClick={() => open(folderPath(page, name))}
+                        type="button"
+                      >
+                        <Folder className="shrink-0 text-muted" size={17} />
+                        <span className="flex-1 truncate">{name.slice(0, -1)}</span>
+                        <ChevronRight size={14} />
+                      </button>
+                    ))
+                  : found.map(device => (
+                      <button
+                        className={row}
+                        disabled={!device.online}
                         key={device.id}
                         onClick={() => insert(deviceHint(device))}
                         type="button"
                       >
-                        <Monitor size={16} />
-                        <span className="flex-1 truncate">{device.name}</span>
-                        <span className="text-muted">{deviceCaption(device, devices)}</span>
+                        <Monitor className="shrink-0" size={16} />
+                        <span className="flex min-w-0 flex-1 flex-col @min-[420px]:flex-row @min-[420px]:items-center @min-[420px]:gap-2">
+                          <span className="flex-1 truncate">{device.name}</span>
+                          <span className="text-[length:var(--text-secondary)] text-muted">
+                            {deviceCaption(device, devices)}
+                          </span>
+                        </span>
                       </button>
                     ))}
-                {folder && page && !page.entries.length && (
-                  <p className="px-3 py-4 text-muted">No subfolders</p>
+                {folders?.length === 0 && (
+                  <p className="px-3 py-4 text-muted" role="status">
+                    {page?.entries.length ? 'No matching folders' : 'No subfolders'}
+                  </p>
                 )}
-              </div>
+                {!folder && !failure && !found.length && (
+                  <p className="px-3 py-4 text-muted" role="status">
+                    {ready ? 'No matching devices' : 'Loading devices…'}
+                  </p>
+                )}
+              </ScrollArea>
             </>
           )}
           {folder && page && (
-            <p className="text-[length:var(--text-secondary)] text-muted">
+            <p className="text-[length:var(--text-secondary)] wrap-anywhere text-muted">
               {page.shareable
                 ? folderNotice(page, bot.name, bot.display_name)
                 : 'Open a subfolder to share it.'}
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button onClick={close} variant="ghost">
               Cancel
             </Button>
             {folder && (
               <Button
+                className="h-auto max-w-full min-h-[36px] py-1.5 wrap-anywhere whitespace-normal"
                 disabled={!page?.shareable || saving}
                 onClick={() => void share()}
                 variant="primary"

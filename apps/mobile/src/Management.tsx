@@ -34,7 +34,8 @@ import {
   accessMode,
   deviceDirectory,
   type DeviceEntry,
-  serviceDevices
+  serviceDevices,
+  watchDevicePresence
 } from '../../web/src/lib/device-directory'
 import {
   Activity,
@@ -460,8 +461,7 @@ function Computers({
   const all = currentComputers(listed, mobile.computers)
   useEffect(() => {
     if (!active || offline || !mobile.devices) return
-    const timer = setInterval(() => void mobile.refreshDevicePresence(), 8000)
-    return () => clearInterval(timer)
+    return watchDevicePresence(mobile.refreshDevicePresence)
   }, [active, offline, mobile.connects, mobile.devices])
   // What actions left the user to do (Forget on a computer that didn't
   // confirm): kept for this daemon until each one's OK, wherever the user

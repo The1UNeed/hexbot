@@ -88,7 +88,7 @@ export function ConnectorsTab({ bot, initialConnector }: { bot: Bot; initialConn
         Connectors
       </Heading>
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        <label className="relative min-w-0 flex-1">
+        <label className="relative min-w-0 flex-1 basis-52">
           <Search
             className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted"
             size={15}
@@ -101,12 +101,12 @@ export function ConnectorsTab({ bot, initialConnector }: { bot: Bot; initialConn
             value={query}
           />
         </label>
-        <div className="flex gap-1.5" role="tablist">
+        <div className="flex flex-wrap gap-1.5" role="tablist">
           {FILTERS.map(item => (
             <button
               aria-selected={filter === item.id}
               className={cn(
-                'h-[30px] rounded-full px-3 text-[length:var(--text-secondary)] whitespace-nowrap transition-colors',
+                'max-w-full min-h-[30px] rounded-full px-3 py-1 text-[length:var(--text-secondary)] wrap-anywhere transition-colors',
                 filter === item.id
                   ? 'bg-foreground text-background'
                   : 'bg-foreground/[0.07] text-foreground hover:bg-foreground/[0.11]'

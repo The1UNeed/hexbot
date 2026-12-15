@@ -274,6 +274,9 @@ export function deviceHint(entry: DeviceEntry) {
   return 'Use ' + JSON.stringify(entry.name) + ' (' + entry.id + ') for this message. '
 }
 
+export const devicePickerNote =
+  'Choose an online device for this message. Permissions stay the same.'
+
 export function deviceCaption(entry: DeviceEntry, devices?: DeviceEntry[]) {
   const role = entry.id === 'host' ? 'Runs Hexbot' : entry.id === 'vm' ? 'Linux desktop' : entry.os
 
@@ -293,12 +296,23 @@ export function findDevices(entries: DeviceEntry[], search: string) {
 
   return query
     ? entries.filter(entry =>
-        [entry.name, entry.os, deviceCaption(entry), ...sharedServices(entry)]
+        [entry.name, entry.os, deviceCaption(entry, entries), ...sharedServices(entry)]
           .join(' ')
           .toLowerCase()
           .includes(query)
       )
     : entries
+}
+
+/** A paired client can come and go without changing any shared services. */
+export function watchDevicePresence(refresh: () => Promise<void>) {
+  const timer = setInterval(() => {
+    if (typeof document === 'undefined' || !document.hidden) {
+      void refresh()
+    }
+  }, 8000)
+
+  return () => clearInterval(timer)
 }
 
 export const scopeWarning =
@@ -404,6 +418,12 @@ export interface FolderPage {
   full: string[]
   shareable: boolean
   identity: string[]
+}
+
+export function findFolders(page: FolderPage, search: string) {
+  const query = search.trim().toLowerCase()
+
+  return page.entries.filter(name => name.toLowerCase().includes(query))
 }
 
 export function folderNotice(page: FolderPage, bot: string, displayName: string) {

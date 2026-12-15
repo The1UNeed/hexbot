@@ -6,16 +6,19 @@ import {
   deviceDirectory,
   deviceCaption,
   deviceHint,
+  devicePickerNote,
   findDevices,
+  findFolders,
   type FolderPage,
   folderGrant,
   folderHint,
   folderNotice,
   folderPath,
-  offeredFolders
+  offeredFolders,
+  watchDevicePresence
 } from '../../../web/src/lib/device-directory'
 import type { useMobile } from '../core/useMobile'
-import { Banner, Button, Field, Group, ModalSheet, Row, Text, useTheme } from '../ui'
+import { Banner, Button, Group, ModalSheet, Row, SearchField, Text, useTheme } from '../ui'
 type Mobile = ReturnType<typeof useMobile>
 
 export function ResourceSheet({
@@ -42,7 +45,12 @@ export function ResourceSheet({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [current] = useState(() => mobile.sameSession())
+  const [loaded, setLoaded] = useState(false)
   const folder = kind === 'folder'
+  useEffect(() => {
+    if (folder || mobile.connection !== 'connected' || !mobile.devices) return
+    return watchDevicePresence(mobile.refreshDevicePresence)
+  }, [folder, mobile.connection, mobile.connects, mobile.devices])
   useEffect(() => {
     let live = true
     const load = async () => {
@@ -55,7 +63,10 @@ export function ResourceSheet({
           path
         })
         if (live && current()) setPage(next)
-      } else await mobile.loadComputers()
+      } else {
+        await mobile.loadComputers().catch(() => {})
+        if (live && current()) setLoaded(true)
+      }
     }
     void load().catch(e => {
       if (live) setError(String(e))
@@ -63,7 +74,7 @@ export function ResourceSheet({
     return () => {
       live = false
     }
-  }, [path, folder, current])
+  }, [path, folder, current, mobile.connects])
   const open = (next: string) => {
     setPath(next)
     setPage(undefined)
@@ -81,11 +92,20 @@ export function ResourceSheet({
       setBusy(false)
     }
   }
-  const devices = deviceDirectory(
-    mobile.computers ?? [],
-    mobile.devices ?? [],
-    mobile.deviceServices
-  )
+  const listed = mobile.computersListed
+  const ready = loaded && listed === 'listed'
+  const failure = folder
+    ? error
+    : typeof listed === 'object'
+      ? listed.error
+      : listed === 'older'
+        ? 'Update Hexbot to choose a device.'
+        : ''
+  const devices = ready
+    ? deviceDirectory(mobile.computers ?? [], mobile.devices ?? [], mobile.deviceServices)
+    : []
+  const found = findDevices(devices, query)
+  const folders = page && findFolders(page, query)
   return (
     <ModalSheet
       visible
@@ -93,7 +113,7 @@ export function ResourceSheet({
       testID="resource-sheet"
       onClose={close}
     >
-      {error ? <Banner tone="danger" testID="resource-error" message={error} /> : null}
+      {failure ? <Banner tone="danger" testID="resource-error" message={failure} /> : null}
       {folder && !remote && roots.length ? (
         <Group title="On other computers">
           {roots.map(item => (
@@ -146,10 +166,8 @@ export function ResourceSheet({
         </View>
       ) : null}
       {!remote && (
-        <>
-          <Field
-            hideLabel
-            label="Search"
+        <View style={{ gap: 12 }}>
+          <SearchField
             placeholder={folder ? 'Find a folder' : 'Find a device'}
             value={query}
             onChangeText={setQuery}
@@ -157,9 +175,8 @@ export function ResourceSheet({
           />
           {folder ? (
             <Group>
-              {page?.entries
-                .filter(n => n.toLowerCase().includes(query.trim().toLowerCase()))
-                .map(n => (
+              {page &&
+                folders?.map(n => (
                   <Row
                     key={n}
                     title={n.slice(0, -1)}
@@ -170,21 +187,32 @@ export function ResourceSheet({
                     onPress={() => open(folderPath(page, n))}
                   />
                 ))}
+              {folders?.length === 0 && (
+                <Text style={{ padding: 16 }} tone="muted">
+                  {page?.entries.length ? 'No matching folders' : 'No subfolders'}
+                </Text>
+              )}
             </Group>
           ) : (
-            <Group footer="The device name and ID go in this message. Permissions stay the same.">
-              {findDevices(devices, query).map(entry => (
+            <Group footer={devicePickerNote}>
+              {found.map(entry => (
                 <Row
                   key={entry.id}
                   title={entry.name}
                   subtitle={deviceCaption(entry, devices)}
                   testID={'choose-' + entry.id}
+                  disabled={!entry.online}
                   onPress={() => insert(deviceHint(entry))}
                 />
               ))}
+              {!failure && !found.length && (
+                <Text style={{ padding: 16 }} tone="muted">
+                  {ready ? 'No matching devices' : 'Loading devices…'}
+                </Text>
+              )}
             </Group>
           )}
-        </>
+        </View>
       )}
     </ModalSheet>
   )

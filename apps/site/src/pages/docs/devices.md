@@ -36,7 +36,9 @@ Turn off **Allow bots to use this device** to pause all bots at once. You can re
 
 ## Ask from chat
 
-Choose **+**, then **Choose a device** to add its name and ID to your draft. This gives the bot a target for that message. For example, ask for nearby restaurants and let the bot get your location from your iPhone while you chat on your laptop.
+Choose **+**, then **Choose a device** to add an online device’s name and ID to your draft. This tells the bot which device to use for that message without changing permissions. For example, ask for nearby restaurants and let the bot get your location from your iPhone while you chat on your laptop.
+
+You can search for an offline device, but you can’t select it until it reconnects. Open Hexbot on that device and keep the picker open. The list updates automatically.
 
 When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Calendar and Health. A phone sharing Calendar supplies its time zone so the default week starts at midnight there. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
 
