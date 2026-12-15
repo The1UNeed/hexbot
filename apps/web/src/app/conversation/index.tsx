@@ -934,11 +934,8 @@ export function TurnStatus({
   messages: TranscriptMessage[]
   working?: boolean
 }) {
-  const live = messages.findLast(
-    message =>
-      message.role === 'assistant' &&
-      (message.streaming || message.toolCalls.some(call => call.status === 'running'))
-  )
+  // The newest message still at work says what the bot is doing.
+  const live = messages.findLast(message => message.role === 'assistant' && isWorking(message))
 
   // A live face shows what the bot feels over what it is doing.
   const emotion = useEmotion(live?.streaming ? bot?.name : undefined)
@@ -953,16 +950,22 @@ export function TurnStatus({
     />
   )
 
-  // A message that only waits on a teammate leaves the line to its ask row.
   if (live) {
-    return isWorking(live) ? (
+    return (
       <div className="flex pt-1">
         <LiveStatus face={face} message={live} name={name} />
       </div>
-    ) : null
+    )
   }
 
-  if (!(checking || working)) {
+  // A turn that only waits on a teammate leaves the line to its ask row.
+  if (
+    !(checking || working) ||
+    messages.some(
+      message =>
+        message.role === 'assistant' && message.toolCalls.some(call => call.status === 'running')
+    )
+  ) {
     return null
   }
 
@@ -2021,10 +2024,6 @@ const botBefore = (timeline: TimelineItem[], position: number) => {
     // Earlier words stay in parts when the last step only used a tool.
     if (bubbleShown(message) || message.parts?.some(part => part.trim())) {
       return !message.streaming
-    }
-
-    if (message.attachments.length) {
-      return false
     }
   }
 
