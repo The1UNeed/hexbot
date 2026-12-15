@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS chat_pushes(
  section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
  message_id TEXT NOT NULL, created_at REAL NOT NULL, due_at REAL NOT NULL,
  pending_devices TEXT, PRIMARY KEY(section_id,message_id));
+-- Keep the pending alert tied to the exact room event, just as a chat
+-- alert belongs to its section.
+CREATE TABLE IF NOT EXISTS room_pushes(
+ room_id TEXT NOT NULL, seq INTEGER NOT NULL, created_at REAL NOT NULL,
+ due_at REAL NOT NULL, pending_devices TEXT, notification TEXT NOT NULL,
+ PRIMARY KEY(room_id,seq),
+ FOREIGN KEY(room_id,seq) REFERENCES room_events(room_id,seq) ON DELETE CASCADE);
 -- Reactions: one emoji on a message in a bot's chat (reactions.rs). by_bot is
 -- the bot that left it, '' for the user. offered counts the times a user's
 -- reaction was handed to the chat's next turn; noted_at: Pi took it.

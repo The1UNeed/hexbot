@@ -156,10 +156,11 @@ Questions and approvals get 30 seconds for you to answer.
 These alerts keep the bot’s name and message private. The app icon shows
 your unread count.
 
-If Hex Connect cannot accept a notification for an unread reply, a heartbeat
-or a scheduled job's message, the daemon retries for up to six hours, even
-after a restart. Reading the reply on any client stops its retries. A chat
-behind a settings page or on a disconnected phone stays unread.
+If Hex Connect cannot deliver an alert for a chat or room message, the
+daemon retries for up to six hours, even after a restart. It skips phones
+that already received the alert. Reading a reply on any device stops its
+retries. For a room question, answering it stops the retries. A chat behind
+a settings page or on a disconnected phone stays unread.
 
 Each bot's checklist is under
 Heartbeat in its profile. The app does not

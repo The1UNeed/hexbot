@@ -374,24 +374,47 @@ fn post(
         // chat shows it under its history row id.
         json!({"bot":bot,"section_id":section,"id":id,"row_id":row_id,"timestamp":now,"text":message,"notification":notification,"notice_id":id}),
     );
-    push_later(home, &section, &id, REPLY_PUSH_DELAY);
+    push_later(home, Push::Chat(section.clone(), id), REPLY_PUSH_DELAY);
     Ok(json!({"sent":true,"section":section}))
+}
+
+/// Each queue has its own foreign key. Claim, backoff, per-phone retry
+/// and expiry are the same for both.
+#[derive(Debug, PartialEq)]
+enum Push {
+    Chat(String, String),
+    Room(String, i64),
+}
+
+impl Push {
+    // Only these fixed SQL identifiers are interpolated. All values are bound.
+    fn key(&self) -> (&'static str, &'static str, &str, &dyn rusqlite::ToSql) {
+        match self {
+            Self::Chat(section, id) => (
+                "chat_pushes",
+                "section_id=?1 AND message_id=?2",
+                section,
+                id,
+            ),
+            Self::Room(room, seq) => ("room_pushes", "room_id=?1 AND seq=?2", room, seq),
+        }
+    }
 }
 
 /// Phones get a push with no message text: Connect relays it, and chat never
 /// passes through Connect. The bot's Notify me switch silences it, as it does
 /// the app's notifications; the message still lands in the chat.
-fn push_later(home: &Path, section: &str, message: &str, delay: Duration) {
+fn push_later(home: &Path, push: Push, delay: Duration) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    let (home, section, message) = (home.to_owned(), section.to_owned(), message.to_owned());
+    let home = home.to_owned();
     handle.spawn(async move {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
         let result = async {
-            let tickets = send_push(&home, &section, &message, common::now()).await?;
+            let tickets = send_push(&home, &push, common::now()).await?;
             forget_removed_apps(&home, tickets).await
         };
         if let Err(error) = result.await {
@@ -433,65 +456,89 @@ async fn forget_removed_apps(home: &Path, tickets: Vec<Value>) -> Result<()> {
 /// Claim a push before contacting Connect. A second worker sees a future due
 /// time. A crash leaves the push for the scheduler to try again. Recheck the
 /// chat, notification setting and current tokens on every attempt.
-async fn send_push(home: &Path, section: &str, message: &str, now: f64) -> Result<Vec<Value>> {
-    let (created, owner, targets, badge) = {
+async fn send_push(home: &Path, push: &Push, now: f64) -> Result<Vec<Value>> {
+    let (created, owner, targets, badge, opens) = {
         let conn = db::open(home)?;
+        let (table, key, conversation, id) = push.key();
         let claimed: Option<(f64, Option<String>, String)> = conn
             .query_row(
-                "UPDATE chat_pushes SET due_at=?1+MIN(?2,MAX(60,?1-created_at))
-             WHERE section_id=?3 AND message_id=?4 AND due_at<=?1 AND created_at>?5
-             RETURNING created_at,pending_devices,notification",
-                params![now, PUSH_RETRY_MAX, section, message, now - PUSH_GRACE],
+                &format!(
+                    "UPDATE {table} SET due_at=?3+MIN(?4,MAX(60,?3-created_at))
+             WHERE {key} AND due_at<=?3 AND created_at>?5
+             RETURNING created_at,pending_devices,notification"
+                ),
+                params![conversation, id, now, PUSH_RETRY_MAX, now - PUSH_GRACE],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         let Some((created, pending, notification)) = claimed else {
             return Ok(vec![]);
         };
-        let owner = if message.is_empty() || message.starts_with("reply-") {
-            unread_reply(&conn, section, Some(created))?
-        } else {
-            card_owner(&conn, section)?
+        let (owner, opens, notice) = match push {
+            Push::Chat(section, message) => {
+                let owner = if message.is_empty() || message.starts_with("reply-") {
+                    unread_reply(&conn, section, Some(created))?
+                } else {
+                    card_owner(&conn, section)?
+                };
+                (owner, Opens::Section(section), message.clone())
+            }
+            Push::Room(room, seq) => {
+                let bot: Option<String> = conn
+                    .query_row(
+                        "SELECT actor_id FROM room_events WHERE room_id=? AND seq=?",
+                        params![room, seq],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(bot) = bot else { return Ok(vec![]) };
+                let owner = if notification == "ask" {
+                    room_wait_owner(&conn, room, &bot, *seq)?
+                } else {
+                    unread_room_owner(&conn, room, &bot, *seq)?
+                };
+                (owner, Opens::Room(room), format!("room-{seq}"))
+            }
         };
         let Some(owner) = owner else {
-            finish_push(&conn, section, message, created, &[])?;
+            finish_push(&conn, push, created, &[])?;
             return Ok(vec![]);
         };
-        let mut targets = phones(&conn, &owner, &notification, message)?;
+        let mut targets = phones(&conn, &owner, &notification, &notice)?;
         if let Some(pending) = pending {
             let devices: Vec<String> = serde_json::from_str(&pending)
                 .map_err(|_| Error::new(5200, "Invalid queued phone ids"))?;
             targets.retain(|t| devices.iter().any(|id| t["device"] == *id));
         }
         if targets.is_empty() {
-            finish_push(&conn, section, message, created, &[])?;
+            finish_push(&conn, push, created, &[])?;
             return Ok(vec![]);
         }
         let badge = unread_total(&conn, &owner)?;
-        (created, owner, targets, badge)
+        (created, owner, targets, badge, opens)
     };
-    let sent = wake(home, &owner, &targets, Some(Opens::Section(section)), badge).await?;
-    finish_push(&db::open(home)?, section, message, created, &sent.retry)?;
+    let sent = wake(home, &owner, &targets, Some(opens), badge).await?;
+    finish_push(&db::open(home)?, push, created, &sent.retry)?;
     Ok(sent.tickets)
 }
 
 /// A late acknowledgement for one reply must never clear a newer reply.
 fn finish_push(
     conn: &rusqlite::Connection,
-    section: &str,
-    message: &str,
+    push: &Push,
     created: f64,
     retry: &[String],
 ) -> Result<()> {
+    let (table, key, conversation, id) = push.key();
     if retry.is_empty() {
         conn.execute(
-            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=? AND created_at=?",
-            params![section, message, created],
+            &format!("DELETE FROM {table} WHERE {key} AND created_at=?3"),
+            params![conversation, id, created],
         )?;
     } else {
         conn.execute(
-            "UPDATE chat_pushes SET pending_devices=? WHERE section_id=? AND message_id=? AND created_at=?",
-            params![json!(retry).to_string(), section, message, created],
+            &format!("UPDATE {table} SET pending_devices=?4 WHERE {key} AND created_at=?3"),
+            params![conversation, id, created, json!(retry).to_string()],
         )?;
     }
     Ok(())
@@ -837,7 +884,11 @@ pub(crate) fn queue_reply(
 }
 
 pub(crate) fn push_reply_later(home: &Path, section: &str, now: f64) {
-    push_later(home, section, &reply_id(now), REPLY_PUSH_DELAY);
+    push_later(
+        home,
+        Push::Chat(section.into(), reply_id(now)),
+        REPLY_PUSH_DELAY,
+    );
 }
 
 /// A later turn also stamps done_at. Check that the original row survived
@@ -897,46 +948,41 @@ fn room_card_owner(conn: &rusqlite::Connection, stored: &str) -> Result<Option<(
     .and_then(|row| Some((row["owner_id"].as_str()?.to_owned(), row["id"].as_str()?.to_owned()))))
 }
 
-/// Ordinary room replies wait for a read, questions for an answer.
-pub(crate) fn push_room_later(
-    home: &Path,
+/// Store the push in the event transaction. A restart can lose the fast
+/// timer, but the scheduler still has the question or unread reply.
+pub(crate) fn queue_room_push(
+    conn: &rusqlite::Connection,
     room: &str,
-    bot: &str,
-    trigger: i64,
-    kind: &'static str,
-) {
-    let waiting = kind == "ask";
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return;
+    event: &Value,
+) -> Result<Option<(i64, Duration)>> {
+    let Some(kind @ ("message" | "done" | "ask" | "stopped")) =
+        event["payload"]["notification"].as_str()
+    else {
+        return Ok(None);
     };
-    let (home, room, bot) = (home.to_owned(), room.to_owned(), bot.to_owned());
-    handle.spawn(async move {
-        tokio::time::sleep(if waiting {
-            CARD_PUSH_DELAY
-        } else {
-            REPLY_PUSH_DELAY
-        })
-        .await;
-        let result = async {
-            let (owner, targets, badge) = {
-                let conn = db::open(&home)?;
-                let owner = if waiting {
-                    room_wait_owner(&conn, &room, &bot, trigger)?
-                } else {
-                    unread_room_owner(&conn, &room, &bot, trigger)?
-                };
-                let Some(owner) = owner else { return Ok(()) };
-                let targets = phones(&conn, &owner, kind, &format!("room-{trigger}"))?;
-                let badge = unread_total(&conn, &owner)?;
-                (owner, targets, badge)
-            };
-            let delivery = wake(&home, &owner, &targets, Some(Opens::Room(&room)), badge).await?;
-            forget_removed_apps(&home, delivery.tickets).await
-        };
-        if let Err(error) = result.await {
-            eprintln!("Room push: {}", error.message);
-        }
-    });
+    let seq = if event["kind"] == "waiting.human" {
+        // A legacy question was classified only when the room paused.
+        event["payload"]["trigger_seq"].as_i64().unwrap()
+    } else {
+        event["seq"].as_i64().unwrap()
+    };
+    let delay = if kind == "ask" {
+        CARD_PUSH_DELAY
+    } else {
+        REPLY_PUSH_DELAY
+    };
+    let created = event["created_at"].as_f64().unwrap();
+    conn.execute(
+        "INSERT INTO room_pushes(room_id,seq,created_at,due_at,notification) VALUES (?,?,?,?,?)",
+        params![room, seq, created, created + delay.as_secs_f64(), kind],
+    )?;
+    Ok(Some((seq, delay)))
+}
+
+pub(crate) fn push_room_later(home: &Path, room: &str, pending: Option<(i64, Duration)>) {
+    if let Some((seq, delay)) = pending {
+        push_later(home, Push::Room(room.into(), seq), delay);
+    }
 }
 
 fn unread_room_owner(
@@ -1068,16 +1114,25 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
 
 /// Pushes still due: Connect did not take them, or the daemon stopped before
 /// sending. One older than PUSH_GRACE is dropped, not sent late.
-fn due_pushes(conn: &rusqlite::Connection, now: f64) -> Result<Vec<(String, String)>> {
-    conn.execute(
-        "DELETE FROM chat_pushes WHERE created_at<=?",
-        [now - PUSH_GRACE],
-    )?;
+fn due_pushes(conn: &rusqlite::Connection, now: f64) -> Result<Vec<Push>> {
+    for table in ["chat_pushes", "room_pushes"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE created_at<=?"),
+            [now - PUSH_GRACE],
+        )?;
+    }
     Ok(conn
         .prepare(
-            "SELECT section_id,message_id FROM chat_pushes WHERE due_at<=? ORDER BY created_at",
+            "SELECT section_id,message_id,NULL,created_at FROM chat_pushes WHERE due_at<=?1
+             UNION ALL SELECT room_id,NULL,seq,created_at FROM room_pushes WHERE due_at<=?1
+             ORDER BY created_at",
         )?
-        .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([now], |row| {
+            Ok(match row.get::<_, Option<i64>>(2)? {
+                Some(seq) => Push::Room(row.get(0)?, seq),
+                None => Push::Chat(row.get(0)?, row.get(1)?),
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1264,8 +1319,8 @@ impl Dreaming {
             "DELETE FROM heartbeat_messages WHERE created_at<?",
             [now - RETENTION],
         )?;
-        for (section, message) in due_pushes(&conn, now)? {
-            push_later(&self.home, &section, &message, Duration::ZERO);
+        for push in due_pushes(&conn, now)? {
+            push_later(&self.home, push, Duration::ZERO);
         }
         if settings::get(&self.home)?["heartbeat_enabled"] != true {
             return Ok(());
@@ -1678,15 +1733,18 @@ mod tests {
         assert!(queue_reply(&conn, "chat", 6., "done").unwrap());
         assert_eq!(
             due_pushes(&conn, 10.).unwrap(),
-            vec![("chat".into(), reply_id(5.)), ("chat".into(), reply_id(6.))]
+            vec![
+                Push::Chat("chat".into(), reply_id(5.)),
+                Push::Chat("chat".into(), reply_id(6.))
+            ]
         );
-        finish_push(&conn, "chat", &reply_id(5.), 5., &[]).unwrap();
+        finish_push(&conn, &Push::Chat("chat".into(), reply_id(5.)), 5., &[]).unwrap();
         assert!(due_pushes(&conn, 9.).unwrap().is_empty());
         assert_eq!(
             due_pushes(&conn, 10.).unwrap(),
-            vec![("chat".into(), reply_id(6.))]
+            vec![Push::Chat("chat".into(), reply_id(6.))]
         );
-        finish_push(&conn, "chat", &reply_id(6.), 6., &[]).unwrap();
+        finish_push(&conn, &Push::Chat("chat".into(), reply_id(6.)), 6., &[]).unwrap();
         assert!(due_pushes(&conn, 10.).unwrap().is_empty());
     }
 
@@ -1700,7 +1758,7 @@ mod tests {
         let conn = db::open(home.path()).unwrap();
         assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
         *relay.data.bad.lock().await = true;
-        send_push(home.path(), "chat", &reply_id(5.), 9.)
+        send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 9.)
             .await
             .unwrap();
         let (body, _) = relay.event(PATH).await;
@@ -1722,7 +1780,7 @@ mod tests {
         let conn = db::open(home.path()).unwrap();
         assert_eq!(
             due_pushes(&conn, 69.).unwrap(),
-            vec![("chat".into(), reply_id(5.))]
+            vec![Push::Chat("chat".into(), reply_id(5.))]
         );
         *relay.data.bad.lock().await = false;
         relay.data.overrides.lock().await.insert(
@@ -1733,10 +1791,10 @@ mod tests {
                    "gone":["ExpoPushToken[c]"], "failed":1}),
             ),
         );
-        let message = reply_id(5.);
+        let message = Push::Chat("chat".into(), reply_id(5.));
         let (a, b) = tokio::join!(
-            send_push(home.path(), "chat", &message, 69.),
-            send_push(home.path(), "chat", &message, 69.)
+            send_push(home.path(), &message, 69.),
+            send_push(home.path(), &message, 69.)
         );
         assert_eq!(a.unwrap().len() + b.unwrap().len(), 1);
         relay.event(PATH).await;
@@ -1751,7 +1809,7 @@ mod tests {
         relay.data.overrides.lock().await.insert(PATH.into(), (200,
             json!({"tickets":[{"id":"new", "token":"ExpoPushToken[new]"}], "gone":[], "failed":0})));
         assert_eq!(
-            send_push(home.path(), "chat", &reply_id(5.), 135.)
+            send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 135.)
                 .await
                 .unwrap()
                 .len(),
@@ -1763,6 +1821,79 @@ mod tests {
             json!({"section":"chat","badge":2,"targets":[{"device":"second","token":"ExpoPushToken[new]"}]})
         );
         assert!(due_pushes(&conn, 500.).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn room_delivery_survives_restart_and_retries_only_missing_phones() {
+        let home = phones_fixture();
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO rooms(id,name) VALUES ('room','Plans');
+             INSERT INTO room_members(room_id,member_kind,member_id) VALUES ('room','human','local');"
+        ).unwrap();
+        let event = crate::rooms::append(
+            home.path(),
+            "local",
+            "room",
+            "message.bot",
+            "bot",
+            Some("owl"),
+            json!({"text":"Finished","notification":"done"}),
+        )
+        .unwrap();
+        let due = event["created_at"].as_f64().unwrap() + 4.;
+        assert!(due_pushes(&conn, due - 1.).unwrap().is_empty());
+        drop(conn);
+        db::migrate(home.path()).unwrap();
+        let conn = db::open(home.path()).unwrap();
+        let push = Push::Room("room".into(), 1);
+        assert_eq!(
+            due_pushes(&conn, due).unwrap(),
+            [Push::Room("room".into(), 1)]
+        );
+        const PATH: &str = "/api/daemons/daemon-1/push";
+        let mut relay = connect_mock::Mock::new().await;
+        relay.configure(home.path());
+        relay.persist_registration(home.path());
+        conn.execute(
+            "UPDATE devices SET push_sounds=? WHERE id='second'",
+            [r#"{"done":1}"#],
+        )
+        .unwrap();
+        *relay.data.bad.lock().await = true;
+        send_push(home.path(), &push, due).await.unwrap();
+        let (body, _) = relay.event(PATH).await;
+        assert_eq!(body["room"], "room");
+        assert_eq!(body["targets"].as_array().unwrap().len(), 3);
+        assert!(due_pushes(&conn, due + 1.).unwrap().is_empty());
+        *relay.data.bad.lock().await = false;
+        relay.data.overrides.lock().await.insert(
+            PATH.into(),
+            (
+                200,
+                json!({
+                    "tickets":[{"id":"receipt", "token":"ExpoPushToken[a]"}],
+                    "gone":["ExpoPushToken[c]"], "failed":1
+                }),
+            ),
+        );
+        send_push(home.path(), &push, due + 60.).await.unwrap();
+        relay.event(PATH).await;
+        relay.data.overrides.lock().await.insert(PATH.into(), (200,
+            json!({"tickets":[{"id":"second", "token":"ExpoPushToken[b]"}], "gone":[], "failed":0})));
+        assert_eq!(
+            send_push(home.path(), &push, due + 124.)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let (body, _) = relay.event(PATH).await;
+        assert_eq!(
+            body["targets"],
+            json!([{"device":"second","token":"ExpoPushToken[b]","sound":"hex_done_1","notice":"room-1"}])
+        );
+        assert!(due_pushes(&conn, due + 500.).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1780,12 +1911,12 @@ mod tests {
             let conn = db::open(home.path()).unwrap();
             assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
             *relay.data.bad.lock().await = true;
-            send_push(home.path(), "chat", &reply_id(5.), 9.)
+            send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 9.)
                 .await
                 .unwrap();
             relay.event("/api/daemons/daemon-1/push").await;
             conn.execute(change, []).unwrap();
-            send_push(home.path(), "chat", &reply_id(5.), 69.)
+            send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 69.)
                 .await
                 .unwrap();
             assert!(due_pushes(&conn, 300.).unwrap().is_empty(), "{change}");
@@ -2204,7 +2335,7 @@ mod tests {
         db::migrate(home.path()).unwrap();
         assert_eq!(
             due_pushes(&conn, 2.).unwrap(),
-            vec![("chat".into(), "m".into())]
+            vec![Push::Chat("chat".into(), "m".into())]
         );
         assert!(due_pushes(&conn, 1. + PUSH_GRACE).unwrap().is_empty());
         db::migrate(home.path()).unwrap();

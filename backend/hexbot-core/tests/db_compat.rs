@@ -187,6 +187,17 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
         ],
     ));
     expected.push((
+        "room_pushes".into(),
+        vec![
+            ("room_id".into(), "TEXT".into(), true, None, 1),
+            ("seq".into(), "INTEGER".into(), true, None, 2),
+            real("created_at", true),
+            real("due_at", true),
+            text("pending_devices", false),
+            text("notification", true),
+        ],
+    ));
+    expected.push((
         "heartbeat_messages".into(),
         vec![
             key("id"),

@@ -358,9 +358,9 @@ the same on both apps.
   carries an opaque id and the phone's sound choice, never message text.
   The daemon gives unread replies, heartbeat messages, job results and
   room messages four seconds to be read, and questions and approvals
-  30 seconds to be answered. Each chat message has its own pending push.
-  Retries survive a restart, skip phones the push service already accepted
-  and expire after six hours.
+  30 seconds to be answered. Each chat and room reply has its own pending
+  push. Retries survive a restart, skip phones the push service already
+  accepted and expire after six hours.
 - **Auth:** a browser on the daemon's computer signs in with a one-time
   link; other clients pair with a one-time code or QR and get a long-lived,
   revocable device token. The daemon listens on localhost until the user

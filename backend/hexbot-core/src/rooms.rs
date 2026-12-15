@@ -114,7 +114,9 @@ pub fn append(
     let mut conn = db::open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let event = append_with_conn(&tx, room, kind, actor_kind, actor, payload)?;
+    let pending = crate::dreaming::heartbeat::queue_room_push(&tx, room, &event)?;
     tx.commit()?;
+    crate::dreaming::heartbeat::push_room_later(home, room, pending);
     Ok(event)
 }
 
@@ -1695,16 +1697,15 @@ impl RoomEngine {
             bot,
             json!({"trigger_seq":trigger,"notification":if legacy {"ask"} else {"none"}}),
         )?;
+        let pending = crate::dreaming::heartbeat::queue_room_push(&tx, room, &event)?;
         tx.commit()?;
+        crate::dreaming::heartbeat::push_room_later(&self.home, room, pending);
         self.events.emit(
             owner,
             None,
             "hexbot.rooms.event",
             json!({"room_id":room,"event":event}),
         );
-        if legacy && let Some(bot) = bot {
-            crate::dreaming::heartbeat::push_room_later(&self.home, room, bot, trigger, "ask");
-        }
         Ok(true)
     }
     /// Processes durable triggers in sequence; only one worker owns a room.
@@ -2193,12 +2194,7 @@ impl RoomEngine {
                     "message"
                 };
                 payload["notification"] = json!(kind);
-                let sent = self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
-                if kind != "none"
-                    && let Some(seq) = sent["seq"].as_i64()
-                {
-                    crate::dreaming::heartbeat::push_room_later(&self.home, rid, bot, seq, kind);
-                }
+                self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
                 Ok(Some((bot.into(), answer.into())))
             }
             other => {
@@ -2212,7 +2208,7 @@ impl RoomEngine {
                         error.as_str(),
                         "turn interrupted" | "The turn was interrupted"
                     );
-                let sent = self.emit(
+                self.emit(
                     owner,
                     rid,
                     "turn.failed",
@@ -2220,11 +2216,6 @@ impl RoomEngine {
                     Some(bot),
                     json!({"error":error,"trigger_seq":event["seq"],"notification":if notify {"stopped"} else {"none"}}),
                 )?;
-                if notify && let Some(seq) = sent["seq"].as_i64() {
-                    crate::dreaming::heartbeat::push_room_later(
-                        &self.home, rid, bot, seq, "stopped",
-                    );
-                }
                 Ok(None)
             }
         }
