@@ -111,7 +111,12 @@ own comes later; until then, consistency beats novelty.
   step, so it costs no tokens. On personal computers, terminal and Computer
   Use steps name the computer while they run. Between steps, or when a chat
   opens partway through a turn, the line says "Working…" until the next step
-  or reply. The line goes away when the turn ends.
+  or reply. The line goes away when the turn ends. Nothing sits under it: a
+  card the bot waits on is above it.
+- **An answered approval** leaves one small line in the middle of the chat,
+  like the time between messages: what you chose and what it was for. It
+  opens to the reason, the command and the saved rule. In a room the card
+  just goes.
 
 ### Settings map
 
