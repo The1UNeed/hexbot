@@ -75,7 +75,8 @@ async function syncOtherDaemons(attempt = 0): Promise<void> {
   syncAgain = false
   let failed = false
   try {
-    if ((await Notifications.getPermissionsAsync()).status !== 'granted') return
+    // This only updates existing registrations. A phone can save Silent
+    // while alerts are disabled, before permission is granted again.
     const sounds = await choices
     if (Platform.OS === 'android')
       await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))

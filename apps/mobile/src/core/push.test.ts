@@ -277,6 +277,30 @@ it('updates an inactive pairing once it is reachable without reopening the activ
   }
 })
 
+it('syncs Silent to an inactive pairing even while permission is denied', async () => {
+  vi.useFakeTimers()
+  mock.status = 'denied'
+  mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'active' }, { id: 'b', deviceId: 'inactive' }])
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  const stop = watchPush(active, 'active')
+  try {
+    const sounds = { message: 0, done: 1, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+    expect(mock.token).not.toHaveBeenCalled()
+    expect(mock.request).not.toHaveBeenCalled()
+    mock.status = 'granted'
+    await allowPush(active, 'active')
+    expect(active).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+  } finally {
+    stop()
+    other.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
 it('retries a failed sound change when switching daemons during sync', async () => {
   vi.useFakeTimers()
   const active = vi.fn()
