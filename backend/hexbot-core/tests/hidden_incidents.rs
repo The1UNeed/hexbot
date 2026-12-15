@@ -97,7 +97,7 @@ async fn in_chat(app: &Arc<App>) -> Value {
 }
 
 #[tokio::test]
-async fn hidden_job_failure_keeps_stopped_status_and_notification_after_restart() {
+async fn hidden_job_failure_keeps_stopped_status_but_leaves_notification_to_the_report() {
     let (home, app) = fixture().await;
     let mut events = app.events.subscribe();
     // Deliberately use an ID without a cron/dream/CLI prefix.
@@ -115,6 +115,7 @@ async fn hidden_job_failure_keeps_stopped_status_and_notification_after_restart(
     assert_eq!(error.message, "Fixture provider failed");
     let failure = event(&mut events, "hexbot.bots.incident").await;
     assert_eq!(failure["section_id"], "background-review");
+    assert_eq!(failure["notification"], "none");
     assert_stopped(&app, &failure).await;
     app.shutdown().await;
     let reopened = App::new(

@@ -1,4 +1,5 @@
 import {
+  JsonRpcGatewayClient,
   type SoundChoices,
   type SoundKind,
   soundChoices,
@@ -10,6 +11,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
+import { gunzipSync } from 'fflate'
 import { Linking, Platform } from 'react-native'
 import {
   alreadyDelivered,
@@ -19,6 +21,8 @@ import {
   rememberNotice,
   type Notice
 } from './notices'
+import { loadDaemons, loadToken } from './storage'
+import { openGateway, RevokedError } from './transport'
 import type { Rpc } from './types'
 
 /**
@@ -34,11 +38,15 @@ export const CHANNEL = 'checkins'
 const registered = new Map<string, { token: string; at: number; sounds: SoundChoices }>()
 const SOUND_KEY = 'hexbot.notificationSounds'
 let choices: Promise<SoundChoices> | undefined
-const subscribers = new Set<() => void>()
+const subscribers = new Map<string, () => void>()
 
 export function phoneSounds(): Promise<SoundChoices> {
   return (choices ??= AsyncStorage.getItem(SOUND_KEY)
-    .then(raw => soundChoices(raw ? JSON.parse(raw) : null))
+    .then(raw => {
+      const sounds = soundChoices(raw ? JSON.parse(raw) : null)
+      if (raw) void syncOtherDaemons()
+      return sounds
+    })
     .catch(() => soundChoices()))
 }
 
@@ -46,6 +54,48 @@ export async function savePhoneSounds(next: SoundChoices): Promise<void> {
   await AsyncStorage.setItem(SOUND_KEY, JSON.stringify(next))
   choices = Promise.resolve(next)
   subscribers.forEach(register => register())
+  void syncOtherDaemons()
+}
+
+// Sounds belong to the phone. Update other pairings without changing the
+// selected daemon. Retry offline ones, including on the next app start.
+let syncing = false
+let retry: ReturnType<typeof setTimeout> | undefined
+async function syncOtherDaemons(attempt = 0): Promise<void> {
+  if (syncing || !pushProject()) return
+  clearTimeout(retry)
+  const snapshot = choices
+  syncing = true
+  let failed = false
+  try {
+    if ((await Notifications.getPermissionsAsync()).status !== 'granted') return
+    const sounds = await snapshot
+    const daemons = await loadDaemons()
+    const results = await Promise.allSettled(daemons.map(async daemon => {
+      const device = daemon.deviceId
+      if (subscribers.has(device) || registered.get(device)?.sounds === sounds) return
+      const token = await loadToken(daemon.id)
+      if (!token) return
+      const client = new JsonRpcGatewayClient({ requestTimeoutMs: 15000, inflate: gunzipSync })
+      try {
+        await openGateway(client, daemon, token)
+        if (!subscribers.has(device))
+          await registerPush((method, params) => client.request(method, params), device)
+      } catch (error) {
+        if (!(error instanceof RevokedError)) throw error
+      } finally {
+        client.close()
+      }
+    }))
+    failed = results.some(result => result.status === 'rejected')
+  } catch {
+    failed = true
+  } finally {
+    syncing = false
+    if (snapshot !== choices) void syncOtherDaemons()
+    else if (failed)
+      retry = setTimeout(() => void syncOtherDaemons(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
+  }
 }
 
 // Android fixes a channel's sound at creation. Create only selected channels.
@@ -125,10 +175,10 @@ export function watchPush(rpc: Rpc, device: string): () => void {
       timer = setTimeout(() => register(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
     })
   }
-  subscribers.add(register)
+  subscribers.set(device, register)
   register()
   return () => {
-    subscribers.delete(register)
+    if (subscribers.get(device) === register) subscribers.delete(device)
     stopped = true
     clearTimeout(timer)
   }

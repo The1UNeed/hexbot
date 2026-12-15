@@ -1727,9 +1727,14 @@ async fn tool_completion_and_the_next_plain_reply_each_keep_their_own_sound() {
     let s = runtime.sessions.lock().unwrap()["first"].clone();
     let mut events = hub.subscribe();
     let conn = db::open(home.path()).unwrap();
-    for expected in ["done", "message"] {
+    for (failed, expected) in [
+        (Some(false), "done"),
+        (None, "message"),
+        (Some(true), "message"),
+    ] {
         s.state.lock().unwrap().busy = true;
-        if expected == "done" {
+        runtime.event(&s, json!({"type":"agent_start"})).unwrap();
+        if let Some(failed) = failed {
             runtime
                 .event(
                     &s,
@@ -1739,7 +1744,7 @@ async fn tool_completion_and_the_next_plain_reply_each_keep_their_own_sound() {
             runtime
                 .event(
                     &s,
-                    json!({"type":"tool_execution_end","toolCallId":"one","toolName":"read","result":{}}),
+                    json!({"type":"tool_execution_end","toolCallId":"one","toolName":"read","result":{"isError":failed}}),
                 )
                 .unwrap();
         }

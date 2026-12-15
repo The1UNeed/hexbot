@@ -75,7 +75,7 @@ Open **Settings → Notifications** on each device. Pick an event, choose a soun
 | Event | Default sound | When you hear it |
 | --- | --- | --- |
 | New message | Velvet | A bot replies, writes to you in a room, or sends a heartbeat message. |
-| Task complete | Daybreak | A bot finishes using tools in your chat or sends a scheduled result. |
+| Task complete | Daybreak | A bot replies after a successful tool call in a chat or room, or sends a scheduled result. |
 | Waiting for you | Look up | A bot asks a question or needs your approval. |
 | Bot stopped | Dusk | An error stops a bot or a scheduled job. |
 

@@ -172,7 +172,7 @@ struct State {
     landing: usize,
     /// The bot-to-bot chain this turn belongs to; a fresh turn starts a fresh one.
     chain: Chain,
-    used_tool: bool,
+    completed_tool: bool,
     tool_started: HashMap<(String, String), VecDeque<std::time::Instant>>,
     /// Argument previews by tool call id, kept until the tool result row is written.
     tool_context: HashMap<String, String>,
@@ -350,7 +350,6 @@ impl State {
         self.last_model = None;
         self.on_computer = None;
         self.computer_calls.clear();
-        self.used_tool = false;
         self.turn_asks.clear();
         self.live_tool_contexts.clear();
         self.announced_occurrences.clear();
@@ -2012,7 +2011,7 @@ impl Runtime {
                 staged: std::mem::take(&mut uploads.uploads),
                 landing: 0,
                 chain: Chain::default(),
-                used_tool: false,
+                completed_tool: false,
                 tool_started: HashMap::new(),
                 tool_context: HashMap::new(),
                 live_tool_contexts: HashMap::new(),
@@ -3340,7 +3339,7 @@ impl Runtime {
         stored: &str,
         text: &str,
         room_turn: RoomTurnCheck,
-    ) -> Result<String> {
+    ) -> Result<(String, bool)> {
         self.run_hidden_inner(
             owner,
             bot,
@@ -3363,6 +3362,7 @@ impl Runtime {
     ) -> Result<String> {
         self.run_hidden_inner(owner, bot, stored, text, deadline, chain, None)
             .await
+            .map(|(text, _)| text)
     }
     #[allow(clippy::too_many_arguments)]
     async fn run_hidden_inner(
@@ -3374,7 +3374,7 @@ impl Runtime {
         deadline: Duration,
         chain: Option<Chain>,
         room_turn: Option<RoomTurnCheck>,
-    ) -> Result<String> {
+    ) -> Result<(String, bool)> {
         common::bot_owner(&self.home, owner, bot)?;
         if let Some(rt) = &room_turn
             && !rt.fence.is_valid(rt.generation)
@@ -3427,7 +3427,7 @@ impl Runtime {
         if let Some(error) = &state.error {
             return Err(Error::new(5201, error));
         }
-        Ok(state.output.clone())
+        Ok((state.output.clone(), state.completed_tool))
     }
     /// Stop and client answers claim a dialog at the transport enqueue, under
     /// the event gate. Failed enqueue leaves it waiting, including its final qid.
@@ -4887,11 +4887,17 @@ impl Runtime {
                     incident_model,
                 );
             }
+            // The room event or the job's optional report owns the alert.
+            // Keep this incident for diagnostics and the stopped card.
+            let reported_elsewhere = incident["room_id"].is_string()
+                || self
+                    .session_policy(s)
+                    .is_ok_and(|(opts, ..)| opts["job"].is_string());
             self.events.emit(
                 &s.owner,
                 None,
                 "hexbot.bots.incident",
-                json!({"bot":s.bot,"section_id":s.stored,"room_id":incident["room_id"],"session_id":s.id,"incident":incident,"notice_id":heartbeat::reply_id(now)}),
+                json!({"notification":if reported_elsewhere {"none"} else {"stopped"},"bot":s.bot,"section_id":s.stored,"room_id":incident["room_id"],"session_id":s.id,"incident":incident,"notice_id":heartbeat::reply_id(now)}),
             );
         }
     }
@@ -7161,7 +7167,7 @@ impl Runtime {
             .as_ref()
             .map(|end| end.fields.clone())
             .unwrap_or_else(|| json!({}));
-        let (text, error, pending, last_provider, last_model, superseded, used_tool) = {
+        let (text, error, pending, last_provider, last_model, superseded, completed_tool) = {
             let mut state = s.state.lock().unwrap();
             if !state.display.is_empty() {
                 // A newer prompt may already be starting. Only inputs Pi
@@ -7201,7 +7207,7 @@ impl Runtime {
             }
             let last_provider = state.last_provider.take();
             let last_model = state.last_model.take();
-            let used_tool = state.used_tool;
+            let completed_tool = state.completed_tool;
             if s.end_turn(&mut state) {
                 self.reload(s);
             }
@@ -7235,7 +7241,7 @@ impl Runtime {
                 last_provider,
                 last_model,
                 superseded,
-                used_tool,
+                completed_tool,
             )
         };
         self.expired(s, pending);
@@ -7295,7 +7301,7 @@ impl Runtime {
             superseded || stopped || error.as_deref() == Some("The turn was interrupted");
         let notification = if error.is_some() {
             "stopped"
-        } else if used_tool || text.trim().is_empty() {
+        } else if completed_tool || text.trim().is_empty() {
             "done"
         } else {
             "message"
@@ -7345,6 +7351,7 @@ impl Runtime {
                     // A fallback continuation starts a new Pi turn_id before agent_settled
                     // without ending the active run; preserve earlier turn asks for reconnects.
                     if !announced {
+                        state.completed_tool = false;
                         state.last_provider = None;
                         state.last_model = None;
                         state.turn_asks.clear();
@@ -7918,7 +7925,6 @@ impl Runtime {
                         .filter(|p| !p.is_empty())
                         .map(str::to_owned);
                     let raw_name = event["toolName"].as_str().unwrap_or("").to_owned();
-                    state.used_tool = true;
                     state
                         .tool_started
                         .entry((id.to_owned(), raw_name))
@@ -8113,6 +8119,7 @@ impl Runtime {
                     left_computer,
                 ) = {
                     let mut state = s.state.lock().unwrap();
+                    state.completed_tool |= !failed;
                     let id = event["toolCallId"].as_str().unwrap_or("");
                     let parent_tool_call_id = event["parentToolCallId"]
                         .as_str()

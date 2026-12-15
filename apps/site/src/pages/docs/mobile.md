@@ -146,8 +146,9 @@ conversation, even if you use several daemons.
 
 In **Settings → Notifications**, allow notifications, send a test and
 [choose a sound for each event](/docs/bots-and-sections#choose-your-sounds).
-Each phone remembers its own sounds. Turning off **Notify me** for a bot
-silences that bot on all your devices.
+Your choices apply to every daemon paired with this phone. If a daemon is
+offline when you save, the phone retries when it can reach that daemon.
+Turning off **Notify me** for a bot silences that bot on all your devices.
 
 With Hex Connect, your phone can also alert you while the app is closed.
 A new message gets four seconds for you to read it on any device.

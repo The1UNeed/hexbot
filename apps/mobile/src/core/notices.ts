@@ -98,7 +98,7 @@ export function noticeFor(
       }
       case 'hexbot.bots.incident': {
         const incident = p.incident as Record<string, unknown> | undefined
-        if (!incident || incident.resolved_at) return null
+        if (!incident || incident.resolved_at || p.notification === 'none') return null
         return {
           ...target,
           kind: 'stopped',
@@ -124,17 +124,20 @@ export function noticeFor(
     )
     return p.room_id === context.open ? null : { ...asked.notice, kind: 'ask' }
   }
-  if (e.kind !== 'message.bot') return null
+  if (e.kind !== 'message.bot' && e.kind !== 'turn.failed') return null
+  if (e.payload?.notification === 'none') return null
   const room = context.rooms.find(r => r.id === p.room_id)
   const bot = botOf(e.actor_id)
   if (!room || room.archived_at || room.discord || p.room_id === context.open || !notifies(bot))
     return null
-  const kind = roomNotification(room, e.actor_id, e.payload)
+  const kind = roomNotification(room, e)
+  if (kind === 'none' && e.kind === 'turn.failed') return null
+  const name = bot.display_name || bot.name
   const notice: Notice = {
     id: `room-${e.seq}`,
-    kind: kind === 'ask' ? 'ask' : 'message',
-    title: `${bot.display_name || bot.name} in ${room.name}`,
-    body: body(e.payload?.text, 'New message.'),
+    kind: kind === 'none' ? 'message' : kind,
+    title: kind === 'stopped' ? `${name} stopped in ${room.name}` : `${name} in ${room.name}`,
+    body: kind === 'stopped' ? body(e.payload?.error, 'The bot stopped.') : body(e.payload?.text, 'New message.'),
     room: room.id
   }
   // Held, not dropped: an older daemon may still wait on you for it.

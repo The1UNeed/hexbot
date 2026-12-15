@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { JsonRpcGatewayClient } from '@hermes/shared'
 import { remoteShows, resetNoticesForTests } from './notices'
 const mock = vi.hoisted(() => ({
+  daemons: vi.fn(async () => [] as { id: string; deviceId: string }[]),
+  gateway: vi.fn(),
   os: 'ios',
   projectId: 'project-1' as string | undefined,
   status: 'granted',
@@ -12,6 +15,8 @@ const mock = vi.hoisted(() => ({
   channel: vi.fn(),
   badge: vi.fn()
 }))
+vi.mock('./storage', () => ({ loadDaemons: mock.daemons, loadToken: async (id: string) => id }))
+vi.mock('./transport', () => ({ openGateway: mock.gateway, RevokedError: class extends Error {} }))
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) }
 }))
@@ -241,4 +246,31 @@ it('updates a live registration and plays only the chosen sound once per reply',
   await presentNotice({ ...item, kind: 'ask', id: 'third' }, 'phone-sounds')
   expect(mock.channel).toHaveBeenCalledWith('hex_ask_0', expect.objectContaining({ sound: null }))
   expect(mock.schedule.mock.calls[2]![0]).toMatchObject({ content: { sound: false }, trigger: { channelId: 'hex_ask_0' } })
+})
+
+it('updates an inactive pairing once it is reachable without reopening the active one', async () => {
+  vi.useFakeTimers()
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  const close = vi.spyOn(JsonRpcGatewayClient.prototype, 'close')
+  const stop = watchPush(active, 'phone-a')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'phone-a' }, { id: 'b', deviceId: 'phone-b' }])
+    mock.gateway.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    const sounds = { message: 0, done: 1, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(active).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    expect(other).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mock.gateway.mock.calls.map(call => call[2])).toEqual(['b', 'b'])
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    expect(close).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    other.mockRestore()
+    close.mockRestore()
+    vi.useRealTimers()
+  }
 })

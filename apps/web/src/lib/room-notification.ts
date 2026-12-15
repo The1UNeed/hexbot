@@ -4,12 +4,16 @@ import type { Room, RoomEvent } from './types'
  * ones, check the room handles so a bot asking a teammate stays quiet. */
 export function roomNotification(
   room: Room,
-  speaker: unknown,
-  payload: RoomEvent['payload'] | undefined
-): 'message' | 'ask' | 'none' {
+  event: RoomEvent
+): 'message' | 'done' | 'ask' | 'stopped' | 'none' {
+  const { actor_id: speaker, payload } = event
   const kind = payload?.notification
 
-  if (kind === 'message' || kind === 'ask' || kind === 'none') {
+  if (event.kind === 'turn.failed') {
+    return kind === 'stopped' ? 'stopped' : 'none'
+  }
+
+  if (kind === 'message' || kind === 'done' || kind === 'ask' || kind === 'none') {
     return kind
   }
 

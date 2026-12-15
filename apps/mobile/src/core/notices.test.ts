@@ -70,11 +70,11 @@ describe('what pops up while the app is open', () => {
       body: 'Your flight moved.',
       section: 's1'
     })
-    const said = (kind: string, room_id = 'r1') => ({
+    const said = (kind: string, room_id = 'r1', notification?: string) => ({
       type: 'hexbot.rooms.event' as const,
       payload: {
         room_id,
-        event: { kind, actor_kind: 'bot', actor_id: 'owl', seq: 3, payload: { text: 'Plan ready' } }
+        event: { kind, actor_kind: 'bot', actor_id: 'owl', seq: 3, payload: { text: 'Plan ready', notification } }
       }
     })
     expect(noticeFor(said('message.bot'), context)).toEqual({
@@ -85,6 +85,9 @@ describe('what pops up while the app is open', () => {
       room: 'r1'
     })
     expect(noticeFor(said('message.bot'), { ...context, open: 'r1' })).toBeNull()
+    expect(noticeFor(said('message.bot', 'r1', 'done'), context)?.kind).toBe('done')
+    expect(noticeFor(said('turn.failed', 'r1', 'stopped'), context)?.kind).toBe('stopped')
+    expect(noticeFor(said('turn.failed', 'r1', 'none'), context)).toBeNull()
     expect(noticeFor(said('message.user'), context)).toBeNull()
     expect(noticeFor(said('turn.started'), context)).toBeNull()
     expect(noticeFor(said('message.bot', 'gone'), context)).toBeNull()

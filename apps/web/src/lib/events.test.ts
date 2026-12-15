@@ -254,6 +254,9 @@ describe('event routing', () => {
       sectionId: 'section-1',
       title: 'Scout stopped'
     })
+    notify.mockClear()
+    routeEvent(incident({ notification: 'none' }))
+    expect(notify).not.toHaveBeenCalled()
     // The same incident again updates the row instead of adding a second card.
     routeEvent(incident({ incident: { connector: 'notion', id: 'inc-1', text: 'Still expired' } }))
     const rows = useTranscripts.getState().bySession['live-9']!.messages
@@ -427,6 +430,20 @@ describe('event routing', () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ kind: 'message', body: 'News' })
     )
+    notify.mockClear()
+    event(3, 'message.bot', 'owl', { text: 'Found it', notification: 'done' })
+    event(4, 'turn.failed', 'owl', { error: 'Offline', notification: 'stopped' })
+    event(5, 'turn.failed', 'owl', { notification: 'none' })
+    event(6, 'message.bot', 'owl', { text: 'When?', notification: 'ask' })
+    event(7, 'message.bot', 'owl', { text: 'Where?', notification: 'ask' })
+    event(8, 'waiting.human', 'owl', { trigger_seq: 6, notification: 'none' })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify.mock.calls.map(([n]) => [n.kind, n.body])).toEqual([
+      ['done', 'Found it'],
+      ['stopped', 'Offline'],
+      ['ask', 'When?'],
+      ['ask', 'Where?']
+    ])
     notify.mockClear()
     useRooms.setState({ eventsByRoom: {} })
     event(1, 'message.bot', 'owl', { text: '@user Friday or Saturday?' })

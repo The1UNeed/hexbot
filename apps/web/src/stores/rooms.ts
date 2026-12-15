@@ -36,11 +36,6 @@ export interface RoomsState {
   create: (input: RoomCreateInput) => Promise<Room>
   /** Forget a room the daemon deleted. */
   drop: (id: string) => void
-  /**
-   * How each room's last turn ended (`complete`, `failed`, `stopped`). The
-   * turn ends before its `turn.failed` event arrives, so cues read this.
-   */
-  endedByRoom: Record<string, string>
   error: null | string
   eventsByRoom: Record<string, RoomEvent[]>
   /** First verified event; absent for a log made only from live events. */
@@ -413,13 +408,10 @@ function dropRoom(state: RoomsState, id: string): Partial<RoomsState> {
   delete byId[id]
   delete eventsByRoom[id]
   delete liveTurnsByRoom[id]
-  const endedByRoom = { ...state.endedByRoom }
-  delete endedByRoom[id]
 
   return {
     completingByRoom: withoutRoomBot(state.completingByRoom, id),
     latestTurnIdsByRoom: withoutRoomBot(state.latestTurnIdsByRoom, id),
-    endedByRoom,
     answers: authority.outcomes(),
     byId,
     eventsByRoom,
@@ -434,7 +426,6 @@ export const useRooms = create<RoomsState>((set, get) => ({
   answers: {},
   completingByRoom: {},
   latestTurnIdsByRoom: {},
-  endedByRoom: {},
   error: null,
   eventsByRoom: {},
   logBaseline: {},
@@ -455,7 +446,6 @@ export const useRooms = create<RoomsState>((set, get) => ({
       answers: {},
       completingByRoom: {},
       latestTurnIdsByRoom: {},
-      endedByRoom: {},
       order: [],
       eventsByRoom: {},
       logBaseline: {},
@@ -1105,7 +1095,7 @@ export const useRooms = create<RoomsState>((set, get) => ({
       const completingOwner = state.completingByRoom[turn.room_id]?.[turn.bot]?.turnId
 
       // A late failure/completion event from an earlier stopped turn must never
-      // drop a newer turn, clear its completing asks, overwrite `endedByRoom`,
+      // drop a newer turn, clear its completing asks,
       // or bump `turnChanges` (which would cause an in-flight `refresh()` to
       // discard a newly running turn on the daemon).
       if (turn.id) {
@@ -1194,7 +1184,6 @@ export const useRooms = create<RoomsState>((set, get) => ({
 
       return {
         completingByRoom,
-        endedByRoom: { ...state.endedByRoom, [turn.room_id]: turn.status },
         liveTurnsByRoom: { ...state.liveTurnsByRoom, [turn.room_id]: current }
       }
     })

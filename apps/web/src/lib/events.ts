@@ -175,99 +175,79 @@ function cardBot(payload: Record<string, unknown>, sectionId?: string | null): s
   return botOfSection(sectionId) ?? (typeof payload.bot === 'string' ? payload.bot : undefined)
 }
 
-/**
- * A room started waiting on you: a bot tagged you, or asked the room
- * something no other bot answers. The bot's Notify me switch silences it.
- */
-function notifyRoom(roomId: string, event: RoomEvent, looked = false): void {
+/** How long to let an answer catch up during a reconnect. */
+export const ROOM_WAIT_SETTLE_MS = 1_000
+
+/** Each question can notify, even when several bots share one room pause. */
+function notifyRoom(roomId: string, event: RoomEvent): void {
+  const actor = event.actor_id
+  const sectionId = `room:${roomId}`
+  const watching = () => sectionShown(sectionId) && pageFocused()
+
   if (
-    (event.kind !== 'waiting.human' && event.kind !== 'message.bot') ||
-    !event.actor_id ||
-    !botNotifies(event.actor_id) ||
-    (sectionShown(`room:${roomId}`) && pageFocused())
+    !['message.bot', 'turn.failed', 'waiting.human'].includes(event.kind) ||
+    event.payload.notification === 'none' ||
+    !actor ||
+    !botNotifies(actor) ||
+    watching()
   ) {
     return
   }
 
-  if (event.kind === 'message.bot') {
-    const rooms = useRooms.getState()
-    const room = rooms.byId[roomId]
+  // Older daemons identify questions only when the room starts waiting.
+  const question = event.kind === 'waiting.human' || event.payload.notification === 'ask'
 
-    if (!room && !looked) {
-      void rooms
+  const deliver = async () => {
+    if (!useRooms.getState().byId[roomId]) {
+      await useRooms
+        .getState()
         .refreshOne(roomId)
-        .then(() => notifyRoom(roomId, event, true))
         .catch(() => undefined)
+    }
 
+    const { byId, eventsByRoom } = useRooms.getState()
+    const room = byId[roomId]
+
+    if (!room || room.archived_at || room.discord || !botNotifies(actor) || watching()) {
       return
     }
 
-    // A question gets a single alert when waiting.human arrives below.
-    if (
-      !room ||
-      room.archived_at ||
-      room.discord ||
-      roomNotification(room, event.actor_id, event.payload) !== 'message'
-    ) {
+    const kind = question ? 'ask' : roomNotification(room, event)
+
+    if (kind === 'none' || (!question && kind === 'ask')) {
       return
     }
 
-    const bot = useBots.getState().byName[event.actor_id]?.display_name ?? event.actor_id
+    const bot = useBots.getState().byName[actor]?.display_name ?? actor
+    let body = event.payload.text?.trim() || 'New message.'
+
+    if (question) {
+      const log = eventsByRoom[roomId] ?? []
+      const trigger = event.kind === 'message.bot' ? event.seq : Number(event.payload.trigger_seq)
+
+      if (log.some(item => item.kind === 'message.user' && item.seq > trigger)) {
+        return
+      }
+
+      const asked = event.kind === 'message.bot' ? event : log.find(item => item.seq === trigger)
+      body = asked?.payload.text?.trim() || 'A bot needs your answer.'
+    } else if (kind === 'stopped') {
+      body = String(event.payload.error || 'The bot stopped.')
+    }
+
     transcriptNotify({
-      body: event.payload.text?.trim() || 'New message.',
-      kind: 'message',
-      sectionId: `room:${roomId}`,
-      title: `${bot} in ${room.name}`
+      body,
+      kind,
+      sectionId,
+      title: kind === 'stopped' ? `${bot} stopped in ${room.name}` : `${bot} in ${room.name}`
     })
-
-    return
   }
 
-  // A reconnect replays what it missed: the answer can follow the wait.
-  const bot = event.actor_id
-
-  window.setTimeout(() => notifyStillWaiting(roomId, bot, event), ROOM_WAIT_SETTLE_MS)
-}
-
-/** How long a room's wait holds its notification while a replay catches up. */
-export const ROOM_WAIT_SETTLE_MS = 1_000
-
-function notifyStillWaiting(roomId: string, actor: string, event: RoomEvent, looked = false): void {
-  const rooms = useRooms.getState()
-  const room = rooms.byId[roomId]
-
-  // A room the list has not loaded yet is read once, then checked again.
-  if (!room && !looked) {
-    void rooms
-      .refreshOne(roomId)
-      .then(() => notifyStillWaiting(roomId, actor, event, true))
-      .catch(() => undefined)
-
-    return
+  if (question) {
+    window.setTimeout(deliver, ROOM_WAIT_SETTLE_MS)
+  } else {
+    void deliver()
   }
-
-  // Deleted or archived meanwhile, or Notify me turned off: nothing to tell.
-  if (!room || room.archived_at || !botNotifies(actor)) {
-    return
-  }
-
-  const log = rooms.eventsByRoom[roomId] ?? []
-  const trigger = Number(event.payload.trigger_seq)
-
-  // Answered meanwhile, here or on another client.
-  if (log.some(item => item.kind === 'message.user' && item.seq > trigger)) {
-    return
-  }
-
-  const asked = log.find(item => item.seq === trigger)
-  const bot = useBots.getState().byName[actor]?.display_name ?? actor
-
-  transcriptNotify({
-    kind: 'ask',
-    body: asked?.payload.text?.trim() || 'A bot needs your answer.',
-    sectionId: `room:${roomId}`,
-    title: `${bot} in ${room.name}`
-  })
 }
 
 /** The open transcript for an incident: the section's live session, else the id as sent. */
@@ -464,7 +444,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
         })
       }
 
-      if (botNotifies(bot)) {
+      if (payload.notification !== 'none' && botNotifies(bot)) {
         const name = useBots.getState().byName[bot]?.display_name ?? bot
         const sectionId = typeof payload.section_id === 'string' ? payload.section_id : undefined
         transcriptNotify({

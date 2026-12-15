@@ -16,13 +16,13 @@ A room may also have a main bot. When you send a message without mentioning any 
 
 Bots can mention other room members. When a main bot brings in other bots, it waits for their replies and gets one turn to collect the result. A bot can write `(pass)` when it has nothing useful to add.
 
-When a bot writes to you in a room, you get a [new message alert](/docs/bots-and-sections#notifications) unless you’re looking at that room. Messages between bots stay quiet.
+When a bot writes to you in a room, you get an [alert](/docs/bots-and-sections#notifications) unless you’re looking at that room. If a bot asks a teammate for help, only the answer meant for you triggers an alert.
 
 ## Waiting on you
 
 A bot can mention `@user`, or your handle, or direct a question to you. Hexbot stops the bot chain and shows a "waiting on you" card above the message box. Your next message starts a new room turn.
 
-The app or a browser tab notifies you at once unless you're looking at the room, and, through Hex Connect, your phone does if the room is still waiting half a minute later. Tapping either opens the room. A bot's question card in a room notifies you the same way. A bot's Notify me switch in Settings, Notifications silences these alerts.
+You get an alert for each question, even if two bots ask at the same time, unless you’re looking at the room. After 30 seconds, Hex Connect alerts your phone about any unanswered questions. Tap an alert to open the room. A bot's question card in a room notifies you the same way. A bot's Notify me switch in Settings, Notifications silences these alerts.
 
 A question a bot puts to another bot by mentioning it goes to that bot, not to you: the chain carries on, and you aren't notified. Bots tag `@user`, or your handle, when they need your answer.
 

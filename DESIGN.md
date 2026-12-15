@@ -347,8 +347,9 @@ the same on both apps.
   unfocused window cannot mark a message read. Each bot's Notify me switch
   applies across devices. Messages between bots stay quiet.
   Settings, Notifications offers 20 sounds and Silent for each of four
-  events on this device. A reply after tool use or a scheduled result is
-  Task complete. Other replies and heartbeat messages are New message.
+  events on this device. A reply after a successful tool call in a chat or
+  room, or a scheduled result, is Task complete. Other replies and
+  heartbeat messages are New message.
   Questions and approvals are Waiting for you. Errors are Bot stopped.
   The default sounds are Velvet for messages, Daybreak for completed tasks,
   Look up for questions and approvals, and Dusk for errors. Previewing a

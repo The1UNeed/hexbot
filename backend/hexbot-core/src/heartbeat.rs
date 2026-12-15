@@ -898,7 +898,14 @@ fn room_card_owner(conn: &rusqlite::Connection, stored: &str) -> Result<Option<(
 }
 
 /// Ordinary room replies wait for a read, questions for an answer.
-pub(crate) fn push_room_later(home: &Path, room: &str, bot: &str, trigger: i64, waiting: bool) {
+pub(crate) fn push_room_later(
+    home: &Path,
+    room: &str,
+    bot: &str,
+    trigger: i64,
+    kind: &'static str,
+) {
+    let waiting = kind == "ask";
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -919,7 +926,6 @@ pub(crate) fn push_room_later(home: &Path, room: &str, bot: &str, trigger: i64, 
                     unread_room_owner(&conn, &room, &bot, trigger)?
                 };
                 let Some(owner) = owner else { return Ok(()) };
-                let kind = if waiting { "ask" } else { "message" };
                 let targets = phones(&conn, &owner, kind, &format!("room-{trigger}"))?;
                 let badge = unread_total(&conn, &owner)?;
                 (owner, targets, badge)
@@ -950,9 +956,8 @@ fn unread_room_owner(
         .optional()?)
 }
 
-/// The owner a room still waits on for `trigger`: its latest event is that
-/// wait, nobody spoke after the bot asked (an answer can land just before the
-/// wait is written), the room is not archived, and `bot` has Notify me on.
+/// Multiple bots can ask at once. The room pauses only once, so check
+/// the particular question and whether the owner has answered since.
 fn room_wait_owner(
     conn: &rusqlite::Connection,
     room: &str,
@@ -961,7 +966,10 @@ fn room_wait_owner(
 ) -> Result<Option<String>> {
     Ok(common::rows(
         conn,
-        "SELECT r.owner_id FROM rooms r JOIN bots b ON b.name=?2 AND b.notify=1 JOIN room_events e ON e.room_id=r.id AND e.seq=(SELECT MAX(seq) FROM room_events WHERE room_id=r.id) WHERE r.id=?1 AND r.archived_at IS NULL AND e.kind='waiting.human' AND json_extract(e.payload_json,'$.trigger_seq')=?3 AND NOT EXISTS(SELECT 1 FROM room_events m WHERE m.room_id=r.id AND m.seq>?3 AND m.kind='message.user')",
+        "SELECT r.owner_id FROM rooms r JOIN bots b ON b.name=?2 AND b.notify=1
+         JOIN room_events e ON e.room_id=r.id AND e.seq=?3 AND e.actor_id=b.name AND e.kind='message.bot'
+         WHERE r.id=?1 AND r.archived_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM room_events m WHERE m.room_id=r.id AND m.seq>?3 AND m.kind='message.user')",
         &[&room, &bot, &trigger],
     )?
     .pop()
@@ -1904,7 +1912,8 @@ mod tests {
              INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES
               ('room',1,'message.user','human','alice','{}'),
               ('room',2,'message.bot','bot','owl','{}'),
-              ('room',3,'waiting.human','bot','owl','{\"trigger_seq\":2}'),
+              ('room',3,'message.bot','bot','fox','{}'),
+              ('room',4,'waiting.human','bot','owl','{\"trigger_seq\":2}'),
               ('old',1,'message.bot','bot','owl','{}'),
               ('old',2,'waiting.human','bot','owl','{\"trigger_seq\":1}');",
         )
@@ -1924,15 +1933,21 @@ mod tests {
         assert_eq!(room_wait_owner(&conn, "room", "fox", 2).unwrap(), None);
         assert_eq!(room_wait_owner(&conn, "room", "owl", 1).unwrap(), None);
         assert_eq!(room_wait_owner(&conn, "old", "owl", 1).unwrap(), None);
-        // Anything said since, the room is no longer waiting: no push.
+        conn.execute("UPDATE bots SET notify=1 WHERE name='fox'", [])
+            .unwrap();
+        assert_eq!(
+            room_wait_owner(&conn, "room", "fox", 3).unwrap().as_deref(),
+            Some("alice")
+        );
+        // The owner answered both questions.
         conn.execute_batch(
-            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',4,'message.user','human','alice','{}')",
+            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',5,'message.user','human','alice','{}')",
         )
         .unwrap();
         assert_eq!(room_wait_owner(&conn, "room", "owl", 2).unwrap(), None);
         // An answer that landed just before the wait was written: no push either.
         conn.execute_batch(
-            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',5,'waiting.human','bot','owl','{\"trigger_seq\":2}')",
+            "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES ('room',6,'waiting.human','bot','owl','{\"trigger_seq\":2}')",
         )
         .unwrap();
         assert_eq!(room_wait_owner(&conn, "room", "owl", 2).unwrap(), None);
