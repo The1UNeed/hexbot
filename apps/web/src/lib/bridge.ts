@@ -78,6 +78,8 @@ export interface ScreenResult {
   images: string[]
 }
 export interface ScreenSettings {
+  /** Null only when the Mac has granted both Computer Use permissions. */
+  computerUseNote?: null | string
   failure: string
   granted: boolean
   shortcut: string
@@ -88,7 +90,8 @@ export interface HexbotBridge {
   screen?: {
     captureWindow(target: 'active' | 'recent'): Promise<CapturedWindow | null>
     showChat(): Promise<void>
-    state(): Promise<ScreenSettings>
+    state(host?: boolean): Promise<ScreenSettings>
+    onPermissionsChanged?(callback: () => void): () => void
     register(value: string): Promise<ScreenSettings>
     permissions(target: 'computer' | 'host-computer' | 'screen' | 'disk' | 'host-disk'): Promise<void>
     onShortcut(callback: () => void): () => void

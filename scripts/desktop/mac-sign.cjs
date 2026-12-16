@@ -13,7 +13,9 @@ exports.default = async function sign(options, packager) {
     ...options,
     optionsForFile: file => ({
       ...optionsForFile(file),
-      ...(own[file] ? { entitlements: resolve(__dirname, '../../apps/desktop', own[file]) } : {})
+      ...(own[file] ? { entitlements: resolve(__dirname, '../../apps/desktop', own[file]) } : {}),
+      // Computer Use has its own grants and needs none of Electron's entitlements.
+      ...(/\/Hexbot Computer Use\.app(?:\/|$)/.test(file) ? { entitlements: [] } : {})
     })
   }, { ...packager.platformSpecificBuildOptions, sign: null }, { name: options.identity })
 }

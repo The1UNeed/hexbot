@@ -131,7 +131,8 @@ async function verifyNativeRuntime(
     const hash = createHash('sha256').update(await readFile(join(directory, file))).digest('hex')
     // macOS signs Mach-O files after staging. The signed app's resource is
     // authoritative; installed copies must still match its exact bytes.
-    const expected = deps.platform === 'darwin' && ['node', 'hexbot-core', 'bin/rg', 'bin/fd'].includes(file)
+    const expected = deps.platform === 'darwin' && ['node', 'hexbot-core', 'bin/rg', 'bin/fd',
+      'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'].includes(file)
       ? signedHashes?.[file] ?? hash : digest
     if (hash !== expected) throw new Error(`Native runtime checksum failed: ${file}`)
     actualHashes[file] = hash

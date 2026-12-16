@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import * as paths from './backend/paths'
+import { computerUseApp, computerUseBinary } from './mac-computer-use'
 import { hostPermissionTarget, prepareWindows } from './screen'
 import * as service from './service'
 
@@ -30,7 +31,15 @@ it('offers the running Hexbot permission target across updates and refuses stale
     await record(core)
     status.mockResolvedValue({ installed: true, running: true, pid: process.pid })
     await expect(hostPermissionTarget('external', app)).resolves.toBe(paths.canonicalRuntimePath(core))
+    const helper = join(dirname(core), computerUseApp)
+    await mkdir(dirname(join(helper, computerUseBinary)), { recursive: true })
+    await writeFile(join(helper, computerUseBinary), '')
+    for (const state of ['running', 'external'])
+      await expect(hostPermissionTarget(state, app, true)).resolves.toBe(paths.canonicalRuntimePath(helper))
+    // Full Disk Access still belongs to the app or the service.
+    await expect(hostPermissionTarget('external', app)).resolves.toBe(paths.canonicalRuntimePath(core))
     status.mockResolvedValue({ installed: true, running: true, pid: process.pid + 1 })
+    await expect(hostPermissionTarget('external', app, true)).rejects.toThrow('Could not identify')
     await expect(hostPermissionTarget('external', app)).rejects.toThrow('Could not identify')
     const outside = join(home, 'hexbot-core')
     await writeFile(outside, '')

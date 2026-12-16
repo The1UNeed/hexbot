@@ -294,8 +294,20 @@ describe('this computer', () => {
     expect(value.trim()).toBe('café 💡 你好')
   })
 
-  it.runIf(process.platform === 'darwin')('uses Hexbot’s Mac tools only while the desktop is shared', async () => {
-    const computer = new ThisComputer(join(temp(), 'c.json'), {
+  it.runIf(process.platform === 'darwin')('uses Hexbot Computer Use only while the desktop is shared', async () => {
+    const dir = temp()
+    const program = join(dir, 'Hexbot Computer Use')
+    const status = 'Allow Hexbot Computer Use in Accessibility on this Mac.'
+    // A real helper refuses stdio from a test runner. Run the same tools
+    // with a fixed permission response so this test needs no Mac grants.
+    writeFileSync(join(dir, 'tools.js'), MAC_DESKTOP_SCRIPT)
+    writeFileSync(program, `#!/bin/sh
+if [ "$1" = --permissions ]; then echo "${status}"; exit 0; fi
+[ "$1" = --stdio ] || exit 1
+exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
+`, { mode: 0o755 })
+    const computer = new ThisComputer(join(dir, 'c.json'), {
+      computerUseProgram: program,
       acting: () => {},
       changed: () => {},
       confirm: async () => true
@@ -303,7 +315,11 @@ describe('this computer', () => {
     const request = { kind: 'desktop', tool: 'computer_get_screen_size' }
     expect(await computer.setupDesktop()).toMatchObject({ desktopReady: true, desktop: false })
     await expect(computer.run(request)).rejects.toThrow(/does not let/)
-    await computer.allow({ desktop: true })
+    expect(await computer.allow({ desktop: true })).toMatchObject({
+      desktop: true,
+      desktopReady: false,
+      desktopNote: status
+    })
     try {
       const result = await computer.run(request) as { content: { text: string }[] }
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({

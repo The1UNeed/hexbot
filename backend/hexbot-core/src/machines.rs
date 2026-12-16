@@ -2457,9 +2457,45 @@ fn not_granted(computer: &str, what: &str) -> Error {
 
 // ---------------------------------------------------------------- desktops
 
-// The same private, stdio-only Mac tools run under the paired app or
-// under the daemon here. Respect an explicitly configured desktop provider.
+// The daemon and paired app both use the private, stdio-only Mac helper.
+// Respect an explicitly configured desktop provider.
 const MAC_DESKTOP: &str = "hexbot:mac";
+pub(crate) const MAC_HELPER: &str = "Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use";
+
+fn mac_program() -> Result<PathBuf> {
+    // Installed daemons run their own version's helper, even during an update.
+    let daemon = std::env::current_exe()?;
+    let directory = if daemon.file_name().is_some_and(|name| name == "hexbot-core") {
+        daemon.parent().ok_or_else(host_not_set_up)?
+    } else {
+        // Cargo builds both debug and release executables as `hexbot`.
+        Path::new(env!("OUT_DIR"))
+    };
+    Ok(directory.join(MAC_HELPER))
+}
+
+pub(crate) async fn mac_permission_note(program: &Path) -> Option<String> {
+    let check = async {
+        let mut command = tokio::process::Command::new(program);
+        crate::credentials::desktop_environment(&mut command);
+        let output = command
+            .arg("--permissions")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    match tokio::time::timeout(Duration::from_secs(5), check).await {
+        Ok(Some(note)) if note == "ready" => None,
+        Ok(Some(note)) if !note.is_empty() => Some(note),
+        _ => Some("Could not check Hexbot Computer Use permissions on this Mac.".into()),
+    }
+}
+
 pub(crate) fn mac_desktop(cfg: &Value) -> bool {
     cfg!(target_os = "macos")
         && cfg["computer_use"]["command"]
@@ -2638,8 +2674,8 @@ async fn desktop_send_checked(
         };
         let server = if target == MAC_DESKTOP {
             json!({
-                "command": "/usr/bin/osascript",
-                "args": ["-l", "JavaScript", "-e", include_str!("../assets/mac-desktop.js")],
+                "command": mac_program()?,
+                "args": ["--stdio"],
                 "isolated_env": true,
                 "client_name": "Hexbot",
             })
@@ -4124,7 +4160,12 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
         || cfg!(target_os = "windows")
         || std::env::var_os("DISPLAY").is_some()
         || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let host_ready = host_desktop && host_target(home).await.is_ok();
+    let mac_note = if host_desktop && mac_desktop(&cfg) {
+        mac_permission_note(&mac_program()?).await
+    } else {
+        None
+    };
+    let host_ready = host_desktop && mac_note.is_none() && host_target(home).await.is_ok();
     out.push(json!({
         "id": HOST,
         "kind": "host",
@@ -4148,7 +4189,7 @@ pub async fn list(home: &Path, owner: &str) -> Result<Value> {
             "note": if !local_desktop { Some("Computer Use is unavailable when Hexbot runs on Windows.".to_owned()) }
                 else if !host_screen { Some(format!("{} has no screen. Use the bots' computer for a desktop.", host_name())) }
                 else if !host_tools { Some(format!("Install Cua on {} to share its desktop.", host_name())) }
-                else { None },
+                else { mac_note },
         },
         "apps": apps(HOST),
         // The Mac apps this computer shares with bots (apple.rs).

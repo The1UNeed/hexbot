@@ -421,6 +421,40 @@ describe('Settings, Devices', () => {
     )
   })
 
+  it('refreshes missing Mac permissions when returning from System Settings', async () => {
+    const note = 'Allow Hexbot Computer Use in Accessibility on this Mac.'
+
+    const share = {
+      desktop: true,
+      desktopNote: note,
+      desktopReady: false,
+      name: 'Mac',
+      os: 'macOS',
+      terminal: false
+    }
+
+    const state = vi.fn().mockResolvedValue(share)
+
+    ;(window as unknown as { hexbot: unknown }).hexbot = { computer: { state } }
+    useConnection.setState({
+      target: { deviceToken: 't', host: 'studio', kind: 'remote', port: 9119, tls: false }
+    })
+
+    try {
+      render(<ComputerSettings />)
+      expect(await screen.findByText(note)).toBeInTheDocument()
+      state.mockResolvedValue({ ...share, desktopNote: null, desktopReady: true })
+      fireEvent.focus(window)
+      await waitFor(() => expect(screen.queryByText(note)).not.toBeInTheDocument())
+      expect(
+        screen.getByRole('switch', { name: "Let Computer Use reach this computer's screen" })
+      ).toHaveAttribute('aria-checked', 'true')
+    } finally {
+      delete (window as unknown as { hexbot?: unknown }).hexbot
+      useConnection.setState({ target: null })
+    }
+  })
+
   it('offers Computer Use without terminal access', async () => {
     const off = {
       desktop: false,

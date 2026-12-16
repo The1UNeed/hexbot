@@ -1,12 +1,36 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { cp, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { FuseV1Options as Fuse, getCurrentFuseWire } from '@electron/fuses'
+import { FuseState } from '@electron/fuses/dist/constants.js'
+import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, watch } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { makeNativeUpdate } from './make-native-update.mjs'
 const run = promisify(execFile)
+
+// A trusted parent must start the app even when asked to run as Node.
+// Wait for Hexbot's own profile lock, then stop only this test process.
+async function verifyAppLaunch(app, root) {
+  const home = await mkdtemp(join(root, 'launch-'))
+  const profile = join(home, 'desktop-data')
+  await mkdir(profile)
+  const executable = await run('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Contents/Info.plist')])
+  const files = watch(profile, { signal: AbortSignal.timeout(20_000) })
+  const child = spawn(join(app, 'Contents/MacOS', executable.stdout.trim()), ['-e', 'process.exit(42)'], {
+    env: { ...process.env, HEXBOT_HOME: home, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore'
+  })
+  const stopped = once(child, 'exit')
+  try {
+    for await (const { filename } of files) if (filename === 'SingletonLock') return
+    assert.fail('Hexbot did not open its profile')
+  } finally {
+    child.kill()
+    await stopped
+  }
+}
 
 async function verifyMinimumMacOS(bundle, plist) {
   const floor = (await run('plutil', ['-extract', 'LSMinimumSystemVersion', 'raw', plist])).stdout.trim()
@@ -86,12 +110,26 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
       for (const helper of await readdir(join(app, 'Contents/Frameworks'))) {
         if (helper.endsWith('.app')) await inspect(join(app, 'Contents/Frameworks', helper))
       }
-      const executable = await run('plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', join(app, 'Contents/Info.plist')])
-      await run(join(app, 'Contents/MacOS', executable.stdout.trim()), ['-e', '0'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } })
+      const fuses = await getCurrentFuseWire(app)
+      for (const key of [Fuse.RunAsNode, Fuse.EnableNodeOptionsEnvironmentVariable, Fuse.EnableNodeCliInspectArguments])
+        assert.equal(fuses[key], FuseState.DISABLE, Fuse[key])
+      for (const key of [Fuse.OnlyLoadAppFromAsar, Fuse.EnableEmbeddedAsarIntegrityValidation])
+        assert.equal(fuses[key], FuseState.ENABLE, Fuse[key])
+      const marker = await run('plutil', ['-extract', 'HexbotComputerUse', 'raw', join(app, 'Contents/Info.plist')])
+      assert.equal(marker.stdout.trim(), 'true')
+      await verifyAppLaunch(app, home)
       const bundle = join(app, 'Contents/Resources/hexbot-native')
       const hasRuntime = Boolean((await stat(bundle).catch(() => null))?.isDirectory())
       if (process.env.HEXBOT_PACKAGED_TEST_EDITION)
         assert.equal(hasRuntime, process.env.HEXBOT_PACKAGED_TEST_EDITION === 'full', app)
+      const helper = join(hasRuntime ? bundle : join(app, 'Contents/Resources'), 'Hexbot Computer Use.app')
+      await inspect(helper)
+      const plist = join(helper, 'Contents/Info.plist')
+      const name = (await run('plutil', ['-extract', 'CFBundleDisplayName', 'raw', plist])).stdout.trim()
+      assert.equal(name, 'Hexbot Computer Use')
+      const program = join(helper, 'Contents/MacOS', name)
+      const permissions = await run(program, ['--permissions'], { env, timeout: 10_000 })
+      assert.match(permissions.stdout.trim(), /^(ready|Allow Hexbot Computer Use in .+ on this Mac\.)$/)
       if (!hasRuntime) continue
       await verifyMinimumMacOS(bundle, join(app, 'Contents/Info.plist'))
       for (const tool of ['rg', 'fd']) await inspect(join(bundle, 'bin', tool))
@@ -107,6 +145,7 @@ test('packaged macOS apps launch with their shipped signatures and entitlements'
       const update = await makeNativeUpdate(bundle, join(home, 'updates'))
       const extracted = await mkdtemp(join(home, 'self-update-'))
       await run('tar', ['-xzf', join(update.directory, update.filename), '-C', extracted])
+      await inspect(join(extracted, 'Hexbot Computer Use.app'))
       for (const file of ['node', 'hexbot-core']) {
         assert.deepEqual(await readFile(join(extracted, file)), await readFile(join(bundle, file)))
         await inspect(join(extracted, file), file === 'node', file === 'hexbot-core')

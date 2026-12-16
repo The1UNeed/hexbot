@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
@@ -16,6 +17,7 @@ import { canonicalRuntimePath, hexbotExecutable, nativeDir, runtimeDir } from '.
 import { changeDesktopState, readDesktopState } from './desktop-state'
 import { requireRuntime } from './edition'
 import { captureMacWindow, macWindows } from './mac-window'
+import { computerUseApp, computerUseBinary, computerUseBundle, macPermissionNote } from './mac-computer-use'
 import { launchAgentStatus } from './service'
 import { guardWindow, isTrustedSender } from './window-security'
 
@@ -78,20 +80,27 @@ const appBundle = () => dirname(dirname(dirname(process.execPath)))
 const hasAccess = () => systemPreferences.getMediaAccessStatus('screen') === 'granted'
 
 // A login service needs its own Mac permissions, independently of the app.
-export async function hostPermissionTarget(state: string, bundle: string) {
+export async function hostPermissionTarget(state: string, bundle: string, computer = false) {
   requireRuntime('Allowing Hexbot on this Mac')
-  if (state === 'running') return bundle
-  if (state === 'external') {
-    const { running, pid } = await launchAgentStatus()
-    if (running && pid && pid === (await lockedDaemonPid())) {
+  if (state === 'running' && !computer) return bundle
+  if (state === 'running' && !app.isPackaged) return computerUseBundle()
+  if (state === 'external' || state === 'running') {
+    const pid = await lockedDaemonPid()
+    const service = state === 'external' ? await launchAgentStatus() : null
+    if (pid && (!service || (service.running && service.pid === pid))) {
       // The launcher may already point at the next version. The service
       // records the binary it actually runs in native/<version>/hexbot-core.
       const record = JSON.parse(await readFile(join(runtimeDir(), 'native-running.json'), 'utf8'))
       if (record.pid === pid) {
         const reader = canonicalRuntimePath(record.executable)
-        if (basename(reader) === 'hexbot-core' && dirname(dirname(reader)) === canonicalRuntimePath(nativeDir('')))
-          return reader
-        if (!app.isPackaged && reader === canonicalRuntimePath(hexbotExecutable())) return reader
+        if (basename(reader) === 'hexbot-core' && dirname(dirname(reader)) === canonicalRuntimePath(nativeDir(''))) {
+          const helper = join(dirname(reader), computerUseApp)
+          if (computer && existsSync(join(helper, computerUseBinary))) return helper
+          // A daemon from before the helper still runs under its original identity.
+          return service ? reader : bundle
+        }
+        if (!app.isPackaged && reader === canonicalRuntimePath(hexbotExecutable()))
+          return computer ? computerUseBundle() : reader
       }
     }
   }
@@ -146,8 +155,21 @@ export function installScreenTools(
       return run(value)
     })
 
+  const computerTarget = async (host: boolean) =>
+    host ? hostPermissionTarget(daemonState(), appBundle(), true) : computerUseBundle()
+  async function computerNote(file: string) {
+    if (basename(file) === computerUseApp) return macPermissionNote(join(file, computerUseBinary))
+    // Only the helper can confirm its grants, even during a daemon update.
+    return 'Check Accessibility and Screen Recording for Hexbot in System Settings.'
+  }
+
   if (mac) {
-    handle('state', state)
+    handle('state', async host => {
+      const computerUseNote = await computerTarget(host === true)
+        .then(computerNote)
+        .catch(() => 'Could not check Hexbot Computer Use permissions on this Mac.')
+      return { ...state(), computerUseNote }
+    })
     handle('register', async value => {
       if (typeof value !== 'string') throw new Error('Invalid shortcut')
       const previous = shortcut
@@ -197,7 +219,7 @@ export function installScreenTools(
     if (mac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     if (mac) win.setAlwaysOnTop(true, 'screen-saver')
     guardWindow(win.webContents, async () => {}, devUrl)
-    const icon = file ? app.getFileIcon(appBundle(), { size: 'normal' }) : null
+    const icon = file ? app.getFileIcon(file, { size: 'normal' }) : null
     const url = new URL('/', owner.webContents.getURL()).href
     const end = () => {
       if (!win.isDestroyed()) win.destroy()
@@ -252,10 +274,22 @@ export function installScreenTools(
       })
     })
   }
+  function permissionsChanged() {
+    const owner = main()
+    if (owner && !owner.isDestroyed()) owner.webContents.send('hexbot:screen:permissions-changed')
+  }
   async function permissions(target: 'computer' | 'screen' | 'disk', host = false) {
     const bundle = appBundle()
     if (!bundle.endsWith('.app')) throw new Error('Could not find the Hexbot app.')
-    const file = host ? await hostPermissionTarget(daemonState(), bundle) : bundle
+    let file = bundle
+    if (target === 'computer') {
+      file = await computerTarget(host)
+      if (basename(file) === computerUseApp && !existsSync(join(file, computerUseBinary)))
+        throw new Error('Could not find Hexbot Computer Use.')
+      if ((await computerNote(file)) === null) return permissionsChanged()
+    } else if (host) {
+      file = await hostPermissionTarget(daemonState(), bundle)
+    }
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const width = 360,
       height = 156
@@ -270,9 +304,10 @@ export function installScreenTools(
         width,
         height
       },
-      { kind: 'permission', name: 'Hexbot', target },
+      { kind: 'permission', name: file.endsWith('.app') ? basename(file, '.app') : 'Hexbot', target },
       file
     )?.catch(error => console.warn('Could not show permission guide', error))
+      .finally(permissionsChanged)
   }
   if (mac)
     handle('permissions', value => {

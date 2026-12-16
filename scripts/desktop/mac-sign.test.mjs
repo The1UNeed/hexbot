@@ -41,7 +41,7 @@ test('custom signing scopes its exceptions to bundled Node and the daemon', asyn
   assert.equal(calls, 1)
 })
 
-test('ad-hoc Electron bundles launch without hardened library validation', { skip: process.platform !== 'darwin' }, async t => {
+test('ad-hoc Electron bundles are signed after disabling Node entry points', { skip: process.platform !== 'darwin' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hexbot-adhoc-app-'))
   const certificate = process.env.CSC_LINK
   const identity = process.env.CSC_NAME
@@ -59,10 +59,7 @@ test('ad-hoc Electron bundles launch without hardened library validation', { ski
   await afterPack.default({ electronPlatformName: 'darwin', appOutDir: root, packager: { appInfo: { productFilename: 'Hexbot' } } })
   const details = await run('codesign', ['-dv', app])
   assert.doesNotMatch(details.stderr, /flags=.*\bruntime\b/)
-  const result = await run(join(app, 'Contents/MacOS/Electron'), ['-e', 'console.log("app launched")'], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
-  })
-  assert.equal(result.stdout.trim(), 'app launched')
+  await run('codesign', ['--verify', '--deep', '--strict', app])
 })
 
 test('a branch with a pull request runs CI once, not once per event', async () => {
@@ -94,6 +91,7 @@ test('electron-builder applies the custom entitlements to signed app contents', 
     await mkdir(native)
     await cp(process.execPath, join(native, 'node'))
     await cp(process.execPath, join(native, 'hexbot-core'))
+    await run('sh', ['backend/hexbot-core/assets/build-computer-use.sh', native, process.arch])
     await macSign.default({
       app, platform: 'darwin', identity: '-', identityValidation: false,
       version: require('electron/package.json').version, preAutoEntitlements: false,
@@ -104,11 +102,24 @@ test('electron-builder applies the custom entitlements to signed app contents', 
       info: { getWorkspaceRoot: async () => root },
       platformSpecificBuildOptions: {}
     })
-    for (const [file, unsignedMemory, anyLibrary] of [[app, false, false], [join(native, 'node'), true, false],
+    const helper = join(native, 'Hexbot Computer Use.app')
+    const program = join(helper, 'Contents/MacOS/Hexbot Computer Use')
+    await assert.rejects(run(program, ['--stdio'], { timeout: 5000 }), { code: 1 })
+    const permissions = await run(program, ['--permissions'])
+    assert.match(permissions.stdout, /^(ready|Allow Hexbot Computer Use in )/)
+    // The fixture's adjacent daemon is a copy of Node. Verify the signed
+    // helper can run its embedded script without any screen or input access.
+    const { stdout } = await run(join(native, 'hexbot-core'), ['-e', `
+      const input = JSON.stringify({ id: 1, method: 'initialize', params: {} }) + '\\n'
+      process.stdout.write(require('node:child_process').execFileSync(process.argv[1], ['--stdio'], { input }))
+    `, program], { timeout: 10000 })
+    assert.equal(JSON.parse(stdout).result.serverInfo.name, 'Hexbot Computer Use')
+    for (const [file, unsignedMemory, anyLibrary] of [[app, false, false], [helper, false, false], [join(native, 'node'), true, false],
       [join(native, 'hexbot-core'), false, true], [join(app, 'Contents/Frameworks/Electron Helper.app'), false, false]]) {
       const details = await run('codesign', ['-dv', file])
       assert.match(details.stderr, /flags=.*\bruntime\b/)
       const entitlements = await run('codesign', ['-d', '--entitlements', ':-', file])
+      if (file === helper) assert.doesNotMatch(entitlements.stdout, /com\.apple\.security/)
       assert.equal(/<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\s*\/>/.test(entitlements.stdout), unsignedMemory)
       assert.equal(/<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\s*\/>/.test(entitlements.stdout), anyLibrary)
     }

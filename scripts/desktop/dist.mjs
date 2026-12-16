@@ -40,7 +40,7 @@ if (!builderArgs.some(arg => arg === '--mac' || arg === '--linux'))
   )
 
 const env = { ...process.env, HEXBOT_EDITION: client ? 'client' : 'full', HEXBOT_CHANNEL: channel }
-if (!client) Object.assign(env, nativeBuildEnvironment(builderArgs))
+if (!client || builderArgs.includes('--mac')) Object.assign(env, nativeBuildEnvironment(builderArgs))
 if (!env.CSC_LINK && !env.CSC_NAME) env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 
 // Xcode 26 compiles the channel's Icon Composer source into a layered macOS
