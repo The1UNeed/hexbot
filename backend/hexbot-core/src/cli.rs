@@ -582,16 +582,28 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
                 "Start the Hexbot service with `hexbot service start` first.",
             ));
         }
-        let target =
+        let daemon =
             services::recorded_native_runtime(&home.canonicalize()?.join("runtime/native"))?
                 .filter(|path| path.file_name().is_some_and(|name| name == "hexbot-core"))
                 .ok_or_else(|| {
                     Error::new(4208, "Could not identify the running Hexbot service.")
                 })?;
-        return Ok(json!({"text":format!(
-            "Open System Settings → Privacy & Security. Add the running Hexbot service to Accessibility and Screen Recording. In each file picker, press Command-Shift-G and paste this path.\n{}\nTurn on Hexbot in both lists, then run `hexbot service restart`.",
-            target.display()
-        )}));
+        let target = daemon.with_file_name("Hexbot Computer Use.app");
+        let program = daemon.with_file_name(crate::machines::MAC_HELPER);
+        if !program.is_file() {
+            return Err(Error::new(
+                4208,
+                "Could not find Hexbot Computer Use beside the running service.",
+            ));
+        }
+        let status = crate::machines::mac_permission_note(&program).await;
+        let message = match status {
+            None => "Computer Use permissions: Allowed".to_owned(),
+            Some(note) => format!(
+                "{note}\nOpen System Settings → Privacy & Security. In each missing list, click +, press Command-Shift-G and paste this path. Turn on Hexbot Computer Use and run `hexbot service restart`."
+            ),
+        };
+        return Ok(json!({"text":format!("{message}\n{}", target.display())}));
     }
     let (method, p) = command(args)?;
     let mut socket = socket(home).await?;

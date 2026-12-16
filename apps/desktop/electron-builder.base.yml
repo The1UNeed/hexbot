@@ -41,6 +41,8 @@ mac:
   # What macOS says when Voice first asks for the microphone, and when a
   # Mac app shared with bots (computer.ts, apple.rs) first asks for its data.
   extendInfo:
+    # Older, unfused signed apps must not be accepted by the new helper.
+    HexbotComputerUse: true
     NSMicrophoneUsageDescription: Hexbot turns what you say into text when you press the microphone button.
     NSAppleEventsUsageDescription: Hexbot reads and drafts in Notes, Mail and Messages for bots you gave them, only while you share them with bots.
     NSCalendarsUsageDescription: Hexbot shows and changes your events for bots you gave Apple Calendar, only while you share Calendar with bots.

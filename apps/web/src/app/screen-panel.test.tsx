@@ -27,14 +27,19 @@ it('offers a native drag, then guides Hexbot through both permission panes', () 
       panel={{
         action,
         mount: receive => {
-          receive({ kind: 'permission', target: 'computer', icon: 'icon.png', name: 'Hexbot' })
+          receive({
+            kind: 'permission',
+            target: 'computer',
+            icon: 'icon.png',
+            name: 'Hexbot Computer Use'
+          })
 
           return () => {}
         }
       }}
     />
   )
-  fireEvent.dragStart(screen.getByText('Hexbot'))
+  fireEvent.dragStart(screen.getByText('Hexbot Computer Use'))
   expect(action).toHaveBeenCalledWith('drag')
   fireEvent.click(screen.getByText('Open Accessibility'))
   expect(action).toHaveBeenLastCalledWith('pane', 'accessibility')

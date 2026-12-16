@@ -415,6 +415,13 @@ async fn a_mac_can_use_its_own_desktop_tools_without_installing_a_driver() {
     })
     .unwrap();
     desk(h, HOST, "owl", true).unwrap();
+    let listed = list(h, "alice").await.unwrap();
+    let desktop = &listed["computers"][1]["desktop"];
+    assert_eq!(desktop["on"], true);
+    assert_eq!(desktop["ready"], desktop["note"].is_null());
+    if let Some(note) = desktop["note"].as_str() {
+        assert!(note.starts_with("Allow Hexbot Computer Use in "), "{note}");
+    }
     let (width, height) = screen_points(h, "alice", "owl", None, HOST).await.unwrap();
     assert!(width > 0. && height > 0.);
     desk(h, HOST, "owl", false).unwrap();

@@ -9,6 +9,11 @@ import {
   workspaceProtected
 } from '../../../../backend/pi-runtime/isolation.ts'
 
+const port = process.parentPort
+const receive = fn => port ? port.once('message', event => fn(event.data)) : process.once('message', fn)
+const send = value => port ? port.postMessage(value) : process.send(value)
+const finish = () => port ? process.exit() : process.disconnect()
+
 const stat = name => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false })
 const identity = entry => (entry ? entry.dev + ':' + entry.ino : null)
 
@@ -25,7 +30,7 @@ function writable(root, parent, file) {
   )
 }
 
-process.once('message', ({ root, rootId, parent, id, file, content, previous, bypass }) => {
+receive(({ root, rootId, parent, id, file, content, previous, bypass }) => {
   const pinned = () =>
     identity(stat(root)) === rootId &&
     identity(stat('.')) === id &&
@@ -56,9 +61,9 @@ process.once('message', ({ root, rootId, parent, id, file, content, previous, by
     if (staged && identity(stat(temp)) === staged) fs.unlinkSync(temp)
   }
   const failed = error => {
-    if (error.code === 'EACCES' || error.code === 'EPERM') process.send('permission')
+    if (error.code === 'EACCES' || error.code === 'EPERM') send('permission')
   }
-  process.once('disconnect', cleanup)
+  process.once(port ? 'exit' : 'disconnect', cleanup)
   try {
     if (
       basename(file) !== file ||
@@ -66,8 +71,8 @@ process.once('message', ({ root, rootId, parent, id, file, content, previous, by
       (!bypass && !writable(root, parent, file)) ||
       !current()
     ) {
-      process.send('protected')
-      process.disconnect()
+      send('protected')
+      finish()
       return
     }
     const fd = fs.openSync(temp, 'wx', 0o600)
@@ -79,23 +84,23 @@ process.once('message', ({ root, rootId, parent, id, file, content, previous, by
     } finally {
       fs.closeSync(fd)
     }
-    process.once('message', action => {
+    receive(action => {
       try {
         if (action !== 'commit' || !current() || identity(stat(temp)) !== staged) return
         if (previous) fs.renameSync(temp, file)
         else fs.linkSync(temp, file)
-        process.send('done')
+        send('done')
       } catch (error) {
         failed(error)
       } finally {
         cleanup()
-        process.disconnect()
+        finish()
       }
     })
-    process.send('ready')
+    send('ready')
   } catch (error) {
     failed(error)
     cleanup()
-    process.disconnect()
+    finish()
   }
 })

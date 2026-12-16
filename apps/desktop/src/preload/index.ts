@@ -44,7 +44,8 @@ const hexbot = Object.freeze({
   pickScreen: () => ipcRenderer.invoke('hexbot:screen:pick'),
   ...(metadata?.platform === 'darwin' && {
     screen: Object.freeze({
-      state: () => ipcRenderer.invoke('hexbot:screen:state'),
+      state: (host: boolean) => ipcRenderer.invoke('hexbot:screen:state', host),
+      onPermissionsChanged: (callback: () => void) => listen('hexbot:screen:permissions-changed', callback),
       captureWindow: (target: 'active' | 'recent') =>
         ipcRenderer.invoke('hexbot:screen:window', target),
       showChat: () => ipcRenderer.invoke('hexbot:screen:show'),

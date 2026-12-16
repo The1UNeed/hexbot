@@ -1,5 +1,5 @@
-// Hexbot's private stdio desktop tools. Like mac.js, run under the app or
-// service that owns the Mac permissions. No listener or system-wide driver.
+// Hexbot Computer Use runs these private stdio tools in its own Mac app.
+// No listener or system-wide driver.
 // Both callers check grants, the target app and Stop before sending input.
 'use strict'
 ObjC.import('AppKit')
@@ -111,7 +111,7 @@ function call(tool, args) {
   const size = $.CGDisplayBounds(display).size
   if (tool === 'computer_get_screen_size') return text(size)
   if (!$.CGPreflightScreenCaptureAccess())
-    throw Error('Allow Hexbot in Screen Recording on this Mac.')
+    throw Error('Allow Hexbot Computer Use in Screen Recording on this Mac.')
   if (tool === 'computer_window_list') return text({ windows: windows() })
 
   // machines.rs uses this same width ratio to check the app at every point.
@@ -120,7 +120,7 @@ function call(tool, args) {
   const height = Math.round(size.height / scale)
   if (tool === 'computer_screenshot') return screenshot(display, width, height)
   if (!$.CGPreflightPostEventAccess())
-    throw Error('Allow Hexbot in Accessibility on this Mac.')
+    throw Error('Allow Hexbot Computer Use in Accessibility on this Mac.')
 
   function point(x, y) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height)
@@ -199,7 +199,7 @@ function reply(request) {
   try {
     if (method === 'initialize') return { id, result: {
       protocolVersion: params.protocolVersion, capabilities: { tools: {} },
-      serverInfo: { name: 'Hexbot', version: '1' }
+      serverInfo: { name: 'Hexbot Computer Use', version: '1' }
     }}
     if (method !== 'tools/call') throw Error('Unknown desktop request.')
     return { id, result: call(params.name, params.arguments || {}) }

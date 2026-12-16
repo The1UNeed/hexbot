@@ -234,11 +234,14 @@ the same on both apps.
   outline a window and show its app and title. Select the whole window,
   drag a rectangle or choose the entire display. Hold Command to add more.
   Preview the selections before attaching them to the draft.
-- For Computer Use on a Mac, Hexbot provides the desktop
-  tools. The permission guide opens System Settings and offers the
-  Hexbot app or the running Hexbot service to drag into the list.
-  On a Headless Mac, `hexbot devices permissions` prints the path and
-  manual setup steps. macOS decides access.
+- On a Mac, **Hexbot Computer Use** owns the permissions for bots to see
+  and control the screen. The permission guide offers that helper to drag
+  into both lists in System Settings. Show **Allowed** under **Computer
+  Use permissions** when the helper confirms both grants. Bot access is
+  a separate choice.
+  On a Headless Mac, `hexbot devices permissions` prints the helper path
+  for the running service. Window screenshots you attach yourself still
+  use the desktop app’s own Screen Recording permission.
 
 ## 4. Bots
 

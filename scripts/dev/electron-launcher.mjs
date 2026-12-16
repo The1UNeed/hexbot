@@ -28,8 +28,12 @@ export async function prepareDevElectron(repositoryRoot = root, edition = proces
   const source = resolve(electron, '../../..')
   const icon = join(desktop, 'build/icon-dev.icns')
   const metadataPath = join(cache, 'metadata.json')
+  const assets = join(root, 'backend/hexbot-core/assets')
+  const helper = createHash('sha256')
+  for (const file of ['build-computer-use.sh', 'mac-computer-use.m', 'mac-desktop.js'])
+    helper.update(await readFile(join(assets, file)))
   const metadata = JSON.stringify({
-    launcherVersion: 1, source, bundleId, name,
+    launcherVersion: 1, source, bundleId, name, helper: helper.digest('hex'),
     electronVersion: require('electron/package.json').version,
     electronMtime: (await stat(electron)).mtimeMs,
     iconHash: createHash('sha256').update(await readFile(icon)).digest('hex')
@@ -51,6 +55,8 @@ export async function prepareDevElectron(repositoryRoot = root, edition = proces
     execFileSync('plutil', ['-replace', key, '-string', value, plist])
   }
   await copyFile(icon, join(bundle, 'Contents/Resources/icon-dev.icns'))
+  execFileSync('sh', [join(assets, 'build-computer-use.sh'), join(bundle, 'Contents/Resources'), process.arch],
+    { env: { ...process.env, HEXBOT_CHANNEL: 'dev' } })
   // Keep the native executable named Electron so app.isPackaged stays false.
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', bundle], {
     stdio: 'pipe'

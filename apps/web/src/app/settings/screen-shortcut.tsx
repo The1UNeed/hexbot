@@ -41,17 +41,37 @@ export function ScreenShortcut() {
       return
     }
 
-    const read = () =>
-      void screen
-        .state()
-        .then(setState)
-        .catch(() => setError('Could not check screen access.'))
+    let generation = 0
 
-    read()
+    const read = async () => {
+      const request = ++generation
+
+      try {
+        const next = await screen.state(local)
+
+        if (request === generation) {
+          setState(next)
+          setError('')
+        }
+      } catch {
+        if (request === generation) {
+          setState(undefined)
+          setError('Could not check screen access.')
+        }
+      }
+    }
+
+    const unsubscribe = screen.onPermissionsChanged?.(read)
+
+    void read()
     window.addEventListener('focus', read)
 
-    return () => window.removeEventListener('focus', read)
-  }, [screen])
+    return () => {
+      generation++
+      unsubscribe?.()
+      window.removeEventListener('focus', read)
+    }
+  }, [local, screen])
 
   if (!screen) {
     return null
@@ -62,7 +82,9 @@ export function ScreenShortcut() {
     setError('')
 
     try {
-      setState(await screen.register(value))
+      const saved = await screen.register(value)
+
+      setState(current => ({ ...current, ...saved }))
     } catch {
       setError('That shortcut is unavailable. Try a different combination.')
     }
@@ -162,8 +184,17 @@ export function ScreenShortcut() {
         title="Screen Recording"
       />
       <Row
-        control={settings(local ? 'host-computer' : 'computer')}
-        description="Allow Hexbot to see and control this Mac in Accessibility and Screen Recording."
+        control={
+          state?.computerUseNote === null
+            ? 'Allowed'
+            : settings(local ? 'host-computer' : 'computer')
+        }
+        description={
+          state?.computerUseNote === null
+            ? 'Hexbot Computer Use has Accessibility and Screen Recording access.'
+            : (state?.computerUseNote ??
+              'Allow Hexbot Computer Use in Accessibility and Screen Recording.')
+        }
         title="Computer Use permissions"
       />
     </Group>

@@ -462,9 +462,18 @@ function ThisComputerShare() {
       return
     }
 
-    void computer.state().then(setShare)
+    const read = () => void computer.state().then(setShare)
+    const unsubscribe = computer.onState?.(setShare)
+    const stop = getBridge()?.screen?.onPermissionsChanged?.(read)
 
-    return computer.onState?.(setShare)
+    read()
+    window.addEventListener('focus', read)
+
+    return () => {
+      window.removeEventListener('focus', read)
+      stop?.()
+      unsubscribe?.()
+    }
   }, [computer])
 
   useEffect(() => {
@@ -584,10 +593,12 @@ function ThisComputerShare() {
         description={
           share.desktopReady
             ? 'Bots with Computer Use see the screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot.'
-            : share.desktop
-              ? `${share.desktopNote ?? "Cua isn't ready here."} Bots can't use it until it is; turn it off and choose Set up to set it up again.`
-              : (share.desktopNote ??
-                'Needs Cua. Your computer asks for Screen Recording and Accessibility.')
+            : share.os === 'macOS' && share.desktopNote
+              ? share.desktopNote
+              : share.desktop
+                ? `${share.desktopNote ?? "Cua isn't ready here."} Bots can't use it until it is; turn it off and choose Set up to set it up again.`
+                : (share.desktopNote ??
+                  'Needs Cua. Your computer asks for Screen Recording and Accessibility.')
         }
         title="Computer Use here"
       />
@@ -651,7 +662,7 @@ function HostDesktop({ computer }: { computer: Computer }) {
               void guideComputerUse(true).catch(() =>
                 useComputers.setState({
                   error:
-                    'Open Accessibility and Screen Recording in System Settings to allow Hexbot.'
+                    'Allow Hexbot Computer Use in Accessibility and Screen Recording in System Settings.'
                 })
               )
             }
@@ -663,7 +674,7 @@ function HostDesktop({ computer }: { computer: Computer }) {
       description={
         desktop.note ??
         (desktop.on && !desktop.ready
-          ? `Allow Hexbot in Screen Recording and Accessibility on ${computer.name} if it asks.`
+          ? `Allow Hexbot Computer Use in Screen Recording and Accessibility on ${computer.name} if it asks.`
           : `Bots with Computer Use see its screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot.`)
       }
       title="Computer Use here"
@@ -688,6 +699,8 @@ export function ComputerSettings({
 
   useEffect(() => {
     void refresh()
+
+    return getBridge()?.screen?.onPermissionsChanged?.(refresh)
   }, [connects, refresh])
 
   // Only this connection's list: grants may have changed while away, and a

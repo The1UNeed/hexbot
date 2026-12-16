@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { utilityProcess } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, opendir } from 'node:fs/promises'
@@ -111,32 +112,48 @@ async function directory(root: SharedRoot, parts: string[]) {
 // The operating system pins cwd for the lifetime of this write. Keep the
 // Electron process in its own directory. Check consent again before commit.
 async function replaceFile(parent: string, request: object, still: () => void) {
-  const child = fork(writer, [], {
-    cwd: parent,
-    execArgv: [],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    timeout: 30_000
-  })
+  // Packaged Macs disable Electron's RunAsNode fuse. The utility process
+  // still pins the directory, and can only run the bundled writer.
+  const child = process.platform === 'darwin' && process.type === 'browser'
+    ? utilityProcess.fork(writer, [], { cwd: parent, stdio: 'ignore' })
+    : fork(writer, [], {
+        cwd: parent,
+        execArgv: [],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+      })
+  const send = (value: object | string) =>
+    'postMessage' in child ? child.postMessage(value) : child.send(value)
   return new Promise<{ written: true }>((resolve, reject) => {
+    const timer = setTimeout(() => child.kill(), 30_000)
     let committed = false
-    child.on('error', reject)
-    child.on('close', () => (committed ? resolve({ written: true }) : reject(changed())))
+    const finished = () => {
+      clearTimeout(timer)
+      if (committed) resolve({ written: true })
+      else reject(changed())
+    }
+    if ('postMessage' in child) {
+      child.once('error', () => reject(changed()))
+      child.once('exit', finished)
+    } else {
+      child.once('error', reject)
+      child.once('close', finished)
+    }
     child.on('message', message => {
       if (message === 'done') committed = true
       else if (message === 'ready') {
         try {
           still()
-          child.send('commit')
+          send('commit')
         } catch (error) {
-          child.disconnect()
+          send('cancel')
           reject(error)
         }
       } else if (message === 'permission')
         reject(new Error('This computer does not allow writing this file.'))
       else reject(privateFile())
     })
-    child.send(request)
+    send(request)
   })
 }
 

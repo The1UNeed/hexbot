@@ -41,6 +41,7 @@ import { OAuthReturns } from './oauth-return'
 import { pair, pairingReply, pairWithGrant, type GrantPairOptions, type PairOptions } from './pair'
 import { installService, serviceStatus, uninstallService } from './service'
 import { installScreenTools } from './screen'
+import { computerUseBinary, computerUseBundle } from './mac-computer-use'
 import { ThisComputer, type ComputerShare } from './computer'
 import { createTray, setComputerActivity } from './tray'
 import { crashReportsAvailable, setCrashReports, startCrashReports } from './crash-reports'
@@ -100,6 +101,7 @@ let creatingWindow: Promise<BrowserWindow> | undefined
 // This computer as one of the user's computers: off until the user allows it
 // here, with a native question this process asks itself (computer.ts).
 const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.json'), {
+  computerUseProgram: process.platform === 'darwin' ? join(computerUseBundle(), computerUseBinary) : undefined,
   async confirm(what, apps = []) {
     const named = apps.length > 1 ? `${apps.slice(0, -1).join(', ')} and ${apps[apps.length - 1]}` : (apps[0] ?? 'these apps')
     const options = {

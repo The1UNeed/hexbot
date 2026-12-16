@@ -27,7 +27,7 @@ import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 
 import { folderAction, scopeOf, selectedRoot, type SharedRoot } from './shared-folders'
-import MAC_DESKTOP_SCRIPT from '../../../../backend/hexbot-core/assets/mac-desktop.js?raw'
+import { macPermissionNote } from './mac-computer-use'
 import MAC_SCRIPT from '../../../../backend/hexbot-core/assets/mac.js?raw'
 
 const MAC_DESKTOP = 'hexbot:mac'
@@ -562,7 +562,7 @@ export class DesktopClient {
     const child = spawn(
       this.program,
       this.target === MAC_DESKTOP
-        ? ['-l', 'JavaScript', '-e', MAC_DESKTOP_SCRIPT]
+        ? ['--stdio']
         : ['mcp', '--sandbox', this.target, '--permissions', DESKTOP_PERMISSIONS],
       {
         env: { ...process.env, CUA_TELEMETRY: '0', DO_NOT_TRACK: '1' },
@@ -714,6 +714,7 @@ export function runMacScript(
 }
 
 export interface ComputerHost {
+  computerUseProgram?: string
   /** Asks the user natively; resolves true when they allow it. With `mac`,
    * `apps` names the Mac apps being turned on. */
   confirm(what: 'desktop' | 'mac' | 'terminal', apps?: string[]): Promise<boolean>
@@ -825,13 +826,16 @@ export class ThisComputer {
 
   async state(): Promise<ComputerShare> {
     const { note, target } = await this.desktopTarget()
+    const permission = target === MAC_DESKTOP && this.allowed.desktop
+      ? await macPermissionNote(this.host.computerUseProgram)
+      : null
     return {
       // The user's choice: a Cua that isn't up yet fails each request
       // clearly, and the offer needn't wait for it to start.
       ...(this.allowed.folders?.length ? { sharingFolders: true } : {}),
       desktop: this.allowed.desktop,
-      desktopNote: note,
-      desktopReady: Boolean(target),
+      desktopNote: permission ?? note,
+      desktopReady: Boolean(target) && !permission,
       macApps: this.allowed.macApps,
       macAppsAvailable: this.platform === 'darwin',
       name: hostname().replace(/\.local$/, ''),
@@ -1093,7 +1097,7 @@ export class ThisComputer {
           still()
           if (!target) throw new Error("This computer's desktop is not set up for bots.")
           if (!this.client) {
-            const program = target === MAC_DESKTOP ? '/usr/bin/osascript' : findCua()
+            const program = target === MAC_DESKTOP ? this.host.computerUseProgram : findCua()
             if (!program) throw new Error("This computer's desktop is not set up for bots.")
             this.client = new DesktopClient(program, target)
           }

@@ -67,6 +67,11 @@ test('stage builds locked dependencies, validates Pi and emits artifact checksum
     assert.equal(manifest.piVersion, JSON.parse(piPackage).dependencies['@earendil-works/pi-coding-agent'])
     assert.equal(manifest.version, '1.2.3')
     assert.match(manifest.files['hexbot-core'], /^[a-f0-9]{64}$/)
+    if (process.platform === 'darwin') {
+      const helper = 'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'
+      assert.match(manifest.files[helper], /^[a-f0-9]{64}$/)
+      await exec('codesign', ['--verify', '--strict', join(result.destination, 'Hexbot Computer Use.app')])
+    }
     for (const file of ['bin/rg', 'bin/fd', 'pi/search-tools.mjs']) assert.match(manifest.files[file], /^[a-f0-9]{64}$/)
     assert(Number.isSafeInteger(manifest.builtAt) && manifest.builtAt > 0)
     const cargo = calls.find(c => c.command === 'cargo').args
