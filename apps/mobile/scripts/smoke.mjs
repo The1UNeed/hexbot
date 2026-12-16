@@ -1105,6 +1105,37 @@ try {
       await page.getByTestId('management-sheet-back').click()
     }
     if (area === 'plugins') {
+      await page.getByTestId('plugin-pages-discover').click()
+      await expect(page.getByTestId('market-collection-agent-scripts')).toBeVisible()
+      await expect(page.getByTestId('market-collection-pstack')).toBeVisible()
+      await settle()
+      await shot('discover')
+      await page.getByTestId('plugin-search').fill('babysit-pr')
+      await page.getByTestId('market-collection-tstack').click()
+      await expect(page.getByText('1 of 10 skills selected')).toBeVisible()
+      await settle()
+      await shot('tstack')
+      await page.getByTestId('management-sheet-back').click()
+      // Two installs of the same server have distinct names and fresh credentials.
+      for (const name of ['linear', 'linear-2']) {
+        await page.getByTestId('plugin-pages-discover').click()
+        await page.getByTestId('plugin-search').fill('linear')
+        await page.getByTestId('market-server-linear').click()
+        await expect(page.getByTestId('field-name')).toHaveValue(name)
+        const key = page.getByTestId('field-value:Authorization')
+        await expect(key).toHaveValue('')
+        if (name === 'linear-2') await shot('second-account')
+        await key.fill('test-token-' + name)
+        await page.getByTestId('management-sheet-action').click()
+        await expect(page.getByTestId('plugin-package:' + name)).toContainText('Configured · No bot yet')
+      }
+      await page.getByTestId('plugin-pages-mine').click()
+      await page.getByTestId('plugin-search').fill('linear')
+      await expect(page.getByTestId('plugin-package:linear')).toBeVisible()
+      await expect(page.getByTestId('plugin-package:linear-2')).toBeVisible()
+      await settle()
+      await shot('accounts')
+      await page.getByTestId('plugin-search').fill('')
       // Voice installs here, the user's and no bot's; then Settings has Voice.
       // The row around the button is not pressable itself, which React Native
       // Web marks aria-disabled; Playwright counts that for the button too.
@@ -1375,6 +1406,7 @@ try {
       'daemon management panels and unlimited room turn budget',
       'chat menu inserts a plugin enabled for the current bot',
       'skill creation',
+      'Discover selects a matching skill and sets up two independent MCP accounts',
       'rooms in the chat list, archive and restore from All rooms',
       'scheduled jobs, edits that keep the schedule, and pause',
       'daemon disconnect and reconnect',

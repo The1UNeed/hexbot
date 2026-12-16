@@ -138,13 +138,19 @@ the same on both apps.
 
 ## 3. Plugins and devices
 
-- **My plugins** groups shared device services, connected services,
-  installed MCP servers and skills. A service appears as soon as a device
-  offers it, even before the first grant. **Discover** offers services
-  to connect, MCP servers to add and skills to create.
+- **My plugins** groups installed MCP servers, skills, connected services
+  and shared device services. A service appears as soon as a device offers
+  it, even before the first grant.
+- **Discover** is the marketplace. Search by service, collection, author
+  or skill. Install a collection or select individual skills. The daemon
+  downloads the pinned source only on install and verifies it before
+  saving instructions, scripts and references together. MCP servers stay
+  in Discover so a second account gets its own name, credentials and bot
+  access. Marketplace installs start with no bots. Discover also offers
+  custom servers, skill creation and services to connect.
 - **Plugins** are what bots can use: connectors (a service such as Gmail,
-  Notion or web search), MCP servers, and skills. The user connects a
-  plugin once on the daemon, then chooses the bots that get it. Installing
+  Notion or web search), MCP servers, and skills. The user chooses which
+  bots get each installation on the daemon. Installing
   or turning one on always asks the user, even in Bypass. Setting up a
   connector saves and tests it in one step, and needs only the fields it
   cannot work without: SearXNG with no URL runs on the daemon's computer.

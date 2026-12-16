@@ -255,6 +255,18 @@ pub(crate) fn bundled_names() -> Result<std::collections::BTreeSet<String>> {
     Ok(found.into_keys().collect())
 }
 
+/// Private skills also reserve a name when installing a shared package.
+/// The caller holds the skills lock.
+pub(crate) fn private_names_unlocked(home: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let mut found = BTreeMap::new();
+    for bot in crate::connectors::names(home)? {
+        let root = catalog::profile(home, &bot)?.join("skills");
+        safe_path(home, &root)?;
+        discover(&root, &root, "bot", &mut found)?;
+    }
+    Ok(found.into_keys().collect())
+}
+
 /// Why a skill can't be added under a bundled skill's name.
 pub(crate) fn built_in(name: &str) -> Error {
     Error::new(
@@ -593,6 +605,19 @@ pub fn read_body(home: &Path, bot: &str, name: &str) -> Result<String> {
 }
 
 pub fn set_enabled(home: &Path, bot: Option<&str>, name: &str, enabled: bool) -> Result<()> {
+    set_many(home, bot, &[name.to_owned()], enabled)
+}
+
+/// A collection changes all its skills in one config write per bot.
+pub(crate) fn set_many(
+    home: &Path,
+    bot: Option<&str>,
+    names: &[String],
+    enabled: bool,
+) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let root = bot
         .map(|bot| catalog::profile(home, bot))
         .transpose()?
@@ -604,9 +629,12 @@ pub fn set_enabled(home: &Path, bot: Option<&str>, name: &str, enabled: bool) ->
         .as_array()
         .cloned()
         .unwrap_or_default();
-    disabled.retain(|v| !v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name)));
+    disabled.retain(|v| {
+        !v.as_str()
+            .is_some_and(|v| names.iter().any(|n| v.eq_ignore_ascii_case(n)))
+    });
     if !enabled {
-        disabled.push(json!(name));
+        disabled.extend(names.iter().map(|name| json!(name)));
     }
     if !config["skills"].is_object() {
         config["skills"] = json!({});

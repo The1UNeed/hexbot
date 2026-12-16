@@ -723,6 +723,8 @@ impl App {
                             .emit(owner, None, "hexbot.voice.changed", json!({}));
                     }
                     result
+                } else if method == "hexbot.plugins.install" && p.get("collection").is_some() {
+                    crate::plugins::collections::install(&self.home, owner, p).await
                 } else if let Some(result) = connectors::call(&self.home, owner, method, p).await {
                     result
                 } else if let Some(result) = {

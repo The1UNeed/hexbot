@@ -16,7 +16,7 @@ import {
   pluginsSetBots
 } from '../lib/api'
 import { pluginRows, withWaiting } from '../lib/plugin-rows'
-import type { Plugin, PluginKind } from '../lib/types'
+import type { Plugin, PluginKind, SkillCollection } from '../lib/types'
 
 import { connectionRead } from './connection'
 
@@ -29,6 +29,7 @@ export interface Sought {
 }
 
 export interface PluginsState {
+  collections: SkillCollection[]
   configure: (plugin: Plugin, change: PluginConfigureInput) => Promise<void>
   error: null | string
   install: (input: PluginInstallInput) => Promise<void>
@@ -68,6 +69,7 @@ export const usePlugins = create<PluginsState>((set, get) => {
     }))
 
   return {
+    collections: [],
     error: null,
     loaded: false,
     loading: false,
@@ -88,7 +90,7 @@ export const usePlugins = create<PluginsState>((set, get) => {
           const list = await pluginsList()
 
           if (current() && mine === latest) {
-            set({ plugins: pluginRows(list) })
+            set({ collections: list.collections ?? [], plugins: pluginRows(list) })
           }
         } catch (error) {
           if (current() && mine === latest) {
@@ -144,7 +146,14 @@ export const usePlugins = create<PluginsState>((set, get) => {
       reading = null
       queued = null
       era++
-      set({ error: null, loaded: false, loading: false, plugins: [], sought: null })
+      set({
+        collections: [],
+        error: null,
+        loaded: false,
+        loading: false,
+        plugins: [],
+        sought: null
+      })
     },
 
     async setBots(plugin, bots, keepWaiting = true) {

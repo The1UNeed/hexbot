@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons'
-import { useMemo, useRef, useState } from 'react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import {
   type AccessColumn,
@@ -51,6 +51,7 @@ import {
 import { PluginIcon } from '../ui/PluginIcon'
 
 export interface PluginAccessProps {
+  market: ReactNode
   /** The daemon these bots and plugins belong to; changes that wait are kept for it alone. */
   daemon: string
   bots: Bot[]
@@ -99,6 +100,7 @@ type Line =
 export function PluginAccess({
   bots,
   daemon,
+  market,
   onAdd,
   onConnect,
   onOpenPlugin,
@@ -417,6 +419,7 @@ export function PluginAccess({
             title="Skill"
           />
         </Group>
+        {market}
         {offers.setup.length ? (
           <Group title="Needs setup">
             {offers.setup.map(plugin => (

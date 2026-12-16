@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Avatar } from '../../components/ui/avatar'
 import { Button } from '../../components/ui/button'
 import { ConnectorIcon } from '../../components/ui/connector-icon'
+import { Dialog } from '../../components/ui/dialog'
 import { Input } from '../../components/ui/input'
+import { Select } from '../../components/ui/select'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { Textarea } from '../../components/ui/textarea'
@@ -12,6 +14,7 @@ import { type PluginInstallInput, skillsSave } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
 import { deviceDirectory, serviceDevices } from '../../lib/device-directory'
+import { marketOffers } from '../../lib/plugin-market'
 import {
   canGive,
   CONNECTOR_SHELVES,
@@ -32,6 +35,7 @@ import { usePlugins } from '../../stores/plugins'
 import { useUi } from '../../stores/ui'
 import { cardClass, errorText, fieldLabel, Group, Heading } from '../bot-settings/shared'
 
+import { PluginMarket } from './plugin-market'
 import { PluginSheet, useDiscordSwitch } from './plugin-sheet'
 import { PluginsAccess } from './plugins-access'
 import { voiceMatches, VoicePluginCard } from './voice-plugin'
@@ -43,7 +47,7 @@ function botsText(plugin: Plugin, bots: Bot[]): string {
   const on = bots.filter(bot => plugin.bots.includes(bot.name))
 
   if (!bots.length || !on.length) {
-    return 'Off'
+    return plugin.category === 'mcp' && plugin.ready ? 'No bot yet' : 'Off'
   }
 
   if (on.length === bots.length) {
@@ -57,7 +61,7 @@ function botsText(plugin: Plugin, bots: Bot[]): string {
   return `${on.length} bots`
 }
 
-type Category = 'mine' | 'discover' | 'servers' | 'skills'
+type Category = 'mine' | 'discover'
 
 const CATEGORIES: {
   description: string
@@ -74,27 +78,11 @@ const CATEGORIES: {
     search: 'Search my plugins'
   },
   {
-    description: 'Connect a service, share an app from a device or add your own tools.',
-    empty: 'No service matches that.',
+    description: 'Install skills, set up an MCP server or connect another account.',
+    empty: 'No plugin matches that.',
     id: 'discover',
     label: 'Discover',
-    search: 'Search services'
-  },
-  {
-    description:
-      'Servers you or your bots add. A server can come with skills that explain it. A bot that needs one asks you first.',
-    empty: 'No MCP server matches that.',
-    id: 'servers',
-    label: 'MCP servers',
-    search: 'Search MCP servers'
-  },
-  {
-    description:
-      "Instructions bots follow for particular jobs. A connector's skills come with it. Skills a bot writes for itself stay in that bot's settings.",
-    empty: 'No skill matches that.',
-    id: 'skills',
-    label: 'Skills',
-    search: 'Search skills'
+    search: 'Search Discover'
   }
 ]
 
@@ -141,7 +129,9 @@ function PluginsToday(): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [focus, setFocus] = useState<null | string>(null)
   const [open, setOpen] = useState<null | string>(null)
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState<'server' | 'skill' | null>(null)
+  const collections = usePlugins(state => state.collections)
+  const market = marketOffers(plugins, collections, query)
   // Load again after any reconnect or a switch to another daemon.
   const target = useConnection(state => state.target)
   const epoch = useConnection(state => state.epoch)
@@ -165,10 +155,8 @@ function PluginsToday(): React.JSX.Element {
 
     const found = namedPlugin(plugins, sought.kind, sought.name)
 
-    const kind = found ? kindOf(found) : sought.kind === 'skill' ? 'skills' : 'connectors'
-    setCategory(
-      kind === 'connectors' ? (found && !inMyPlugins(found, services) ? 'discover' : 'mine') : kind
-    )
+    setCategory(found && inMyPlugins(found, services) ? 'mine' : 'discover')
+    setAdding(null)
     setQuery(found?.name ?? sought.name)
     usePlugins.setState({ sought: null })
   }, [loaded, loading, plugins, sought, services])
@@ -178,15 +166,10 @@ function PluginsToday(): React.JSX.Element {
   const current = CATEGORIES.find(item => item.id === category)!
 
   const groups = useMemo(() => {
-    const out: Record<Category, Plugin[]> = { mine: [], discover: [], servers: [], skills: [] }
+    const out: Record<Category, Plugin[]> = { mine: [], discover: [] }
 
     for (const plugin of plugins) {
       out[inMyPlugins(plugin, services) ? 'mine' : 'discover'].push(plugin)
-      const kind = kindOf(plugin)
-
-      if (kind !== 'connectors') {
-        out[kind].push(plugin)
-      }
     }
 
     return out
@@ -200,16 +183,23 @@ function PluginsToday(): React.JSX.Element {
         !needle ||
         (item.category === 'devices' &&
           serviceDevices(directory, item.id).toLowerCase().includes(needle)) ||
-        `${item.name} ${item.description} ${item.category} ${shelfOf(item)}`
+        `${item.name} ${item.description} ${item.category} ${shelfOf(item)} ${item.connector?.account?.email ?? ''} ${item.skills?.map(s => s.name).join(' ') ?? ''}`
           .toLowerCase()
           .includes(needle)
     )
   }, [category, groups, query, directory])
 
-  const skillPackages = visible.filter(item => item.kind === 'package')
-  const skills = visible.filter(item => item.kind === 'skill')
-  const builtIn = skills.filter(item => item.source === 'bundled')
-  const added = skills.filter(item => item.source !== 'bundled')
+  const showVoice = category === 'mine' && !focused && voiceMatches(query)
+
+  const discoverCount = groups.discover.length + market.total
+
+  const installed = (key: string) => {
+    setAdding(null)
+    setQuery('')
+    setCategory('mine')
+    setOpen(key)
+  }
+
   const servicesHere = visible.filter(item => kindOf(item) === 'connectors')
   const devices = servicesHere.filter(item => item.category === 'devices')
   const connected = servicesHere.filter(item => item.category !== 'devices')
@@ -239,39 +229,51 @@ function PluginsToday(): React.JSX.Element {
   return (
     <>
       <Heading>Plugins</Heading>
-      <div
-        aria-label="Plugin kinds"
-        // The same pill segments as the bot panel's tabs: no rule underneath.
-        className="mb-5 flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-full bg-foreground/[0.05] p-[3px]"
-        role="tablist"
-      >
-        {CATEGORIES.map(item => (
-          <button
-            aria-controls="plugins-panel"
-            aria-selected={category === item.id}
-            className={cn(
-              'hex-focus flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[length:var(--text-secondary)] font-medium whitespace-nowrap transition-colors duration-[var(--hex-motion-fast)]',
-              category === item.id
-                ? 'bg-background text-foreground shadow-card'
-                : 'text-muted hover:text-foreground'
-            )}
-            key={item.id}
-            onClick={() => {
-              setCategory(item.id)
-              setQuery('')
-              setAdding(false)
-            }}
-            role="tab"
-            type="button"
-          >
-            {item.label}
-            {plugins.length ? (
-              <span className="text-[length:var(--text-meta)] font-normal text-muted tabular-nums">
-                {groups[item.id].length}
-              </span>
-            ) : null}
-          </button>
-        ))}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          aria-label="Plugin kinds"
+          // The same pill segments as the bot panel's tabs: no rule underneath.
+          className="flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-full bg-foreground/[0.05] p-[3px]"
+          role="tablist"
+        >
+          {CATEGORIES.map(item => (
+            <button
+              aria-controls="plugins-panel"
+              aria-selected={category === item.id}
+              className={cn(
+                'hex-focus flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[length:var(--text-secondary)] font-medium whitespace-nowrap transition-colors duration-[var(--hex-motion-fast)]',
+                category === item.id
+                  ? 'bg-background text-foreground shadow-card'
+                  : 'text-muted hover:text-foreground'
+              )}
+              key={item.id}
+              onClick={() => {
+                setCategory(item.id)
+                setQuery('')
+                setAdding(null)
+              }}
+              role="tab"
+              type="button"
+            >
+              {item.label}
+              {plugins.length ? (
+                <span className="text-[length:var(--text-meta)] font-normal text-muted tabular-nums">
+                  {item.id === 'mine' ? groups.mine.length : discoverCount}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+        {category === 'discover' ? (
+          <div className="flex flex-wrap gap-2">
+            <Button icon={<Plus size={15} />} onClick={() => setAdding('server')} size="sm">
+              Add MCP server
+            </Button>
+            <Button icon={<Plus size={15} />} onClick={() => setAdding('skill')} size="sm">
+              Add skill
+            </Button>
+          </div>
+        ) : null}
       </div>
       <p className="-mt-1 mb-4 text-[length:var(--text-secondary)] text-muted">
         {current.description}
@@ -290,7 +292,17 @@ function PluginsToday(): React.JSX.Element {
             value={query}
           />
         </label>
-        {bots.length > 1 ? (
+        {bots.length > 5 ? (
+          <Select
+            label="Show plugins for"
+            onValueChange={value => setFocus(value || null)}
+            options={[
+              { label: 'Every bot', value: '' },
+              ...bots.map(bot => ({ label: bot.display_name, value: bot.name }))
+            ]}
+            value={focused?.name ?? ''}
+          />
+        ) : bots.length > 1 ? (
           <div aria-label="Show plugins for" className="flex flex-wrap gap-1.5" role="tablist">
             {[null, ...bots].map(bot => (
               <button
@@ -324,10 +336,19 @@ function PluginsToday(): React.JSX.Element {
         </p>
       ) : null}
       {loading && !plugins.length ? <SkeletonLines label="Loading plugins" /> : null}
-      {plugins.length ? (
+      {plugins.length || (loaded && !loading && !loadError) ? (
         <div className="space-y-8" id="plugins-panel" role="tabpanel">
           {category === 'mine' ? (
             <>
+              {(['servers', 'skills'] as const).map(kind => {
+                const items = visible.filter(item => kindOf(item) === kind)
+
+                return items.length ? (
+                  <Group key={kind} title={kind === 'servers' ? 'MCP servers' : 'Skills'}>
+                    {items.map(row)}
+                  </Group>
+                ) : null
+              })}
               {devices.length ? (
                 <section aria-label="Device services">
                   <Group title="Device services">
@@ -378,7 +399,7 @@ function PluginsToday(): React.JSX.Element {
                   </Group>
                 </section>
               ) : null}
-              {focused ? null : <VoicePluginCard query={query} />}
+              {showVoice ? <VoicePluginCard query={query} /> : null}
               {connected.length ? (
                 <Shelf
                   description={
@@ -391,41 +412,11 @@ function PluginsToday(): React.JSX.Element {
                   {connected.map(card)}
                 </Shelf>
               ) : null}
-              {(['servers', 'skills'] as const).map(kind => {
-                const items = visible.filter(item => kindOf(item) === kind)
-
-                return items.length ? (
-                  <Group key={kind} title={kind === 'servers' ? 'MCP servers' : 'Skills'}>
-                    {items.map(row)}
-                  </Group>
-                ) : null
-              })}
             </>
           ) : null}
           {category === 'discover' ? (
             <>
-              {!query && (
-                <div className="flex gap-2">
-                  <Button
-                    onClick={() => {
-                      setCategory('servers')
-                      setAdding(true)
-                    }}
-                    size="sm"
-                  >
-                    Add MCP server
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      setCategory('skills')
-                      setAdding(true)
-                    }}
-                    size="sm"
-                  >
-                    Add skill
-                  </Button>
-                </div>
-              )}
+              <PluginMarket market={market} onInstalled={name => installed(`package:${name}`)} />
               {CONNECTOR_SHELVES.map(shelf => {
                 const rows = visible.filter(item => shelfOf(item) === shelf.id)
 
@@ -437,69 +428,34 @@ function PluginsToday(): React.JSX.Element {
               })}
             </>
           ) : null}
-          {category === 'servers' ? (
-            <Group>
-              {visible.map(row)}
-              {adding ? (
-                <AddServerForm onDone={() => setAdding(false)} />
-              ) : (
-                <button
-                  className="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-muted transition-colors hover:text-foreground"
-                  onClick={() => setAdding(true)}
-                  type="button"
-                >
-                  <span className="inline-flex size-7 items-center justify-center rounded-[8px] bg-foreground/[0.07]">
-                    <Plus size={16} />
-                  </span>
-                  Add MCP server
-                </button>
-              )}
-            </Group>
-          ) : null}
-          {category === 'skills' ? (
-            <>
-              <Group title="Yours">
-                {added.map(row)}
-                {adding ? (
-                  <AddSkillForm
-                    bots={bots}
-                    focus={focused}
-                    onDone={name => {
-                      setAdding(false)
-
-                      if (name) {
-                        setOpen(`skill:${name}`)
-                      }
-                    }}
-                  />
-                ) : (
-                  <button
-                    className="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-muted transition-colors hover:text-foreground"
-                    onClick={() => setAdding(true)}
-                    type="button"
-                  >
-                    <span className="inline-flex size-7 items-center justify-center rounded-[8px] bg-foreground/[0.07]">
-                      <Plus size={16} />
-                    </span>
-                    Add skill
-                  </button>
-                )}
-              </Group>
-              {skillPackages.length ? (
-                <Group title="Skill packages">{skillPackages.map(row)}</Group>
-              ) : null}
-              {builtIn.length ? <Group title="Built into Hexbot">{builtIn.map(row)}</Group> : null}
-            </>
-          ) : null}
-          {!visible.length &&
-          (category === 'mine' || query.trim()) &&
-          // Voice's card above already answers a search for it.
-          !(category === 'mine' && !focused && query.trim() && voiceMatches(query)) ? (
+          {!visible.length && !showVoice && (category === 'mine' || !market.count) ? (
             <p className="px-1 text-[length:var(--text-secondary)] text-muted">
               {query.trim() ? current.empty : 'Nothing here yet.'}
             </p>
           ) : null}
         </div>
+      ) : null}
+      {adding ? (
+        <Dialog
+          onOpenChange={open => !open && setAdding(null)}
+          open
+          title={adding === 'server' ? 'Add MCP server' : 'Add skill'}
+        >
+          <div className="px-2 pb-2">
+            {adding === 'server' ? (
+              <AddServerForm
+                bots={focused ? [focused.name] : undefined}
+                onDone={name => (name ? installed(`package:${name}`) : setAdding(null))}
+              />
+            ) : (
+              <AddSkillForm
+                bots={bots}
+                focus={focused}
+                onDone={name => (name ? installed(`skill:${name}`) : setAdding(null))}
+              />
+            )}
+          </div>
+        </Dialog>
       ) : null}
       {opened ? (
         <PluginSheet bots={bots} focus={focused} onClose={() => setOpen(null)} plugin={opened} />
@@ -655,11 +611,7 @@ function ConnectorCard({
       </div>
       <div className="mt-auto flex min-h-[30px] items-center justify-between gap-3 text-[length:var(--text-secondary)] text-muted">
         {/* One that needs fixing says so; its bots wait until it works. */}
-        {!waiting && plugin.state !== 'error' ? (
-          <BotStack bots={bots} plugin={plugin} />
-        ) : (
-          <span />
-        )}
+        {!waiting && plugin.state !== 'error' ? <BotStack bots={bots} plugin={plugin} /> : <span />}
         {/* Above the card's hit area, so the control takes its own clicks. */}
         {action ? <span className="relative z-10 shrink-0">{action}</span> : null}
       </div>
@@ -860,7 +812,12 @@ export function AddServerForm({
         />
       </label>
       <p className="text-[length:var(--text-meta)] text-muted">
-        {bots ? 'You choose its bots next.' : 'On for every bot.'} Add tokens under the server once it is added.
+        {bots?.length
+          ? 'On for the selected bot.'
+          : bots
+            ? 'You choose its bots next.'
+            : 'On for every bot.'}{' '}
+        Add tokens under the server once it is added.
       </p>
       {error ? (
         <p className="text-[length:var(--text-secondary)] text-danger" role="alert">

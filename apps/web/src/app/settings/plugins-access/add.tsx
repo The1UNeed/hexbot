@@ -27,6 +27,7 @@ import {
   pluginKey
 } from '../../../lib/plugin-access'
 import { DEFAULT_SERVER_ICON, DEFAULT_SKILL_ICON } from '../../../lib/plugin-icons'
+import { marketOffers } from '../../../lib/plugin-market'
 import { ACCOUNT_NAMES, isDiscord } from '../../../lib/plugin-rows'
 import type { AccountSignIn, Bot, Plugin } from '../../../lib/types'
 import { useHeight } from '../../../lib/use-height'
@@ -34,6 +35,7 @@ import { type AddStep, usePluginAccess } from '../../../stores/plugin-access'
 import { usePlugins } from '../../../stores/plugins'
 import { ConnectorSetupSheet } from '../../bot-settings/connector-setup'
 import { cardClass, errorText } from '../../bot-settings/shared'
+import { PluginMarket } from '../plugin-market'
 import { AddServerForm, AddSkillForm } from '../plugins'
 
 import type { AccessData } from './data'
@@ -214,6 +216,7 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
                   offers={offers}
                   onAccount={(provider, chosen) => go({ at: 'services', chosen, provider })}
                   onAgain={(provider, services) => go({ again: true, at: 'sign-in', provider, services })}
+                  onInstalled={name => go({ added: true, at: 'give', keys: [`package:${name}`] })}
                   onOpen={plugin => {
                     setError(null)
 
@@ -343,6 +346,7 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
 
 /** Everything that can be added, an account first: what most people come for. */
 function Pick({
+  onInstalled,
   offers,
   onAccount,
   onAgain,
@@ -354,6 +358,7 @@ function Pick({
   onTurnOn,
   query: first
 }: {
+  onInstalled: (name: string) => void
   offers: ReturnType<typeof offersOf>
   onAccount: (provider: AccountOffer['provider'], chosen?: string[]) => void
   onAgain: (provider: AccountOffer['provider'], services: string[]) => void
@@ -366,6 +371,9 @@ function Pick({
   query: string
 }) {
   const [query, setQuery] = useState(first)
+  const plugins = usePlugins(state => state.plugins)
+  const collections = usePlugins(state => state.collections)
+  const market = marketOffers(plugins, collections, query)
   const needle = query.trim().toLowerCase()
   const matches = (plugin: Plugin) => `${plugin.name} ${plugin.description}`.toLowerCase().includes(needle)
 
@@ -383,7 +391,7 @@ function Pick({
   const skill = !needle || 'skill'.includes(needle)
 
   const nothing =
-    needle && !found.length && !services.length && !off.length && !setup.length && !server && !skill
+    needle && !market.count && !found.length && !services.length && !off.length && !setup.length && !server && !skill
 
   return (
     <>
@@ -534,6 +542,11 @@ function Pick({
             ) : null}
           </div>
         </>
+      ) : null}
+      {market.count ? (
+        <div className="mt-5 space-y-5">
+          <PluginMarket market={market} onInstalled={onInstalled} />
+        </div>
       ) : null}
       {setup.length ? (
         <>
