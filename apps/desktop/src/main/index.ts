@@ -437,9 +437,10 @@ function registerIpc(): void {
   handle('hexbot:notify', (_event, value: unknown) => {
     if (!value || typeof value !== 'object') throw new TypeError('Invalid notification')
     const item = value as Record<string, unknown>
-    notify(
+    return notify(
       {
         backgroundOnly: item.backgroundOnly === true,
+        silent: item.silent === true,
         title: validString(item.title, 'title', 200),
         body: validString(item.body, 'body', 2_000),
         sectionId:

@@ -62,14 +62,9 @@ vi.mock('../../lib/connection', async importOriginal => ({
 
 vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }))
 
-const sounds = vi.hoisted(() => ({ prime: vi.fn(), set: vi.fn() }))
-
-vi.mock('../../lib/sounds', () => ({ primeSounds: sounds.prime }))
-
 vi.mock('../../stores/ui', () => ({
   useUi: (selector: (state: object) => unknown) =>
     selector({
-      setSounds: sounds.set,
       setTheme: (theme: string) => {
         if (theme === 'system') {
           document.documentElement.removeAttribute('data-theme')
@@ -77,7 +72,6 @@ vi.mock('../../stores/ui', () => ({
           document.documentElement.setAttribute('data-theme', theme)
         }
       },
-      sounds: false,
       theme: 'system'
     })
 }))
@@ -651,15 +645,6 @@ describe('settings', () => {
     render(<AppearanceSettings />)
     fireEvent.click(screen.getByRole('radio', { name: 'dark' }))
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
-  })
-
-  it('turns sounds on and plays one so you hear what you chose', () => {
-    render(<AppearanceSettings />)
-    const toggle = screen.getByRole('switch', { name: 'Sounds' })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(toggle)
-    expect(sounds.set).toHaveBeenCalledWith(true)
-    expect(sounds.prime).toHaveBeenCalledOnce()
   })
 
   it('registers Connect and polls until approval', async () => {

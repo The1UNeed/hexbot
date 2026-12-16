@@ -1,7 +1,9 @@
 import * as Notifications from 'expo-notifications'
-import { Platform } from 'react-native'
 import { remoteShows } from './notices'
-import { notificationTarget, type PushTarget } from './push'
+import { notificationTarget, phoneSounds, type PushTarget } from './push'
+
+// Retry saved sound choices even if the selected daemon never connects.
+void phoneSounds()
 
 // While the app is open its own notice tells of a message at once, with the
 // bot's name and words (notices.ts); the daemon's push for the same chat a
@@ -16,7 +18,7 @@ Notifications.setNotificationHandler({
       shouldShowBanner: show,
       shouldShowList: show,
       // Android drops a silent notification into the shade without showing it.
-      shouldPlaySound: show && Platform.OS === 'android',
+      shouldPlaySound: show,
       shouldSetBadge: false
     }
   }

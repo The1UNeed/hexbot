@@ -1633,11 +1633,10 @@ describe('rooms reducer', () => {
     expect(useTranscripts.getState().bySession['live-scout']).toBeDefined()
   })
 
-  it('keeps completing asks and endedByRoom when a delayed older failure arrives after the newer turn completes', () => {
+  it('keeps completing asks when a delayed older failure arrives after the newer turn completes', () => {
     useRooms.setState({
       byId: {},
       completingByRoom: {},
-      endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: {},
       liveTurnsByRoom: {},
@@ -1675,7 +1674,6 @@ describe('rooms reducer', () => {
     expect(
       useRooms.getState().completingByRoom['room-order']?.scout?.asks.map(a => a.target)
     ).toEqual(['writer'])
-    expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
 
     useRooms.getState().handleTurn({
       bot: 'scout',
@@ -1688,14 +1686,12 @@ describe('rooms reducer', () => {
     expect(
       useRooms.getState().completingByRoom['room-order']?.scout?.asks.map(a => a.target)
     ).toEqual(['writer'])
-    expect(useRooms.getState().endedByRoom['room-order']).toBe('complete')
   })
 
-  it('keeps endedByRoom after refresh restores a running turn that completes without asks before an older failure arrives', async () => {
+  it('ignores an older failure after a refreshed turn completes without asks', async () => {
     useRooms.setState({
       byId: {},
       completingByRoom: {},
-      endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: {},
       liveTurnsByRoom: {},
@@ -1736,9 +1732,8 @@ describe('rooms reducer', () => {
       status: 'complete'
     })
     expect(useRooms.getState().liveTurnsByRoom['room-refresh']).toEqual({})
-    expect(useRooms.getState().endedByRoom['room-refresh']).toBe('complete')
 
-    // Delayed older failure arrives after completion: endedByRoom must stay 'complete'.
+    const afterCompletion = useRooms.getState()
     useRooms.getState().handleTurn({
       bot: 'scout',
       id: 'turn-old',
@@ -1746,14 +1741,13 @@ describe('rooms reducer', () => {
       room_id: 'room-refresh',
       status: 'failed'
     })
-    expect(useRooms.getState().endedByRoom['room-refresh']).toBe('complete')
+    expect(useRooms.getState()).toBe(afterCompletion)
   })
 
   it('does not let an ignored stale failure during pending refresh hide a daemon running turn', async () => {
     useRooms.setState({
       byId: {},
       completingByRoom: {},
-      endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: { 'room-reconnect': { scout: 'turn-b' } },
       liveTurnsByRoom: { 'room-reconnect': {} },
@@ -1827,7 +1821,6 @@ describe('rooms reducer', () => {
           }
         }
       },
-      endedByRoom: {},
       eventsByRoom: {},
       latestTurnIdsByRoom: { 'room-superseded': { scout: 'turn-b' } },
       liveTurnsByRoom: { 'room-superseded': {} },

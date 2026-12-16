@@ -11,9 +11,9 @@ import { newInputId, roomsSend, roomsStop } from '../../lib/api'
 import { asksOf } from '../../lib/asks'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
+import { usePageFocused } from '../../lib/page-visible'
 import { plainError } from '../../lib/plain-error'
 import { useRoomOrLeave } from '../../lib/room-or-leave'
-import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type { Bot, RoomEvent, RoomMember, RoomTurn } from '../../lib/types'
 import { useHeight } from '../../lib/use-height'
@@ -418,15 +418,16 @@ export function RoomConversation() {
 
   // Presence, not the room object: every read mark stores a fresh room.
   const present = Boolean(room)
+  const focused = usePageFocused()
   // Hidden behind a clicked bot's loading face or a full-view thread, the room is not being read.
   const hidden = useUi(state => state.openingBot !== null || state.thread !== null)
   useEffect(() => {
     const seq = events.at(-1)?.seq
 
-    if (seq && present && !hidden) {
+    if (seq && present && focused && !hidden) {
       void useRooms.getState().markRead(roomId, seq)
     }
-  }, [events, hidden, present, roomId])
+  }, [events, focused, hidden, present, roomId])
   useEffect(() => {
     if (atBottom.current) {
       void bottom.current?.scrollIntoView({ block: 'end' })
@@ -453,20 +454,6 @@ export function RoomConversation() {
   const notificationsNotice = useNotificationsNotice()
   const toolsNotice = useToolsNotice(`room:${roomId}`)
 
-  const waiting = Object.values(turns).reduce((count, turn) => {
-    const transcript = turn.live_session_id ? transcripts[turn.live_session_id] : undefined
-
-    return (
-      count +
-      (transcript?.approvals.filter(card => !card.decision).length ?? 0) +
-      (transcript?.clarifies.filter(
-        card => !card.expired && Object.keys(card.answers).length < card.questions.length
-      ).length ?? 0)
-    )
-  }, 0)
-
-  const ended = useRooms(state => state.endedByRoom[roomId])
-  useTurnCues(roomId, { failed: Boolean(failure) || ended === 'failed', streaming, waiting })
   useRoomFeelings(roomId, events, turns, transcripts, loaded)
   const feelings = useEmotions(state => state.feelings)
 

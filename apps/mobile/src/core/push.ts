@@ -1,7 +1,28 @@
+import {
+  JsonRpcGatewayClient,
+  type SoundChoices,
+  type SoundKind,
+  soundChoices,
+  soundGroups,
+  soundId,
+  soundKinds,
+  soundNames
+} from '@hermes/shared'
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
+import { gunzipSync } from 'fflate'
 import { Linking, Platform } from 'react-native'
-import { noticeShown, type Notice } from './notices'
+import {
+  alreadyDelivered,
+  forgetNotice,
+  noticeKey,
+  noticeShown,
+  rememberNotice,
+  type Notice
+} from './notices'
+import { loadDaemons, loadToken } from './storage'
+import { openGateway, RevokedError } from './transport'
 import type { Rpc } from './types'
 
 /**
@@ -13,16 +34,110 @@ import type { Rpc } from './types'
  */
 /** The Android channel bot messages use; Connect names it in each push. Kept from check-ins. */
 export const CHANNEL = 'checkins'
-/** The last token acknowledged by each daemon device, including token rotations. */
-const registered = new Map<string, { token: string; at: number }>()
+// Activating a second pairing of the same daemon moves the token. Only
+// the most recent pairing can safely skip a repeat registration.
+let registered: { device: string; token: string; at: number; sounds: SoundChoices } | undefined
+const synced = new Map<string, SoundChoices>()
+const SOUND_KEY = 'hexbot.notificationSounds'
+let choices: Promise<SoundChoices> | undefined
+const subscribers = new Map<string, () => void>()
+
+export function phoneSounds(): Promise<SoundChoices> {
+  return (choices ??= AsyncStorage.getItem(SOUND_KEY)
+    .then(raw => {
+      const sounds = soundChoices(raw ? JSON.parse(raw) : null)
+      if (raw) void syncOtherDaemons()
+      return sounds
+    })
+    .catch(() => soundChoices()))
+}
+
+export async function savePhoneSounds(next: SoundChoices): Promise<void> {
+  await AsyncStorage.setItem(SOUND_KEY, JSON.stringify(next))
+  choices = Promise.resolve(next)
+  subscribers.forEach(register => register())
+  void syncOtherDaemons()
+}
+
+// Sounds belong to the phone. Update other pairings without changing the
+// selected daemon. Retry offline ones, including on the next app start.
+let syncing = false
+let syncAgain = false
+let retry: ReturnType<typeof setTimeout> | undefined
+async function syncOtherDaemons(attempt = 0): Promise<void> {
+  if (!choices || !pushProject()) return
+  if (syncing) {
+    syncAgain = true
+    return
+  }
+  clearTimeout(retry)
+  syncing = true
+  syncAgain = false
+  let failed = false
+  try {
+    // This only updates existing registrations. A phone can save Silent
+    // while alerts are disabled, before permission is granted again.
+    const sounds = await choices
+    if (Platform.OS === 'android')
+      await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
+    const daemons = await loadDaemons()
+    const results = await Promise.allSettled(daemons.map(async daemon => {
+      const device = daemon.deviceId
+      if (subscribers.has(device) || synced.get(device) === sounds) return
+      const token = await loadToken(daemon.id)
+      if (!token) return
+      const client = new JsonRpcGatewayClient({ requestTimeoutMs: 15000, inflate: gunzipSync })
+      try {
+        await openGateway(client, daemon, token)
+        if (subscribers.has(device)) return
+        // Never send a token here. LAN and Connect may reach the same daemon.
+        await client.request('hexbot.devices.set_push_sounds', { sounds })
+        synced.set(device, sounds)
+      } catch (error) {
+        if (!(error instanceof RevokedError) && !unsupportedPush(error)) throw error
+      } finally {
+        client.close()
+      }
+    }))
+    failed = results.some(result => result.status === 'rejected')
+  } catch {
+    failed = true
+  } finally {
+    syncing = false
+    if (syncAgain) void syncOtherDaemons()
+    else if (failed)
+      retry = setTimeout(() => void syncOtherDaemons(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
+  }
+}
+
+// Android fixes a channel's sound at creation. Create only selected channels.
+async function delivery(kind: SoundKind, id: number) {
+  const channelId = soundId(kind, id)
+  const sound = id ? channelId + '.wav' : false
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync(channelId, {
+      name: `${soundGroups[kind]} · ${soundNames(kind)[id]}`,
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: sound || null
+    })
+  }
+  return { sound, trigger: Platform.OS === 'android' ? { channelId } : null }
+}
+
 let cached: { project: string; token: string; at: number } | undefined
 const REFRESH_MS = 60 * 60_000
 /** Expo issues push tokens only to a build with an EAS project, and only on a phone. */
 function pushProject(): string | undefined {
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') return undefined
-  return Constants.easConfig?.projectId ??
+  return (
+    Constants.easConfig?.projectId ??
     (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId
+  )
 }
+function unsupportedPush(error: unknown): boolean {
+  return /unknown method|method not found/i.test(String((error as Error)?.message ?? error))
+}
+
 export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   const projectId = pushProject()
   if (!projectId) return
@@ -42,15 +157,23 @@ export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
     cached = { project: projectId, token: data, at: Date.now() }
   }
   const token = cached.token
-  const previous = registered.get(device)
-  if (previous?.token === token && Date.now() - previous.at < REFRESH_MS) return
+  const sounds = await phoneSounds()
+  if (
+    registered?.device === device &&
+    registered.token === token &&
+    registered.sounds === sounds &&
+    Date.now() - registered.at < REFRESH_MS
+  )
+    return
+  if (Platform.OS === 'android')
+    await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
   try {
-    await rpc('hexbot.devices.set_push', { token, platform: Platform.OS })
-    registered.set(device, { token, at: Date.now() })
+    await rpc('hexbot.devices.set_push', { token, platform: Platform.OS, sounds })
+    registered = { device, token, at: Date.now(), sounds }
+    synced.set(device, sounds)
   } catch (error) {
     // A daemon from before phone pushes has no such method; there is nothing to register with.
-    if (!/unknown method|method not found/i.test(String((error as Error)?.message ?? error)))
-      throw error
+    if (!unsupportedPush(error)) throw error
   }
 }
 
@@ -68,10 +191,18 @@ export function watchPush(rpc: Rpc, device: string): () => void {
       timer = setTimeout(() => register(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
     })
   }
+  subscribers.set(device, register)
   register()
   return () => {
     stopped = true
     clearTimeout(timer)
+    if (subscribers.get(device) !== register) return
+    subscribers.delete(device)
+    // A switch cancels the live retry. Hand an unacknowledged save to
+    // the other pairings, even if their current pass already skipped us.
+    void choices?.then(sounds => {
+      if (!subscribers.has(device) && synced.get(device) !== sounds) void syncOtherDaemons()
+    })
   }
 }
 
@@ -107,22 +238,33 @@ export async function presentNotice(notice: Notice, device: string | null): Prom
   if (!pushProject()) return
   const { status } = await Notifications.getPermissionsAsync()
   if (status !== 'granted') return
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: notice.title,
-      body: notice.body,
-      data: {
-        ...(notice.section && { section: notice.section }),
-        ...(notice.room && { room: notice.room }),
-        ...(device && { device }),
-        local: true
-      }
-    },
-    // Android takes the channel from the trigger; iOS shows it now either way.
-    trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null
-  })
-  // A failed local notification must leave the daemon's push free to show.
-  if (notice.section) noticeShown(notice.section)
+  const kind = notice.kind ?? 'message'
+  const { sound, trigger } = await delivery(kind, (await phoneSounds())[kind])
+  const key = noticeKey(device, notice.section ?? notice.room, notice.id)
+  if (key && alreadyDelivered(key)) return
+  // Reserve the id before yielding to Expo. A replay can arrive while it schedules.
+  if (key) rememberNotice(key)
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        sound,
+        title: notice.title,
+        body: notice.body,
+        data: {
+          ...(notice.section && { section: notice.section }),
+          ...(notice.room && { room: notice.room }),
+          ...(device && { device }),
+          local: true
+        }
+      },
+      trigger
+    })
+  } catch (error) {
+    // If scheduling failed, the daemon's delayed push can still show.
+    if (key) forgetNotice(key)
+    throw error
+  }
+  if (notice.section && kind !== 'ask') noticeShown(notice.section)
 }
 
 /** The number on the app's icon: everything unread on the daemon in use. */
@@ -166,11 +308,13 @@ export async function allowPush(rpc: Rpc, device = ''): Promise<PushPermission> 
 
 /** One notification on this phone now, to show they work. */
 export async function testNotification(): Promise<void> {
+  const { sound, trigger } = await delivery('message', (await phoneSounds()).message)
   await Notifications.scheduleNotificationAsync({
     content: {
+      sound,
       title: 'Notifications are on',
       body: 'You will see one like this when a bot replies or needs you.'
     },
-    trigger: null
+    trigger
   })
 }

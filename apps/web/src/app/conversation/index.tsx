@@ -48,7 +48,6 @@ import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
 import { Screenshot } from '../../lib/screen'
-import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type {
   ApprovalChoice,
@@ -2598,14 +2597,6 @@ function BotConversation() {
   // A finished reply notifies from lib/events.ts, for every bot's chat.
   useConversationFeelings(bot?.name, section?.id, messages, ready, busy)
   const emotion = useEmotion(bot?.name)
-  useTurnCues(section?.id, {
-    failed: Boolean(messages.at(-1)?.error),
-    ready,
-    streaming: busy,
-    waiting:
-      approvals.filter(card => !card.decision).length +
-      clarifies.filter(card => !card.expired && !Object.keys(card.answers).length).length
-  })
   const shown = messages.slice(-visible)
 
   const history = useHistoryScroll(

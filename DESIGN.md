@@ -342,11 +342,25 @@ the same on both apps.
   Uploads start small and grow with the link. Tool screenshots stay with
   the bot unless it shares them. The wire types in
   `apps/web/src/lib/types.ts` are the protocol reference.
-- **Phone notifications.** The daemon saves a pending notification with
-  each successful chat reply, heartbeat message or job message. A reply
-  waits four seconds for someone to see it. Retries survive a restart, skip
-  phones the push service already accepted and expire after six hours.
-  A covered chat or a lost connection cannot silence an unseen reply.
+- **Notifications.** Only the chat or room in front of the user stays
+  quiet. Other bots can still reach them. A covered conversation or an
+  unfocused window cannot mark a message read. Each bot's Notify me switch
+  applies across devices. Messages between bots stay quiet.
+  Settings, Notifications offers 20 sounds and Silent for each of four
+  events on this device. A reply after a successful tool call in a chat or
+  room, or a scheduled result, is Task complete. Other replies and
+  heartbeat messages are New message.
+  Questions and approvals are Waiting for you. Errors are Bot stopped.
+  The default sounds are Velvet for messages, Daybreak for completed tasks,
+  Look up for questions and approvals, and Dusk for errors. Previewing a
+  sound leaves the saved choice alone until Save.
+- **Phone notifications.** An open phone shows live alerts. Hex Connect
+  carries an opaque id and the phone's sound choice, never message text.
+  The daemon gives unread replies, heartbeat messages, job results and
+  room messages four seconds to be read, and questions and approvals
+  30 seconds to be answered. Each chat and room reply has its own pending
+  push. Retries survive a restart, skip phones the push service already
+  accepted and expire after six hours.
 - **Auth:** a browser on the daemon's computer signs in with a one-time
   link; other clients pair with a one-time code or QR and get a long-lived,
   revocable device token. The daemon listens on localhost until the user

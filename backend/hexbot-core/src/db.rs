@@ -97,12 +97,18 @@ CREATE TABLE IF NOT EXISTS heartbeat_messages(
  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, bot TEXT NOT NULL, section_id TEXT NOT NULL,
  heartbeat_id TEXT, text TEXT NOT NULL, created_at REAL NOT NULL, offered_at REAL, context_at REAL,
  push_due_at REAL);
--- One outstanding reply per chat (message_id=''), plus each heartbeat or job
--- message. After a partial delivery only the remaining device ids are kept.
+-- Each reply, heartbeat or job message has its own delivery and retry list.
 CREATE TABLE IF NOT EXISTS chat_pushes(
  section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
  message_id TEXT NOT NULL, created_at REAL NOT NULL, due_at REAL NOT NULL,
  pending_devices TEXT, PRIMARY KEY(section_id,message_id));
+-- Keep the pending alert tied to the exact room event, just as a chat
+-- alert belongs to its section.
+CREATE TABLE IF NOT EXISTS room_pushes(
+ room_id TEXT NOT NULL, seq INTEGER NOT NULL, created_at REAL NOT NULL,
+ due_at REAL NOT NULL, pending_devices TEXT, notification TEXT NOT NULL,
+ PRIMARY KEY(room_id,seq),
+ FOREIGN KEY(room_id,seq) REFERENCES room_events(room_id,seq) ON DELETE CASCADE);
 -- Reactions: one emoji on a message in a bot's chat (reactions.rs). by_bot is
 -- the bot that left it, '' for the user. offered counts the times a user's
 -- reaction was handed to the chat's next turn; noted_at: Pi took it.
@@ -191,6 +197,12 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("devices", "push_token", "TEXT"),
     ("devices", "push_platform", "TEXT"),
     ("devices", "sign_in", "TEXT"),
+    ("devices", "push_sounds", "TEXT"),
+    (
+        "chat_pushes",
+        "notification",
+        "TEXT NOT NULL DEFAULT 'message'",
+    ),
     ("bots", "pinned_at", "REAL"),
     ("bot_messages", "waited", "INTEGER NOT NULL DEFAULT 1"),
     ("bot_messages", "failed", "INTEGER NOT NULL DEFAULT 0"),

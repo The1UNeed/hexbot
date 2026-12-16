@@ -1,107 +1,140 @@
-import { act, renderHook } from '@testing-library/react'
+import { soundChoices, soundKinds, soundNames, soundSamples, soundWav } from '@hermes/shared'
 
 import { useUi } from '../stores/ui'
 
-import { CUES, playCue, useTurnCues } from './sounds'
+import { routeEvent } from './events'
+import { notifyUser } from './notify'
+import { setShownSection } from './page-visible'
+import { playSound } from './sounds'
 
-/** Frequencies of the notes started, in order. */
-const started: number[] = []
-
-const node = () => ({ connect: (next: unknown) => next, disconnect: vi.fn() })
+const play = vi.fn()
+const stop = vi.fn()
 
 class FakeAudio {
-  currentTime = 0
-  destination = {}
   state = 'running'
-  createGain() {
-    return {
-      ...node(),
-      gain: { exponentialRampToValueAtTime: vi.fn(), setValueAtTime: vi.fn(), value: 1 }
-    }
-  }
-  createOscillator() {
-    const tone = {
-      ...node(),
-      frequency: { value: 0 },
-      start: () => started.push(tone.frequency.value),
-      stop: vi.fn(),
-      type: 'sine'
-    }
+  createBuffer(_channels: number, size: number) {
+    const data = new Float32Array(size)
 
-    return tone
+    return { getChannelData: () => data }
+  }
+  createBufferSource() {
+    return {
+      buffer: null as null | { getChannelData(): Float32Array },
+      connect: vi.fn(),
+      start() {
+        play(this.buffer!.getChannelData())
+      },
+      stop
+    }
   }
 }
 
 beforeEach(() => {
-  started.length = 0
   vi.stubGlobal('AudioContext', FakeAudio)
-  act(() => useUi.getState().setSounds(true))
+  play.mockClear()
+  stop.mockClear()
+  useUi.setState({ notificationSounds: soundChoices() })
 })
 
 afterEach(() => {
-  act(() => useUi.getState().setSounds(false))
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  setShownSection(null)
 })
 
-const notes = (cue: keyof typeof CUES) => CUES[cue].map(note => note.hz)
+it('renders 20 distinct, short, unclipped sounds per type plus silence', () => {
+  const sounds = new Set<string>()
 
-describe('sound cues', () => {
-  it('plays nothing until the user turns sounds on', () => {
-    act(() => useUi.getState().setSounds(false))
-    playCue('done')
-    expect(started).toEqual([])
-  })
+  for (const kind of soundKinds) {
+    const names = soundNames(kind)
+    expect(names[0]).toBe('Silent')
+    expect(new Set(names).size).toBe(21)
 
-  it('stays silent while the window is hidden', () => {
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
-    playCue('done')
-    expect(started).toEqual([])
-    hidden.mockRestore()
-  })
+    for (let id = 1; id <= 20; id++) {
+      const samples = soundSamples(kind, id)
+      const wav = soundWav(kind, id)
+      expect(wav.length).toBe(44 + samples.length * 2)
+      expect(samples.length).toBeLessThan(24000 * 1.5)
+      expect(samples.some(x => Math.abs(x) > 0.1)).toBe(true)
+      expect(samples.every(x => Math.abs(x) < 1)).toBe(true)
+      expect(Math.abs(samples.at(-1)!)).toBeLessThan(0.001)
+      sounds.add(samples.filter((_, i) => i % 100 === 0).join(','))
+    }
+  }
 
-  it('cues a turn starting, finishing and asking, but not opening or switching conversations', () => {
-    const { rerender } = renderHook(props => useTurnCues(props.id, props), {
-      initialProps: { id: 'a', streaming: true, waiting: 0 }
+  expect(sounds.size).toBe(80)
+})
+
+it('lets you audition sounds without changing choices or overlapping previews', () => {
+  playSound('ask', 12, true)
+  playSound('ask', 15, true)
+  expect(stop).toHaveBeenCalledOnce()
+  expect(play.mock.calls[1]![0]).toEqual(soundSamples('ask', 15))
+  expect(useUi.getState().notificationSounds.ask).toBe(8)
+})
+
+it('sounds once for a different bot in front and for the same bot behind another window', () => {
+  const banners = vi.fn()
+  vi.stubGlobal(
+    'Notification',
+    class {
+      static permission = 'granted'
+      constructor(title: string, options: unknown) {
+        banners(title, options)
+      }
+    }
+  )
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  useUi.getState().setSound('done', 7)
+  setShownSection('chat-a')
+
+  const reply = (bot: string) =>
+    routeEvent({
+      type: 'message.complete',
+      session_id: 'live-' + bot,
+      payload: {
+        bot,
+        section_id: 'chat-' + bot,
+        chat: true,
+        notification: 'done',
+        text: 'Ready',
+        status: 'complete'
+      }
     })
 
-    expect(started).toEqual([])
+  reply('a')
+  expect(play).not.toHaveBeenCalled()
+  expect(banners).not.toHaveBeenCalled()
+  reply('b')
+  expect(play).toHaveBeenCalledOnce()
+  expect(play.mock.calls[0]![0]).toEqual(soundSamples('done', 7))
+  expect(banners).toHaveBeenCalledExactlyOnceWith('b', { body: 'Ready', silent: true })
+  focus.mockReturnValue(false)
+  reply('a')
+  expect(play).toHaveBeenCalledTimes(2)
+  useUi.getState().setSound('done', 0)
+  reply('b')
+  expect(play).toHaveBeenCalledTimes(2)
+  expect(banners).toHaveBeenCalledTimes(3)
+})
 
-    rerender({ id: 'a', streaming: false, waiting: 0 })
-    expect(started).toEqual(notes('done'))
+it('follows Electron’s final delivery decision even when the page is hidden', async () => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const notify = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  vi.stubGlobal('hexbot', { notify })
+  setShownSection('chat')
 
-    started.length = 0
-    rerender({ id: 'a', streaming: true, waiting: 0 })
-    expect(started).toEqual(notes('start'))
+  const alert = () =>
+    notifyUser({ body: 'Which one?', kind: 'ask', sectionId: 'chat', title: 'Fox' })
 
-    started.length = 0
-    rerender({ id: 'a', streaming: true, waiting: 1 })
-    expect(started).toEqual(notes('ask'))
-
-    started.length = 0
-    rerender({ id: 'a', streaming: true, waiting: 0 })
-    rerender({ id: 'b', streaming: false, waiting: 0 })
-    expect(started).toEqual([])
-  })
-
-  it('does not chime when a turn fails', () => {
-    const { rerender } = renderHook(props => useTurnCues('a', props), {
-      initialProps: { failed: false, streaming: true, waiting: 0 }
-    })
-
-    rerender({ failed: true, streaming: false, waiting: 0 })
-    expect(started).toEqual([])
-  })
-
-  it('silently establishes the baseline after an asynchronous conversation restore', () => {
-    const { rerender } = renderHook(props => useTurnCues('a', props), {
-      initialProps: { ready: false, streaming: false, waiting: 0 }
-    })
-
-    rerender({ ready: false, streaming: true, waiting: 1 })
-    rerender({ ready: true, streaming: true, waiting: 1 })
-    expect(started).toEqual([])
-
-    rerender({ ready: true, streaming: true, waiting: 2 })
-    expect(started).toEqual(notes('ask'))
-  })
+  alert()
+  await Promise.resolve()
+  expect(play).not.toHaveBeenCalled()
+  alert()
+  await Promise.resolve()
+  expect(play).toHaveBeenCalledOnce()
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({ silent: true, backgroundOnly: true })
+  )
 })

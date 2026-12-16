@@ -231,13 +231,19 @@ try {
   await expectRoom()
   await visit(`/b/owl/s/${section}`)
   const composer = page.locator('#conversation-composer')
+  const replies = page.getByTestId('bot-message').filter({ hasText: 'Native browser reply.' })
+  const notifications = desktop
+    ? () => electronApp.evaluate(() =>
+        globalThis.smokeNotifications.filter(item => item.title === 'Owl' && item.body === 'Native browser reply.')
+      )
+    : () => page.evaluate(() => window.smokeNotifications)
   if (desktop) {
-    const replies = page.getByTestId('bot-message').filter({ hasText: 'Native browser reply.' })
-    const notifications = () => electronApp.evaluate(() =>
-      globalThis.smokeNotifications.filter(item => item.title === 'Owl' && item.body === 'Native browser reply.')
-    )
     let completed = 0
     for (const state of ['closed', 'minimized', 'foreground']) {
+      if (state === 'foreground') {
+        await page.bringToFront()
+        await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused())).toBe(true)
+      }
       const prompt = `Desktop ${state} chat`
       let release
       heldReplies.set(prompt, { ready: new Promise(resolve => { release = resolve }), release: () => release() })
@@ -279,11 +285,49 @@ try {
       }))
       assert.equal((await notifications()).length, Math.min(completed, 2))
     }
-    await writeFile(path.join(artifacts, 'notifications.json'), JSON.stringify(await notifications(), null, 2))
   } else {
+    // Headless Chromium refuses system notifications. Observe the constructor
+    // and let the real tab focus, live events and Web Audio run as usual.
+    await page.evaluate(() => {
+      window.smokeNotifications = []
+      window.Notification = class {
+        static permission = 'granted'
+        constructor(title, options) {
+          window.smokeNotifications.push({ title, ...options })
+        }
+      }
+      window.soundsPlayed = 0
+      const start = AudioBufferSourceNode.prototype.start
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        window.soundsPlayed++
+        return start.apply(this, args)
+      }
+    })
     await composer.fill('Native browser chat')
     await composer.press('Enter')
+    await expect(replies).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('thinking')).toHaveCount(0)
+    assert.equal(await page.evaluate(() => document.hasFocus()), true)
+    assert.deepEqual(await notifications(), [])
+    assert.equal(await page.evaluate(() => window.soundsPlayed), 0)
   }
+  // A focused window only silences its open conversation. Hold Owl’s
+  // answer until Fox is on screen, then check the notification.
+  const prompt = 'Reply while I chat with Fox'
+  let resume
+  heldReplies.set(prompt, { ready: new Promise(resolve => { resume = resolve }), release: () => resume() })
+  await composer.fill(prompt)
+  await composer.press('Enter')
+  await expect.poll(() => requests.some(request => textOf(request.messages?.findLast(message => message.role === 'user')?.content) === prompt)).toBe(true)
+  await page.locator('[data-roster-id="bot:fox"]').click()
+  await expect(page).toHaveURL(/\/b\/fox\/s\//)
+  resume()
+  await expect.poll(async () => (await notifications()).length).toBe(desktop ? 3 : 1)
+  const alerts = await notifications()
+  assert.equal(alerts.at(-1).title, 'Owl')
+  if (!desktop) assert.equal(await page.evaluate(() => window.soundsPlayed), 1)
+  await writeFile(path.join(artifacts, 'notifications.json'), JSON.stringify(alerts, null, 2))
+  await page.locator('[data-roster-id="bot:owl"]').click()
   await expect(page.getByTestId('bot-message').filter({ hasText: 'Native browser reply.' }).last()).toBeVisible({ timeout: 30_000 })
   await page.screenshot({ path: path.join(artifacts, 'chat.png') })
   // In-app navigation reuses the connection; direct navigation starts it again.
@@ -329,6 +373,21 @@ try {
   await page.getByRole('button', { name: 'Shuffle', exact: true }).click()
   await expect.poll(async () => JSON.stringify((await rpc('hexbot.bots.get', { name: 'owl' })).bot.face)).not.toBe(JSON.stringify({ color: 'yellow', shape: 'star' }))
   assert.notDeepEqual((await rpc('hexbot.bots.get', { name: 'owl' })).bot.face, (await rpc('hexbot.bots.get', { name: 'fox' })).bot.face)
+  await visit('/settings/notifications')
+  const soundPicker = page.getByRole('button', { name: 'New message sound, Velvet' })
+  await expect(soundPicker).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Task complete sound, Daybreak' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Waiting for you sound, Look up' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Bot stopped sound, Dusk' })).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: path.join(artifacts, 'notification-sounds.png') })
+  await soundPicker.click()
+  await expect(page.getByRole('radio')).toHaveCount(21)
+  await page.getByRole('radio', { name: 'Ripple' }).click()
+  await expect(page.getByRole('radio', { name: 'Ripple' })).toHaveAttribute('aria-checked', 'true')
+  await page.screenshot({ animations: 'disabled', path: path.join(artifacts, 'notification-choices.png') })
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await visit('/settings/notifications')
+  await expect(page.getByRole('button', { name: 'New message sound, Ripple' })).toBeVisible()
   await visit('/settings/memory')
   await page.getByRole('textbox', { name: 'About you', exact: true }).fill('I prefer jasmine tea.')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -354,7 +413,7 @@ try {
   }
   assert.deepEqual(errors, [], 'No uncaught browser or local model errors')
   assert(requests.length >= 4, 'The real Pi process must call the local streaming model')
-  console.log(JSON.stringify({ passed: true, client: desktop ? 'electron' : 'browser', edition: desktop ? edition : undefined, scenarios: ['cold room deep link and reload', 'warm room navigation', 'chat', 'multi-agent room and @user', 'per-bot memory', 'soul editing', 'face page', 'About you', 'one chat per bot and history'], modelRequests: requests.length, artifacts }, null, 2))
+  console.log(JSON.stringify({ passed: true, client: desktop ? 'electron' : 'browser', edition: desktop ? edition : undefined, scenarios: ['cold room deep link and reload', 'warm room navigation', 'chat', ...(desktop ? ['native alerts when closed and minimized'] : []), 'quiet in the current chat and alerts from another bot', 'sound preview and saved preference', 'multi-agent room and @user', 'per-bot memory', 'soul editing', 'face page', 'About you', 'one chat per bot and history'], modelRequests: requests.length, artifacts }, null, 2))
 } catch (error) {
   await writeFile(path.join(artifacts, 'model-requests.json'), JSON.stringify(requests, null, 2))
   if (electronApp)

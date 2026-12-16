@@ -46,9 +46,17 @@ describe('native reply notifications', () => {
     [true, false, true, false]
   ])('visible=%s minimized=%s focused=%s delivers=%s', (visible, minimized, focused, delivers) => {
     const win = window(visible, minimized, focused)
-    notify(options, () => win as unknown as BrowserWindow)
+    expect(notify(options, () => win as unknown as BrowserWindow)).toBe(delivers)
     expect(native.show).toHaveBeenCalledTimes(delivers ? 1 : 0)
     expect(native.create).toHaveBeenCalledTimes(delivers ? 1 : 0)
+  })
+
+  it('shows another bot’s notification in front without doubling the chosen sound', () => {
+    const win = window(true, false)
+    const alert = { ...options, backgroundOnly: false, silent: true }
+    expect(notify(alert, () => win as unknown as BrowserWindow)).toBe(true)
+    expect(native.create).toHaveBeenCalledWith({ title: 'Owl', body: 'Reply', silent: true })
+    expect(native.show).toHaveBeenCalledOnce()
   })
 
   it('checks focus when delivering, including a reopen racing completion', () => {

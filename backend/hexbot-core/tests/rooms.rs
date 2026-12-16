@@ -384,6 +384,37 @@ impl RoomRunner for Fake {
     }
 }
 #[tokio::test]
+async fn two_bots_can_ask_the_owner_while_the_room_pauses_once() {
+    let h = setup();
+    let room = create(&h);
+    let runner = Arc::new(Fake::default());
+    runner.replies("owl", &["@user Which city?"]);
+    runner.replies("fox", &["@user What day?"]);
+    let engine = RoomEngine::with_runner(h.path().into(), runner, EventHub::new());
+    call(
+        &h,
+        "send",
+        json!({"id":room,"text":"@owl @fox plan a trip"}),
+    );
+    engine.drain("alice", &room).await.unwrap();
+    let log = call(&h, "log", json!({"id":room}));
+    let events = log["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["payload"]["notification"] == "ask")
+            .count(),
+        2
+    );
+    let wait = events
+        .iter()
+        .filter(|e| e["kind"] == "waiting.human")
+        .collect::<Vec<_>>();
+    assert_eq!(wait.len(), 1);
+    assert_eq!(wait[0]["payload"]["notification"], "none");
+}
+
+#[tokio::test]
 async fn engine_fanout_collects_reuses_sessions_and_never_replays() {
     let h = setup();
     let room = create(&h);
@@ -398,6 +429,15 @@ async fn engine_fanout_collects_reuses_sessions_and_never_replays() {
         calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
         vec!["owl", "fox", "owl"]
     );
+    let log = call(&h, "log", json!({"id":room}));
+    let notices: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "message.bot")
+        .map(|e| e["payload"]["notification"].as_str().unwrap())
+        .collect();
+    assert_eq!(notices, ["none", "none", "message"]);
     assert_eq!(calls[0].1, calls[2].1);
     assert!(calls[2].2.contains("Replies to collect:\n@fox: Found it"));
     engine.drain("alice", &room).await.unwrap();
@@ -515,7 +555,11 @@ async fn limits_failures_and_pass_are_durable() {
     assert_eq!(runner.calls.lock().unwrap().len(), 2);
     let events = call(&h, "log", json!({"id":room}));
     let events = events["events"].as_array().unwrap();
-    assert!(events.iter().any(|e| e["kind"] == "turn.failed"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e["kind"] == "turn.failed" && e["payload"]["notification"] == "stopped")
+    );
     assert!(events.iter().any(|e| e["kind"] == "limit.tripped"));
     assert!(!events.iter().any(|e| e["kind"] == "message.bot"));
 }
@@ -739,6 +783,10 @@ async fn stop_interrupts_running_bot_and_does_not_publish_late_reply() {
         loop {
             let event = events.recv().await.unwrap();
             if event.frame["params"]["payload"]["event"]["kind"] == "turn.failed" {
+                assert_eq!(
+                    event.frame["params"]["payload"]["event"]["payload"]["notification"],
+                    "none"
+                );
                 break;
             }
         }

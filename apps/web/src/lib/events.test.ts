@@ -81,9 +81,17 @@ describe('event routing', () => {
       complete({})
       expect(notify).toHaveBeenCalledExactlyOnceWith({
         body: 'Friday it is.',
+        kind: 'message',
         sectionId: 'chat',
         title: 'Owl'
       })
+    })
+
+    it('uses one completion sound for tool work, and stays quiet for partial or interrupted turns', () => {
+      complete({ partial: true })
+      complete({ interrupted: true })
+      complete({ notification: 'done' })
+      expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'done' }))
     })
 
     it('says it finished when the reply has no words', () => {
@@ -118,6 +126,7 @@ describe('event routing', () => {
         complete(older)
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           body: 'Friday it is.',
+          kind: 'message',
           sectionId: 'chat',
           title: 'Owl'
         })
@@ -241,9 +250,13 @@ describe('event routing', () => {
     expect(row.errorDetail).toEqual({ connector: 'notion', incidentId: 'inc-1' })
     expect(notify).toHaveBeenCalledWith({
       body: 'Token expired',
+      kind: 'stopped',
       sectionId: 'section-1',
       title: 'Scout stopped'
     })
+    notify.mockClear()
+    routeEvent(incident({ notification: 'none' }))
+    expect(notify).not.toHaveBeenCalled()
     // The same incident again updates the row instead of adding a second card.
     routeEvent(incident({ incident: { connector: 'notion', id: 'inc-1', text: 'Still expired' } }))
     const rows = useTranscripts.getState().bySession['live-9']!.messages
@@ -267,6 +280,7 @@ describe('event routing', () => {
     } as unknown as GatewayEvent)
     expect(notify).toHaveBeenCalledWith({
       body: 'BA 286 on Friday now leaves at 18:40, two hours late.',
+      kind: 'message',
       sectionId: 'chat-1',
       title: 'Owl'
     })
@@ -411,11 +425,33 @@ describe('event routing', () => {
       } as unknown as GatewayEvent)
 
     vi.useFakeTimers()
+    event(1, 'message.bot', 'owl', { text: 'News', notification: 'message' })
+    event(2, 'message.bot', 'owl', { text: '@fox', notification: 'none' })
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'message', body: 'News' })
+    )
+    notify.mockClear()
+    event(3, 'message.bot', 'owl', { text: 'Found it', notification: 'done' })
+    event(4, 'turn.failed', 'owl', { error: 'Offline', notification: 'stopped' })
+    event(5, 'turn.failed', 'owl', { notification: 'none' })
+    event(6, 'message.bot', 'owl', { text: 'When?', notification: 'ask' })
+    event(7, 'message.bot', 'owl', { text: 'Where?', notification: 'ask' })
+    event(8, 'waiting.human', 'owl', { trigger_seq: 6, notification: 'none' })
+    vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
+    expect(notify.mock.calls.map(([n]) => [n.kind, n.body])).toEqual([
+      ['done', 'Found it'],
+      ['stopped', 'Offline'],
+      ['ask', 'When?'],
+      ['ask', 'Where?']
+    ])
+    notify.mockClear()
+    useRooms.setState({ eventsByRoom: {} })
     event(1, 'message.bot', 'owl', { text: '@user Friday or Saturday?' })
     event(2, 'waiting.human', 'owl', { trigger_seq: 1 })
     vi.advanceTimersByTime(ROOM_WAIT_SETTLE_MS)
-    expect(notify).toHaveBeenCalledWith({
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
       body: '@user Friday or Saturday?',
+      kind: 'ask',
       sectionId: 'room:plans',
       title: 'Owl in Plans'
     })

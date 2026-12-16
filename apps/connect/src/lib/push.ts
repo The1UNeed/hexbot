@@ -7,7 +7,7 @@ export const pushTokenPattern = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]{1,160}\]$/
 /** Daemon-side ids: a section, a room, or the phone's paired device. */
 export const daemonIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
-export interface PushTarget { token: string; device: string }
+export interface PushTarget { token: string; device: string; sound?: string; notice?: string }
 /** `tickets` pairs Expo's receipt ids with tokens, for the daemon to ask about later. */
 export interface PushResult { gone: string[]; failed: number; tickets: { id: string; token: string }[] }
 export const EXPO_RECEIPTS_URL = "https://exp.host/--/api/v2/push/getReceipts";
@@ -18,7 +18,7 @@ export const RECEIPTS_MAX = 300;
  * Wakes the owner's phones about a bot's heartbeat message, an unread reply or a bot waiting on them, or silently
  * sets the number on the app's icon. The words are Connect's own: a
  * daemon chooses only which section or room to open, which saved daemon (by the
- * phone's device id) to open it on, and the unread count on the app's icon, so it can neither put chat on Connect nor
+ * phone's device id) to open it on, a bundled sound, an opaque notice id and the unread count on the app's icon, so it can neither put chat on Connect nor
  * send its own text through Connect's Expo account. Returns the tokens Expo no
  * longer knows, for the daemon to forget, and how many others failed.
  */
@@ -29,7 +29,14 @@ export async function sendBotPush(input: { targets: PushTarget[]; section?: stri
   const opens = input.section !== undefined ? { section: input.section } : input.room !== undefined ? { room: input.room } : undefined;
   const messages = input.targets.map(target => opens === undefined
     ? { to: target.token, badge: input.badge ?? 0 }
-    : { to: target.token, title: "Hexbot", body: "One of your bots has a message for you.", data: { ...opens, device: target.device }, sound: "default", priority: "high", channelId: "checkins", ...(input.badge !== undefined && { badge: input.badge }) });
+    : {
+        to: target.token, title: "Hexbot", body: "One of your bots has a message for you.",
+        data: { ...opens, device: target.device, notice: target.notice },
+        // Android takes its sound from the channel. iOS takes the bundled filename.
+        sound: target.sound?.endsWith("_0") ? null : target.sound ? target.sound + ".wav" : "default",
+        channelId: target.sound ?? "checkins", priority: "high",
+        ...(input.badge !== undefined && { badge: input.badge })
+      });
   const response = await send(EXPO_PUSH_URL, { method: "POST", headers: expoHeaders(), body: JSON.stringify(messages), signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`Expo push failed with ${response.status}`);
   const reply = await response.json() as { data?: { status?: string; id?: string; details?: { error?: string } }[] };

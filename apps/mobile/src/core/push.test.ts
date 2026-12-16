@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { JsonRpcGatewayClient } from '@hermes/shared'
 import { remoteShows, resetNoticesForTests } from './notices'
 const mock = vi.hoisted(() => ({
+  getItem: vi.fn(async (): Promise<string | null> => null),
+  daemons: vi.fn(async () => [] as { id: string; deviceId: string }[]),
+  gateway: vi.fn(),
   os: 'ios',
   projectId: 'project-1' as string | undefined,
   status: 'granted',
@@ -11,6 +15,11 @@ const mock = vi.hoisted(() => ({
   token: vi.fn(),
   channel: vi.fn(),
   badge: vi.fn()
+}))
+vi.mock('./storage', () => ({ loadDaemons: mock.daemons, loadToken: async (id: string) => id }))
+vi.mock('./transport', () => ({ openGateway: mock.gateway, RevokedError: class extends Error {} }))
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: mock.getItem, setItem: vi.fn(async () => undefined) }
 }))
 vi.mock('react-native', () => ({
   Linking: { openSettings: mock.openSettings },
@@ -31,6 +40,7 @@ vi.mock('expo-notifications', () => ({
   getPermissionsAsync: () =>
     Promise.resolve({ status: mock.status, canAskAgain: mock.canAskAgain }),
   scheduleNotificationAsync: mock.schedule,
+  setNotificationHandler: vi.fn(),
   requestPermissionsAsync: mock.request,
   getExpoPushTokenAsync: mock.token,
   setNotificationChannelAsync: mock.channel,
@@ -43,6 +53,7 @@ import {
   presentNotice,
   pushPermission,
   registerPush,
+  savePhoneSounds,
   setAppBadge,
   testNotification,
   watchPush
@@ -71,7 +82,8 @@ describe('check-in push', () => {
     expect(mock.token).toHaveBeenCalledWith({ projectId: 'project-1' })
     expect(rpc).toHaveBeenCalledWith('hexbot.devices.set_push', {
       token: 'ExponentPushToken[abc]',
-      platform: 'ios'
+      platform: 'ios',
+      sounds: { message: 6, done: 1, ask: 8, stopped: 1 }
     })
   })
   it('retries Expo and daemon failures while online, reusing an issued token', async () => {
@@ -113,7 +125,8 @@ describe('check-in push', () => {
     mock.channel.mockImplementation(async () => order.push('channel'))
     mock.request.mockImplementation(async () => (order.push('ask'), { status: 'granted' }))
     await registerPush(vi.fn().mockResolvedValue({ ok: true }), 'android-device')
-    expect(order).toEqual(['channel', 'ask'])
+    expect(order.slice(0, 2)).toEqual(['channel', 'ask'])
+    expect(mock.channel).toHaveBeenCalledWith('hex_ask_8', expect.objectContaining({ sound: 'hex_ask_8.wav' }))
     expect(mock.channel).toHaveBeenCalledWith('checkins', { name: 'Bot messages', importance: 4 })
   })
   it('asks once, and does nothing when the user says no', async () => {
@@ -155,14 +168,15 @@ describe('notices while the app is open', () => {
   it('shows the bot and its words on this phone only, and opens that chat', async () => {
     await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')
     expect(mock.schedule).toHaveBeenCalledWith({
-      content: { title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
+      content: { sound: 'hex_message_6.wav', title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
       trigger: null
     })
     expect(remoteShows({ section: 's1' })).toBe(false)
   })
   it('allows the remote push if scheduling the local notice failed', async () => {
     mock.schedule.mockRejectedValueOnce(new Error('scheduling failed'))
-    await expect(presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')).rejects.toThrow()
+    await expect(presentNotice({ title: 'Owl', body: 'Done.', section: 's1', id: 'reply' }, 'd1')).rejects.toThrow()
+    expect(remoteShows({ section: 's1', device: 'd1', notice: 'reply' })).toBe(true)
     expect(remoteShows({ section: 's1' })).toBe(true)
   })
   it('shows nothing the system would not, and none in a build without pushes', async () => {
@@ -211,4 +225,139 @@ describe('turning notifications on', () => {
       trigger: null
     })
   })
+})
+
+it('updates a live registration and plays only the chosen sound once per reply', async () => {
+  const rpc = vi.fn().mockResolvedValue({ ok: true })
+  const stop = watchPush(rpc, 'phone-sounds')
+  await vi.waitFor(() => expect(rpc).toHaveBeenCalledOnce())
+  const sounds = { message: 12, done: 20, ask: 0, stopped: 9 }
+  await savePhoneSounds(sounds)
+  await vi.waitFor(() => expect(rpc).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds })))
+  stop()
+  const item = { title: 'Owl', body: 'Done', section: 'chat', kind: 'done' as const }
+  await Promise.all(['first', 'second', 'first'].map(id =>
+    presentNotice({ ...item, id }, 'phone-sounds')
+  ))
+  expect(mock.schedule).toHaveBeenCalledTimes(2)
+  expect(mock.schedule.mock.calls[0]![0].content.sound).toBe('hex_done_20.wav')
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'second' })).toBe(false)
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'first' })).toBe(false)
+  expect(remoteShows({ section: 'chat', device: 'phone-sounds', notice: 'other' })).toBe(true)
+  mock.os = 'android'
+  await presentNotice({ ...item, kind: 'ask', id: 'third' }, 'phone-sounds')
+  expect(mock.channel).toHaveBeenCalledWith('hex_ask_0', expect.objectContaining({ sound: null }))
+  expect(mock.schedule.mock.calls[2]![0]).toMatchObject({ content: { sound: false }, trigger: { channelId: 'hex_ask_0' } })
+})
+
+it('updates an inactive pairing once it is reachable without reopening the active one', async () => {
+  vi.useFakeTimers()
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  const close = vi.spyOn(JsonRpcGatewayClient.prototype, 'close')
+  const stop = watchPush(active, 'phone-a')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'phone-a' }, { id: 'b', deviceId: 'phone-b' }])
+    mock.gateway.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    const sounds = { message: 0, done: 1, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(active).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    expect(other).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mock.gateway.mock.calls.map(call => call[2])).toEqual(['b', 'b'])
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+    expect(close).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    other.mockRestore()
+    close.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('syncs Silent to an inactive pairing even while permission is denied', async () => {
+  vi.useFakeTimers()
+  mock.status = 'denied'
+  mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'active' }, { id: 'b', deviceId: 'inactive' }])
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  const stop = watchPush(active, 'active')
+  try {
+    const sounds = { message: 0, done: 1, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+    expect(mock.token).not.toHaveBeenCalled()
+    expect(mock.request).not.toHaveBeenCalled()
+    mock.status = 'granted'
+    await allowPush(active, 'active')
+    expect(active).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+  } finally {
+    stop()
+    other.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('retries a failed sound change when switching daemons during sync', async () => {
+  vi.useFakeTimers()
+  const active = vi.fn()
+  const other = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  let stop = watchPush(active, 'first')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    mock.daemons.mockResolvedValue([{ id: 'a', deviceId: 'first' }, { id: 'b', deviceId: 'second' }])
+    let connected!: () => void
+    mock.gateway.mockClear().mockReturnValueOnce(new Promise<void>(resolve => { connected = resolve }))
+    active.mockRejectedValueOnce(new Error('connection lost'))
+    const sounds = { message: 0, done: 2, ask: 8, stopped: 1 }
+    await savePhoneSounds(sounds)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(active).toHaveBeenLastCalledWith('hexbot.devices.set_push', expect.objectContaining({ sounds }))
+    stop()
+    stop = watchPush(vi.fn(), 'second')
+    connected()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mock.gateway.mock.calls.map(call => call[2])).toEqual(['b', 'a'])
+    expect(other).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+  } finally {
+    stop()
+    other.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('reclaims the token after switching between two pairings of one daemon', async () => {
+  const lan = vi.fn()
+  const connect = vi.fn()
+  await registerPush(lan, 'lan')
+  await registerPush(connect, 'connect')
+  await registerPush(lan, 'lan')
+  expect(lan).toHaveBeenCalledTimes(2)
+})
+
+it('syncs saved sounds on native startup even if the selected daemon is offline', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  const { JsonRpcGatewayClient } = await import('@hermes/shared')
+  const rpc = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockResolvedValue({})
+  try {
+    const sounds = { message: 0, done: 12, ask: 8, stopped: 1 }
+    mock.os = 'android'
+    mock.getItem.mockResolvedValueOnce(JSON.stringify(sounds))
+    mock.daemons.mockResolvedValue([{ id: 'offline', deviceId: 'a' }, { id: 'online', deviceId: 'b' }])
+    mock.gateway.mockImplementation(async (_client, daemon) => {
+      if (daemon.id === 'offline') throw new Error('offline')
+    })
+    await import('./tapped.native')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('hexbot.devices.set_push_sounds', { sounds })
+    expect(mock.channel).toHaveBeenCalledWith('hex_done_12', expect.objectContaining({ sound: 'hex_done_12.wav' }))
+    expect(mock.token).not.toHaveBeenCalled()
+  } finally {
+    rpc.mockRestore()
+    vi.useRealTimers()
+  }
 })

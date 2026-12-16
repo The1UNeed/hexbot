@@ -24,7 +24,7 @@
  * Session-less `hexbot.*.changed` events refresh the cold stores.
  */
 
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, messageSound } from '@hermes/shared'
 
 import { refreshApprovalRulesIfLoaded } from '../stores/approval-rules'
 import { useBots } from '../stores/bots'
@@ -53,6 +53,8 @@ import { refreshVoiceIfLoaded } from '../stores/voice'
 import { handleAppUpdateRequest } from './app-reporter'
 import { handleComputerRequest } from './computer-endpoint'
 import { forgetUnsentDraft } from './draft-card'
+import { pageFocused, sectionShown } from './page-visible'
+import { roomNotification } from './room-notification'
 import type { HexbotRpcClient } from './rpc'
 import type {
   ApprovalChoice,
@@ -121,11 +123,19 @@ export function botNotifies(bot?: string | null): boolean {
 function notifyReply(payload: Record<string, unknown>, sessionId: string): void {
   const chat = replyChat(payload, sessionId)
 
-  if (!chat || payload.status !== 'complete' || payload.error || !botNotifies(chat.bot)) {
+  if (
+    !chat ||
+    payload.partial ||
+    payload.interrupted ||
+    payload.status !== 'complete' ||
+    payload.error ||
+    !botNotifies(chat.bot)
+  ) {
     return
   }
 
   transcriptNotify({
+    kind: messageSound(payload),
     body: text(payload).trim() || 'Finished.',
     sectionId: chat.section,
     title: useBots.getState().byName[chat.bot]?.display_name ?? chat.bot
@@ -165,59 +175,79 @@ function cardBot(payload: Record<string, unknown>, sectionId?: string | null): s
   return botOfSection(sectionId) ?? (typeof payload.bot === 'string' ? payload.bot : undefined)
 }
 
-/**
- * A room started waiting on you: a bot tagged you, or asked the room
- * something no other bot answers. The bot's Notify me switch silences it.
- */
-function notifyRoomWait(roomId: string, event: RoomEvent): void {
-  if (event.kind !== 'waiting.human' || !event.actor_id || !botNotifies(event.actor_id)) {
-    return
-  }
-
-  // A reconnect replays what it missed: the answer can follow the wait.
-  const bot = event.actor_id
-
-  window.setTimeout(() => notifyStillWaiting(roomId, bot, event), ROOM_WAIT_SETTLE_MS)
-}
-
-/** How long a room's wait holds its notification while a replay catches up. */
+/** How long to let an answer catch up during a reconnect. */
 export const ROOM_WAIT_SETTLE_MS = 1_000
 
-function notifyStillWaiting(roomId: string, actor: string, event: RoomEvent, looked = false): void {
-  const rooms = useRooms.getState()
-  const room = rooms.byId[roomId]
+/** Each question can notify, even when several bots share one room pause. */
+function notifyRoom(roomId: string, event: RoomEvent): void {
+  const actor = event.actor_id
+  const sectionId = `room:${roomId}`
+  const watching = () => sectionShown(sectionId) && pageFocused()
 
-  // A room the list has not loaded yet is read once, then checked again.
-  if (!room && !looked) {
-    void rooms
-      .refreshOne(roomId)
-      .then(() => notifyStillWaiting(roomId, actor, event, true))
-      .catch(() => undefined)
-
+  if (
+    !['message.bot', 'turn.failed', 'waiting.human'].includes(event.kind) ||
+    event.payload.notification === 'none' ||
+    !actor ||
+    !botNotifies(actor) ||
+    watching()
+  ) {
     return
   }
 
-  // Deleted or archived meanwhile, or Notify me turned off: nothing to tell.
-  if (!room || room.archived_at || !botNotifies(actor)) {
-    return
+  // Older daemons identify questions only when the room starts waiting.
+  const question = event.kind === 'waiting.human' || event.payload.notification === 'ask'
+
+  const deliver = async () => {
+    if (!useRooms.getState().byId[roomId]) {
+      await useRooms
+        .getState()
+        .refreshOne(roomId)
+        .catch(() => undefined)
+    }
+
+    const { byId, eventsByRoom } = useRooms.getState()
+    const room = byId[roomId]
+
+    if (!room || room.archived_at || room.discord || !botNotifies(actor) || watching()) {
+      return
+    }
+
+    const kind = question ? 'ask' : roomNotification(room, event)
+
+    if (kind === 'none' || (!question && kind === 'ask')) {
+      return
+    }
+
+    const bot = useBots.getState().byName[actor]?.display_name ?? actor
+    let body = event.payload.text?.trim() || 'New message.'
+
+    if (question) {
+      const log = eventsByRoom[roomId] ?? []
+      const trigger = event.kind === 'message.bot' ? event.seq : Number(event.payload.trigger_seq)
+
+      if (log.some(item => item.kind === 'message.user' && item.seq > trigger)) {
+        return
+      }
+
+      const asked = event.kind === 'message.bot' ? event : log.find(item => item.seq === trigger)
+      body = asked?.payload.text?.trim() || 'A bot needs your answer.'
+    } else if (kind === 'stopped') {
+      body = String(event.payload.error || 'The bot stopped.')
+    }
+
+    transcriptNotify({
+      body,
+      kind,
+      sectionId,
+      title: kind === 'stopped' ? `${bot} stopped in ${room.name}` : `${bot} in ${room.name}`
+    })
   }
 
-  const log = rooms.eventsByRoom[roomId] ?? []
-  const trigger = Number(event.payload.trigger_seq)
-
-  // Answered meanwhile, here or on another client.
-  if (log.some(item => item.kind === 'message.user' && item.seq > trigger)) {
-    return
+  if (question) {
+    window.setTimeout(deliver, ROOM_WAIT_SETTLE_MS)
+  } else {
+    void deliver()
   }
-
-  const asked = log.find(item => item.seq === trigger)
-  const bot = useBots.getState().byName[actor]?.display_name ?? actor
-
-  transcriptNotify({
-    body: asked?.payload.text?.trim() || 'A bot needs your answer.',
-    sectionId: `room:${roomId}`,
-    title: `${bot} in ${room.name}`
-  })
 }
 
 /** The open transcript for an incident: the section's live session, else the id as sent. */
@@ -349,7 +379,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
 
       if (whole && botNotifies(bot)) {
         const title = useBots.getState().byName[bot]?.display_name ?? bot
-        transcriptNotify({ body: whole, sectionId, title })
+        transcriptNotify({ body: whole, kind: messageSound(payload), sectionId, title })
       }
 
       return
@@ -414,10 +444,15 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
         })
       }
 
-      if (botNotifies(bot)) {
+      if (payload.notification !== 'none' && botNotifies(bot)) {
         const name = useBots.getState().byName[bot]?.display_name ?? bot
         const sectionId = typeof payload.section_id === 'string' ? payload.section_id : undefined
-        transcriptNotify({ body: message, sectionId, title: `${name} stopped` })
+        transcriptNotify({
+          body: message,
+          kind: 'stopped',
+          sectionId: typeof payload.room_id === 'string' ? `room:${payload.room_id}` : sectionId,
+          title: `${name} stopped`
+        })
       }
 
       return
@@ -437,7 +472,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
     case 'hexbot.rooms.event':
       if (typeof payload.room_id === 'string' && payload.event) {
         rooms.handleEvent(payload.room_id, payload.event as RoomEvent)
-        notifyRoomWait(payload.room_id, payload.event as RoomEvent)
+        notifyRoom(payload.room_id, payload.event as RoomEvent)
       }
 
       return

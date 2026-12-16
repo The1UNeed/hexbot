@@ -31,6 +31,23 @@ describe("bot push", () => {
     expect(JSON.parse(String(init.body))[0]).not.toHaveProperty("badge");
   });
 
+  it("accepts only bundled sounds and preserves per-phone silence", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ data: [{ status: "ok" }, { status: "ok" }] })));
+    const id = store.daemons[0].id;
+    const target = { token: phone, device: "d1", notice: "room-42" };
+    const targets = [{ ...target, sound: "hex_ask_20" }, { ...target, device: "d2", sound: "hex_ask_0" }];
+    expect((await call(id, { targets, room: "garden" })).status).toBe(200);
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject([
+      { channelId: "hex_ask_20", sound: "hex_ask_20.wav", data: { notice: "room-42" } },
+      { channelId: "hex_ask_0", sound: null }
+    ]);
+    for (const sound of ["hex_ask_21", "hex_ask_01", "hex_ask_1.wav", "custom", "../other"]) {
+      expect((await call(id, { targets: [{ ...target, sound }], room: "garden" })).status).toBe(400);
+    }
+    expect(send).toHaveBeenCalledOnce();
+    send.mockRestore();
+  });
+
   it("opens a room the same way, with the same words, and never a section and a room at once", async () => {
     const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
     await sendBotPush({ targets: [{ token: phone, device: "d1" }], room: "garden", badge: 2 }, send as typeof fetch);

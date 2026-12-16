@@ -134,7 +134,13 @@ export interface HexbotBridge {
   /** 'full' ships the daemon runtime; 'client' can only connect to one elsewhere. */
   edition: 'client' | 'full'
   isPackaged: boolean
-  notify(input: { backgroundOnly?: boolean; body: string; sectionId?: string; title: string }): void
+  notify(input: {
+    backgroundOnly?: boolean
+    body: string
+    sectionId?: string
+    silent?: boolean
+    title: string
+  }): Promise<boolean> | void
   openExternal(url: string): Promise<void> | void
   /**
    * Google's return to 127.0.0.1 on this computer, for a daemon elsewhere:

@@ -1721,6 +1721,53 @@ async fn buffered_events_after_close_cannot_restore_deleted_rows() {
     runtime.shutdown().await;
 }
 #[tokio::test]
+async fn tool_completion_and_the_next_plain_reply_each_keep_their_own_sound() {
+    let (home, runtime, hub) = setup();
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let mut events = hub.subscribe();
+    let conn = db::open(home.path()).unwrap();
+    for (failed, expected) in [
+        (Some(false), "done"),
+        (None, "message"),
+        (Some(true), "message"),
+    ] {
+        s.state.lock().unwrap().busy = true;
+        runtime.event(&s, json!({"type":"agent_start"})).unwrap();
+        if let Some(failed) = failed {
+            runtime
+                .event(
+                    &s,
+                    json!({"type":"tool_execution_start","toolCallId":"one","toolName":"read"}),
+                )
+                .unwrap();
+            runtime
+                .event(
+                    &s,
+                    json!({"type":"tool_execution_end","toolCallId":"one","toolName":"read","result":{"isError":failed}}),
+                )
+                .unwrap();
+        }
+        runtime.event(&s, json!({"type":"message_end","message":{"role":"assistant","content":"Ready","stopReason":"stop"}})).unwrap();
+        runtime.event(&s, json!({"type":"agent_settled"})).unwrap();
+        let reply = std::iter::from_fn(|| events.try_recv().ok())
+            .find(|event| event.frame["params"]["type"] == "message.complete")
+            .unwrap();
+        let payload = &reply.frame["params"]["payload"];
+        assert_eq!(payload["notification"], expected);
+        let queued: String = conn
+            .query_row(
+                "SELECT notification FROM chat_pushes WHERE section_id='first' AND message_id=?",
+                [payload["notice_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, expected);
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn stale_settled_keeps_queued_prompt_busy_and_tool_duration_is_emitted() {
     let (_home, runtime, hub) = setup();
     let id = open(&runtime).await;

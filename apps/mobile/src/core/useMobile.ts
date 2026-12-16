@@ -1183,13 +1183,15 @@ export function useMobile() {
     if (target.kind === 'section' && target.section.id !== readIdRef.current) return null
     return target.kind === 'section' ? target.section.id : target.room.id
   }
-  useEffect(() => setOnScreen(onScreenId()), [route, readId, connection, connects])
+  useEffect(() => {
+    setOnScreen(onScreenId(), activeRef.current?.deviceId)
+  }, [route, readId, connection, connects])
   /** A page went over the open chat, or came off it; what landed meanwhile is seen now. */
   const setChatCovered = useCallback(
     (covered: boolean) => {
       if (chatCovered.current === covered) return
       chatCovered.current = covered
-      setOnScreen(onScreenId())
+      setOnScreen(onScreenId(), activeRef.current?.deviceId)
       if (!covered) readOpenChat()
     },
     [readOpenChat]
@@ -1717,7 +1719,7 @@ export function useMobile() {
         settleFrom()
         const alreadyOpen = session.current?.client.connectionState === 'open'
         void session.current?.connect().catch(e => setError(errorText(e)))
-        setOnScreen(onScreenId())
+        setOnScreen(onScreenId(), activeRef.current?.deviceId)
         if (alreadyOpen) readOpenChat()
         if (alreadyOpen && botsRef.current.some(b => b.status === 'stopped')) {
           void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)

@@ -1005,6 +1005,34 @@ try {
   await back()
   await page.getByTestId('home-settings').click()
   await shot('settings')
+  await page.getByTestId('daemon-notifications').click()
+  await expect(page.getByTestId('notification-sound-message')).toContainText('Velvet')
+  await expect(page.getByTestId('notification-sound-done')).toContainText('Daybreak')
+  await expect(page.getByTestId('notification-sound-ask')).toContainText('Look up')
+  await expect(page.getByTestId('notification-sound-stopped')).toContainText('Dusk')
+  await settle()
+  await shot('notification-sounds')
+  await page.getByTestId('notification-sound-message').click()
+  await expect(page.getByTestId('notification-choice-20')).toHaveCount(1)
+  // Let the phone UI play its real preview and wait for the browser to decode it.
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play
+      this.addEventListener('playing', () => { window.previewPlayed = this.duration > 0 }, { once: true })
+      return play.call(this)
+    }
+  })
+  await page.getByTestId('notification-choice-4').click()
+  await expect.poll(() => page.evaluate(() => window.previewPlayed)).toBe(true)
+  await settle()
+  await shot('notification-choices')
+  await page.getByTestId('notification-sounds-action').click()
+  await expect(page.getByTestId('notification-sound-message')).toContainText('Ripple')
+  await page.getByTestId('management-sheet-close').click()
+  await page.getByTestId('daemon-notifications').click()
+  await expect(page.getByTestId('notification-sound-message')).toContainText('Ripple')
+  await page.getByTestId('management-sheet-close').click()
   await page.getByTestId('daemon-daemon-memory').click()
   await page.getByTestId('manage-about').click()
   await page.getByTestId('field-text').fill('I prefer brief updates from my phone.')
@@ -1403,6 +1431,7 @@ try {
       'a face picked on its page and saved with its picture',
       'isolated bot memory',
       'About you',
+      'notification sound playback and saved preference',
       'daemon management panels and unlimited room turn budget',
       'chat menu inserts a plugin enabled for the current bot',
       'skill creation',

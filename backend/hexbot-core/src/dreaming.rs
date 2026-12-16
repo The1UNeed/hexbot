@@ -2247,8 +2247,18 @@ impl Dreaming {
             // The newest setting: a user who asked for quiet mid-run gets it.
             if latest["notify"] == true
                 && let Some(message) = job_report(&latest)
-                && let Err(error) =
-                    heartbeat::notice(&self.home, &self.events, owner, bot, &message)
+                && let Err(error) = heartbeat::notice(
+                    &self.home,
+                    &self.events,
+                    owner,
+                    bot,
+                    &message,
+                    if latest["last_status"] == "success" {
+                        "done"
+                    } else {
+                        "stopped"
+                    },
+                )
             {
                 eprintln!("Scheduled job {id} report: {}", error.message);
             }

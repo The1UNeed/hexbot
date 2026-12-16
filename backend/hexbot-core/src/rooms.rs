@@ -114,7 +114,9 @@ pub fn append(
     let mut conn = db::open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let event = append_with_conn(&tx, room, kind, actor_kind, actor, payload)?;
+    let pending = crate::dreaming::heartbeat::queue_room_push(&tx, room, &event)?;
     tx.commit()?;
+    crate::dreaming::heartbeat::push_room_later(home, room, pending);
     Ok(event)
 }
 
@@ -903,7 +905,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-type TurnFuture<'a> = Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
+type TurnFuture<'a, T = String> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 type InterruptFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 type TurnAdmission = (
     tokio::sync::OwnedRwLockReadGuard<()>,
@@ -934,9 +936,13 @@ pub trait RoomRunner: Send + Sync {
         text: &'a str,
         generation: u64,
         fence: Arc<RoomFence>,
-    ) -> TurnFuture<'a> {
+    ) -> TurnFuture<'a, (String, bool)> {
         let _ = (generation, fence);
-        self.run(owner, bot, stored, text)
+        Box::pin(async move {
+            self.run(owner, bot, stored, text)
+                .await
+                .map(|answer| (answer, false))
+        })
     }
     fn interrupt<'a>(&'a self, owner: &'a str, stored: &'a str) -> InterruptFuture<'a>;
     fn interrupt_all<'a>(&'a self, owner: &'a str, stored: Vec<String>) -> InterruptFuture<'a> {
@@ -982,7 +988,7 @@ impl RoomRunner for crate::runtime::Runtime {
         text: &'a str,
         generation: u64,
         fence: Arc<RoomFence>,
-    ) -> TurnFuture<'a> {
+    ) -> TurnFuture<'a, (String, bool)> {
         Box::pin(async move {
             self.run_hidden_for_room(
                 owner,
@@ -1667,14 +1673,11 @@ impl RoomEngine {
     }
     /// The room waits on its owner for `bot`'s message `trigger`, unless they
     /// spoke after it: checked and written at once, so an answer landing now
-    /// leaves no stale wait. Still unanswered a while, it wakes their phones.
-    fn wait_on_human(
-        &self,
-        owner: &str,
-        room: &str,
-        bot: Option<&str>,
-        trigger: i64,
-    ) -> Result<bool> {
+    /// leaves no stale wait. Each question already has its own alert.
+    fn wait_on_human(&self, owner: &str, room: &str, question: &Value) -> Result<bool> {
+        let trigger = question["seq"].as_i64().unwrap();
+        let bot = question["actor_id"].as_str();
+        let legacy = question["payload"]["notification"].is_null();
         get(&self.home, owner, room)?;
         let mut conn = db::open(&self.home)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1692,18 +1695,17 @@ impl RoomEngine {
             "waiting.human",
             "bot",
             bot,
-            json!({"trigger_seq":trigger}),
+            json!({"trigger_seq":trigger,"notification":if legacy {"ask"} else {"none"}}),
         )?;
+        let pending = crate::dreaming::heartbeat::queue_room_push(&tx, room, &event)?;
         tx.commit()?;
+        crate::dreaming::heartbeat::push_room_later(&self.home, room, pending);
         self.events.emit(
             owner,
             None,
             "hexbot.rooms.event",
             json!({"room_id":room,"event":event}),
         );
-        if let Some(bot) = bot {
-            crate::dreaming::heartbeat::push_room_wait_later(&self.home, room, bot, trigger);
-        }
         Ok(true)
     }
     /// Processes durable triggers in sequence; only one worker owns a room.
@@ -1750,7 +1752,7 @@ impl RoomEngine {
                 let (selected, waiting) = select_responders(&room, &event, &done);
                 if waiting {
                     // The human has spoken since: an older message waits for nobody.
-                    if self.wait_on_human(owner, room_id, event["actor_id"].as_str(), seq)? {
+                    if self.wait_on_human(owner, room_id, &event)? {
                         return Ok(());
                     }
                 } else if !selected.is_empty() {
@@ -2142,7 +2144,7 @@ impl RoomEngine {
             json!({"id":turn,"room_id":rid,"bot":bot,"live_session_id":live,"status":status}),
         );
         match result {
-            Ok(answer) if !self.cancelled(rid, generation) => {
+            Ok((answer, completed_tool)) if !self.cancelled(rid, generation) => {
                 let cursor = delta
                     .last()
                     .and_then(|e| e["seq"].as_i64())
@@ -2172,6 +2174,26 @@ impl RoomEngine {
                 };
                 // Always set, empty or not: it marks a reply routed by these rules.
                 payload["to"] = json!(asked);
+                // A teammate answers the bot that asked. Only a question for
+                // the owner or the main bot's collected reply goes to the owner.
+                let (responders, waiting) = select_responders(
+                    room,
+                    &json!({"kind":"message.bot","actor_id":bot,"payload":payload}),
+                    &HashSet::new(),
+                );
+                let teammate = event["kind"] == "message.bot" && collecting.is_empty();
+                let kind = if room["discord"].is_object() || !responders.is_empty() {
+                    "none"
+                } else if waiting {
+                    "ask"
+                } else if teammate {
+                    "none"
+                } else if completed_tool {
+                    "done"
+                } else {
+                    "message"
+                };
+                payload["notification"] = json!(kind);
                 self.emit(owner, rid, "message.bot", "bot", Some(bot), payload)?;
                 Ok(Some((bot.into(), answer.into())))
             }
@@ -2180,13 +2202,19 @@ impl RoomEngine {
                     .err()
                     .map(|e| e.message)
                     .unwrap_or_else(|| "turn interrupted".into());
+                let notify = !self.cancelled(rid, generation)
+                    && !room["discord"].is_object()
+                    && !matches!(
+                        error.as_str(),
+                        "turn interrupted" | "The turn was interrupted"
+                    );
                 self.emit(
                     owner,
                     rid,
                     "turn.failed",
                     "bot",
                     Some(bot),
-                    json!({"error":error,"trigger_seq":event["seq"]}),
+                    json!({"error":error,"trigger_seq":event["seq"],"notification":if notify {"stopped"} else {"none"}}),
                 )?;
                 Ok(None)
             }
