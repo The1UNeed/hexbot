@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Connector, Message, ToolCall } from '../../lib/types'
+import type { Bot } from '../../lib/types'
+import { useBots } from '../../stores/bots'
 import { useConnectors } from '../../stores/connectors'
 
 import {
@@ -9,6 +11,7 @@ import {
   liveMoodsOf,
   runningLabel,
   toolLabel,
+  workLabel,
   workspaceLabel
 } from './steps'
 
@@ -92,6 +95,25 @@ describe('runningLabel', () => {
 })
 
 describe('activityLabel', () => {
+  it('names the bot a question asks; a question for a person, the owner too, asks you', () => {
+    useBots.setState({ byName: { biology: { display_name: 'Biology', name: 'biology' } as Bot } })
+
+    const asking = (to: string) =>
+      call({ args: { question: 'Which?', to }, name: 'clarify', status: 'running' })
+
+    expect(activityLabel(asking('@Biology'), 'Scout')).toBe('Scout is asking Biology something')
+    expect(activityLabel(asking('@local'), 'Scout')).not.toContain('local')
+    expect(workLabel(message({ streaming: true, toolCalls: [asking('@biology')] }))).toEqual({
+      object: 'Biology',
+      verb: 'Asking'
+    })
+    expect(workLabel(message({ streaming: true, toolCalls: [asking('@local')] }))).toEqual({
+      object: 'you',
+      verb: 'Asking'
+    })
+    useBots.setState({ byName: {} })
+  })
+
   it('says what the bot is doing in plain words, never the command or query', () => {
     expect(activityLabel(call({ name: 'web_search', summary: 'apple' }), 'Scout')).toBe(
       'Scout is searching the web'

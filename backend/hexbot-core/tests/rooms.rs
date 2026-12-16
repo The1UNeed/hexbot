@@ -93,6 +93,109 @@ fn responders_obey_mentions_and_wait_for_humans() {
     assert!(select("message.bot", "email@fox.com").0.is_empty());
     assert!(select("message.bot", "@user confirm @fox").1);
     assert!(select("message.bot", "Can you clarify?").1);
+    // A bot's question that tags another bot is that bot's, not the human's.
+    let from_owl = |text: &str| {
+        rooms::select_responders(
+            &room,
+            &json!({"kind":"message.bot","actor_id":"owl","payload":{"text":text,"to":[]}}),
+            &done,
+        )
+    };
+    assert_eq!(
+        from_owl("@fox do you know what the user decided?"),
+        (vec!["fox".to_string()], false)
+    );
+    // Tagging a person, by @user or their handle, waits for them.
+    assert!(from_owl("@alice which one do you want?").1);
+    assert!(from_owl("@fox and @user, can you both check?").1);
+    // A bot naming itself still asks nobody else, and never answers itself.
+    assert!(from_owl("@owl here: can you tell me?").1);
+    assert_eq!(
+        from_owl("@owl here. @fox, can you check the date?"),
+        (vec!["fox".to_string()], false)
+    );
+    assert_eq!(from_owl("Noted in my @owl report."), (vec![], false));
+    // A reply stored before bots could ask each other keeps its old rule:
+    // tagging a person alone waits for nobody, so a restart starts no wait.
+    let legacy = |text: &str| {
+        rooms::select_responders(
+            &room,
+            &json!({"kind":"message.bot","actor_id":"owl","payload":{"text":text}}),
+            &done,
+        )
+    };
+    assert_eq!(legacy("Thanks @alice"), (vec![], false));
+    assert!(legacy("@fox can you ask the user?").1);
+    assert_eq!(legacy("@fox over to you"), (vec!["fox".to_string()], false));
+    // A bot its question tool asked answers, whoever the words tag.
+    let routed = |to: Value, done: &HashSet<String>| {
+        rooms::select_responders(
+            &room,
+            &json!({"kind":"message.bot","actor_id":"owl","payload":{"text":"@fox, what did @alice decide?","to":to}}),
+            done,
+        )
+    };
+    assert_eq!(
+        routed(json!(["fox"]), &done),
+        (vec!["fox".to_string()], false)
+    );
+    assert_eq!(
+        routed(json!(["fox"]), &HashSet::from(["fox".to_string()])),
+        (vec![], false)
+    );
+    assert!(routed(json!([]), &done).1);
+    // The bot it asked has left the room since: the message is read as said.
+    assert!(routed(json!(["ghost"]), &done).1);
+    // A person is tagged by a one-word name no bot has, as the owner `local` is.
+    let mut named = room.clone();
+    named["members"].as_array_mut().unwrap().push(
+        json!({"member_kind":"human","member_id":"local","display_name":"Sam","left_at":null}),
+    );
+    let from_owl_in = |text: &str| {
+        rooms::select_responders(
+            &named,
+            &json!({"kind":"message.bot","actor_id":"owl","payload":{"text":text,"to":[]}}),
+            &done,
+        )
+    };
+    assert!(from_owl_in("@fox and @Sam, which date?").1);
+    assert_eq!(
+        rooms::question_for_person(&named, "owl", "@sam"),
+        Some(true)
+    );
+    assert_eq!(
+        rooms::question_for_person(&room, "owl", "@fox"),
+        Some(false)
+    );
+    assert_eq!(rooms::question_for_person(&room, "owl", "user"), Some(true));
+    assert_eq!(
+        rooms::question_for_person(&room, "owl", "Alice"),
+        Some(true)
+    );
+    assert_eq!(rooms::question_for_person(&room, "owl", "owl"), None);
+    assert_eq!(rooms::question_for_person(&room, "owl", "private"), None);
+    // A bot here keeps its handle, even one that is a person's id.
+    let mut clash = named.clone();
+    clash["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"member_kind":"bot","member_id":"local","display_name":null,"left_at":null}));
+    assert_eq!(
+        rooms::question_for_person(&clash, "owl", "@local"),
+        Some(false)
+    );
+    assert_eq!(
+        rooms::select_responders(
+            &clash,
+            &json!({"kind":"message.bot","actor_id":"owl","payload":{"text":"@local which date?","to":[]}}),
+            &done,
+        ),
+        (vec!["local".to_string()], false)
+    );
+    assert_eq!(
+        rooms::question_for_person(&clash, "owl", "@sam"),
+        Some(true)
+    );
     // Once the mentioned bot has answered, the main bot still stays out.
     let done = HashSet::from(["fox".to_string()]);
     assert!(
@@ -103,6 +206,70 @@ fn responders_obey_mentions_and_wait_for_humans() {
         )
         .0
         .is_empty()
+    );
+}
+#[tokio::test]
+async fn a_question_the_room_waited_on_the_human_for_stays_theirs() {
+    let h = setup();
+    let room = create(&h);
+    // Before bot-tagged questions went to the bot, this one waited on the human.
+    let conn = db::open(h.path()).unwrap();
+    let seq: i64 = conn
+        .query_row(
+            "SELECT MAX(seq) FROM room_events WHERE room_id=?",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json,created_at) VALUES (?1,?2,'message.bot','bot','owl','{\"text\":\"@fox do you know the date?\"}',0),(?1,?2+1,'waiting.human','bot','owl',json_object('trigger_seq',?2),0)",
+        rusqlite::params![room, seq + 1],
+    )
+    .unwrap();
+    drop(conn);
+    let runner = Arc::new(Fake::default());
+    runner.replies("fox", &["Tuesday", "Again"]);
+    let engine = RoomEngine::with_runner(h.path().into(), runner.clone(), EventHub::new());
+    call(&h, "send", json!({"id":room,"text":"@fox and tomorrow?"}));
+    engine.drain("alice", &room).await.unwrap();
+    let calls = runner.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+        vec!["fox"]
+    );
+}
+#[tokio::test]
+async fn an_old_bot_message_that_tags_the_human_stalls_no_new_turn() {
+    let h = setup();
+    let room = create(&h);
+    // Said before tags read this way, and never waited on.
+    let conn = db::open(h.path()).unwrap();
+    let seq: i64 = conn
+        .query_row(
+            "SELECT MAX(seq) FROM room_events WHERE room_id=?",
+            [&room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json,created_at) VALUES (?1,?2,'message.bot','bot','owl','{\"text\":\"Thanks @alice\"}',0)",
+        rusqlite::params![room, seq + 1],
+    )
+    .unwrap();
+    drop(conn);
+    let runner = Arc::new(Fake::default());
+    runner.replies("fox", &["All good"]);
+    let engine = RoomEngine::with_runner(h.path().into(), runner.clone(), EventHub::new());
+    call(
+        &h,
+        "send",
+        json!({"id":room,"text":"@fox give me today's status"}),
+    );
+    engine.drain("alice", &room).await.unwrap();
+    let calls = runner.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+        vec!["fox"]
     );
 }
 #[tokio::test]

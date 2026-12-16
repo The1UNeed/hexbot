@@ -237,6 +237,18 @@ it('opens a waiting peer thread in ThreadView from a notification click while in
     window.dispatchEvent(new CustomEvent(OPEN_SECTION_EVENT, { detail: 'th-notify' }))
   })
   await waitFor(() => expect(router.state.location.pathname).toBe('/b/writer/s/th-notify'))
+
+  // A room's notification, or one for a bot's conversation in it, opens the room.
+  act(() => {
+    window.dispatchEvent(new CustomEvent(OPEN_SECTION_EVENT, { detail: 'room:garden' }))
+  })
+  await waitFor(() => expect(router.state.location.pathname).toBe('/r/garden'))
+  useUi.setState({ thread: { bot: 'writer', peer: 'scout', sectionId: 'th-notify' } })
+  act(() => {
+    window.dispatchEvent(new CustomEvent(OPEN_SECTION_EVENT, { detail: 'room:plans:live-1' }))
+  })
+  await waitFor(() => expect(router.state.location.pathname).toBe('/r/plans'))
+  expect(useUi.getState().thread).toBeNull()
 })
 
 it('checks provider recovery on connect and window focus only when a bot is stopped', async () => {

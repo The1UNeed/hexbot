@@ -16,7 +16,7 @@ import {
 } from './copy'
 import { OptionIllustration } from './illustrations'
 import type { Job, Screen } from './machine'
-import { Button, Footer, Frame, Mark, Notice } from './ui'
+import { Button, Frame, InstallerWindow, Mark, Notice } from './ui'
 
 export function Loading() {
   return <div className="h-full" data-tauri-drag-region />
@@ -39,14 +39,20 @@ export function Unsupported({ detection, onQuit }: { detection: Detection; onQui
 
 export function Welcome({ detection, onBegin }: { detection: Detection; onBegin: () => void }) {
   return (
-    <div className="flex h-full flex-col">
-      <div className="h-11 shrink-0" data-tauri-drag-region />
-      <main className="flex flex-1 flex-col items-center justify-center px-16 pb-6 text-center">
-        <Mark size={88} />
-        <h1 className="display mt-8 text-[40px] focus:outline-none" tabIndex={-1}>
+    <InstallerWindow
+      actions={
+        <Button data-primary onClick={onBegin} variant="primary">
+          Continue
+        </Button>
+      }
+      aside={`Hexbot Installer ${detection.installerVersion}`}
+    >
+      <div className="flex min-h-full shrink-0 flex-col items-center justify-center pb-4 text-center sm:px-4 sm:pb-6">
+        <Mark className="max-sm:size-12" size={88} />
+        <h1 className="display mt-3 text-[28px] focus:outline-none sm:mt-8 sm:text-[40px]" tabIndex={-1}>
           Welcome to Hexbot
         </h1>
-        <p className="mt-4 max-w-[30em] text-[16px] leading-relaxed text-pretty text-muted">
+        <p className="mt-2 max-w-[30em] text-pretty text-muted sm:mt-4 sm:text-[16px] sm:leading-relaxed">
           Self-hosted bots with faces, names, and a memory of their own. Choose how Hexbot runs on
           this computer; the installer downloads only what that option needs.
         </p>
@@ -55,16 +61,8 @@ export function Welcome({ detection, onBegin }: { detection: Detection; onBegin:
             Hexbot daemon files were found in {tildify(detection.locations.hexbotHome, detection.locations.home)}. Your data stays.
           </p>
         ) : null}
-      </main>
-      <Footer
-        actions={
-          <Button data-primary onClick={onBegin} variant="primary">
-            Continue
-          </Button>
-        }
-        aside={`Hexbot Installer ${detection.installerVersion}`}
-      />
-    </div>
+      </div>
+    </InstallerWindow>
   )
 }
 
@@ -224,7 +222,7 @@ export function Choose({
       }
       title={current ? 'Change to another option' : 'How do you want to use Hexbot?'}
     >
-      <div aria-label="Install option" className="grid grid-cols-3 gap-3" role="radiogroup">
+      <div aria-label="Install option" className="grid grid-cols-3 gap-2 max-[376px]:grid-cols-1 sm:gap-3" role="radiogroup">
         {OPTIONS.map(option => {
           const checked = selected === option
           const disabled = option === current
@@ -237,7 +235,7 @@ export function Choose({
               aria-disabled={disabled || undefined}
               aria-labelledby={`${option}-name`}
               className={clsx(
-                'relative flex flex-col rounded-panel p-4 pt-5 outline-offset-2 transition-shadow duration-100',
+                'relative flex flex-col rounded-panel p-2.5 outline-offset-2 transition-shadow duration-100 sm:p-4 sm:pt-5',
                 disabled
                   ? 'opacity-50 shadow-[inset_0_0_0_1px_var(--hex-border)]'
                   : checked
@@ -264,15 +262,15 @@ export function Choose({
               <span
                 aria-hidden
                 className={clsx(
-                  'absolute top-3.5 right-3.5 grid size-4 place-items-center rounded-full',
+                  'absolute top-3 right-2.5 grid size-4 place-items-center rounded-full sm:top-3.5 sm:right-3.5',
                   checked ? 'bg-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--hex-border)]'
                 )}
               >
                 {checked ? <span className="size-1.5 rounded-full bg-background" /> : null}
               </span>
               <OptionIllustration option={option} />
-              <span className="mt-4 flex items-center gap-2">
-                <span className="text-[16px] font-semibold" id={`${option}-name`}>
+              <span className="flex flex-wrap items-center gap-2 pr-5 sm:mt-4 sm:pr-0">
+                <span className="font-semibold sm:text-[16px]" id={`${option}-name`}>
                   {OPTION_NAME[option]}
                 </span>
                 {disabled ? (

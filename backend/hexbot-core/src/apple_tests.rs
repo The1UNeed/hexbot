@@ -90,14 +90,14 @@ fn the_scripts_answer_is_its_result_or_its_refusal() {
 fn a_call_with_no_mac_sharing_says_how_to_share_one() {
     let home = tempfile::tempdir().unwrap();
     let mail = self::app("mail").unwrap();
-    let none = pick(home.path(), "owner", mail, None).unwrap_err();
+    let none = pick(home.path(), "owner", "owl", mail, None).unwrap_err();
     assert_eq!(none.code, 4210);
     assert!(
-        none.message.contains("Mac apps in Settings, Environments"),
+        none.message.contains("Mac apps in Settings, Devices"),
         "{}",
         none.message
     );
-    let named = pick(home.path(), "owner", mail, Some("device:abc")).unwrap_err();
+    let named = pick(home.path(), "owner", "owl", mail, Some("device:abc")).unwrap_err();
     assert!(
         named.message.starts_with("device:abc doesn't share Mail"),
         "{}",
@@ -118,9 +118,17 @@ fn this_mac_shares_the_apps_the_owner_turned_on() {
     );
     set_host_apps(h, &json!(["calendar", "mail", "calendar"])).unwrap();
     assert_eq!(host_apps(h).unwrap(), ["calendar", "mail"]);
-    let (device, _) = pick(h, "owner", self::app("mail").unwrap(), None).unwrap();
+    crate::db::open(h).unwrap().execute_batch("INSERT INTO users(id,display_name,role,created_at) VALUES ('owner','Owner','admin',0); INSERT INTO bots(name,owner_id) VALUES ('owl','owner');").unwrap();
+    let dir = h.join("profiles/owl");
+    std::fs::create_dir_all(&dir).unwrap();
+    common::update_config(&dir, |config| {
+        config["tools"]["enabled_toolsets"] = json!([self::app("mail").unwrap().connector]);
+        Ok(())
+    })
+    .unwrap();
+    let (device, _) = pick(h, "owner", "owl", self::app("mail").unwrap(), None).unwrap();
     assert_eq!(device, machines::HOST);
-    assert!(pick(h, "owner", self::app("messages").unwrap(), None).is_err());
+    assert!(pick(h, "owner", "owl", self::app("messages").unwrap(), None).is_err());
     // An app Hexbot doesn't know is refused, and nothing changes.
     let bad = set_host_apps(h, &json!(["calendar", "safari"])).unwrap_err();
     assert!(

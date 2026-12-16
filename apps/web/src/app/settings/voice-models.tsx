@@ -5,9 +5,11 @@ import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { voiceConfigure, voiceInstall, voiceRemove, voiceSetup } from '../../lib/api'
 import { cn } from '../../lib/cn'
-import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
+import { sameConnection } from '../../lib/rpc'
 import {
+  DAEMON_CHANGED,
   voiceBuild,
+  voiceDeleteText,
   type VoiceModel,
   voiceModelText,
   voiceRuntimes,
@@ -186,9 +188,7 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
     const here = sameConnection()
 
     const yes = await confirm({
-      detail: inUse(model)
-        ? 'Voice stops working until you download it again or use something else.'
-        : 'You can download it again later.',
+      detail: voiceDeleteText(model, runtime, inUse(model)),
       title: `Delete ${model.label}?`
     })
 
@@ -233,14 +233,14 @@ export function VoiceModels({ runtime, status }: { runtime: string; status: Voic
                     <span
                       className={cn(
                         'block tabular-nums',
-                        (download?.error || (build.reason && !build.installed)) && 'text-danger'
+                        (download?.error || build.reason) && 'text-danger'
                       )}
                     >
                       {voiceModelText(model, status, runtime)}
                     </span>
                   </>
                 }
-                disabled={!build.installed || busy !== null}
+                disabled={!build.installed || Boolean(build.reason) || busy !== null}
                 mark={build.installed || inUse(model)}
                 name="voice-model"
                 onSelect={() => run(model, voiceSetup(model.id, {}, sent))}

@@ -130,11 +130,13 @@ hexbot computers give vm owl               # owl works on the bots' computer
 hexbot computers take host owl             # owl no longer works on this computer
 hexbot computers vm off                    # stop using the bots' computer
 hexbot computers host desktop on           # Computer Use here: share this screen (sets up Cua first)
+hexbot computers give device:ID screen owl # give owl this paired screen
+hexbot computers take device:ID screen owl # take it away, keeping terminal access unchanged
 hexbot computers forget device:ID          # one of your computers: take it from every bot
 hexbot plugins assign connector computer_use owl fox   # owl and fox see and use their computers' screens
 ```
 
-A computer is `vm` (the bots' computer), `host` (this computer, where the daemon runs) or `device:ID` (one of your computers). `hexbot computers` lists the IDs. A computer you give a bot is one of its environments: its terminal runs there. **Computer Use** is a plugin: with it, a bot also sees and uses the screens of its environments where they are shared. One of your computers shows up once Hexbot there has **Let bots work here** on, and only that app can turn it, or **Computer Use here**, on. `forget` works only on one of your computers. Taking back an always allowed app is in the app, under Settings, Environments.
+Use `vm` for the bots' computer, `host` for the daemon's computer or `device:ID` for a paired computer. Run `hexbot computers` to see the IDs. On the paired computer, first turn on **Share terminal** or **Computer Use here** in **Settings → Devices**. Only that computer can start sharing. Give a bot the Computer Use plugin before granting its screen. The screen and terminal grants on updated clients are independent. To remove a saved app approval, open **Settings → Devices**.
 
 ## Send a message and list rooms
 
@@ -161,14 +163,27 @@ hexbot plugins assign package linear writer      # a server and its skills toget
 
 `assign` gives the plugin to exactly the bots you name and takes it from your other bots. A plugin that is not set up yet can be taken away but not given. Set up connectors in the app or browser first.
 
-## List and revoke devices
+## Manage devices and shared services
 
 ```sh
 hexbot devices list
+hexbot devices give "device:DEVICE_ID" apple_notes owl
+hexbot devices take "device:DEVICE_ID" apple_notes owl
+hexbot devices access "device:DEVICE_ID" owl custom
+hexbot devices prefer "device:DEVICE_ID" location
+hexbot devices unprefer "device:DEVICE_ID" location
+hexbot devices pause "device:DEVICE_ID"
+hexbot devices resume "device:DEVICE_ID"
+hexbot devices folders
+hexbot devices unshare FOLDER_ID owl
 hexbot devices revoke "DEVICE_ID"
 ```
 
-Replace `DEVICE_ID` with an ID from the list. Revoking a device invalidates its token and ends its access, and takes that computer and its allowed apps from every bot. Pair it again to restore access.
+Replace `DEVICE_ID` with an ID from the list and `owl` with the bot's name. Run `hexbot computers` to find service and computer IDs. The examples grant and revoke Apple Notes on a paired Mac. Use `host` for the Mac running the daemon. Turn on sharing on the source device before granting a service. You can remove a saved grant while the device is offline.
+
+Access modes are custom, full and blocked. Full includes future services and live folders. Pause and resume affect all bots on the device. On macOS and Linux, folders lists directories on the daemon computer. Use the folder ID shown by the computers command to revoke a grant.
+
+Revoking a device invalidates its token and ends its access, and takes that computer and its allowed apps from every bot. Pair it again to restore access.
 
 ## Manage Hex Connect
 

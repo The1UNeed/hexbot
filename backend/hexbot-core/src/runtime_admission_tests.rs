@@ -434,6 +434,7 @@ async fn a_message_answered_as_its_summary_starts_is_kept_and_its_turn_ends_once
         fs::write(&file, "sent").unwrap();
         let image = json!({"type":"image","mimeType":"image/png","data":"photo"});
         s.state.lock().unwrap().staged.push(Staged {
+            photo: false,
             id: "sent".into(),
             images: vec![image.clone()],
             refs: vec![file.to_string_lossy().into_owned()],
@@ -1420,6 +1421,7 @@ async fn recovery_waiters_keep_fifo_uploads_and_chain_across_configuration_resta
     fs::write(&file, "original body").unwrap();
     let image = json!({"type":"image","mimeType":"image/png","data":"exact-original-image"});
     old.state.lock().unwrap().staged.push(Staged {
+        photo: false,
         id: "original".into(),
         images: vec![image.clone()],
         refs: vec![file.display().to_string()],

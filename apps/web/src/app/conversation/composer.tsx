@@ -1,4 +1,4 @@
-import { ArrowUp, Plus, Square } from 'lucide-react'
+import { ArrowUp, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
 import { Spinner } from '../../components/ui/spinner'
@@ -11,7 +11,7 @@ import { focusField, type Voice, VoiceBar, VoiceButton, VoiceError } from './voi
 /** Border colour per bot state; idle and working draw the plain pill. */
 const TONES: Record<BotStatus, { border: string }> = {
   idle: { border: '' },
-  needs_you: { border: 'border-accent/70 focus-within:border-accent' },
+  needs_you: { border: 'border-waiting/70 focus-within:border-waiting' },
   stopped: { border: 'border-danger/70 focus-within:border-danger' },
   working: { border: '' }
 }
@@ -26,7 +26,7 @@ export interface ComposerShellProps {
   className?: string
   /** The chat's notices (`NoticeDock`), floating just above the field. */
   dock?: ReactNode
-  onAttach?: () => void
+  addMenu?: ReactNode
   /** Without it the pill has no Send, as in a room that is a Discord channel. */
   onSend?: () => void
   /** A room's Stop. A bot's chat has none: Recall takes a message back. */
@@ -58,7 +58,7 @@ export function ComposerShell({
   children,
   className,
   dock,
-  onAttach,
+  addMenu,
   onSend,
   onStop,
   sending = false,
@@ -89,25 +89,12 @@ export function ComposerShell({
       {voice ? <VoiceError voice={voice} /> : null}
       <div
         className={cn(
-          'hex-glass hex-glass-field z-[1] flex items-end gap-1.5 rounded-[23px] border border-transparent p-[7px] transition-[border-color,box-shadow] duration-[var(--hex-motion-fast)]',
+          'hex-glass hex-glass-field z-[1] flex items-end gap-1.5 rounded-[23px] border border-transparent p-[7px] transition-shadow duration-[var(--hex-motion-fast)]',
           tone.border
         )}
         data-status={status}
       >
-        {speaking ? (
-          <VoiceBar voice={voice!} />
-        ) : onAttach ? (
-          <button
-            aria-label="Attach files"
-            className="hex-glass-press hex-focus grid size-[30px] shrink-0 place-items-center rounded-full bg-foreground/[0.06] text-foreground hover:bg-foreground/10"
-            onClick={onAttach}
-            type="button"
-          >
-            <Plus size={16} />
-          </button>
-        ) : (
-          <span className="w-2" />
-        )}
+        {speaking ? <VoiceBar voice={voice!} /> : (addMenu ?? <span className="w-2" />)}
         {/* Always here, so the draft, its cursor and the file picker stay. */}
         <div className={cn('min-w-0 flex-1 px-1', speaking && 'hidden')} ref={field}>
           {children}

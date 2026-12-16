@@ -1,7 +1,8 @@
 import type { PairingReply } from '@hermes/shared'
 import { contextBridge, ipcRenderer } from 'electron'
 
-const metadata = ipcRenderer.sendSync('hexbot:metadata') as {
+const panel = process.argv.includes('--hexbot-screen-panel')
+const metadata = panel ? null : ipcRenderer.sendSync('hexbot:metadata') as {
   e2eTarget?: string
   platform: NodeJS.Platform
   version: string
@@ -40,10 +41,28 @@ function validUpdateState(value: unknown): boolean {
 }
 const hexbot = Object.freeze({
   ...metadata,
+  pickScreen: () => ipcRenderer.invoke('hexbot:screen:pick'),
+  ...(metadata?.platform === 'darwin' && {
+    screen: Object.freeze({
+      state: (host: boolean) => ipcRenderer.invoke('hexbot:screen:state', host),
+      onPermissionsChanged: (callback: () => void) => listen('hexbot:screen:permissions-changed', callback),
+      captureWindow: (target: 'active' | 'recent') =>
+        ipcRenderer.invoke('hexbot:screen:window', target),
+      showChat: () => ipcRenderer.invoke('hexbot:screen:show'),
+      register: (value: string) => ipcRenderer.invoke('hexbot:screen:register', value),
+      permissions: (target: string) => ipcRenderer.invoke('hexbot:screen:permissions', target),
+      onShortcut: (callback: () => void) => listen('hexbot:screen:shortcut', callback)
+    })
+  }),
   // This computer as one of the user's computers (src/main/computer.ts).
   computer: Object.freeze({
+    folders: (token: string) => ipcRenderer.invoke('hexbot:computer:folders', token),
+    pickFolder: (token: string) => ipcRenderer.invoke('hexbot:computer:pick-folder', token),
+    removeFolder: (token: string, id: string) =>
+      ipcRenderer.invoke('hexbot:computer:remove-folder', token, id),
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
-    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) => ipcRenderer.invoke('hexbot:computer:allow', change),
+    allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) =>
+      ipcRenderer.invoke('hexbot:computer:allow', change),
     setupDesktop: () => ipcRenderer.invoke('hexbot:computer:setup-desktop'),
     run: (request: unknown) => ipcRenderer.invoke('hexbot:computer:run', request),
     release: () => ipcRenderer.invoke('hexbot:computer:release'),
@@ -139,4 +158,13 @@ const hexbot = Object.freeze({
       if (typeof value === 'boolean') callback(value)
     })
 })
-contextBridge.exposeInMainWorld('hexbot', hexbot)
+if (panel) {
+  contextBridge.exposeInMainWorld('hexbotPanel', {
+    mount: (callback: (data: unknown) => void) => {
+      const off = listen('hexbot:panel:data', callback)
+      ipcRenderer.send('hexbot:panel', 'ready')
+      return off
+    },
+    action: (kind: string, value: unknown) => ipcRenderer.send('hexbot:panel', kind, value)
+  })
+} else contextBridge.exposeInMainWorld('hexbot', hexbot)

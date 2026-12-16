@@ -96,6 +96,7 @@ pub fn open(home: &Path) -> Result<Connection> {
       CREATE INDEX IF NOT EXISTS idx_native_pi_journal_projection ON native_pi_journal(session_id,projection_seq);
       CREATE TABLE IF NOT EXISTS native_prompt_intents(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,text TEXT NOT NULL,display_kind TEXT NOT NULL,created_at REAL NOT NULL,consumed_by TEXT);
       CREATE TABLE IF NOT EXISTS native_answered_prompts(id TEXT PRIMARY KEY REFERENCES native_prompt_intents(id) ON DELETE CASCADE,row_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS native_prompt_photos(id TEXT PRIMARY KEY REFERENCES native_prompt_intents(id) ON DELETE CASCADE,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_native_prompt_intents_session ON native_prompt_intents(session_id,consumed_by);
       CREATE TABLE IF NOT EXISTS native_summaries(session_id TEXT PRIMARY KEY, message_count INTEGER NOT NULL, preview TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS native_deleted(session_id TEXT PRIMARY KEY);
@@ -242,7 +243,8 @@ const PAGE_REACH: usize = 2000;
 /// still appends, unless more than the limit came since: then it sends the
 /// newest rows the same way. `history_before` in `p` reads the page before
 /// that point instead: `{messages, history_before}`, oldest first, to put in
-/// front of the rows held. 4247 when the chat changed since that point.
+/// front of the rows held. A backward read can also set a soft `history_bytes`
+/// target for large tool results. 4247 when the chat changed since that point.
 pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
     let limit = p["history_limit"]
         .as_i64()
@@ -260,7 +262,8 @@ pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
             .ok_or_else(|| {
                 crate::Error::new(4247, "The chat changed since it was read; read it again.")
             })?;
-        let (messages, earlier) = newest_rows(&tx, stored, 0, seq, limit.unwrap_or(200))?;
+        let bytes = p["history_bytes"].as_u64();
+        let (messages, earlier) = newest_rows(&tx, stored, 0, seq, limit.unwrap_or(200), bytes)?;
         return Ok(json!({
             "messages": messages,
             "history_before": earlier.map(|seq| format!("b1:{stored}:{rewrites}:{seq}")),
@@ -282,13 +285,13 @@ pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
     )?;
     let next = format!("v1:{stored}:{rewrites}:{last}");
     if let Some(after) = valid_cursor(cursor, stored, rewrites, last) {
-        let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit)?;
+        let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit, None)?;
         // Within the limit since the cursor: the rows after it, to append.
         if more.is_none() {
             return Ok(json!({"messages":messages,"history_cursor":next,"history_delta":true}));
         }
     }
-    let (messages, earlier) = newest_rows(&tx, stored, 0, i64::MAX, limit)?;
+    let (messages, earlier) = newest_rows(&tx, stored, 0, i64::MAX, limit, None)?;
     Ok(json!({
         "messages": messages,
         "history_cursor": next,
@@ -317,8 +320,8 @@ fn valid_cursor(cursor: Option<&str>, stored: &str, rewrites: i64, last: i64) ->
         .map(|(_, seq)| seq)
 }
 
-/// The newest shown rows after `after` and before `before`, oldest first: at
-/// least `limit` of them, then on back to the start of an exchange (a user
+/// The newest shown rows after `after` and before `before`, oldest first.
+/// Read to either target, then on back to the start of an exchange (a user
 /// row), so no tool result is parted from the call that made it. Also the seq
 /// the rows start at when older rows remain there.
 fn newest_rows(
@@ -327,6 +330,7 @@ fn newest_rows(
     after: i64,
     before: i64,
     limit: usize,
+    byte_limit: Option<u64>,
 ) -> Result<(Vec<Value>, Option<i64>)> {
     let mut stmt = conn.prepare(
         "SELECT m.seq,m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq WHERE m.session_id=? AND m.seq>? AND m.seq<? AND (p.active IS NULL OR p.active=1) ORDER BY m.seq DESC",
@@ -334,29 +338,34 @@ fn newest_rows(
     let mut rows = stmt.query(params![stored, after, before])?;
     let mut kept: Vec<Value> = vec![];
     let mut first = None;
+    let mut bytes = 0;
     while let Some(row) = rows.next()? {
-        let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
-        // Enough rows, and the last one kept starts an exchange: the rest stay.
-        if kept.len() >= limit
+        if (kept.len() >= limit || byte_limit.is_some_and(|max| bytes >= max))
             && (kept.last().is_some_and(|m| m["role"] == "user")
                 || kept.len() >= limit + PAGE_REACH)
         {
             kept.reverse();
             return Ok((kept, first));
         }
+        let (seq, json): (i64, String) = (row.get(0)?, row.get(1)?);
         let message =
             serde_json::from_str(&json).map_err(|e| crate::Error::new(5200, e.to_string()))?;
-        kept.push(for_apps(message));
+        let message = for_apps(message);
+        if byte_limit.is_some() {
+            // Screenshot bytes stay on the daemon and don't count against the page.
+            bytes += message.to_string().len() as u64;
+        }
+        kept.push(message);
         first = Some(seq);
     }
     kept.reverse();
     Ok((kept, None))
 }
-/// A row as the apps read it. They show a row's words, never the bytes of an
+/// A history row or live tool result as the apps read it. They show its words, never the bytes of an
 /// image in it, such as a screenshot from the bots' computer or a picture you
 /// pasted; one chat's screenshots can reach tens of megabytes, which every
 /// read would send again. The store and the bot's context keep the image.
-fn for_apps(mut row: Value) -> Value {
+pub(super) fn for_apps(mut row: Value) -> Value {
     if let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) {
         for part in parts.iter_mut().filter(|part| part["type"] == "image") {
             if let Some(part) = part.as_object_mut() {
@@ -2287,6 +2296,18 @@ pub fn stage_prompt_with_id(
     display: &str,
     input_id: Option<&str>,
 ) -> Result<String> {
+    stage_prompt_with_photos(home, stored, text, display, input_id, &[])
+}
+/// Keep the paths with the intent until the display row exists. Pi receives
+/// only its original image blocks, even if a restart intervenes.
+pub(crate) fn stage_prompt_with_photos(
+    home: &Path,
+    stored: &str,
+    text: &str,
+    display: &str,
+    input_id: Option<&str>,
+    photos: &[&PathBuf],
+) -> Result<String> {
     common::identifier(stored)?;
     if !matches!(display, "normal" | "hidden") {
         return Err(crate::Error::new(4202, "invalid prompt display kind"));
@@ -2302,8 +2323,30 @@ pub fn stage_prompt_with_id(
     if inserted != 1 {
         return Err(crate::Error::new(4202, "input_id is already reserved"));
     }
+    if !photos.is_empty() {
+        let paths = photos
+            .iter()
+            .map(|p| p.to_string_lossy())
+            .collect::<Vec<_>>();
+        tx.execute(
+            "INSERT INTO native_prompt_photos(id,paths) VALUES(?,?)",
+            params![id, json!(paths).to_string()],
+        )?;
+    }
     tx.commit()?;
     Ok(id)
+}
+fn photo_paths(conn: &Connection, intent: &str) -> Result<Option<Value>> {
+    let paths: Option<String> = conn
+        .query_row(
+            "SELECT paths FROM native_prompt_photos WHERE id=?",
+            [intent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    paths
+        .map(|s| serde_json::from_str(&s).map_err(|e| crate::Error::new(5200, e.to_string())))
+        .transpose()
 }
 pub(crate) fn validate_input_id(input_id: &str) -> Result<()> {
     if !uuid::Uuid::try_parse(input_id).is_ok_and(|id| !id.is_nil() && id.to_string() == input_id) {
@@ -2380,11 +2423,11 @@ pub(crate) fn answer_prompt(
     let row = id();
     let mut content = vec![json!({"type":"text","text":body})];
     content.extend_from_slice(images);
-    append_on(
-        &tx,
-        stored,
-        json!({"role":"user","text":body,"content":content,"display_kind":display,"timestamp":at,"input_id":intent,"row_id":row}),
-    )?;
+    let mut shown = json!({"role":"user","text":body,"content":content,"display_kind":display,"timestamp":at,"input_id":intent,"row_id":row});
+    if let Some(paths) = photo_paths(&tx, intent)? {
+        shown["image_paths"] = paths;
+    }
+    append_on(&tx, stored, shown)?;
     tx.execute(
         "INSERT INTO native_answered_prompts(id,row_id) VALUES(?,?)",
         params![intent, row],
@@ -2547,14 +2590,15 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
     Some(result)
 }
 /// Hidden instructions Hexbot's Pi extension adds to a chat: the todo list
-/// after a compaction and the note that carries a run on after a model
-/// failure, with the same model or the fallback.
+/// after a compaction, the note that carries a run on after a model
+/// failure, with the same model or the fallback, and the note that tells an
+/// older bot-to-bot thread where its questions for the other bot go.
 /// Neither the user nor the bot said them.
 pub(crate) fn hexbot_instruction(kind: &Value, hidden: bool) -> bool {
     hidden
         && kind
             .as_str()
-            .is_some_and(|kind| matches!(kind, "hexbot_todo" | "hexbot_fallback"))
+            .is_some_and(|kind| matches!(kind, "hexbot_todo" | "hexbot_fallback" | "hexbot_peer"))
 }
 /// Pi log records the live runtime never journals: Pi's empty system/tool
 /// catalog updates and Hexbot's hidden instructions. Only recovery records
@@ -2593,6 +2637,7 @@ fn persist_pi_message(
     }
     let mut bound = None;
     let mut shown = None;
+    let mut photos = None;
     if message["role"] == "user" {
         let body = text(&message["content"]);
         let intent: Option<(String, String)> = if let Some(explicit) = explicit {
@@ -2641,6 +2686,10 @@ fn persist_pi_message(
         };
         if let Some((intent, kind)) = intent {
             display = Some(kind);
+            photos = photo_paths(conn, &intent)?;
+            if photos.is_some() {
+                conn.execute("DELETE FROM native_prompt_photos WHERE id=?", [&intent])?;
+            }
             conn.execute(
                 "UPDATE native_prompt_intents SET consumed_by=? WHERE id=?",
                 params![journal, intent],
@@ -2724,6 +2773,9 @@ fn persist_pi_message(
     }
     let mut projection_seq = None;
     if let Some(mut projected) = projected {
+        if let Some(paths) = photos {
+            projected["image_paths"] = paths;
+        }
         let existing = if shown.is_some() {
             shown
         } else if recover {

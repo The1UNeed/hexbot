@@ -26,6 +26,8 @@ import { router, usePathname } from 'expo-router'
 import * as ExpoLinking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
+import { composerTools } from '../web/src/lib/composer-tools'
+import type { SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
 import { offersComputer } from './src/core/computer'
 import { waitingStatus } from './src/core/status'
@@ -35,6 +37,8 @@ import {
   encodeAnswer,
   forgetWholeOnly,
   imageMime,
+  MissingAttachment,
+  UnconfirmedSend,
   WholeFilesOnly
 } from './src/core/chat-send'
 import { daemonBehind } from './src/core/version-skew'
@@ -87,11 +91,12 @@ import {
 import { MarkdownText, type ResolveTag } from './src/MarkdownText'
 import { VisualFrame } from './src/VisualFrame'
 import { visualDocument } from './src/core/visual'
-import { askItemId, mergeTurnTools, parseArgs, sharedFiles, turnAskGroups } from './src/core/chat'
+import { askItemId, chatVisuals, mergeTurnTools, sharedFiles, turnAskGroups } from './src/core/chat'
 import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
-import { canShare as canSharePhone } from './src/core/phone'
+import { ResourceSheet } from './src/screens/ResourceSheet'
+import { canShare as canSharePhone, type PhoneShares, healthTypes } from './src/core/phone'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
 import { clearTapped, useTappedSection } from './src/core/tapped'
@@ -103,6 +108,7 @@ import {
   isOpenRoom,
   pulseTarget,
   purposeOf,
+  routeId,
   stoppedIn,
   unreadOf as unreadOfBot,
   unreadCountOf
@@ -116,7 +122,7 @@ import { settledCard } from '../web/src/lib/settled-cards'
 import { namedPlugin, pluginRows } from '../web/src/lib/plugin-rows'
 import { mediaUri } from './src/core/media'
 import type { OpenedFile } from './src/core/files'
-import { mixHex } from '../web/src/app/conversation/visual'
+import { mixHex } from '../web/src/lib/visual-style'
 import { CONNECT_ORIGIN, parseConnectCallback } from './src/core/links'
 import {
   clearConnectSession,
@@ -144,6 +150,7 @@ const ms = (seconds: number | null | undefined) => (seconds == null ? undefined 
 const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
   approvals: 'settings',
   computer: 'computer',
+  devices: 'computer',
   connect: 'connect',
   memory: 'about',
   network: 'network',
@@ -311,6 +318,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   /** Search in the open conversation, and the message it last asked the transcript to show. */
   const [searchOpen, setSearchOpen] = useState(false)
   /** A bot's chat's Recent files, and the files opened from each chat on this phone. */
+  const [resource, setResource] = useState<{ kind: 'device' | 'folder'; chat: string } | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
   const [openedFiles, setOpenedFiles] = useState<Record<string, ChatFile[]>>({})
   useEffect(() => {
@@ -319,6 +327,17 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
   const [searchMemory, setSearchMemory] = useState('')
   const [draft, setDraft] = useState('')
+  // Only a retry of the unchanged draft may use the previous message's key.
+  const retry = useRef<{
+    id: string
+    text: string
+    files: string[]
+    comments: FileComment[]
+    error: string
+    // Keep an unconfirmed message out of a new draft started during the send.
+    separate?: string
+  } | null>(null)
+  const sending = useRef<{ typing: boolean } | null>(null)
   // What was typed while a tapped chat opened, by its row: that chat's first draft.
   const [early, setEarly] = useState<{ row: string; text: string } | null>(null)
   const earlyRef = useRef(early)
@@ -447,6 +466,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const typed = earlyRef.current
     setVisual(null)
     setFile(null)
+    retry.current = null
     setDraft(typed && typed.row === row ? typed.text : '')
     setEarly(null)
     setAttachments([])
@@ -511,6 +531,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
   showFileRef.current = showFile
   const setChatComments = (key: string, change: (list: FileComment[]) => FileComment[]) =>
     setFileComments(all => ({ ...all, [key]: change(all[key] ?? []) }))
+  const sameDraft = (pending: NonNullable<typeof retry.current>) =>
+    pending.files.join(',') === Array.from(attachmentData.current.keys()).join(',') &&
+    pending.text === withComments(attachmentPrompt(draft, attachmentData.current.size > 0), chatComments)
+  const retireSend = (pending: NonNullable<typeof retry.current>, discard = false) => {
+    if (retry.current !== pending) return
+    retry.current = null
+    if (mobile.error === pending.error) mobile.setError(null)
+    if (pending.separate === undefined && sameDraft(pending)) setDraft('')
+    if (commentKey) setChatComments(commentKey, list => list.filter(c => !pending.comments.includes(c)))
+    for (const id of pending.files) {
+      if (discard) releaseUpload(attachmentData.current.get(id)?.upload)
+      attachmentData.current.delete(id)
+    }
+    setAttachments(list => list.filter(file => !pending.files.includes(file.id)))
+  }
+  // A late room event or a fresh chat history can confirm a send whose
+  // answer never arrived. Retire only the draft that came from that send.
+  useEffect(() => {
+    const pending = retry.current
+    if (pending && mobile.chat.messages.some(m => m.inputId === pending.id)) retireSend(pending)
+  }, [mobile.chat.messages])
   // Opening a chat or a room, from the list, a link or Settings, shows it in
   // the Chats tab's native stack; its back button closes it again.
   const shownChat = useRef<string | null>(null)
@@ -657,6 +698,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // On Android the picker sends the app to the background, so the chat
     // reconnects meanwhile: that is still the same chat.
     const origin = chatNow()
+    if (source === 'device' || source === 'folder') {
+      setResource({ kind: source, chat: sessionId })
+      return
+    }
     const { files, refused } = await pickAttachments(source)
     if (files.length && !sameChat(origin, chatNow()))
       throw new Error('The chat changed while you picked. Attach the files again.')
@@ -858,7 +903,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
   })
   const botByName = (name: string) => mobile.bots.find(b => b.name === name)
-  // The bots' computer, once the Computer card or Settings, Environments read it.
+  // The bots' computer, once the Computer card or Settings, Devices read it.
   const vmComputer = mobile.computers?.find(c => c.id === 'vm')
   // A tapped bot message opens its chat once the daemon's lists have it.
   const tapped = useTappedSection()
@@ -876,11 +921,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
       act(() => mobile.activate(daemon))
       return
     }
-    // A room, from a notice shown while the app was open.
+    // A page or sheet over the conversation closes, even over the same one:
+    // the tap is to see it.
+    const closeOverConversation = () => {
+      setPanels([])
+      setBotPage(null)
+      setComputerOpen(false)
+      setAddDaemon(false)
+      setSwitcherOpen(false)
+      setConnectDaemons(null)
+      setSearchOpen(false)
+      setFilesOpen(false)
+      setFile(null)
+      setVisual(null)
+      setQuestion(null)
+    }
+    // A room, from a notice or a push.
     const r = tapped.room ? mobile.rooms.find(item => item.id === tapped.room) : undefined
     if (r) {
       openedTap.current = tapped.key
       clearTapped()
+      closeOverConversation()
       act(() => mobile.openRoom(r))
       return
     }
@@ -889,6 +950,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     if (!s || !b) return
     openedTap.current = tapped.key
     clearTapped()
+    closeOverConversation()
     act(() => mobile.openSection(b, s))
   }, [
     tapped?.key,
@@ -1065,14 +1127,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
               'extension-puzzle-outline',
               'Connectors, MCP servers, skills'
             ),
-            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities'),
-            area('computer', 'Environments', 'desktop-outline', 'Where your bots work')
+            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities')
           ]
         },
         {
-          title: 'Clients',
+          title: 'Connections',
           areas: [
-            area('network', 'Clients', 'phone-portrait-outline', 'Apps connected to this daemon'),
+            area('computer', 'Devices', 'desktop-outline', 'Sharing and bot access'),
             area('connect', 'Hex Connect', 'globe-outline')
           ]
         },
@@ -1104,10 +1165,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       ]
   // The bot whose chat this is; a room's messages name their own.
   const chatBot = route?.kind === 'section' ? route.bot.name : undefined
-  const { botTurnTotal, items: historyItems, trailingAsk, trailingUntaggedSpeaker, visuals } =
+  const { botTurnTotal, items: historyItems, trailingAsk, trailingUntaggedSpeaker } =
     useMemo(() => {
       const botByName = (name: string) => mobile.bots.find(b => b.name === name)
-      const visuals = new Map<string, { title: string; html: string }>()
       const messages = mobile.chat.messages
       const isRoom = route?.kind === 'room'
       const { botTurnTotal, groups: askGroups, trailingUntaggedSpeaker } = turnAskGroups(messages, {
@@ -1124,22 +1184,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [
             // A conversation shows what bots say, the visuals they draw and the files they
             // share, not their steps.
-            ...(m.tools ?? [])
-              .filter(t => t.name === 'hexbot_show_html' && t.status === 'ok')
-              .flatMap((t, i) => {
-                const args = parseArgs(t.args) as { title?: string; html?: string } | null
-                if (typeof args?.html !== 'string') return []
-                const id = `visual-${m.id}-${i}`
-                visuals.set(id, { title: args.title || 'Visual', html: args.html })
-                return [
-                  {
-                    kind: 'visual' as const,
-                    id,
-                    title: args.title || 'Visual',
-                    index: visuals.size - 1
-                  }
-                ]
-              }),
+            ...(m.role === 'assistant' ? chatVisuals(m.id, m.tools) : []).map(visual => ({
+              kind: 'visual' as const,
+              id: visual.toolId,
+              visual
+            })),
             {
               kind: 'message',
               id: m.id,
@@ -1154,14 +1203,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
               // touched; and what its media tools made. Pictures, video and audio play.
               attachments: [
                 ...(m.attachments ?? []).map((file, i) => ({
-                  id: `${m.id}-file-${i}`,
+                  id: `${commentKey}-${m.id}-file-${i}`,
                   kind: file.kind ?? 'file',
                   name: file.name,
                   path: file.path,
                   uri: file.uri
                 })),
                 ...(m.role === 'assistant' ? sharedFiles(m.tools) : []).map(file => ({
-                  id: `${m.id}-${file.path}`,
+                  id: `${commentKey}-${m.id}-${file.path}`,
                   kind: mediaKind(mimeOf(file.name), file.name),
                   name: file.name,
                   path: file.path
@@ -1172,7 +1221,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 )
                   .filter(file => !sharedFiles(m.tools).some(shared => shared.path === file.path))
                   .map(file => ({
-                    id: file.path,
+                    id: `${commentKey}-${file.path}`,
                     kind: file.kind,
                     name: file.name,
                     path: file.path
@@ -1278,10 +1327,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       botTurnTotal,
       items,
       trailingAsk: trailingGroup ? { group: trailingGroup, itemIds: trailingAskIds } : undefined,
-      trailingUntaggedSpeaker,
-      visuals
+      trailingUntaggedSpeaker
     }
-  }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot])
+  }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot, commentKey])
   const items = [...historyItems]
   const liveTurns =
     route?.kind === 'room'
@@ -1428,7 +1476,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
         speaker: turn.bot || undefined
       })
     )
-    if (turn.streaming)
+    if (route?.kind === 'section') {
+      const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
+      for (const visual of chatVisuals(turn.sessionId, tools)) {
+        items.push({ kind: 'visual', id: visual.toolId, visual })
+      }
+    }
+    if (turn.streaming && (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase())))
       items.push({
         kind: 'message',
         id: `${turn.sessionId}-streaming`,
@@ -1479,6 +1533,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
       })
   }
   if (route?.kind === 'room') {
+    for (const [speaker, text] of Object.entries(mobile.chat.completingText ?? {})) {
+      if (activeTurnBots.has(speaker)) continue
+      const bot = botByName(speaker)
+      items.push({
+        kind: 'message',
+        role: 'bot',
+        id: `completing-${speaker}`,
+        author: bot ? faceOf(bot) : { name: speaker },
+        speaker,
+        text
+      })
+    }
     for (const [bot, tools] of Object.entries(mobile.chat.completingAsks ?? {})) {
       if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
     }
@@ -1504,7 +1570,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
       })
     )
   )
-  const send = (text: string) => {
+  const send = (text: string, keepDraft = false) => {
+    if (sending.current || !route) return
+    // An unconfirmed send owns its input ID and staged files until it lands
+    // or the user discards it. Never replace it with a second draft.
+    const prior = retry.current
+    if (prior?.separate !== undefined && !keepDraft) return
     const pending = mobile.chat.questions[0]
     // Comments alone don't answer the bot's question; they wait for the next message.
     if (pending?.questions[0] && !text.trim() && !attachmentData.current.size) return
@@ -1530,14 +1601,28 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
     // In a chat, a message sent while the bot works cuts its reply off and goes
     // next; rooms queue messages themselves.
-    const previous = draft
+    const previous = draft || text
+    const stillSelected = mobile.sameSession()
+    const current = () => {
+      const now = mobileRef.current.route
+      return stillSelected() && now && routeId(now) === routeId(route)
+    }
+    const attempt = { typing: false }
+    sending.current = attempt
     // The comments go with this message; a send that fails puts them back.
     const sentKey = commentKey
-    const sentComments = chatComments
+    const sentComments = keepDraft && prior ? prior.comments : chatComments
+    const sentFiles = new Map(attachmentData.current)
+    if (keepDraft && prior)
+      for (const id of sentFiles.keys()) if (!prior.files.includes(id)) sentFiles.delete(id)
+    const files = sentFiles.size
+    const said = withComments(attachmentPrompt(text, files > 0), sentComments)
+    const fileIds = Array.from(sentFiles.keys())
+    const retryId =
+      prior?.text === said && prior.files.join(',') === fileIds.join(',') ? prior.id : undefined
     if (sentKey && sentComments.length) setChatComments(sentKey, list => list.filter(c => !sentComments.includes(c)))
-    setDraft('')
+    if (!keepDraft) setDraft('')
     act(async () => {
-      const daemonId = mobile.active?.id
       const sessionId = mobile.liveSessionId()
       setUploading(true)
       try {
@@ -1545,7 +1630,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
         // Each file was staged as it was picked. One staged in a chat that
         // reopened since, or on a daemon that restarted, goes again first,
         // showing its progress; the message waits for it.
-        for (const [id, asset] of attachmentData.current) {
+        for (const [id, asset] of sentFiles) {
+          if (!current()) return
           if (asset.kept) {
             // Kept here for a daemon from before part uploads: it goes now, whole.
             const now = stagingNow()
@@ -1568,48 +1654,63 @@ function MobileApp({ children }: { children?: ReactNode }) {
           }
           if (asset.upload.id) ids.push(asset.upload.id)
         }
-        if (
-          daemonId !== mobileRef.current.active?.id ||
-          sessionId !== mobileRef.current.liveSessionId()
-        )
+        if (!current() || sessionId !== mobileRef.current.liveSessionId())
           throw new Error('The conversation changed. Open it again before sending.')
-        const files = attachmentData.current.size
         // Daemons older than upload ids send every staged file.
         const named = ids.length === files
+        retry.current = null
         await mobile
           .send(
-            withComments(attachmentPrompt(text, files > 0), sentComments),
+            said,
             files > 0,
             named ? ids : undefined,
             // The daemon's copy, so a file you just sent previews before the chat reloads.
-            attachments.map(({ id, name, kind, uri, path }) => ({
+            attachments.filter(file => sentFiles.has(file.id)).map(({ id, name, kind, uri, path }) => ({
               id,
               name,
               kind,
               uri,
               path: attachmentData.current.get(id)?.upload?.path ?? path
-            }))
+            })),
+            retryId
           )
           .catch((e: unknown) => {
-            // The copies the daemon may still hold are taken back and each
-            // file goes again, so a chip never previews a removed copy.
-            if (named)
-              for (const [id, asset] of attachmentData.current) {
-                if (asset.kept) continue
-                releaseUpload(asset.upload)
+            if (!current()) throw e
+            const key = e instanceof UnconfirmedSend ? e.inputId : retryId
+            if (key)
+              retry.current = {
+                id: key,
+                text: said,
+                files: fileIds,
+                comments: sentComments,
+                error: messageOf(e),
+                separate: keepDraft || attempt.typing ? text : undefined
+              }
+            // A lost answer or a busy bot is no reason to upload everything
+            // again. Replace only an upload the daemon says is missing.
+            if (named && e instanceof MissingAttachment)
+              for (const [id, asset] of sentFiles) {
+                if (asset.kept || (e.uploadId && asset.upload?.id !== e.uploadId)) continue
+                if (sessionId && e.uploadId) mobile.unstage(sessionId, e.uploadId)
+                else releaseUpload(asset.upload)
                 asset.upload = undefined
                 void uploadAttachment(id)
               }
             throw e
           })
-        setAttachments([])
-        attachmentData.current.clear()
+        if (!current()) return
+        // A second file may have been picked while the answer was on its way.
+        for (const id of sentFiles.keys()) attachmentData.current.delete(id)
+        setAttachments(list => list.filter(file => !sentFiles.has(file.id)))
       } catch (e) {
-        setDraft(previous || text)
+        if (!current()) return
+        if (!keepDraft && retry.current?.separate === undefined)
+          setDraft(typed => (previous && typed ? `${previous}\n\n${typed}` : previous || typed))
         if (sentKey && sentComments.length)
           setChatComments(sentKey, list => [...sentComments, ...list.filter(c => !sentComments.includes(c))])
         throw e
       } finally {
+        sending.current = null
         setUploading(false)
       }
     })
@@ -1620,7 +1721,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const file = await mobileRef.current.rpc<OpenedFile & { media_path?: string }>(
       'hexbot.files.read', { session_id: liveChat, path, ...(stream ? { stream_media: true } : {}) }
     )
-    return { ...file, mediaUrl: mediaSource(mobile.active.origin, file.media_path) }
+    return { ...file, mediaUrl: mediaSource(mobileRef.current.activeOrigin(), file.media_path) }
   }, [liveChat, mobile.active, mobile.connects])
   const loadMedia = useCallback((path: string, id: string) => {
     const key = JSON.stringify([mobile.active?.id, liveChat, id, path])
@@ -1807,7 +1908,6 @@ function MobileApp({ children }: { children?: ReactNode }) {
     },
     [act]
   )
-  const openVisual = useCallback((id: string) => setVisual(visuals.get(id) ?? null), [visuals])
   const chatFace = useMemo(
     () => (route?.kind === 'section' ? faceOf(route.bot) : undefined),
     [route?.kind === 'section' ? route.bot : null]
@@ -1865,8 +1965,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
     [route, mobile.bots, searchMemory]
   )
 
+  const unconfirmed = retry.current?.separate !== undefined ? retry.current : null
+  // Reconnecting clears transport errors, but cannot confirm a previous send.
+  const sendError = unconfirmed?.error ?? mobile.error
   const conversation = {
     items,
+    hasEarlier: mobile.hasEarlier,
+    loadingEarlier: mobile.loadingEarlier,
+    onLoadEarlier: mobile.loadEarlier,
     onOpenSearch: () => setSearchOpen(true),
     focus,
     renderMessageText,
@@ -1875,7 +1981,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // What the bot does right now, from the step it runs: "Opening Taobao".
     waiting:
       mobile.chat.busy && !mobile.chat.streaming
-        ? waitingStatus(mobile.chat, handle => botByName(handle)?.display_name ?? handle)
+        ? waitingStatus(mobile.chat, handle => {
+            const bot = mobile.bots.find(b => b.name.toLowerCase() === handle.toLowerCase())
+            return bot ? bot.display_name || bot.name : undefined
+          })
         : undefined,
     onSend: send,
     comments: route?.kind === 'section' ? chatComments : undefined,
@@ -1894,11 +2003,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
     // Comments alone don't answer a question the bot is waiting on.
     holdComments: Boolean(mobile.chat.questions[0]?.questions[0]),
     draft,
-    onDraftChange: setDraft,
+    onDraftChange: (value: string) => {
+      if (sending.current) sending.current.typing = Boolean(value)
+      if (retry.current?.separate === undefined) retry.current = null
+      setDraft(value)
+    },
     // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
     onStop: route?.kind === 'room' ? () => act(mobile.stop) : undefined,
     attachments,
-    onRemoveAttachment: removeAttachment,
+    onRemoveAttachment: (id: string) => {
+      if (unconfirmed?.files.includes(id)) mobile.setError(unconfirmed.error)
+      else removeAttachment(id)
+    },
     onOpenAttachment: route?.kind === 'section' ? openAttachment : undefined,
     onRetryAttachment: uploadAttachment,
     onApprove: approve,
@@ -1912,31 +2028,33 @@ function MobileApp({ children }: { children?: ReactNode }) {
             scope: `${mobile.active.id}:${route.kind === 'room' ? `room:${route.room.id}` : route.section.id}`
           }
         : undefined,
-    onOpenVisual: openVisual,
+    onOpenVisual: setVisual,
     onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
     onReact: mobile.react,
     onOpenThread: openThread,
     onOpenProviders: () => setPanels([{ kind: 'providers' }]),
     sendDisabledReason: uploading
-      ? 'Sending attachments'
-      : attachments.some(file => file.status === 'uploading')
-        ? 'Uploading files'
-        : attachments.some(file => file.status === 'failed')
-          ? 'A file did not upload. Retry or remove it'
-          : mobile.loading
-            ? 'Opening conversation'
-            : mobile.connection !== 'connected'
-              ? 'Reconnect to send'
-              : route?.kind === 'section' && route.section.peer_bot
-                ? 'Conversation between bots'
-                : route?.kind === 'section' && !mobile.liveSessionId()
-                  ? 'Open this chat to send'
-                  : undefined,
-    error: mobile.chat.error || mobile.error || stoppedElsewhere?.text || null,
+      ? 'Sending message'
+      : unconfirmed
+        ? 'Retry or discard the previous message first'
+        : attachments.some(file => file.status === 'uploading')
+          ? 'Uploading files'
+          : attachments.some(file => file.status === 'failed')
+            ? 'A file did not upload. Retry or remove it'
+            : mobile.loading
+              ? 'Opening conversation'
+              : mobile.connection !== 'connected'
+                ? 'Reconnect to send'
+                : route?.kind === 'section' && route.section.peer_bot
+                  ? 'Conversation between bots'
+                  : route?.kind === 'section' && !mobile.liveSessionId()
+                    ? 'Open this chat to send'
+                    : undefined,
+    error: mobile.chat.error || sendError || stoppedElsewhere?.text || null,
     // A turn that stopped is explained in the bot's name; anything else, such
     // as a refused send, is its own heading.
     errorBot: (() => {
-      if (route?.kind !== 'section' || (mobile.error && !mobile.chat.error)) return undefined
+      if (route?.kind !== 'section' || (sendError && !mobile.chat.error)) return undefined
       const owner = botByName(route.bot.name) ?? route.bot
       return stoppedElsewhere ||
         (mobile.chat.error &&
@@ -1946,21 +2064,41 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : undefined
     })(),
     errorAt:
-      !mobile.chat.error && !mobile.error && stoppedElsewhere
+      !mobile.chat.error && !sendError && stoppedElsewhere
         ? toMillis(stoppedElsewhere.since)
         : undefined,
     onDismissError: () => {
+      if (unconfirmed && !mobile.chat.error) {
+        confirm('Discard previous message', 'It may already have arrived. Your new draft will stay here.',
+          () => retireSend(unconfirmed, true))
+        return
+      }
       setClosedOn(mobile.chat.messages.findLast(m => m.role === 'user')?.id ?? null)
       if (stoppedElsewhere) setClosedSince(stoppedElsewhere.since)
       act(mobile.dismissError)
     },
     recallId,
     onRecall: recall,
-    onRetry: () =>
+    onRetry: () => {
+      const pending = retry.current
+      if (
+        pending &&
+        pending.error === sendError &&
+        !mobile.chat.error &&
+        mobile.connection === 'connected' &&
+        !mobile.loading &&
+        !mobile.chat.questions.length &&
+        attachments.every(file => !pending.files.includes(file.id) || file.status === 'ready') &&
+        (pending.separate !== undefined || sameDraft(pending))
+      ) {
+        send(pending.separate ?? draft.trim(), pending.separate !== undefined)
+        return
+      }
       act(async () => {
         await mobile.retry()
         await mobile.syncChat()
-      }),
+      })
+    },
     onUnarchive: () =>
       act(async () => {
         if (!route) return
@@ -2017,12 +2155,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
     act(async () => {
       const b = botByName(c.id)
       if (c.kind !== 'bot' || !b) return
-      const unread = new Set(unreadOf(b).map(s => s.id))
+      const unread = new Map(unreadOf(b).map(s => [s.id, s.done_at]))
       const sections_recent = b.sections_recent.map(s =>
         unread.has(s.id) ? { ...s, done_at: null, unread_count: 0 } : s
       )
       await mobile.change({ kind: 'bot', name: b.name }, { sections_recent }, () =>
-        Promise.all([...unread].map(id => mobile.rpc('hexbot.sections.mark_read', { id })))
+        Promise.all([...unread].map(([id, done_at]) => mobile.rpc('hexbot.sections.mark_read', { id, done_at })))
       )
     })
   const renameConversation = (c: ConversationSummary, name: string) =>
@@ -2106,6 +2244,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
         onDismissError={() => mobile.setError(null)}
       />
     ) : null
+  const chatStatus = () => {
+    if (route?.kind !== 'section') return
+    const bot = botByName(route.bot.name) ?? route.bot
+    if (stoppedIn(bot, route.section)) return 'stopped'
+    if (mobile.chat.questions.length || mobile.chat.approvals.some(card => !card.decision))
+      return 'needs_you'
+    return bot.status_detail?.section_id === route.section.id ? bot.status : 'idle'
+  }
   const chat = demoBot ? (
     <ChatScreen
       title={demoBot.name}
@@ -2128,7 +2274,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }
       face={chatFace}
       emotion={emotion}
-      status={route.bot.status}
+      status={chatStatus()}
       opening={mobile.opening}
       intro={
         <View style={{ alignItems: 'center', gap: 4, maxWidth: 320 }}>
@@ -2154,7 +2300,15 @@ function MobileApp({ children }: { children?: ReactNode }) {
           <ProviderGoneCard bot={route.bot} models={mobile.models} rpc={mobile.rpc} />
         ) : undefined
       }
-      onAttach={source => act(() => attach(source))}
+      onAttach={liveChat ? source => act(() => attach(source)) : undefined}
+      loadTools={async () => {
+        const bot = route.bot.name
+        const [plugins, { skills }] = await Promise.all([
+          mobile.rpc<PluginsList>('hexbot.plugins.list'),
+          mobile.rpc<{ skills: SkillInfo[] }>('hexbot.skills.list', { bot })
+        ])
+        return composerTools(bot, plugins, skills)
+      }}
       onOpenComputer={
         offersComputer(mobile.computersListed, route.bot) ? () => setComputerOpen(true) : undefined
       }
@@ -2186,25 +2340,61 @@ function MobileApp({ children }: { children?: ReactNode }) {
             }
           : null
       }
-      hasEarlier={mobile.hasEarlier}
-      loadingEarlier={mobile.loadingEarlier}
-      onLoadEarlier={() => act(mobile.loadEarlier)}
       onOpenSettings={() => {
         if (!uploading) setPanels([{ kind: 'room', room: route.room }])
       }}
     />
   ) : null
-  // What this phone shares, and its usage data switch, for Environments and Privacy.
+  // What this phone shares, and its usage data switch, for Devices and Privacy.
   const phoneShares =
     canSharePhone() && !demo
       ? {
           ...mobile.phoneShares,
-          onChange: (what: 'calendar' | 'location', on: boolean) =>
-            void mobile
-              .setPhoneShare(what, on)
-              .catch(error =>
-                Alert.alert('Not turned on', error instanceof Error ? error.message : String(error))
+          onChange: (what: keyof PhoneShares, on: boolean) => {
+            const current = mobile.sameSession()
+            const apply = () => {
+              if (current())
+                void mobile
+                  .setPhoneShare(what, on)
+                  .catch(error =>
+                    Alert.alert(
+                      'Sharing could not be changed',
+                      error instanceof Error ? error.message : String(error)
+                    )
+                  )
+            }
+            const inherited = mobile.devices?.find(d => d.current)?.access?.full ?? []
+            const health = what !== 'calendar' && what !== 'location'
+            const label =
+              what === 'calendar'
+                ? 'calendar'
+                : what === 'location'
+                  ? 'location'
+                  : what === 'health'
+                    ? 'today’s Health summary'
+                    : healthTypes[what]
+            if (on && (health || inherited.length)) {
+              const names = inherited.map(
+                id => mobile.bots.find(b => b.name === id)?.display_name ?? id
               )
+              confirm(
+                'Share ' + label + '?',
+                [
+                  health
+                    ? 'When a bot reads this category, results go to your daemon and the bot’s model provider. You can turn sharing off here at any time.'
+                    : '',
+                  names.length
+                    ? 'Bots with Full Access will have access immediately, including ' +
+                      names.join(', ') +
+                      '.'
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+                apply
+              )
+            } else apply()
+          }
         }
       : undefined
   const phoneUsage = usage.available ? usage : undefined
@@ -2484,30 +2674,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               <VisualFrame
                 background={theme.surface}
                 title={visual.title}
-                document={visualDocument(visual.html, {
-                  '--background': theme.surface,
-                  '--foreground': theme.text,
-                  '--muted': theme.muted,
-                  // Steps of text over the card, as the desktop steps them over a bubble.
-                  '--surface': mixHex(theme.surface, theme.text, 0.04) ?? theme.fill,
-                  '--surface-2': mixHex(theme.surface, theme.text, 0.1) ?? theme.fill,
-                  '--border': mixHex(theme.surface, theme.text, 0.12) ?? theme.hairline,
-                  '--accent': theme.accent,
-                  '--accent-foreground': theme.onAccent,
-                  '--success': theme.success,
-                  '--danger': theme.danger,
-                  '--warning': theme.warning,
-                  '--info': theme.info,
-                  '--chart-1': theme.accent,
-                  '--chart-2': theme.info,
-                  '--chart-3': theme.success,
-                  '--chart-4': theme.warning,
-                  '--chart-5': theme.danger,
-                  '--chart-6': theme.muted,
-                  '--radius': '12px',
-                  '--font-sans': 'system-ui, -apple-system, sans-serif',
-                  '--font-mono': 'ui-monospace, Menlo, monospace'
-                })}
+                document={visualDocument(visual.html, theme)}
               />
             </View>
           ) : null}
@@ -2530,6 +2697,20 @@ function MobileApp({ children }: { children?: ReactNode }) {
           read={readFile}
           write={route?.kind === 'section' ? writeFile : undefined}
         />
+        {resource && route?.kind === 'section' && resource.chat === mobile.liveSessionId() && (
+          <ResourceSheet
+            key={resource.chat}
+            kind={resource.kind}
+            mobile={mobile}
+            bot={route.bot.name}
+            close={() => setResource(null)}
+            insert={hint => {
+              if (resource.chat === mobile.liveSessionId())
+                setDraft(previous => (previous.trim() ? previous.trimEnd() + ' ' : '') + hint)
+              setResource(null)
+            }}
+          />
+        )}
         <RecentFilesSheet
           botName={route?.kind === 'section' ? route.bot.display_name : 'The bot'}
           files={recent}
@@ -2563,7 +2744,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             ])
           }}
           onMessage={id => setFocus(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }))}
-          onVisual={openVisual}
+          onVisual={setVisual}
           visible={searchOpen && !!route}
         />
         <Layer
@@ -2616,7 +2797,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 setPanels([{ kind: 'computer' }])
               }}
               vm={vmComputer}
-              origin={mobile.active?.origin ?? null}
+              origin={mobile.activeOrigin() ?? null}
               status={mobile.computer}
               view={mobile.computerView}
             />

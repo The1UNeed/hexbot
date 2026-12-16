@@ -353,7 +353,8 @@ it('keeps pagination, equal interims and an HTML tool through hydration and the 
   render(<ConversationColumn />)
   expect(await screen.findByText('Older message 64')).toBeVisible()
   expect(screen.queryByText('Older message 0')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+  const viewport = (await screen.findByText('Older message 5')).closest('.overflow-y-auto')!
+  fireEvent.wheel(viewport, { deltaY: -10 })
   expect(screen.getByText('Older message 0')).toBeVisible()
   let inputId: string | undefined
   await act(async () => {
@@ -620,6 +621,43 @@ it('cues one turn through the card that closes its bubble', async () => {
   expect(useTranscripts.getState().bySession.chat?.streamingMessageId).toBeNull()
   expect(cues).toHaveBeenLastCalledWith('chat', expect.objectContaining({ streaming: true }))
   cues.mockRestore()
+})
+
+it('keeps the live line under a card, waiting or answered', async () => {
+  await useSections.getState().open('chat')
+  render(<ConversationColumn />)
+
+  const event = (type: string, payload: Record<string, unknown> = {}) =>
+    routeEvent({
+      type,
+      session_id: 'chat',
+      payload: { turn_id: 'card-run', ...payload }
+    } as GatewayEvent)
+
+  const lineFollowsCard = () =>
+    Boolean(
+      screen
+        .getByText('read first.txt')
+        .compareDocumentPosition(screen.getByRole('status', { name: /^Owl is / })) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    )
+
+  await act(async () => {
+    event('message.start')
+    event('message.interim', { message_id: 'before-card', text: 'Checking first' })
+    event('tool.start', { message_id: 'before-card', tool_id: 'step', name: 'terminal' })
+    event('approval.request', {
+      message_id: 'before-card',
+      request_id: 'card',
+      command: 'read first.txt'
+    })
+  })
+  expect(lineFollowsCard()).toBe(true)
+  await act(async () => {
+    useTranscripts.getState().resolveApproval('chat', 'card', 'always')
+  })
+  expect(screen.getByText('Always allowed')).toBeVisible()
+  expect(lineFollowsCard()).toBe(true)
 })
 
 it('renders queued users, identified replies and an answered card in their actual order', async () => {

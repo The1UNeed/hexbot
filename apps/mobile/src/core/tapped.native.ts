@@ -5,13 +5,13 @@ import { notificationTarget, type PushTarget } from './push'
 
 // While the app is open its own notice tells of a message at once, with the
 // bot's name and words (notices.ts); the daemon's push for the same chat a
-// moment later stays quiet, as does one for the chat on screen. A push with
+// moment later stays quiet, as does one for the chat or room on screen. A push with
 // no words only sets the number on the icon, which the open app keeps itself.
 Notifications.setNotificationHandler({
   handleNotification: async notification => {
     const { body, data: raw, title } = notification.request.content
     const data = (raw ?? {}) as Record<string, unknown>
-    const show = Boolean(title || body) && (data.local === true || remoteShows(data.section))
+    const show = Boolean(title || body) && (data.local === true || remoteShows(data))
     return {
       shouldShowBanner: show,
       shouldShowList: show,

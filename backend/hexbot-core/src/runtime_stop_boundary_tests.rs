@@ -1,6 +1,118 @@
 use super::*;
 
 #[tokio::test]
+async fn a_chat_opened_during_a_refused_prompt_reads_the_idle_state() {
+    let (home, runtime, hub) = setup();
+    install_stop_lifecycle_pi(home.path());
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let mut events = hub.subscribe();
+    let input = {
+        let (runtime, s) = (runtime.clone(), s.clone());
+        tokio::spawn(async move { runtime.submit(&s, "reject", false, false, None, None).await })
+    };
+    stop_event(&mut events, |e| e["payload"]["text"] == "prompt waiting").await;
+    let snapshot = runtime
+        .call_inner("alice", "hexbot.sections.open", &json!({"id":"first"}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["busy"], true);
+    Runtime::command(&s, json!({"type":"fail_prompt"}))
+        .await
+        .unwrap();
+    assert_eq!(input.await.unwrap().unwrap_err().code, 5201);
+    assert_eq!(next_reload(&mut events).await["id"], "first");
+    assert!(!Runtime::pending_cards(&s).3);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_interrupted_run_with_queued_bot_replies_does_not_stay_busy() {
+    interrupted_with_results(false).await;
+    interrupted_with_results(true).await;
+}
+
+async fn interrupted_with_results(reject_follow_up: bool) {
+    let (home, runtime, hub) = setup();
+    install_queue_pi(home.path(), false);
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let mut events = hub.subscribe();
+    runtime
+        .submit(&s, "wait", false, false, None, None)
+        .await
+        .unwrap();
+    stop_event(&mut events, |e| e["payload"]["text"] == "projected wait").await;
+    for reply in ["first result", "second result"] {
+        runtime
+            .submit(&s, reply, true, true, None, None)
+            .await
+            .unwrap();
+    }
+
+    // No Stop call will come along to restart the queue. Another
+    // follow-up may still be waiting for Pi to accept or reject it.
+    let pending = if reject_follow_up {
+        let (runtime, s) = (runtime.clone(), s.clone());
+        let input = tokio::spawn(async move {
+            runtime
+                .submit(&s, "hold input", true, true, None, None)
+                .await
+        });
+        stop_event(&mut events, |e| e["payload"]["text"] == "prompt waiting").await;
+        Some(input)
+    } else {
+        None
+    };
+    let settled = s.settled.subscribe();
+    Runtime::command(&s, json!({"type":"provider_abort"}))
+        .await
+        .unwrap();
+    stop_event(&mut events, |e| e["payload"]["text"] == "provider idle").await;
+    if let Some(input) = pending {
+        Runtime::command(&s, json!({"type":"fail_prompt"}))
+            .await
+            .unwrap();
+        assert_eq!(input.await.unwrap().unwrap_err().code, 5201);
+    }
+    assert!(
+        settled.has_changed().unwrap(),
+        "the interrupted turn never ended"
+    );
+    stop_event(&mut events, |e| {
+        e["payload"]["text"] == "projected first result"
+    })
+    .await;
+    let mut changed = s.run_ended.subscribe();
+    while s.state.lock().unwrap().recovering {
+        tokio::time::timeout(EVENT_WAIT, changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    Runtime::command(&s, json!({"type":"finish_run"}))
+        .await
+        .unwrap();
+    stop_event(&mut events, |e| {
+        e["type"] == "message.complete" && e["payload"]["text"] == "finished"
+    })
+    .await;
+    assert!(runtime.status_for_bot("alice", &s.bot).is_none());
+    let history = store::history(home.path(), "first").unwrap();
+    let results: Vec<_> = history
+        .iter()
+        .filter(|row| row["display_kind"] == "hidden")
+        .map(|row| row["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(results, ["first result", "second result"]);
+    runtime
+        .submit(&s, "next message", false, false, None, None)
+        .await
+        .unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn accepted_follow_up_before_stop_is_resumed_before_new_owner_input() {
     let (home, runtime, hub) = setup();
     install_queue_pi(home.path(), false);
@@ -81,6 +193,7 @@ async fn accepted_follow_up_keeps_its_uploads_intent_and_caller_chain_until_old_
     fs::write(&path, "owned attachment").unwrap();
     let image = json!({"type":"image","mimeType":"image/png","data":"fixture-image"});
     s.state.lock().unwrap().staged.push(Staged {
+        photo: false,
         id: "owned".into(),
         images: vec![image.clone()],
         refs: vec![path.to_string_lossy().into_owned()],
@@ -1120,6 +1233,7 @@ async fn omitted_queue_metadata_replays_ordered_original_envelopes() {
     let image = json!({"type":"image","mimeType":"image/png","data":"fixture-image"});
     for _ in 0..2 {
         s.state.lock().unwrap().staged.push(Staged {
+            photo: false,
             id: "owned".into(),
             images: vec![image.clone()],
             refs: vec![path.to_string_lossy().into_owned()],

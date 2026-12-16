@@ -12,10 +12,14 @@ pub mod catalog;
 pub mod cli;
 pub mod common;
 pub mod computers;
+#[cfg(test)]
+#[path = "../tests/fixtures/connect_mock.rs"]
+mod connect_mock;
 pub mod connectors;
 pub mod credentials;
 pub mod daemon_status;
 pub mod db;
+mod device_access;
 pub mod diagnostics;
 pub mod discord;
 pub mod dpop;

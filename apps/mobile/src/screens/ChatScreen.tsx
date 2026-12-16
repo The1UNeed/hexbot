@@ -32,8 +32,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { FileComment } from '../../../web/src/lib/file-comments'
 import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
 import { plainError } from '../../../web/src/lib/plain-error'
-import { withSpoken } from '../../../web/src/lib/voice'
+import { type ComposerTools, insertIntoDraft } from '../../../web/src/lib/composer-tools'
+import type { SearchVisual } from '../../../web/src/lib/search'
+import { VISUAL_MAX_HEIGHT } from '../../../web/src/lib/visual-style'
 import type { WorkLabel } from '../../../web/src/lib/work-label'
+import { visualDocument } from '../core/visual'
+import { VisualFrame } from '../VisualFrame'
 import { messageText } from '../core/message-text'
 
 import {
@@ -44,7 +48,6 @@ import {
   Button,
   EdgeFade,
   FLOAT_GAP,
-  faceColor,
   faceWash,
   dividesChat,
   type FaceMood,
@@ -54,6 +57,7 @@ import {
   IconButton,
   InPane,
   mono,
+  palettes,
   NoticeStack,
   radius,
   RoomFace,
@@ -116,6 +120,7 @@ export interface ChatScreenProps {
   onStop?: () => void
   /** Leave out to hide the attach button. Its menu offers photos, the camera and files. */
   onAttach?: (source: AttachSource) => void
+  loadTools?: () => Promise<ComposerTools>
   attachments?: ComposerAttachment[]
   onRemoveAttachment?: (id: string) => void
   /** Opens a file that finished uploading, to preview it. */
@@ -171,7 +176,7 @@ export interface ChatScreenProps {
   opening?: boolean
   hasEarlier?: boolean
   loadingEarlier?: boolean
-  onLoadEarlier?: () => void
+  onLoadEarlier?: () => Promise<void>
 
   error?: string | null
   /**
@@ -196,7 +201,7 @@ export interface ChatScreenProps {
   /** A bot is acting on the computer, or you paused them: the button shows a dot. */
   computerLive?: boolean
   /** Opens a visual item from the transcript. */
-  onOpenVisual?: (id: string) => void
+  onOpenVisual?: (visual: SearchVisual) => void
   /** Previews a file the daemon keeps; its card opens it only with this. */
   onOpenFile?: (file: AttachmentView) => void
   /** Opens search in this conversation; the button shows only with this. */
@@ -354,8 +359,9 @@ export function ChatTitle(props: ChatScreenProps) {
  * system: `ChatTitle` and `chatActions` give the route what to put there.
  */
 export function ChatScreen(props: ChatScreenProps) {
+  const paned = useContext(InPane)
   return (
-    <Screen avoidKeyboard edges={['left', 'right']} testID="chat-screen">
+    <Screen avoidKeyboard={!paned} edges={paned ? [] : ['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
     </Screen>
   )
@@ -366,22 +372,42 @@ function ChatBody(props: ChatScreenProps) {
   const {
     archived,
     busy,
-    error,
     face,
     hasEarlier,
     items,
     loadingEarlier,
     members,
     onLoadEarlier,
-    onDismissError,
-    onRetry,
     opening,
     title,
     waiting
   } = props
   const room = !!members
+  // A failed page belongs to its place in the conversation. Retry that page
+  // without reconnecting and reopening the chat at the newest message.
+  const first = items[0]?.id
+  const [failedBefore, setFailedBefore] = useState<string>()
+  const history = useRef({ offset: 0, height: 0, content: Infinity, touch: Infinity, pending: false })
+  const loadEarlier = async () => {
+    // Another scroll event can arrive before loadingEarlier renders.
+    if (!onLoadEarlier || history.current.pending) return
+    history.current.pending = true
+    setFailedBefore(undefined)
+    try {
+      await onLoadEarlier()
+    } catch {
+      setFailedBefore(first)
+    } finally {
+      history.current.pending = false
+    }
+  }
+  const canLoadEarlier = hasEarlier && !loadingEarlier && failedBefore !== first
+  const retryEarlier = !props.error && hasEarlier && failedBefore && failedBefore === first
+  const error = retryEarlier ? 'Couldn’t load earlier messages' : props.error
+  const onRetry = retryEarlier ? loadEarlier : props.onRetry
+  const onDismissError = retryEarlier ? () => setFailedBefore(undefined) : props.onDismissError
   // A stopped turn's error, in plain words and with where its fix is.
-  const explained = error && props.errorBot ? explainError(error, props.errorBot) : null
+  const explained = props.error && props.errorBot ? explainError(props.error, props.errorBot) : null
   const theme = useTheme()
   const keyboard = useKeyboardVisible()
   const insets = useSafeAreaInsets()
@@ -431,7 +457,9 @@ function ChatBody(props: ChatScreenProps) {
               previous.author?.name === entry.author?.name)
       })
       if (shown) botLast = entry.role === 'bot' && !entry.error
-      else if (entry.kind !== 'message') botLast = entry.kind === 'approval'
+      // An answered card is a line in the middle of the column, not the bot's card.
+      else if (entry.kind !== 'message')
+        botLast = entry.kind === 'approval' && !entry.request.decision
     }
     list.reverse()
 
@@ -612,16 +640,11 @@ function ChatBody(props: ChatScreenProps) {
           <SoftEdges key="transcript">
             <FlatList
               ListFooterComponent={
-                hasEarlier && onLoadEarlier ? (
+                hasEarlier ? (
                   <View style={styles.earlier}>
-                    <Button
-                      busy={loadingEarlier}
-                      busyLabel="Loading…"
-                      label="Show earlier messages"
-                      onPress={onLoadEarlier}
-                      testID="chat-load-earlier"
-                      variant="plain"
-                    />
+                    <Text accessibilityLiveRegion="polite" tone="muted" variant="caption">
+                      {loadingEarlier ? 'Loading earlier messages…' : ''}
+                    </Text>
                   </View>
                 ) : undefined
               }
@@ -636,6 +659,34 @@ function ChatBody(props: ChatScreenProps) {
               keyExtractor={entryKey}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
+              // The inverted list moves toward older messages as its offset grows.
+              // A layout change alone (including the Retry notice) must never fetch.
+              onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+                const up = contentOffset.y > Math.max(0, history.current.offset)
+                history.current.offset = contentOffset.y
+                const end = contentSize.height - layoutMeasurement.height
+                if (canLoadEarlier && up && end > 0 && end - contentOffset.y <= layoutMeasurement.height * 0.2) {
+                  loadEarlier()
+                }
+              }}
+              // A short page can't scroll. Let a pull down reveal its earlier messages.
+              onLayout={event => {
+                history.current.height = event.nativeEvent.layout.height
+              }}
+              onContentSizeChange={(_, height) => {
+                history.current.content = height
+              }}
+              onTouchStart={event => {
+                history.current.touch = event.nativeEvent.touches[0]?.pageY ?? Infinity
+              }}
+              onTouchMove={event => {
+                const { content, height, touch } = history.current
+                const finger = event.nativeEvent.touches[0]
+                if (canLoadEarlier && content <= height && finger && finger.pageY > touch + 10) {
+                  history.current.touch = Infinity
+                  loadEarlier()
+                }
+              }}
               onScrollToIndexFailed={info => {
                 // Rows far up are not measured yet: get near, then try again.
                 list.current?.scrollToOffset({
@@ -656,6 +707,9 @@ function ChatBody(props: ChatScreenProps) {
               renderItem={renderItem}
               scrollIndicatorInsets={{ bottom: top, top: dockHeight }}
               testID="chat-transcript"
+              // Keep two screens of lookahead in each direction. Mounting
+              // distant rows also starts their full-size image downloads.
+              windowSize={5}
             />
           </SoftEdges>
         )}
@@ -808,14 +862,12 @@ const TranscriptEntry = memo(function TranscriptEntry({
       )
     case 'visual':
       return (
-        <View style={styles.visualItem}>
-          <VisualCard
-            face={face}
-            onOpen={() => onOpenVisual?.(entry.id)}
-            testID={`visual-open-${entry.index}`}
-            title={entry.title}
-          />
-        </View>
+        <VisualCard
+          face={face}
+          html={entry.visual.html}
+          onOpen={() => onOpenVisual?.(entry.visual)}
+          title={entry.visual.title}
+        />
       )
     case 'approval':
       return entry.request.form?.kind === 'email_draft' ? (
@@ -980,7 +1032,7 @@ function MessageBubble({
               <MediaAttachment
                 card={card}
                 file={file}
-                key={file.id}
+                key={JSON.stringify([file.id, file.path, file.uri])}
                 load={loadMedia}
                 onOpen={
                   file.kind === 'image' && file.path && onOpenFile
@@ -1227,56 +1279,60 @@ function AskRow({
   )
 }
 
-/** A bot's visual as a post in the transcript; Open shows it on its own card. */
+/** A live page in the transcript. Only the expand button opens the sheet. */
 export function VisualCard({
   face,
+  html,
   onOpen,
-  testID,
   title
 }: {
-  /** The bot that drew it: the card takes its bubbles' wash and its face colour. */
   face?: FaceSource | null
+  html: string
   title: string
   onOpen: () => void
-  testID: string
 }) {
   const theme = useTheme()
-  const paint = face ? faceColor(face) : null
   const wash = face ? faceWash(face, theme.fill, theme.scheme) : theme.fill
+  const [height, setHeight] = useState(120)
+  // Let the transcript lay out before building the page and mounting a WebView.
+  const [laidOut, setLaidOut] = useState(false)
+  const page = useMemo(
+    () => (laidOut ? visualDocument(html, palettes[theme.scheme], true) : null),
+    [html, laidOut, theme.scheme]
+  )
 
   return (
-    <Pressable
-      accessibilityHint="Opens the visual"
-      accessibilityLabel={`${title}, visual`}
-      accessibilityRole="button"
-      onPress={onOpen}
-      style={({ pressed }) => [
-        styles.visual,
-        { backgroundColor: wash, opacity: pressed ? 0.7 : 1 }
-      ]}
-      testID={testID}
-    >
-      <View
-        style={[
-          styles.visualIcon,
-          { backgroundColor: paint?.color ?? withAlpha(theme.text, 0.08) }
-        ]}
-        testID={`${testID}-icon`}
-      >
-        <Ionicons color={paint?.on ?? theme.muted} name="bar-chart" size={22} />
-      </View>
-      <View style={styles.visualText}>
-        <Text numberOfLines={2} variant="subhead">
+    <View style={[styles.visual, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+      <View style={styles.visualHeader}>
+        <View style={[styles.visualIcon, { backgroundColor: wash }]}>
+          <Ionicons color={theme.text} name="bar-chart" size={14} />
+        </View>
+        <Text numberOfLines={2} style={{ flex: 1 }} variant="subhead">
           {title}
         </Text>
-        <Text tone="muted" variant="footnote">
-          Interactive visual
-        </Text>
+        <IconButton
+          accessibilityLabel="Expand visual"
+          icon="expand-outline"
+          iconSize={17}
+          onPress={onOpen}
+          testID="visual-expand"
+        />
       </View>
-      <View style={[styles.visualOpen, { backgroundColor: withAlpha(theme.text, 0.08) }]}>
-        <Text variant="subhead">Open</Text>
+      <View
+        onLayout={laidOut ? undefined : () => setLaidOut(true)}
+        style={[styles.visualPage, { height: Math.min(height, VISUAL_MAX_HEIGHT) }]}
+      >
+        {page && (
+          <VisualFrame
+            background={theme.surface}
+            document={page}
+            onHeight={setHeight}
+            nestedScrollEnabled={height > VISUAL_MAX_HEIGHT}
+            title={title}
+          />
+        )}
       </View>
-    </Pressable>
+    </View>
   )
 }
 
@@ -1312,8 +1368,9 @@ export function ApprovalCard({
   const allow = request.choices.filter(choice => choice !== 'deny')
   const hideCommandByDefault = Boolean(request.title && request.command)
 
-  // Once answered, fold down to the compact footprint of a normal bot message;
-  // tapping opens the reason, command, and saved rule in place.
+  // Once answered, the card leaves one small line in the middle of the chat,
+  // like the time between messages: a record of what you chose, not something
+  // the bot said. Tapping opens the reason, command, and saved rule.
   if (decided) {
     const denied = decided === 'deny'
     const summary = request.title || request.command?.trim().split('\n')[0] || request.reason
@@ -1322,38 +1379,37 @@ export function ApprovalCard({
     )
 
     return (
-      <View
-        style={[
-          styles.approvalSettled,
-          open && styles.approvalSettledOpen,
-          joined && styles.joined,
-          { backgroundColor: theme.fill }
-        ]}
-        testID={`approval-${request.requestId}`}
-      >
+      <View style={styles.approvalSettled} testID={`approval-${request.requestId}`}>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
+          hitSlop={10}
           onPress={() => hasDetails && setOpen(value => !value)}
           style={styles.approvalSettledRow}
         >
           <Ionicons
             color={denied ? theme.danger : theme.success}
-            name={denied ? 'close-circle' : 'checkmark-circle'}
-            size={16}
+            name={denied ? 'close' : 'checkmark'}
+            size={14}
           />
-          <Text variant="footnote">{DECISION_LABELS[decided]}</Text>
+          <Text
+            style={styles.approvalDecision}
+            tone={denied ? 'danger' : undefined}
+            variant="caption"
+          >
+            {DECISION_LABELS[decided]}
+          </Text>
           {summary ? (
-            <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="footnote">
-              {summary}
+            <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="caption">
+              · {summary}
             </Text>
           ) : null}
           {hasDetails ? (
-            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={14} />
+            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={12} />
           ) : null}
         </Pressable>
         {open && hasDetails ? (
-          <View style={[styles.approvalDetails, { borderTopColor: theme.hairline }]}>
+          <View style={[styles.approvalDetails, { backgroundColor: theme.fill }]}>
             {request.reason ? (
               <Text tone="muted" variant="footnote">
                 {request.reason}
@@ -1450,6 +1506,7 @@ function Composer({
   draft,
   holdComments,
   onAttach,
+  loadTools,
   onDraftChange,
   onOpenAttachment,
   onOpenComment,
@@ -1481,7 +1538,7 @@ function Composer({
   }, [voiceScope])
   const speak = (spoken: string) => {
     const at = selection.current
-    const next = withSpoken(text, spoken, at?.start, at?.end)
+    const next = insertIntoDraft(text, spoken, at?.start, at?.end)
     selection.current = { end: next.caret, start: next.caret }
     setText(next.text)
   }
@@ -1671,7 +1728,7 @@ function Composer({
               style={styles.wellLead}
             >
               <IconButton
-                accessibilityLabel="Attach a photo, video or file"
+                accessibilityLabel="Attach a photo, video or file, share a folder or choose a device"
                 icon="add"
                 iconSize={22}
                 onPress={() =>
@@ -1681,7 +1738,13 @@ function Composer({
                 testID="chat-attach"
                 variant="tinted"
               />
-              <AttachMenu anchor={menu} onChoose={onAttach} onClose={() => setMenu(null)} />
+              <AttachMenu
+                anchor={menu}
+                loadTools={loadTools}
+                onInsert={speak}
+                onChoose={onAttach}
+                onClose={() => setMenu(null)}
+              />
             </View>
           ) : null}
           {speaking ? <VoiceBar voice={recorder} /> : null}
@@ -1744,23 +1807,12 @@ const styles = StyleSheet.create({
   approval: { borderRadius: radius.bubble, gap: 10, marginTop: 14, maxWidth: '92%', padding: 14 },
   approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   approvalButton: { minHeight: 44, paddingHorizontal: 18 },
-  approvalDetails: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-    marginTop: 8,
-    paddingTop: 8
-  },
+  approvalDecision: { flexShrink: 0 },
+  approvalDetails: { alignSelf: 'stretch', borderRadius: 12, gap: 8, marginTop: 8, padding: 12 },
   approvalHead: { alignItems: 'center', flexDirection: 'row', gap: 8 },
-  approvalSettled: {
-    alignSelf: 'flex-start',
-    borderRadius: radius.bubble,
-    marginTop: 14,
-    maxWidth: '82%',
-    paddingHorizontal: 14,
-    paddingVertical: 9
-  },
-  approvalSettledOpen: { width: '82%' },
-  approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
+  // In the middle of the column, like the time between messages.
+  approvalSettled: { alignItems: 'center', marginTop: 12, paddingHorizontal: 8 },
+  approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 5, maxWidth: '100%' },
   approvalSummary: { flexShrink: 1 },
   archived: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 },
   dock: { bottom: 0, left: 0, position: 'absolute', right: 0 },
@@ -1894,23 +1946,27 @@ const styles = StyleSheet.create({
   flash: { borderRadius: 16 },
   transcript: { paddingBottom: 8, paddingHorizontal: 14, paddingTop: 12 },
   visual: {
-    alignItems: 'center',
-    borderRadius: radius.bubble,
-    flexDirection: 'row',
-    gap: 12,
-    minHeight: 64,
-    padding: 12
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 10,
+    overflow: 'hidden',
+    width: '100%'
   },
-  visualItem: { marginTop: 10, maxWidth: '88%' },
+  visualHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+    minHeight: 48,
+    paddingLeft: 14
+  },
   visualIcon: {
     alignItems: 'center',
-    borderRadius: 12,
-    height: 44,
+    borderRadius: 8,
+    height: 24,
     justifyContent: 'center',
-    width: 44
+    width: 24
   },
-  visualOpen: { borderRadius: 999, justifyContent: 'center', minHeight: 36, paddingHorizontal: 14 },
-  visualText: { flex: 1, gap: 2 },
+  visualPage: { marginBottom: 14, marginHorizontal: 14 },
   waiting: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 14 },
   waitingText: { flexShrink: 1 },
   wellButton: { marginBottom: 6, marginRight: 6 },

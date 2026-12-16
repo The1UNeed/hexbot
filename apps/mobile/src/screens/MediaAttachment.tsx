@@ -1,6 +1,6 @@
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio'
 import { useVideoPlayer, VideoView } from 'expo-video'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Image, Pressable, StyleSheet, View } from 'react-native'
 
 import { Button, IconButton, Text, useTheme } from '../ui'
@@ -33,13 +33,22 @@ export function MediaAttachment({
 }) {
   const theme = useTheme()
   const [read, setRead] = useState<{ uri?: string; failed?: boolean }>({})
-  const uri = file.uri ?? read.uri
   const [attempt, setAttempt] = useState(0)
-  const failed = useCallback(() => setRead({ failed: true }), [])
+  // An upload's temporary local copy may disappear. If it does, read the
+  // daemon's copy instead of trying the same missing URI over and over.
+  const local = !attempt && file.uri
+  const uri = local || read.uri
+  const loaded = useRef(false)
+  const failed = useCallback(() => {
+    loaded.current = false
+    setRead({ failed: true })
+  }, [])
   const deferred = !file.uri && file.kind !== 'image'
 
   useEffect(() => {
-    if (file.uri || !file.path || !load || (deferred && !attempt)) return
+    // Only the loader changes on reconnect. Keep a decoded picture, but
+    // get a fresh link for an interrupted read or a streaming player.
+    if (loaded.current || local || !file.path || !load || (deferred && !attempt)) return
     let live = true
     load(file.path, file.id).then(
       uri => live && setRead({ uri }),
@@ -48,9 +57,19 @@ export function MediaAttachment({
     return () => {
       live = false
     }
-  }, [file.id, file.path, file.uri, load, deferred, attempt])
+  }, [file.id, file.path, local, load, deferred, attempt])
 
   const canLoad = Boolean(file.path && load)
+  const reload = () => {
+    setRead({})
+    setAttempt(value => value + 1)
+  }
+  useEffect(() => {
+    if (!read.failed || !canLoad || file.kind !== 'image' || attempt || onReload) return
+    const timer = setTimeout(reload, 1000)
+    return () => clearTimeout(timer)
+  }, [read.failed, canLoad, file.kind, attempt, onReload])
+
   if ((!uri && !canLoad) || (read.failed && !canLoad && !onReload)) return card
   if (read.failed || (deferred && !uri)) {
     const label = read.failed ? `Reload ${file.name}` : file.name
@@ -62,11 +81,7 @@ export function MediaAttachment({
         busyLabel={`Loading ${file.name}`}
         icon="download-outline"
         label={label}
-        onPress={() => {
-          if (onReload) return onReload()
-          setRead({})
-          setAttempt(value => value + 1)
-        }}
+        onPress={onReload ?? reload}
         testID="chat-media-load"
         variant="secondary"
       />
@@ -88,6 +103,9 @@ export function MediaAttachment({
       <Image
         accessibilityLabel={file.name}
         onError={failed}
+        onLoad={() => {
+          loaded.current = true
+        }}
         source={{ uri }}
         style={[styles.image, { backgroundColor: theme.fill }]}
       />

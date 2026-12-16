@@ -165,7 +165,7 @@ describe('roster row menu', () => {
 
     expect(await menuFor(/Writer/)).toEqual(['Pin', 'Mark as read', 'Rename…', 'Settings'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as read' }))
-    expect(markSection).toHaveBeenCalledWith('chat-1')
+    expect(markSection).toHaveBeenCalledWith('chat-1', 3)
     // The dot clears without waiting for the daemon's next list.
     expect(useBots.getState().byName.writer!.sections_recent[0]!.done_at).toBeNull()
 

@@ -55,7 +55,7 @@ export interface BridgeHttpResponse {
  */
 export interface ComputerShare {
   desktop: boolean
-  /** Cua is installed and this computer's desktop is set up for it. */
+  /** This computer's desktop is set up for bots. */
   desktopReady: boolean
   /** Why the desktop can't be shared yet, when it can't. */
   desktopNote?: null | string
@@ -68,11 +68,45 @@ export interface ComputerShare {
   terminal: boolean
 }
 
+export interface CapturedWindow {
+  app: string
+  title: string
+  icon?: string
+  image: string
+}
+export interface ScreenResult {
+  images: string[]
+}
+export interface ScreenSettings {
+  /** Null only when the Mac has granted both Computer Use permissions. */
+  computerUseNote?: null | string
+  failure: string
+  granted: boolean
+  shortcut: string
+}
 export interface HexbotBridge {
+  pickScreen?(): Promise<ScreenResult | null>
+  /** The macOS keyboard shortcut and System Settings guides. */
+  screen?: {
+    captureWindow(target: 'active' | 'recent'): Promise<CapturedWindow | null>
+    showChat(): Promise<void>
+    state(host?: boolean): Promise<ScreenSettings>
+    onPermissionsChanged?(callback: () => void): () => void
+    register(value: string): Promise<ScreenSettings>
+    permissions(target: 'computer' | 'host-computer' | 'screen' | 'disk' | 'host-disk'): Promise<void>
+    onShortcut(callback: () => void): () => void
+  }
   /** This computer as one of the user's computers; apps from before computers leave it out. */
   computer?: {
     /** Turn the terminal or desktop on (asks first) or off. */
-    allow(change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }): Promise<ComputerShare>
+    folders?(token: string): Promise<{ id: string; name: string }[]>
+    pickFolder?(token: string): Promise<string | undefined>
+    removeFolder?(token: string, id: string): Promise<void>
+    allow(change: {
+      desktop?: boolean
+      mac_apps?: string[]
+      terminal?: boolean
+    }): Promise<ComputerShare>
     onState?(callback: (share: ComputerShare) => void): () => void
     /** The connection ended: stop what bots started here; the switch stays. */
     release?(): Promise<void>
@@ -80,7 +114,7 @@ export interface HexbotBridge {
     cancel?(requestId: string): Promise<void>
     /** Run one request from the daemon; refused unless allowed here. */
     run(request: ComputerRequest): Promise<unknown>
-    /** Set up Cua so bots can use this computer's desktop. */
+    /** Set up Computer Use so bots can use this computer's desktop. */
     setupDesktop(): Promise<ComputerShare>
     state(): Promise<ComputerShare>
   }
@@ -275,9 +309,11 @@ export function hasLocalRuntime(): boolean {
 /** Default device name for the connect screen. */
 export function defaultDeviceName(): string {
   const bridge = getBridge()
-  const platform = bridge?.platform ?? guessBrowserPlatform()
+  const names: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 
-  return bridge ? `Hexbot on ${platform}` : `Hexbot web on ${platform}`
+  return bridge
+    ? `Hexbot on ${names[bridge.platform] ?? bridge.platform}`
+    : `Hexbot web on ${guessBrowserPlatform()}`
 }
 
 function guessBrowserPlatform(): string {

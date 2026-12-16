@@ -422,6 +422,32 @@ describe('chat event projection', () => {
 })
 
 describe('restored tools and questions', () => {
+  it.each(['tagged', 'turn-only', 'same HTML', 'legacy'])('confirms only the matching visual on an existing row (%s)', kind => {
+    const turn = kind === 'legacy' ? {} : { turn_id: 'turn-1' }
+    const call = (page: string) => ({
+      ...turn,
+      ...(kind === 'tagged' && { occurrence_id: page }),
+      name: 'hexbot_show_html',
+      tool_id: 'call_0',
+      args: kind === 'same HTML' ? { html: '<p>42</p>', title: page } : { html: page }
+    })
+    const first = { role: 'tool', ...call('first') }
+    const question = { role: 'user', text: 'Compare routes' }
+    const row = (id: string) => ({ role: 'assistant', row_id: id, text: id, ...turn })
+    const rows = kind === 'legacy' ? [first, question, row('b')] : [question, row('a'), first, row('b')]
+    const messages = historyMessages(rows)
+    const replay = replayChat({ ...emptyChat(), messages }, [
+      event('message.start', turn),
+      event('tool.start', call('second')),
+      event('tool.complete', { ...call('second'), result: 'Shown' }),
+      event('message.complete', turn)
+    ])
+    const held = replay.state.completingVisuals ?? []
+    expect(unconfirmedTurnTools(held, messages)).toHaveLength(1)
+    const saved = historyMessages([...rows, { role: 'tool', ...call('second') }])
+    expect(unconfirmedTurnTools(held, saved)).toEqual([])
+  })
+
   it('keeps a visual call and its arguments when reopening a section', () => {
     const messages = historyMessages([
       {
@@ -441,6 +467,25 @@ describe('restored tools and questions', () => {
       name: 'hexbot_show_html',
       args: { html: '<p>42</p>' },
       status: 'ok'
+    })
+  })
+  it('restores sent photos from a history row without image bytes', () => {
+    const photo = '/h/runtime/sessions/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'
+    const notes = '/h/runtime/sessions/s/attachments/456789abcdef0123456789abcdef0123-notes.md'
+    const [message] = historyMessages([{
+      role: 'user',
+      content: [
+        { type: 'text', text: `Our trip\n\nAttached files:\n${notes}` },
+        { type: 'image', mimeType: 'image/jpeg' }
+      ],
+      image_paths: [photo]
+    }])
+    expect(message).toMatchObject({
+      text: 'Our trip',
+      attachments: [
+        { kind: 'file', name: 'notes.md', path: notes },
+        { kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo }
+      ]
     })
   })
   it('brings back the files you sent and the media a bot made', () => {

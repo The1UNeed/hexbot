@@ -1982,13 +1982,19 @@ async fn files_without_words_go_with_the_prompt_and_never_name_the_chat() {
     // An image, like a drawn PDF, reaches Pi as images only; a file as a path.
     // An app from before the prompt sends no words; a current one sends it.
     let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
-    let image = json!({"session_id":live,"content_base64":pixel,"filename":"pixel.png"});
-    let image = runtime.call("alice", "image.attach_bytes", &image).await;
+    let image = json!({"session_id":live,"content_base64":pixel,"filename":"pixel"});
+    let image = runtime
+        .call("alice", "image.attach_bytes", &image)
+        .await
+        .unwrap()
+        .unwrap();
+    let path = image["path"].clone();
+    assert!(path.as_str().unwrap().ends_with("-pixel.png"));
     let file =
         json!({"session_id":live,"name":"notes.txt","data_url":"data:text/plain;base64,cGFpcmVk"});
     let file = runtime.call("alice", "file.attach", &file).await;
     for (upload, text) in [
-        (image.unwrap().unwrap(), ""),
+        (image, ""),
         (file.unwrap().unwrap(), "Please review the attached files."),
     ] {
         let params = json!({"session_id":live,"text":text,"attachments":[upload["id"]]});
@@ -2002,6 +2008,29 @@ async fn files_without_words_go_with_the_prompt_and_never_name_the_chat() {
         .map(|r| r["text"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(said[0], "Please review the attached files.");
+    // The clients can restore the original without downloading its bytes in
+    // history or adding the path to the prompt.
+    let page = runtime_store::history_page(home.path(), "section-a", &json!({"history_limit":20}))
+        .unwrap();
+    let users: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["role"] == "user")
+        .collect();
+    assert_eq!(users[0]["image_paths"], json!([path]));
+    assert!(users[1].get("image_paths").is_none());
+    assert!(!page.to_string().contains(pixel));
+    let photo = runtime
+        .call(
+            "alice",
+            "hexbot.files.read",
+            &json!({"session_id":live,"path":path,"stream_media":true}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(photo["mime"], "image/png");
     assert!(said[1].starts_with("Please review the attached files.\n\nAttached files:\n"));
     assert_eq!(title(), "New section");
     // Your own words still name it.

@@ -31,6 +31,20 @@ describe("bot push", () => {
     expect(JSON.parse(String(init.body))[0]).not.toHaveProperty("badge");
   });
 
+  it("opens a room the same way, with the same words, and never a section and a room at once", async () => {
+    const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
+    await sendBotPush({ targets: [{ token: phone, device: "d1" }], room: "garden", badge: 2 }, send as typeof fetch);
+    const [, init] = send.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))[0]).toEqual(expect.objectContaining({ title: "Hexbot", body: "One of your bots has a message for you.", data: { room: "garden", device: "d1" }, badge: 2 }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ data: [{ status: "ok" }] })));
+    const id = store.daemons[0].id;
+    const targets = [{ token: phone, device: "d1" }];
+    expect((await call(id, { targets, room: "garden" })).status).toBe(200);
+    expect((await call(id, { targets, room: "garden", section: "s1" })).status).toBe(400);
+    expect((await call(id, { targets, room: "../garden" })).status).toBe(400);
+    fetchMock.mockRestore();
+  });
+
   it("puts the daemon's unread count on the icon, and nothing but a count", async () => {
     const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
     await sendBotPush({ targets: [{ token: phone, device: "d1" }], section: "s1", badge: 3 }, send as typeof fetch);

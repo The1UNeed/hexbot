@@ -6,6 +6,7 @@ import { ConnectionLost, useConnectionLost } from '../app/connection-lost'
 import { ConnectionNotice, useConnectionNotice } from '../app/connection-notice'
 import { RestartCountdown } from '../app/update-everything'
 import { UpdateInstalling, useUpdateInstalling } from '../app/update-installing'
+import { WindowShortcut } from '../app/window-shortcut'
 import { cancelConfirm, ConfirmHost } from '../components/ui/confirm'
 import { providersCheckRecovery, sectionsList, userMemoryGet } from '../lib/api'
 import { getBridge, hasLocalRuntime } from '../lib/bridge'
@@ -123,6 +124,16 @@ function RootLayout() {
     // A notification click names the section it is about. Clicked as the app
     // starts, it waits for the sections list to name the bot.
     const openSection = (section: string) => {
+      // A room, or a bot's conversation in one (`room:<room>:…`, page-visible.ts).
+      const room = /^room:([^:]+)/.exec(section)?.[1]
+
+      if (room) {
+        useUi.getState().closeThread()
+        void navigate({ params: { room }, to: '/r/$room' })
+
+        return
+      }
+
       const inMainShell = () =>
         /^\/(?:b\/[^/]+\/s\/[^/]+|r\/[^/]+)$/.test(pathnameRef.current ?? '')
 
@@ -257,6 +268,7 @@ function RootLayout() {
       <div className="contents" inert={lost || installing}>
         {needsConnection ? null : <Outlet />}
         <ChatChooser />
+        <WindowShortcut />
         {/* A question asked of a daemon that is gone is not answered: the
             page stays, but nothing destructive is confirmed until it is back. */}
         <ConfirmHost blocked={lost || installing || notice === 'lost'} />

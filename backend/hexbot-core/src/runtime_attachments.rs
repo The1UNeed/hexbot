@@ -232,6 +232,14 @@ impl Runtime {
         let _attachment = s.attachment_gate.lock().await;
         ensure_open(s)?;
         let id = common::id();
+        // The media reader uses the extension. A pasted picture may have no
+        // name at all, or one left over from conversion on the phone.
+        let name = match image.as_ref().and_then(|part| part["mimeType"].as_str()) {
+            Some(mime) if panel_files::mime_of(Path::new(name)) != mime => {
+                format!("{name}.{}", mime.trim_start_matches("image/"))
+            }
+            _ => name.to_owned(),
+        };
         let path = store::session_dir(&self.home, &s.stored)?
             .join("attachments")
             .join(format!("{id}-{name}"));
@@ -249,6 +257,7 @@ impl Runtime {
         };
         state.staged.push(Staged {
             id: id.clone(),
+            photo: !images.is_empty(),
             images,
             refs,
             files: std::mem::take(&mut staged.0),
@@ -376,6 +385,7 @@ impl Runtime {
         ensure_envelope(&state.staged, &images)?;
         state.staged.push(Staged {
             id: id.clone(),
+            photo: false,
             images,
             refs: vec![],
             files: std::mem::take(&mut staged.0),

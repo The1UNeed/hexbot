@@ -81,7 +81,8 @@ export function Row({
       // A row that is not a button itself lets VoiceOver reach the controls in it.
       accessible={interactive || !trailing}
       accessibilityState={{ disabled: !!disabled, expanded, selected }}
-      disabled={disabled || !interactive}
+      // A disabled ancestor also disables its trailing button on the web.
+      disabled={disabled || (!interactive && !trailing)}
       onLongPress={onLongPress}
       onPress={onPress}
       style={({ pressed }) => [

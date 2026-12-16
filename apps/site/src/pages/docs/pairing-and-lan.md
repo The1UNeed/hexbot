@@ -8,16 +8,16 @@ A fresh daemon listens only on its own computer. Turn on "Allow other devices" b
 
 ## On the daemon computer
 
-Open Settings, Clients and enable **Allow other devices**. On a [Headless](/docs/install/#headless) daemon, run `hexbot lan on`.
+Open Settings, Devices, Pair a device and enable **Allow other devices**. On a [Headless](/docs/install/#headless) daemon, run `hexbot lan on`.
 
-Then create a pairing code in Network settings or run:
+Create a pairing code there, or use the CLI.
 
 ```sh
 hexbot lan on
 hexbot pair
 ```
 
-Network settings shows the daemon's local addresses, a short code, and a QR or pairing link. The CLI prints a reachable address and terminal QR code. The code expires after ten minutes and works once. Creating a code does not enable LAN access. Choose the LAN address when a VPN or Tailscale address also appears.
+**Pair a device** shows the daemon's local addresses, a short code, and a QR or pairing link. The CLI prints a reachable address and terminal QR code. The code expires after ten minutes and works once. Creating a code does not enable LAN access. Choose the LAN address when a VPN or Tailscale address also appears.
 
 Enabling LAN access makes the daemon listen on all network interfaces. Your router still decides whether devices can reach one another. Guest Wi-Fi networks often block local device traffic.
 
@@ -30,6 +30,10 @@ not encrypt the connection.
 Turning LAN access on or off moves the daemon to its new address without restarting it. Open apps and browsers reconnect, and running bot turns continue.
 
 A [Headless](/docs/install/#headless) daemon has no app on its computer. The installer turns LAN access on; run `hexbot pair` over SSH. `hexbot status` lists the addresses other devices can use.
+
+## Check a connection
+
+In **Settings**, open **Devices**. Choose a device and open **Connection** to see its active connections and the last time Hexbot saw it. **Revoke** disconnects a paired device and removes its saved grants. Pair it again before using it.
 
 ## On the other computer
 

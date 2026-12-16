@@ -53,6 +53,7 @@ pub struct App {
     replies: Arc<link::Replies>,
     media: media::Links,
     proofs: Arc<dpop::Proofs>,
+    route_key: Arc<ring::signature::Ed25519KeyPair>,
     logins: Mutex<HashMap<String, BrowserLogin>>,
     auth_connection: Mutex<rusqlite::Connection>,
     bot_lifecycle: Arc<tokio::sync::Mutex<()>>,
@@ -166,6 +167,7 @@ impl App {
             dreaming,
             discord,
             tickets: Mutex::new(HashMap::new()),
+            route_key: services::route_key()?,
             replies: Arc::default(),
             media: Default::default(),
             proofs: Arc::new(dpop::Proofs::default()),
@@ -204,6 +206,7 @@ impl App {
             replies: self.replies.clone(),
             media: Default::default(),
             proofs: self.proofs.clone(),
+            route_key: self.route_key.clone(),
             logins: Mutex::new(std::mem::take(&mut *self.logins.lock().unwrap())),
             address,
             _network_guard: common::DaemonListener::register(address),
@@ -876,7 +879,7 @@ impl App {
                 result["bind_host"] = json!(self.address.ip().to_string());
             }
         }
-        if method == "hexbot.rooms.send" {
+        if method == "hexbot.rooms.send" && result["duplicate"] != true {
             let id = common::required(p, "id")?;
             self.events.emit(
                 owner,
@@ -913,7 +916,7 @@ impl App {
             self.changed(owner, method, p, &result);
         }
         // Creating a bot gives it computers, and a tools change can give or
-        // take them: Settings, Environments reads again (bot delete emits inside
+        // take them: Settings, Devices reads again (bot delete emits inside
         // its daemon-owned cleanup task).
         if matches!(method, "hexbot.bots.create" | "hexbot.bots.create_primary")
             || method == "hexbot.bots.update" && p.get("tools").is_some()
@@ -1040,6 +1043,20 @@ impl App {
             return;
         }
         // Plugin assignment reuses each kind's event, so every open list refreshes.
+        if matches!(
+            method,
+            "hexbot.computers.grant_service"
+                | "hexbot.computers.access"
+                | "hexbot.computers.sharing"
+        ) {
+            self.events.emit(
+                owner,
+                None,
+                "hexbot.connectors.changed",
+                json!({"connector":p["service"]}),
+            );
+            return;
+        }
         if method == "hexbot.plugins.set_bots" {
             let id = json!({"connector":p["id"]});
             match p["kind"].as_str() {
@@ -1267,6 +1284,28 @@ async fn browser_login(
             target.query_pairs_mut().extend_pairs(p.iter());
             return Ok(axum::response::Redirect::to(target.as_str()).into_response());
         }
+        let next = safe_next(p.get("next").map(String::as_str).unwrap_or("/"));
+        // Coming from another site, the browser withholds the Strict session
+        // cookie for the whole redirect chain. Start a same-origin navigation
+        // before deciding that this browser needs a new pairing.
+        if !p.contains_key("resume")
+            && headers
+                .get("sec-fetch-site")
+                .is_some_and(|v| v == "cross-site")
+        {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("provider", "connect")
+                .append_pair("resume", "1")
+                .append_pair("next", &next)
+                .finish();
+            let url = escape_html(&format!("/auth/login?{query}"));
+            return Ok(Html(format!(
+                r#"<!doctype html><meta http-equiv="refresh" content="0;url={url}"><title>Hexbot</title><a href="{url}">Continue to Hexbot</a>"#,
+            )).into_response());
+        }
+        if page_session(&app, &headers).is_some() {
+            return Ok(axum::response::Redirect::to(&next).into_response());
+        }
         let client = client_address(&app, peer, &headers);
         let state = format!("{}{}", common::id(), common::id());
         let verifier = format!("{}{}", common::id(), common::id());
@@ -1296,7 +1335,7 @@ async fn browser_login(
             BrowserLogin {
                 client,
                 verifier: verifier.clone(),
-                next: safe_next(p.get("next").map(String::as_str).unwrap_or("/")),
+                next,
                 expires: common::now() + 600.,
                 redirect_uri,
             },
@@ -1808,13 +1847,14 @@ async fn login(
         if let Some(grant) = password.strip_prefix("cg_") {
             services::redeem_grant(&app.home, grant, &name, "connect", jkt.as_deref()).await
         } else {
-            auth::redeem_code_from(
+            auth::redeem_code_at(
                 &app.home,
                 password,
                 &name,
                 "browser",
                 &client,
                 jkt.as_deref(),
+                headers.get("host").and_then(|h| h.to_str().ok()),
             )
         }
     }
@@ -1841,6 +1881,12 @@ async fn login(
         Err(e) => http_error(e),
     }
 }
+// A public probe can check this pairing's current opt-in without sending its
+// device id or credentials. A daemon restart invalidates the opaque handle.
+fn lan_check(app: &App, target: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(format!("{}:{target}", app.events.epoch())))
+}
+
 /// Host is lower-case, without a trailing DNS dot or the default HTTP(S) port.
 /// Forwarded headers are deliberately ignored.
 async fn connect_identity(
@@ -1866,6 +1912,27 @@ async fn connect_identity(
     let mut normalized = host.host().trim_end_matches('.').to_ascii_lowercase();
     if let Some(port) = host.port_u16().filter(|p| !matches!(p, 80 | 443)) {
         normalized.push_str(&format!(":{port}"));
+    }
+    if let Some(route) = query.get("route") {
+        let mut scope = app.events.epoch().to_owned();
+        if route != "1" {
+            let allowed = route.len() == 43
+                && common::read_config_cached(&app.home).is_ok_and(|c| {
+                    c["computers"].as_object().is_some_and(|entries| {
+                        entries.iter().any(|(target, settings)| {
+                            settings["direct_lan"] == true && lan_check(&app, target) == *route
+                        })
+                    })
+                });
+            if !allowed {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            // A plain identity proof cannot be substituted for a consent proof.
+            scope.push('.');
+            scope.push_str(route);
+        }
+        let proof = services::signed_identity(&app.route_key, &scope, &normalized, nonce);
+        return ([("cache-control", "no-store")], Json(proof)).into_response();
     }
     match services::identity_response(&app.home, &normalized, nonce).await {
         Ok(Some(value)) => ([("cache-control", "no-store")], Json(value)).into_response(),
@@ -1930,13 +1997,19 @@ async fn pair(
 ) -> Response {
     match common::required(&p, "code").and_then(|code| {
         let jkt = proof_key(&app, &headers, "POST", "/hexbot/pair", None, None)?;
-        auth::redeem_code_from(
+        auth::redeem_code_at(
             &app.home,
             code,
             p["device_name"].as_str().unwrap_or("Unnamed device"),
-            p["platform"].as_str().unwrap_or("browser"),
+            // Only the daemon may create a local client. Those fold into
+            // the host in Devices and cannot be revoked from the list.
+            p["platform"]
+                .as_str()
+                .filter(|p| *p != "local")
+                .unwrap_or("browser"),
             &client_address(&app, peer, &headers),
             jkt.as_deref(),
+            headers.get("host").and_then(|h| h.to_str().ok()),
         )
     }) {
         Ok(value) => Json(value).into_response(),
@@ -1962,13 +2035,62 @@ async fn session(
     );
     response
 }
+fn overlay_ip(ip: std::net::Ipv4Addr) -> bool {
+    matches!(ip.octets(), [100, 64..=127, _, _])
+}
+
+// These are addresses of this listener, never a scan of the client's network.
+// Session-only proof keys work on a private LAN without a Connect registration.
+fn route_hints(app: &App, device: &Value) -> Option<Value> {
+    use ring::signature::KeyPair;
+    if !device["jkt"].is_string() || device["platform"] == "local" {
+        return None;
+    }
+    let mut origins = vec![];
+    if !app.address.ip().is_loopback() {
+        for ip in app
+            .addresses()
+            .iter()
+            .filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+        {
+            if (ip.is_private() || overlay_ip(ip))
+                && (app.address.ip().is_unspecified() || app.address.ip() == ip)
+            {
+                origins.push(format!("http://{ip}:{}", app.address.port()));
+            }
+        }
+    }
+    origins.truncate(8);
+    if let Ok(Some(config)) = services::ConnectConfig::load(&app.home) {
+        let host = config.tunnel_hostname;
+        if !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        {
+            origins.push(format!("https://{host}"));
+        }
+    }
+    if origins.is_empty() {
+        return None;
+    }
+    let target = crate::machines::device_computer(device["id"].as_str()?);
+    let lan = common::read_config_cached(&app.home)
+        .ok()
+        .is_some_and(|c| c["computers"][&target]["direct_lan"] == true);
+    Some(
+        json!({"id":app.events.epoch(),"identity_key":URL_SAFE_NO_PAD.encode(app.route_key.public_key().as_ref()),
+        "origins":origins,"direct_lan":lan,"lan_check":lan.then(|| lan_check(app,&target))}),
+    )
+}
+
 async fn ticket(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let token = bearer(&app, &headers).unwrap_or_default();
-    match request_device(&app, &headers, "POST", "/api/auth/ws-ticket", &token) {
-        Ok(Some(_)) => (),
+    let device = match request_device(&app, &headers, "POST", "/api/auth/ws-ticket", &token) {
+        Ok(Some(device)) => device,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(error) => return http_error(error),
-    }
+    };
     let ticket = format!("{}{}", common::id(), common::id());
     let mut tickets = app.tickets.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|_, (_, deadline)| *deadline > common::now());
@@ -1976,7 +2098,12 @@ async fn ticket(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     tickets.insert(ticket.clone(), (token, common::now() + 30.));
-    Json(json!({"ticket":ticket})).into_response()
+    drop(tickets);
+    let mut response = json!({"ticket":ticket});
+    if let Some(hints) = route_hints(&app, &device) {
+        response["routes"] = hints;
+    }
+    Json(response).into_response()
 }
 async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     // The page never carries a credential, whatever the bind address: any local process
@@ -2030,6 +2157,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let address = peer.as_ref().map(|Extension(ConnectInfo(p))| *p);
     // Long-lived credentials in URLs are a local compatibility path only.
     // A loopback proxy with a remote Host does not make a remote client local.
     if p.contains_key("token")
@@ -2069,13 +2197,14 @@ async fn upgrade(
     let is_app = headers
         .get("origin")
         .is_some_and(|origin| origin == "hexbot-app://app");
+    let route = connection_route(&app, &headers, address);
     let link = link::Link::from_query(&p);
     ws.max_message_size(WS_MESSAGE_LIMIT)
         .max_frame_size(WS_MESSAGE_LIMIT)
         // Every frame goes to the socket at once, so a slow link is felt
         // here, where waiting text can still join into fewer frames.
         .write_buffer_size(0)
-        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app, link))
+        .on_upgrade(move |socket| connection(app, socket, owner, id, token, is_app, link, route))
 }
 #[derive(Debug)]
 enum ComputerFrameAction {
@@ -2109,7 +2238,7 @@ fn check_computer_frame(
     if frame["params"]["type"] == "hexbot.computers.request"
         && matches!(
             frame["params"]["payload"]["kind"].as_str(),
-            Some("terminal" | "desktop")
+            Some("terminal" | "desktop" | "mac" | "phone")
         )
     {
         let request_id = frame["params"]["payload"]["request_id"]
@@ -2291,6 +2420,31 @@ where
     }));
     let _ = tokio::time::timeout(Duration::from_secs(2), sink.send(frame)).await;
 }
+fn connection_route(app: &App, headers: &HeaderMap, peer: Option<SocketAddr>) -> &'static str {
+    if loopback_request(headers, peer) {
+        return "Local";
+    }
+    if peer.is_some_and(|p| p.ip().is_loopback())
+        && services::ConnectConfig::load(&app.home)
+            .ok()
+            .flatten()
+            .is_some_and(|config| {
+                !config.tunnel_hostname.is_empty() && tunnel_host(headers, &config.tunnel_hostname)
+            })
+    {
+        return "Hex Connect";
+    }
+    match peer.map(|p| p.ip().to_canonical()) {
+        Some(std::net::IpAddr::V4(ip)) if overlay_ip(ip) => "Tailscale",
+        Some(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_link_local() => "LAN",
+        Some(std::net::IpAddr::V6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+            "LAN"
+        }
+        _ => "Direct",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn connection(
     app: Arc<App>,
     socket: WebSocket,
@@ -2299,6 +2453,7 @@ async fn connection(
     token: String,
     is_app: bool,
     link: link::Link,
+    route: &'static str,
 ) {
     use futures_util::StreamExt;
     let _counted = crate::diagnostics::get().socket();
@@ -2353,6 +2508,7 @@ async fn connection(
     let connection_id = crate::machines::connection_id();
     let mut revoked_rx =
         crate::machines::register_revoke_signal(&app.home, &device_id, connection_id);
+    crate::machines::note_connection(&app.home, &device_id, connection_id, route, None);
     struct RevokeSignalGuard {
         home: PathBuf,
         device_id: String,
@@ -2585,6 +2741,7 @@ async fn connection(
                         {
                             if let Some(count) = note["params"]["n"].as_u64() {
                                 out.ack(count);
+                                crate::machines::note_connection(&app.home, &device_id, connection_id, route, out.latency());
                             }
                             continue;
                         }
@@ -2769,8 +2926,14 @@ async fn handle_request(
         Err(Error::new(-32602, "params must be an object"))
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
+    } else if method == "hexbot.devices.routes" {
+        crate::machines::report_routes(&app.home, &device_id, computer.1, &params)
     } else if method == "hexbot.computers.attach" {
-        // Only this connection's app can offer its own computer.
+        // Keep a dispatch using legacy grants from reaching the endpoint
+        // published by an offer that switches to independent screen grants.
+        let _gate = crate::computers::dispatch_gate(&app.home)
+            .lock_owned()
+            .await;
         crate::machines::attach(
             &app.home, &owner, &device_id, computer.1, computer.0, &params,
         )
@@ -2806,7 +2969,7 @@ async fn handle_request(
     request.get("id")?;
     Some(match result {
         Ok(mut value) => {
-            if method == "hexbot.devices.list"
+            if matches!(method, "hexbot.devices.list" | "hexbot.computers.list")
                 && let Some(devices) = value["devices"].as_array_mut()
             {
                 for device in devices {
@@ -2826,21 +2989,7 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
         return Err(Error::new(4202, "invalid push token"));
     }
     let token = p["token"].as_str();
-    let valid = token.is_none_or(|t| {
-        t.len() <= 200
-            && ["ExponentPushToken[", "ExpoPushToken["]
-                .iter()
-                .any(|prefix| {
-                    t.strip_prefix(prefix)
-                        .and_then(|rest| rest.strip_suffix(']'))
-                        .is_some_and(|id| {
-                            !id.is_empty()
-                                && id
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                        })
-                })
-    });
+    let valid = token.is_none_or(services::valid_push_token);
     let platform = p["platform"].as_str();
     if !valid || (token.is_some() && !matches!(platform, Some("ios" | "android"))) {
         return Err(Error::new(4202, "invalid push token"));
@@ -3039,7 +3188,7 @@ const LOGIN_PAGE: &str = r###"<!doctype html>
 <label>Device name<input name="username" autocomplete="username" placeholder="My laptop" required></label>
 <label>Pairing code<input class="code" name="password" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required></label>
 <div class="form-error" role="alert" hidden></div><button class="provider-btn" type="submit">Sign in with a pairing code</button>
-<p class="hint">Get a code in the Hexbot app under Settings, Clients, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
+<p class="hint">Get a code in the Hexbot app under Settings, Devices, Pair a device, or run <code>hexbot pair</code> where the daemon runs.</p></form></div>
   </div>
 </main>
 <script>
@@ -3095,6 +3244,117 @@ mod auth_tests {
         .unwrap();
         (home, app)
     }
+    #[tokio::test]
+    async fn switching_to_screen_grants_waits_for_dispatch_before_publishing() {
+        use crate::machines::{self, DESKTOP, TERMINAL};
+        let (home, app) = connect_fixture();
+        let h = home.path();
+        let code = auth::new_code(h, "local").unwrap();
+        let paired = auth::redeem_code_from(
+            h,
+            code["code"].as_str().unwrap(),
+            "Mac",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let id = paired["device_id"].as_str().unwrap();
+        let computer = machines::device_computer(id);
+        machines::set(h, &computer, TERMINAL, "owl", true).unwrap();
+        machines::set_computer_use(h, "owl", true).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let connection = machines::connection_id();
+        // A desktop action has checked the old grant but not yet looked up the endpoint.
+        let dispatch = crate::computers::dispatch_gate(h).lock_owned().await;
+        assert!(machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        let mut attach = std::pin::pin!(handle_request(
+            app,
+            "local".into(),
+            id.into(),
+            paired["device_token"].as_str().unwrap().into(),
+            (tx, connection),
+            Ok(
+                json!({"jsonrpc":"2.0","method":"hexbot.computers.attach","id":1,
+                "params":{"desktop":true,"os":"macOS","screen_grants":true}})
+            ),
+        ));
+        assert!(futures_util::poll!(&mut attach).is_pending());
+        assert!(machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        drop(dispatch);
+        assert_eq!(attach.await.unwrap()["result"]["attached"], true);
+        assert!(!machines::has(h, "owl", &computer, DESKTOP).unwrap());
+        machines::detach(h, id, connection);
+    }
+
+    #[tokio::test]
+    async fn route_proofs_are_bound_to_the_session_address_and_challenge() {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        let (_home, app) = connect_fixture();
+        assert!(route_hints(&app, &json!({"id":"test"})).is_none());
+        let hints = route_hints(&app, &json!({"id":"test","jkt":"paired"})).unwrap();
+        assert_eq!(hints["origins"], json!(["https://owl.hexbot.app"]));
+        assert_eq!(hints["direct_lan"], false);
+        let nonce = URL_SAFE_NO_PAD.encode([3u8; 32]);
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "192.168.1.2:9119".parse().unwrap());
+        let probe = |route: &str| {
+            connect_identity(
+                State(app.clone()),
+                headers.clone(),
+                Query(HashMap::from([
+                    ("nonce".into(), nonce.clone()),
+                    ("route".into(), route.to_owned()),
+                ])),
+            )
+        };
+        let allow = |on| {
+            common::update_config(&app.home, |cfg| {
+                cfg["computers"]["device:test"]["direct_lan"] = json!(on);
+                Ok(())
+            })
+            .unwrap()
+        };
+        allow(true);
+        let enabled = route_hints(&app, &json!({"id":"test","jkt":"paired"})).unwrap();
+        let check = enabled["lan_check"].as_str().unwrap();
+        assert_eq!(
+            probe(&lan_check(&app, "device:other")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = probe(check).await;
+        allow(false);
+        assert_eq!(probe(check).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(probe("1").await.status(), StatusCode::OK);
+        let proof: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let key = UnparsedPublicKey::new(
+            &ED25519,
+            URL_SAFE_NO_PAD
+                .decode(hints["identity_key"].as_str().unwrap())
+                .unwrap(),
+        );
+        let signature = URL_SAFE_NO_PAD
+            .decode(proof["signature"].as_str().unwrap())
+            .unwrap();
+        let message = |host: &str| {
+            format!(
+                "hexbot-identity-v1\n{}.{check}\n{host}\n{nonce}",
+                hints["id"].as_str().unwrap()
+            )
+        };
+        key.verify(message("192.168.1.2:9119").as_bytes(), &signature)
+            .unwrap();
+        assert!(
+            key.verify(message("192.168.1.3:9119").as_bytes(), &signature)
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn daemon_identity_is_tied_to_the_home_and_local_process() {
         let (_home, app) = connect_fixture();
@@ -3242,6 +3502,66 @@ mod auth_tests {
             tasks.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(ids.len(), 1);
         assert!(home.path().join("install_id").is_file());
+    }
+    #[tokio::test]
+    async fn connect_reuses_an_existing_browser_session_before_starting_pkce() {
+        let (home, app) = connect_fixture();
+        let code = auth::new_code(home.path(), "local").unwrap();
+        let browser = auth::redeem_code_from(
+            home.path(),
+            code["code"].as_str().unwrap(),
+            "Chrome",
+            "connect",
+            "fixture",
+            None,
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "owl.hexbot.app".parse().unwrap());
+        let params = HashMap::from([
+            ("provider".into(), "connect".into()),
+            ("next".into(), "/rooms?x=1".into()),
+        ]);
+        headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        let landing = browser_login(
+            State(app.clone()),
+            None,
+            headers.clone(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(landing.status(), 200);
+        assert!(app.logins.lock().unwrap().is_empty());
+        headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        headers.insert(
+            "cookie",
+            format!(
+                "__Host-hermes_session_at={}",
+                browser["device_token"].as_str().unwrap()
+            )
+            .parse()
+            .unwrap(),
+        );
+        let resume = browser_login(
+            State(app.clone()),
+            None,
+            headers.clone(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(resume.headers()["location"], "/rooms?x=1");
+        assert!(app.logins.lock().unwrap().is_empty());
+        auth::call(
+            home.path(),
+            "local",
+            "hexbot.devices.revoke",
+            &json!({"id":browser["device_id"]}),
+        )
+        .unwrap()
+        .unwrap();
+        let login = browser_login(State(app.clone()), None, headers, Query(params)).await;
+        assert!(login.headers().contains_key("set-cookie"));
+        assert_eq!(app.logins.lock().unwrap().len(), 1);
     }
     #[tokio::test]
     async fn lan_signin_redirects_before_setting_cookie_and_tunnel_logins_are_bounded() {

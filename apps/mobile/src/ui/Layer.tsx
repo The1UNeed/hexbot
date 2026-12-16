@@ -44,7 +44,6 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged', value => {
 
 const duration = (ms: number) => (reduceMotion ? 0 : ms)
 
-const DepthContext = createContext<((delta: number) => void) | null>(null)
 const CoverContext = createContext<((delta: number) => void) | null>(null)
 const CoveredContext = createContext(false)
 
@@ -66,46 +65,17 @@ export function useCover(visible: boolean) {
 export const useCovered = () => useContext(CoveredContext)
 
 /**
- * Wraps the whole app. While a card is open, the app behind it scales back
- * and rounds its corners, so the card reads as the front layer and the real
- * screen underneath stays in view.
+ * Wraps the whole app. It counts open cards and sheets so the screens under
+ * them can hold still; the app itself never moves or shrinks behind a card.
  */
 export function LayerRoot({ children }: { children: ReactNode }) {
-  const [depth, setDepth] = useState(0)
   const [covers, setCovers] = useState(0)
-  const progress = useRef(new Animated.Value(0)).current
-  const change = useCallback((delta: number) => setDepth(value => Math.max(0, value + delta)), [])
   const cover = useCallback((delta: number) => setCovers(value => Math.max(0, value + delta)), [])
 
-  useEffect(() => {
-    Animated.timing(progress, {
-      duration: duration(300),
-      easing: Easing.out(Easing.cubic),
-      toValue: depth > 0 ? 1 : 0,
-      useNativeDriver: native
-    }).start()
-  }, [depth, progress])
-
   return (
-    <DepthContext.Provider value={change}>
-      <View style={styles.root}>
-        <Animated.View
-          style={[
-            styles.fill,
-            depth > 0 && styles.receded,
-            {
-              transform: [
-                { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0.95] }) }
-              ]
-            }
-          ]}
-        >
-          <CoverContext.Provider value={cover}>
-            <CoveredContext.Provider value={covers > 0}>{children}</CoveredContext.Provider>
-          </CoverContext.Provider>
-        </Animated.View>
-      </View>
-    </DepthContext.Provider>
+    <CoverContext.Provider value={cover}>
+      <CoveredContext.Provider value={covers > 0}>{children}</CoveredContext.Provider>
+    </CoverContext.Provider>
   )
 }
 
@@ -136,26 +106,21 @@ export function Layer({ visible, ...props }: LayerProps) {
   const [mounted, setMounted] = useState(visible)
   const { height } = useWindowDimensions()
   const offset = useRef(new Animated.Value(height)).current
-  const change = useContext(DepthContext)
-  const counted = useRef(false)
+  const shown = useRef(false)
   useCover(visible)
 
   useEffect(() => {
     if (visible) {
       setMounted(true)
-      if (!counted.current) {
-        counted.current = true
-        change?.(1)
-      }
+      shown.current = true
       Animated.timing(offset, {
         duration: duration(320),
         easing: Easing.out(Easing.cubic),
         toValue: 0,
         useNativeDriver: native
       }).start()
-    } else if (counted.current) {
-      counted.current = false
-      change?.(-1)
+    } else if (shown.current) {
+      shown.current = false
       Animated.timing(offset, {
         duration: duration(220),
         easing: Easing.in(Easing.cubic),
@@ -166,14 +131,7 @@ export function Layer({ visible, ...props }: LayerProps) {
         if (finished) setMounted(false)
       })
     }
-  }, [change, height, offset, visible])
-
-  useEffect(
-    () => () => {
-      if (counted.current) change?.(-1)
-    },
-    [change]
-  )
+  }, [height, offset, visible])
 
   if (!mounted) {
     return null
@@ -361,8 +319,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12
   },
   pinned: { paddingBottom: 12, paddingHorizontal: 16 },
-  receded: { borderRadius: 28, overflow: 'hidden' },
-  root: { backgroundColor: '#000', flex: 1 },
   side: { flexDirection: 'row', minWidth: 96 },
   title: { flex: 1 }
 })

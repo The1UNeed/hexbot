@@ -39,6 +39,8 @@ import { usePlugins } from '../../stores/plugins'
 import { ConnectorSetupSheet } from '../bot-settings/connector-setup'
 import { cardClass, dividerClass, errorText } from '../bot-settings/shared'
 
+import { PluginSources } from './devices'
+
 const keyOf = (plugin: Plugin) => `${plugin.kind}:${plugin.id}`
 
 const label = 'mb-2 text-[length:var(--text-meta)] font-medium text-muted'
@@ -108,6 +110,17 @@ export function PluginSheet({
 
   const showBots =
     !discord && bots.length > 0 && (bots.some(bot => givable(bot.name)) || shown.bots.length > 0)
+
+  const botSwitches =
+    showBots && (!account || account.signed_in) ? (
+      <BotSwitches
+        bots={bots}
+        canGive={givable}
+        chosen={shown.bots}
+        name={plugin.name}
+        onChange={(next, keepWaiting) => choose(next, shown.exact ? false : keepWaiting)}
+      />
+    ) : null
 
   return (
     <>
@@ -273,15 +286,18 @@ export function PluginSheet({
             />
           ) : null}
 
-          {showBots && (!account || account.signed_in) ? (
-            <BotSwitches
-              bots={bots}
-              canGive={givable}
-              chosen={shown.bots}
-              name={plugin.name}
-              onChange={(next, keepWaiting) => choose(next, shown.exact ? false : keepWaiting)}
-            />
-          ) : null}
+          {connector?.group === 'devices' ? (
+            <PluginSources
+              bot={focus?.name}
+              enabled={shown.bots.filter(name => !focus || focus.name === name)}
+              remove={name => choose(shown.bots.filter(b => b !== name))}
+              service={connector.id}
+            >
+              {botSwitches}
+            </PluginSources>
+          ) : (
+            botSwitches
+          )}
           {!plugin.ready && !account && plugin.kind !== 'skill' ? (
             <p className="text-muted">Set up {plugin.name} before giving it to a bot.</p>
           ) : null}

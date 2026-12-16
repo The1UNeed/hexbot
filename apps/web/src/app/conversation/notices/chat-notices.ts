@@ -120,7 +120,7 @@ export function waitingNotice(name?: string, onShow?: () => void): Notice {
     detail: 'Answer to keep going.',
     id: 'waiting',
     title: name ? `${name} is waiting on you` : 'Waiting on you',
-    tone: 'accent'
+    tone: 'waiting'
   }
 }
 

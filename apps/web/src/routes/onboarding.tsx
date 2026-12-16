@@ -2,8 +2,15 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowRight, ArrowUp, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import {
+  DefaultModelOptions,
+  loadModelChoices,
+  type ModelChoice,
+  type ModelDefaults
+} from '../app/settings/default-model'
 import { PluginSheet } from '../app/settings/plugin-sheet'
 import { UsageDataSummary } from '../app/settings/privacy'
+import { guideComputerUse } from '../app/settings/screen-shortcut'
 import {
   connectorFieldMissing,
   ConnectorFields,
@@ -30,10 +37,10 @@ import {
   computersDefaults,
   computersList,
   computersSet,
+  computerStep,
   connectorsList,
   connectorsSetForBot,
   connectorsSetup,
-  providerModels,
   providersList,
   settingsGet,
   settingsSet,
@@ -51,7 +58,6 @@ import type {
   BotFace,
   Computer,
   Connector,
-  ModelOption,
   Plugin,
   Provider,
   Section
@@ -717,28 +723,6 @@ function ProvidersStep({
   )
 }
 
-interface ModelChoice {
-  label: string
-  value: string
-}
-
-async function loadModelChoices(providers: Provider[]): Promise<ModelChoice[]> {
-  const lists = await Promise.all(
-    providers.map(provider =>
-      providerModels(provider.id)
-        .then(models => ({ models, provider }))
-        .catch(() => ({ models: [] as ModelOption[], provider }))
-    )
-  )
-
-  return lists.flatMap(({ models, provider }) =>
-    models.map(model => ({
-      label: `${provider.label} · ${model.label}`,
-      value: `${provider.id}/${model.id}`
-    }))
-  )
-}
-
 /** The daemon's cap on About you (`hexbot.memory.USER_CAP`). */
 const ABOUT_CAP = 2000
 /** The daemon's cap on your display name (`hexbot.users.me.set`). */
@@ -883,6 +867,7 @@ function DefaultsStep({
 }) {
   const [choices, setChoices] = useState<ModelChoice[] | null>(null)
   const [defaultModel, setDefaultModel] = useState<string>('')
+  const [defaults, setDefaults] = useState<ModelDefaults>({})
   const [fallback, setFallback] = useState<string>('')
   const [busy, setBusy] = useState(false)
 
@@ -891,16 +876,31 @@ function DefaultsStep({
       ([models, settings]) => {
         setChoices(models)
         setDefaultModel(settings?.default_model ?? models[0]?.value ?? '')
+
+        if (settings && 'default_fast' in settings) {
+          setDefaults({
+            default_fast: settings.default_fast,
+            default_reasoning_effort: settings.default_reasoning_effort
+          })
+        }
+
         setFallback(settings?.fallback_model ?? '')
       }
     )
   }, [configured])
 
+  const current = choices?.find(item => item.value === defaultModel)?.model
+
   const save = async () => {
     setBusy(true)
 
     try {
-      await settingsSet({ default_model: defaultModel || null, fallback_model: fallback || null })
+      await settingsSet({
+        default_model: defaultModel || null,
+        fallback_model: fallback || null,
+        ...defaults,
+        default_fast: current?.fast ? defaults.default_fast : undefined
+      })
       onContinue(defaultModel || null)
     } catch (reason) {
       onError(String(reason))
@@ -920,12 +920,24 @@ function DefaultsStep({
         </span>
         <Select
           label="Default model"
-          onValueChange={setDefaultModel}
+          onValueChange={value => {
+            setDefaultModel(value)
+
+            if (value !== defaultModel && 'default_fast' in defaults) {
+              setDefaults({ default_fast: false, default_reasoning_effort: null })
+            }
+          }}
           options={choices ?? []}
           placeholder={choices ? 'Choose a model' : 'Loading models…'}
           value={defaultModel || undefined}
         />
       </label>
+      <DefaultModelOptions
+        className="min-h-0 px-0 py-0"
+        model={current}
+        onChange={patch => setDefaults(value => ({ ...value, ...patch }))}
+        settings={defaults}
+      />
       <label className="block space-y-2">
         <span className="font-medium">
           Fallback <span className="text-muted">(optional)</span>
@@ -1332,7 +1344,7 @@ export function ToolsStep({
     const pending = computersList()
       .then(({ computers }) =>
         Array.isArray(computers)
-          ? Boolean(computers.find(computer => computer.kind === 'vm')?.available)
+          ? computers.some(c => c.kind === 'vm' && c.available && c.on !== false)
           : null
       )
       .catch(reason => {
@@ -1499,7 +1511,7 @@ export function ToolsStep({
  * Where bots work (`machines.rs`): their own computer, suggested, and the
  * daemon's computer, its terminal and (when Computer Use is on) desktop.
  * Saved for every bot made from now on, HexBot first; each bot changes in
- * Settings, Environments.
+ * Settings, Devices.
  */
 export function ComputersStep({
   computerUse,
@@ -1521,9 +1533,9 @@ export function ComputersStep({
     computersList()
       .then(({ computers }) => {
         setComputers(computers)
-        // The bots' computer is suggested when it can run; this computer is
-        // never chosen for the user.
-        setVm(Boolean(computers.find(computer => computer.kind === 'vm')?.available))
+        // Keep the installer's choice, including explicit host-only setup.
+        setVm(computers.some(c => c.kind === 'vm' && c.available && c.on !== false))
+        setTerminal(computers.some(c => c.kind === 'host' && c.default_terminal === true))
       })
       .catch(reason => {
         // A daemon from before computers: nothing to choose here.
@@ -1547,6 +1559,10 @@ export function ComputersStep({
       // computer stays as it was, ready once Cua is installed.
       if (own?.available) {
         await computersSet('vm', { on: vm })
+
+        if (vm) {
+          await computerStep('start')
+        }
       }
 
       // This computer's screen is shared only for Computer Use, and only
@@ -1554,6 +1570,10 @@ export function ComputersStep({
       const share = desktop && useComputer && terminal && Boolean(host?.desktop.available)
 
       if (share) {
+        if (useConnection.getState().target?.kind === 'local') {
+          await guideComputerUse(true)
+        }
+
         await computersSet('host', { desktop: true })
       }
 
@@ -1605,8 +1625,8 @@ export function ComputersStep({
             The bots' computer <Chip tone="accent">Suggested</Chip>
           </>,
           own.available
-            ? 'A Linux desktop for your bots, separate from yours. They run code, install programs and browse there. Easy to reset.'
-            : `Needs Cua and Docker on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Environments.`,
+            ? 'One shared Linux virtual machine for all bots. Setup starts the download when you continue. Allow several GB and install QEMU first.'
+            : `Needs Cua and QEMU on ${host.name}. Install Cua with “uv tool install cua”, then turn it on and choose its bots in Settings, Devices.`,
           vm,
           setVm,
           !own.available
@@ -1618,7 +1638,7 @@ export function ComputersStep({
           `${host.name}, where Hexbot runs`,
           `${host.name}, where Hexbot runs`,
           host.terminal.sandboxed
-            ? `Bots run commands on ${host.name}, in a sandbox in Auto and Manual.`
+            ? `Bots run commands on ${host.name} in a restricted terminal in Auto and Manual. With the virtual machine off, each bot starts in its own folder under ~/Hexbot.`
             : `Bots run commands on ${host.name}. Hexbot has no sandbox on Windows yet, so this works only in Bypass.`,
           terminal,
           setTerminal
@@ -1640,7 +1660,7 @@ export function ComputersStep({
       <p className="text-center text-secondary text-muted">
         {!vm && !terminal
           ? 'Without a computer, bots chat and use your plugins only.'
-          : 'Change this for each bot in Settings, Environments. Your other computers show up there once you let bots work on them.'}
+          : 'Change this for each bot in Settings, Devices. Your other computers show up there once you let bots work on them.'}
       </p>
       <SetupActions>
         <Button

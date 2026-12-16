@@ -207,6 +207,13 @@ export async function stageNativeRuntime({
     }
     await cp(join(root, 'scripts/desktop/pi-launch.mjs'), join(pi, 'launch.mjs'))
     const files = {}
+    if (platform === 'darwin') {
+      await execute('sh', [join(root, 'backend/hexbot-core/assets/build-computer-use.sh'), staging, arch])
+      for (const path of ['Info.plist', 'MacOS/Hexbot Computer Use', 'Resources/icon.icns']) {
+        const file = `Hexbot Computer Use.app/Contents/${path}`
+        files[file] = createHash('sha256').update(await readFile(join(staging, file))).digest('hex')
+      }
+    }
     for (const file of [...(windows ? ['hexbot.exe', 'hexbot-cli.exe', 'node.exe', 'pi/launch.mjs'] : ['hexbot', 'hexbot-core', 'node', 'pi/hexbot-pi']), 'pi/package-lock.json', 'pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js', 'web/index.html', `bin/rg${windows ? '.exe' : ''}`, `bin/fd${windows ? '.exe' : ''}`, 'pi/search-tools.mjs'])
       files[file] = createHash('sha256').update(await readFile(join(staging, file))).digest('hex')
     // The app keeps whichever installed runtime was built from newer source,

@@ -4,7 +4,13 @@ use std::io::Read;
 use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 
 const LIMIT: u64 = 1024 * 1024;
-const SIGNED_MACHO: &[&str] = &["node", "hexbot-core", "bin/rg", "bin/fd"];
+const SIGNED_MACHO: &[&str] = &[
+    "node",
+    "hexbot-core",
+    "bin/rg",
+    "bin/fd",
+    crate::machines::MAC_HELPER,
+];
 
 fn read_manifest(path: &Path) -> Result<Value> {
     let file = fs::OpenOptions::new()
@@ -45,6 +51,7 @@ const EXECUTABLE_FILES: &[&str] = &[
     "pi/hexbot-pi",
     "bin/rg",
     "bin/fd",
+    crate::machines::MAC_HELPER,
 ];
 fn verify_executable(path: &Path) -> Result<()> {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())

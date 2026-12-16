@@ -5,13 +5,13 @@
  * on. The switch is saved here, off by default; turning the terminal or the
  * desktop on asks with a native dialog, so neither the daemon nor the page
  * can turn it on. Every request from the daemon is checked against it again
- * before it runs: a command in the user's shell, or one Cua desktop action
- * through Cua's direct connection to this computer (`cua host setup
- * --direct`). The tray says while a bot is acting here and stops it.
+ * before it runs: a command in the user's shell, or one desktop action
+ * through Hexbot's Mac tools or Cua's direct connection elsewhere.
+ * The tray says while a bot is acting here and stops it.
  *
  * On a Mac it can also share Mac apps (Calendar, Reminders, Contacts, Notes,
- * Mail, Messages, and where the Mac is) with bots, each its own switch on
- * Let bots work here, asked natively like the rest. A request for one runs
+ * Mail, Messages, and where the Mac is) with bots, each with its own
+ * native confirmation, independent of terminal sharing. A request for one runs
  * the daemon's own script (`backend/hexbot-core/assets/mac.js`) under
  * `osascript`, which macOS asks about once per app the first time.
  */
@@ -24,11 +24,16 @@ import {
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 
+import { folderAction, scopeOf, selectedRoot, type SharedRoot } from './shared-folders'
+import { macPermissionNote } from './mac-computer-use'
 import MAC_SCRIPT from '../../../../backend/hexbot-core/assets/mac.js?raw'
 
+const MAC_DESKTOP = 'hexbot:mac'
+
 export interface ComputerShare {
+  sharingFolders?: boolean
   desktop: boolean
   desktopReady: boolean
   desktopNote?: null | string
@@ -50,6 +55,7 @@ export interface ComputerRequest {
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
   kind?: string
+  token?: string
   request_id?: string
   timeout?: number
   tool?: string
@@ -110,6 +116,7 @@ export const MAC_APPS: Record<string, string> = {
 const MAC_WAIT_MS = 140_000
 
 export interface Allowed {
+  folders?: SharedRoot[]
   desktop: boolean
   macApps: string[]
   terminal: boolean
@@ -143,11 +150,15 @@ export function readAllowed(
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const terminal = saved.terminal === true
-    // Computer Use here and Mac apps sit on Let bots work here; a file an
-    // earlier build saved with only the screen on loads with neither.
+    // Older builds ignored stale Mac grants with the terminal off. Only
+    // restore independent grants explicitly saved by a supporting build.
     return {
-      desktop: terminal && saved.desktop === true,
-      macApps: terminal && platform === 'darwin' ? macAppsOf(saved.mac_apps) : [],
+      ...(Array.isArray(saved.folders) && saved.folders.length ? { folders: saved.folders } : {}),
+      desktop: (terminal || saved.screen_only === true) && saved.desktop === true,
+      macApps:
+        (terminal || saved.independent_mac_apps === true) && platform === 'darwin'
+          ? macAppsOf(saved.mac_apps)
+          : [],
       terminal
     }
   } catch {
@@ -161,12 +172,20 @@ export function refusal(
   allowed: Allowed,
   platform: NodeJS.Platform = process.platform
 ): null | string {
+  if (request.kind === 'folder') {
+    return request.token &&
+      allowed.folders?.some(
+        root => root.id === request.args?.root && root.scope === scopeOf(request.token!)
+      )
+      ? null
+      : 'This folder is no longer shared.'
+  }
   if (request.kind === 'mac') {
     const name = typeof request.app === 'string' ? MAC_APPS[request.app] : undefined
     if (platform !== 'darwin') return 'Mac apps are only on a Mac.'
-    if (!name || !Object.hasOwn(MAC_APPS, request.app!)) return 'That Mac app is not one Hexbot knows.'
-    if (!allowed.terminal || !allowed.macApps.includes(request.app!))
-      return `This Mac does not share ${name} with bots.`
+    if (!name || !Object.hasOwn(MAC_APPS, request.app!))
+      return 'That Mac app is not one Hexbot knows.'
+    if (!allowed.macApps.includes(request.app!)) return `This Mac does not share ${name} with bots.`
     if (typeof request.action !== 'string' || !/^[a-z]+$/.test(request.action))
       return 'That action is not allowed on this computer.'
     return null
@@ -424,7 +443,7 @@ export function localTarget(listing: string): null | string {
   }
 }
 
-/** One line-delimited JSON-RPC client for `cua mcp` on this computer. */
+/** One line-delimited JSON-RPC client for desktop actions on this computer. */
 export class DesktopClient {
   private child: ChildProcessWithoutNullStreams | null = null
   /** Cua answered its initialize: the session a final action may use. */
@@ -447,7 +466,7 @@ export class DesktopClient {
   private generation = 0
 
   constructor(
-    private readonly cua: string,
+    private readonly program: string,
     private readonly target: string
   ) {}
 
@@ -532,17 +551,19 @@ export class DesktopClient {
       // A Cua still exiting finishes first: two never run at once.
       await this.exiting
       if (generation !== this.generation) throw new Error('The desktop connection closed.')
-      await this.spawnCua()
+      await this.spawnServer()
     })()
     return this.ready
   }
 
-  private async spawnCua(): Promise<void> {
+  private async spawnServer(): Promise<void> {
     // Only the tool groups desktop actions use: never Cua's shell, files,
     // clipboard or accessibility actions on this computer.
     const child = spawn(
-      this.cua,
-      ['mcp', '--sandbox', this.target, '--permissions', DESKTOP_PERMISSIONS],
+      this.program,
+      this.target === MAC_DESKTOP
+        ? ['--stdio']
+        : ['mcp', '--sandbox', this.target, '--permissions', DESKTOP_PERMISSIONS],
       {
         env: { ...process.env, CUA_TELEMETRY: '0', DO_NOT_TRACK: '1' },
         windowsHide: true
@@ -583,7 +604,9 @@ export class DesktopClient {
     // Each ends only this Cua and only its calls; the next request starts
     // another once it has exited.
     child.on('close', () => void this.shutdown(child, 'The desktop connection closed.'))
-    child.on('error', error => void this.shutdown(child, `Cua could not start: ${error.message}`))
+    child.on('error', error =>
+      void this.shutdown(child, `The desktop connection could not start: ${error.message}`)
+    )
     child.stdin.on(
       'error',
       error => void this.shutdown(child, `The desktop connection broke: ${error.message}`)
@@ -593,7 +616,7 @@ export class DesktopClient {
       clientInfo: { name: 'Hexbot', version: '1' },
       protocolVersion: '2024-11-05'
     })
-    if (reply.error) throw new Error(reply.error.message ?? 'Cua did not start.')
+    if (reply.error) throw new Error(reply.error.message ?? 'The desktop connection did not start.')
     await this.send('notifications/initialized', {}, true)
     if (this.child === child) this.initialized = true
   }
@@ -610,7 +633,7 @@ export class DesktopClient {
   ): Promise<unknown> {
     if (final && !this.initialized) {
       throw new Error(
-        'The connection to Cua changed before this ran. Take a screenshot and try again.'
+        'The desktop connection changed before this ran. Take a screenshot and try again.'
       )
     }
     await this.start()
@@ -691,6 +714,7 @@ export function runMacScript(
 }
 
 export interface ComputerHost {
+  computerUseProgram?: string
   /** Asks the user natively; resolves true when they allow it. With `mac`,
    * `apps` names the Mac apps being turned on. */
   confirm(what: 'desktop' | 'mac' | 'terminal', apps?: string[]): Promise<boolean>
@@ -728,8 +752,7 @@ export class ThisComputer {
   /**
    * Each moves on whenever bots lose that one (its switch off, Stop, the
    * connection ending), so work already waiting for it can't run after;
-   * turning the screen off leaves running commands be (turning the terminal
-   * off takes the screen with it, as Computer Use here sits on it).
+   * stopping either leaves the other one running.
    */
   private generations = { desktop: 0, terminal: 0 }
   private readyCache: { at: number; note: null | string; target: null | string } | null = null
@@ -752,6 +775,7 @@ export class ThisComputer {
   }
 
   private async desktopTarget(): Promise<{ note: null | string; target: null | string }> {
+    if (this.platform === 'darwin') return { note: null, target: MAC_DESKTOP }
     if (this.readyCache && Date.now() - this.readyCache.at < 15_000) return this.readyCache
     const cua = findCua()
     let found: { note: null | string; target: null | string }
@@ -771,14 +795,47 @@ export class ThisComputer {
     return found
   }
 
+  folders(token: string) {
+    const scope = scopeOf(token)
+    return (this.allowed.folders ?? [])
+      .filter(f => f.scope === scope)
+      .map(f => ({ id: f.id, name: basename(f.path) }))
+  }
+
+  async pickFolder(token: string, pick: () => Promise<string | undefined>, privatePaths: string[]) {
+    const generation = this.generations.terminal
+    const path = await pick()
+    if (!path) return
+    const root = await selectedRoot(path, token, privatePaths)
+    if (generation !== this.generations.terminal) return
+    const roots = this.allowed.folders ?? []
+    const existing = roots.find(
+      f => f.scope === root.scope && f.path === root.path && f.identity === root.identity
+    )
+    if (existing) return existing.id
+    this.allowed.folders = [...roots, root]
+    await this.save()
+    return root.id
+  }
+
+  async removeFolder(token: string, id: string) {
+    const scope = scopeOf(token)
+    this.allowed.folders = this.allowed.folders?.filter(f => f.scope !== scope || f.id !== id)
+    await this.save()
+  }
+
   async state(): Promise<ComputerShare> {
     const { note, target } = await this.desktopTarget()
+    const permission = target === MAC_DESKTOP && this.allowed.desktop
+      ? await macPermissionNote(this.host.computerUseProgram)
+      : null
     return {
       // The user's choice: a Cua that isn't up yet fails each request
       // clearly, and the offer needn't wait for it to start.
+      ...(this.allowed.folders?.length ? { sharingFolders: true } : {}),
       desktop: this.allowed.desktop,
-      desktopNote: note,
-      desktopReady: Boolean(target),
+      desktopNote: permission ?? note,
+      desktopReady: Boolean(target) && !permission,
       macApps: this.allowed.macApps,
       macAppsAvailable: this.platform === 'darwin',
       name: hostname().replace(/\.local$/, ''),
@@ -828,11 +885,21 @@ export class ThisComputer {
     // finishes, as a command does when the screen alone is turned off.
     this.on = { ...this.allowed }
     if (off.terminal || off.desktop) this.end(off.terminal, off.desktop)
-    const { desktop, macApps, terminal } = this.allowed
+    const { desktop, macApps, terminal, folders } = this.allowed
     this.saving = this.saving
       .catch(() => {})
       .then(() =>
-        this.write(this.file, JSON.stringify({ desktop, mac_apps: macApps, terminal }))
+        this.write(
+          this.file,
+          JSON.stringify({
+            desktop,
+            ...(folders?.length ? { folders } : {}),
+            mac_apps: macApps,
+            terminal,
+            ...(!terminal && desktop ? { screen_only: true } : {}),
+            ...(!terminal && macApps.length ? { independent_mac_apps: true } : {})
+          })
+        )
       )
     await this.saving
     const share = await this.state()
@@ -853,9 +920,6 @@ export class ThisComputer {
     for (const what of ['terminal', 'desktop'] as const) {
       const next = change[what]
       if (typeof next !== 'boolean' || next === this.allowed[what]) continue
-      // Computer Use here sits on Let bots work here: a computer no bot can
-      // be given has no screen for a bot to reach.
-      if (what === 'desktop' && next && !this.allowed.terminal) continue
       if (next) {
         const asked = this.generations[what]
         if (!(await this.host.confirm(what)) || asked !== this.generations[what]) continue
@@ -865,24 +929,22 @@ export class ThisComputer {
     if (Array.isArray(change.mac_apps) && this.platform === 'darwin') {
       const next = macAppsOf(change.mac_apps)
       const added = next.filter(id => !this.allowed.macApps.includes(id))
-      // Taking one away never asks. Mac apps sit on Let bots work here too;
-      // turning one on asks, and the answer counts only if bots weren't
-      // stopped while it was open.
+      // A Mac app can be shared without a shell. Stop still invalidates
+      // any outstanding native consent dialog.
       let macApps = this.allowed.macApps.filter(id => next.includes(id))
-      if (added.length && this.allowed.terminal) {
+      if (added.length) {
         const asked = this.generations.terminal
+        const previous = this.allowed.macApps
         const yes = await this.host.confirm(
           'mac',
           added.map(id => MAC_APPS[id]!)
         )
-        if (yes && asked === this.generations.terminal) macApps = next
+        if (asked !== this.generations.terminal || previous !== this.allowed.macApps)
+          return this.save()
+        if (yes) macApps = next
       }
       this.allowed = { ...this.allowed, macApps }
     }
-    if (!this.allowed.terminal && this.allowed.desktop)
-      this.allowed = { ...this.allowed, desktop: false }
-    if (!this.allowed.terminal && this.allowed.macApps.length)
-      this.allowed = { ...this.allowed, macApps: [] }
     return this.save()
   }
 
@@ -924,6 +986,7 @@ export class ThisComputer {
 
   /** Sets Cua up to share this desktop; the system asks for its permissions then. */
   async setupDesktop(): Promise<ComputerShare> {
+    if (this.platform === 'darwin') return this.state()
     const cua = findCua()
     if (!cua)
       throw new Error(
@@ -967,6 +1030,16 @@ export class ThisComputer {
     this.active++
     this.host.acting(true)
     try {
+      if (request.kind === 'folder') {
+        const root = this.allowed.folders!.find(f => f.id === request.args!.root)!
+        try {
+          return await folderAction(root, request.args!, still)
+        } catch (e) {
+          if (e instanceof Error && 'code' in e)
+            throw new Error('Could not access this shared file.')
+          throw e
+        }
+      }
       if (request.kind === 'mac') {
         const control = new AbortController()
         this.macRuns.set(control, id)
@@ -1014,7 +1087,7 @@ export class ThisComputer {
           // or start in between, or not at all.
           if (!this.client) {
             throw new Error(
-              'The connection to Cua changed before this ran. Take a screenshot and try again.'
+              'The desktop connection changed before this ran. Take a screenshot and try again.'
             )
           }
         } else {
@@ -1023,11 +1096,10 @@ export class ThisComputer {
           await this.closing
           still()
           if (!target) throw new Error("This computer's desktop is not set up for bots.")
-          // Only a new connection needs Cua's program; one already up keeps going.
           if (!this.client) {
-            const cua = findCua()
-            if (!cua) throw new Error("This computer's desktop is not set up for bots.")
-            this.client = new DesktopClient(cua, target)
+            const program = target === MAC_DESKTOP ? this.host.computerUseProgram : findCua()
+            if (!program) throw new Error("This computer's desktop is not set up for bots.")
+            this.client = new DesktopClient(program, target)
           }
         }
         const client = this.client

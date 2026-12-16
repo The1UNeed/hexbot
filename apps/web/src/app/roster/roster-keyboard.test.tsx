@@ -227,6 +227,30 @@ describe('one chat per bot', () => {
     expect(screen.queryByRole('menuitem', { name: 'New section' })).toBeNull()
   })
 
+  it('toggles the picker from the new bot’s face and shuffles it independently', async () => {
+    vi.spyOn(useSettings.getState(), 'refresh').mockResolvedValueOnce(undefined)
+    vi.spyOn(useSettings.getState(), 'refreshProviders').mockResolvedValueOnce(undefined)
+    render(<RosterColumn />)
+    fireEvent.click(screen.getByRole('button', { name: 'New' }))
+    const newBot = await screen.findByRole('menuitem', { name: 'New bot' })
+    fireEvent.mouseMove(newBot)
+    fireEvent.click(newBot)
+
+    const preview = await screen.findByRole('button', { name: 'Change face' })
+    expect(screen.queryByText('Change face')).toBeNull()
+    expect(screen.queryByText('Shuffle')).toBeNull()
+    fireEvent.click(screen.getByRole('img', { name: 'Preview' }))
+    expect(screen.getByRole('group', { name: 'Shape' })).toBeVisible()
+    expect(screen.getByRole('group', { name: 'Colour' })).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shuffle face' }))
+    expect(preview).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(preview)
+    expect(preview).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group', { name: 'Shape' })).toBeNull()
+  })
+
   it('keeps a covered chat unread while a peer thread is open, and opens waiting threads in ThreadView', async () => {
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const call = vi.fn(() => Promise.resolve({}))
@@ -283,7 +307,7 @@ describe('one chat per bot', () => {
       // Closing the thread brings the covered chat into view and marks it read.
       act(() => useUi.getState().closeThread())
       await waitFor(() =>
-        expect(call).toHaveBeenCalledWith('hexbot.sections.mark_read', { id: 'chat' })
+        expect(call).toHaveBeenCalledWith('hexbot.sections.mark_read', { done_at: 99, id: 'chat' })
       )
       expect(sectionShown('chat')).toBe(true)
     } finally {

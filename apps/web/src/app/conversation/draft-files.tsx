@@ -11,6 +11,7 @@ import {
 } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import { mediaKind } from '../../lib/media'
+import { Screenshot } from '../../lib/screen'
 import type { AttachmentKind } from '../../lib/types'
 import { useConnection } from '../../stores/connection'
 
@@ -23,10 +24,7 @@ export type DraftUpload =
   /** `progress` is the share the daemon has, 0 to 1. */
   | { epoch: null | string; progress: number; session: string; state: 'uploading' }
   | { epoch: null | string; result: AttachResult & { id: string }; session: string; state: 'ready' }
-  /**
-   * Kept here for a daemon from before part uploads, which could not take
-   * it back: it goes with Send, as before.
-   */
+  /** Screenshots and files for older daemons stay local until Send. */
   | { state: 'kept' }
   | { error: string; state: 'failed' }
 
@@ -41,12 +39,16 @@ export interface DraftAttachment {
 
 let drafted = 0
 
+function initialUpload(file: File): DraftUpload {
+  return { state: file instanceof Screenshot ? 'kept' : 'waiting' }
+}
+
 function draftOf(file: File): DraftAttachment {
   return {
     file,
     id: `${file.name}-${file.size}-${++drafted}`,
     preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
-    upload: { state: 'waiting' }
+    upload: initialUpload(file)
   }
 }
 
@@ -78,7 +80,7 @@ function release(upload: DraftUpload, epoch: null | string) {
 }
 
 /**
- * The composer's files. Each one is uploaded the moment it arrives, one at a
+ * Except screenshots, files upload the moment they arrive, one at a
  * time, and staged in the chat's live session, so Send only names what the
  * daemon already holds. A file staged in another session or daemon process,
  * after a restart or a reopen, goes again; one taken out is taken back.
@@ -212,8 +214,16 @@ export function useDraftFiles(sessionId: null | string) {
     }
   }, [])
 
+  const add = useCallback((incoming: File[]) => {
+    const added = incoming.map(draftOf)
+
+    if (added.length) {
+      setFiles(current => [...current, ...added])
+    }
+  }, [])
+
   return {
-    add: (incoming: File[]) => setFiles(current => [...current, ...incoming.map(draftOf)]),
+    add,
     files,
     /** Every file is staged where Send will name it. */
     ready: files.every(item => sendable(item.upload, sessionId, epoch)),
@@ -236,7 +246,7 @@ export function useDraftFiles(sessionId: null | string) {
         release(item.upload, epoch)
       }
 
-      setFiles(items.map(item => ({ ...item, upload: { state: 'waiting' } })))
+      setFiles(items.map(item => ({ ...item, upload: initialUpload(item.file) })))
     },
     retry: (id: string) => patch(id, { state: 'waiting' }),
     /** Empties the composer for a message that now holds these files and their uploads. */
@@ -316,13 +326,30 @@ export function DraftFiles({
         ) : null
 
         if (item.preview) {
+          const source = file instanceof Screenshot ? file.source : undefined
+
           const picture = (
             <>
               <img
                 alt={file.name}
-                className="size-14 rounded-[14px] object-cover shadow-card"
+                className={
+                  file instanceof Screenshot
+                    ? 'h-[100px] w-[178px] rounded-[14px] bg-surface object-contain shadow-card'
+                    : 'size-14 rounded-[14px] object-cover shadow-card'
+                }
                 src={item.preview}
               />
+              {source && (
+                <span className="absolute inset-x-0 bottom-0 flex items-center gap-2 rounded-b-[14px] bg-gradient-to-t from-black/90 via-black/70 to-transparent px-2.5 pt-6 pb-2 text-left text-white">
+                  {source.icon && <img alt="" className="size-6 shrink-0" src={source.icon} />}
+                  <span className="min-w-0 text-[length:var(--text-meta)] leading-tight">
+                    <span className="block truncate font-medium">{source.app}</span>
+                    {source.title && (
+                      <span className="block truncate opacity-85">{source.title}</span>
+                    )}
+                  </span>
+                </span>
+              )}
               {!done ? (
                 <span
                   aria-hidden
@@ -347,7 +374,7 @@ export function DraftFiles({
             <div
               className="relative"
               key={item.id}
-              title={upload.state === 'failed' ? upload.error : file.name}
+              title={upload.state === 'failed' ? upload.error : source?.title || file.name}
             >
               {action ? (
                 <button

@@ -14,8 +14,9 @@ import { Input } from '../../components/ui/input'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { voiceAdd, voiceClear, voiceSetup, voiceTest, voiceUnload } from '../../lib/api'
 import { cn } from '../../lib/cn'
-import { DAEMON_CHANGED, sameConnection } from '../../lib/rpc'
+import { sameConnection } from '../../lib/rpc'
 import {
+  DAEMON_CHANGED,
   VOICE_KINDS,
   voiceAddressNote,
   type VoiceField,
@@ -423,7 +424,7 @@ export function VoiceSettings(): React.JSX.Element {
   }, [connects, open, target])
 
   const kind = picked ?? (status ? voiceKind(status) : 'local')
-  const shown = runtime ?? (status ? voiceRuntimeShown(status) : 'onnx')
+  const shown = status ? voiceRuntimeShown(status, runtime) : (runtime ?? 'onnx')
 
   return (
     <>

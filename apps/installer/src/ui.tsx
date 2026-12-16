@@ -107,10 +107,30 @@ export function TextButton({ className, ...props }: ButtonHTMLAttributes<HTMLBut
   )
 }
 
-/**
- * Every screen: a drag strip under the macOS traffic lights, the mark and a
- * heading, the body, and a footer whose right side holds the actions.
- */
+type WindowProps = {
+  actions?: ReactNode
+  aside?: ReactNode
+  children?: ReactNode
+}
+
+// A scaled webview can be smaller than the native window. Only the content scrolls.
+export function InstallerWindow({ actions, aside, children }: WindowProps) {
+  return (
+    <div className="flex h-full flex-col">
+      <div className="h-4 shrink-0 sm:h-11" data-tauri-drag-region />
+      <main className="min-h-0 flex-1 overflow-y-auto px-5 wrap-anywhere sm:flex sm:flex-col sm:px-12">
+        {children}
+      </main>
+      <footer className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-5 py-2 sm:min-h-[68px] sm:px-12">
+        {aside ? (
+          <div className="min-w-0 text-[length:var(--text-secondary)] wrap-anywhere text-muted">{aside}</div>
+        ) : null}
+        <div className="ml-auto flex flex-wrap justify-end gap-2">{actions}</div>
+      </footer>
+    </div>
+  )
+}
+
 export function Frame({
   actions,
   aside,
@@ -118,44 +138,30 @@ export function Frame({
   mood,
   subtitle,
   title
-}: {
-  actions?: ReactNode
-  aside?: ReactNode
-  children?: ReactNode
+}: WindowProps & {
   mood?: Mood
   subtitle?: ReactNode
   title: string
 }) {
   return (
-    <div className="flex h-full flex-col">
-      <div className="h-11 shrink-0" data-tauri-drag-region />
-      <main className="flex min-h-0 flex-1 flex-col px-12">
-        <header className="flex items-start gap-5">
-          <Mark mood={mood} size={44} />
-          <div className="min-w-0 pt-0.5">
-            <h1 className="display text-[28px] focus:outline-none" tabIndex={-1}>
-              {title}
-            </h1>
-            {subtitle ? (
-              <p className="mt-2 max-w-[36em] text-[15px] leading-snug text-pretty text-muted">
-                {subtitle}
-              </p>
-            ) : null}
-          </div>
-        </header>
-        <div className="-mx-12 mt-7 min-h-0 flex-1 overflow-y-auto px-12 pb-6">{children}</div>
-      </main>
-      <Footer actions={actions} aside={aside} />
-    </div>
-  )
-}
-
-export function Footer({ actions, aside }: { actions?: ReactNode; aside?: ReactNode }) {
-  return (
-    <footer className="flex h-[68px] shrink-0 items-center justify-between gap-4 border-t border-border px-12">
-      <div className="min-w-0 text-[length:var(--text-secondary)] text-muted">{aside}</div>
-      <div className="flex shrink-0 items-center gap-2">{actions}</div>
-    </footer>
+    <InstallerWindow actions={actions} aside={aside}>
+      <header className="flex items-start gap-3 sm:gap-5">
+        <Mark className="max-sm:size-8" mood={mood} />
+        <div className="min-w-0 pt-0.5">
+          <h1 className="display text-[22px] focus:outline-none sm:text-[28px]" tabIndex={-1}>
+            {title}
+          </h1>
+          {subtitle ? (
+            <p className="mt-1 max-w-[36em] leading-snug text-pretty text-muted sm:mt-2 sm:text-[15px]">
+              {subtitle}
+            </p>
+          ) : null}
+        </div>
+      </header>
+      <div className="mt-3 pb-3 sm:-mx-12 sm:mt-7 sm:min-h-0 sm:flex-1 sm:overflow-y-auto sm:px-12 sm:pb-6">
+        {children}
+      </div>
+    </InstallerWindow>
   )
 }
 

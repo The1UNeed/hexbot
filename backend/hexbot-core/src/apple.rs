@@ -1,13 +1,13 @@
 //! Mac apps: Calendar, Reminders, Contacts, Notes, Mail and Messages on a
 //! Mac, and where the Mac is (Location), for bots. Each is a connector the user turns on for each bot in
 //! Settings, Plugins (`apple_calendar`, ...), and each Mac decides which of
-//! its apps bots may use, in Settings, Environments:
+//! its apps bots may use, in Settings, Devices:
 //!
 //! - this computer, when the daemon runs on macOS: `computers.host.mac_apps`
 //!   in config.yaml, set by the owner from any app;
 //! - a user's Mac: its desktop app keeps the switches, asks natively before
 //!   turning one on, and offers them with its computer
-//!   (`hexbot.computers.attach`, `mac_apps`). They sit on Let bots work here.
+//!   (`hexbot.computers.attach`, `mac_apps`). The app can offer them independently of its terminal.
 //!
 //! A bot needs both: the connector, and a Mac that shares the app. It never
 //! needs the Mac as one of its environments: reaching a calendar is not a
@@ -118,7 +118,7 @@ pub(crate) fn host_apps(home: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// This computer's Mac apps as Settings, Environments shows them: `here`, as
+/// This computer's Mac apps as Settings, Devices shows them: `here`, as
 /// the owner sets them from any app.
 pub(crate) fn host_entry(home: &Path) -> Result<Value> {
     Ok(if host_is_mac() {
@@ -181,16 +181,17 @@ pub(crate) fn macs(home: &Path, owner: &str, app: &App) -> Result<Vec<(String, S
 pub(crate) fn pick(
     home: &Path,
     owner: &str,
+    bot: &str,
     app: &App,
     device: Option<&str>,
 ) -> Result<(String, String)> {
-    let macs = macs(home, owner, app)?;
+    let macs = crate::device_access::eligible(home, bot, app.connector, macs(home, owner, app)?)?;
     match device.filter(|d| !d.is_empty()) {
         Some(want) => macs.into_iter().find(|(id, _)| id == want).ok_or_else(|| {
             Error::new(
                 4210,
                 format!(
-                    "{want} doesn't share {} with bots now: it isn't a Mac, Hexbot isn't open there, or the app is off under Mac apps in Settings, Environments. Leave device out to use a Mac that shares it.",
+                    "{want} doesn't share {} with bots now: it isn't a Mac, Hexbot isn't open there, or the app is off under Mac apps in Settings, Devices. Leave device out to use a Mac that shares it.",
                     app.name
                 ),
             )
@@ -199,7 +200,7 @@ pub(crate) fn pick(
             Error::new(
                 4210,
                 format!(
-                    "No Mac shares {} with bots now. The user turns it on under Mac apps in Settings, Environments, on a Mac where Hexbot is open.",
+                    "No Mac shares {} with bots now. The user turns it on under Mac apps in Settings, Devices, on a Mac where Hexbot is open.",
                     app.name
                 ),
             )
@@ -224,12 +225,21 @@ pub(crate) async fn call(
             return Err(Error::new(
                 4302,
                 format!(
-                    "This computer doesn't share {} with bots now. The user turns it on under Mac apps in Settings, Environments.",
+                    "This computer doesn't share {} with bots now. The user turns it on under Mac apps in Settings, Devices.",
                     app.name
                 ),
             ));
         }
-        return run_here(app, action, args).await;
+        crate::device_access::check(home, bot, app.connector, device)?;
+        let activity = machines::activity::start(home, device, bot, app.name, None);
+        let result = run_here(app, action, args).await;
+        activity.complete(&result);
+        let answer = result?;
+        if !host_apps(home)?.iter().any(|a| a == app.id) {
+            return Err(Error::new(4302, "This Mac stopped sharing the app."));
+        }
+        crate::device_access::check(home, bot, app.connector, device)?;
+        return Ok(answer);
     }
     let id = machines::device_id(device)
         .ok_or_else(|| Error::new(4202, format!("unknown device: {device}")))?;

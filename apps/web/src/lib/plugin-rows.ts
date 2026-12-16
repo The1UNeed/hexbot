@@ -7,6 +7,7 @@ import { serverIcon, skillIcon } from './plugin-icons'
 import type {
   AccountProvider,
   ConnectorAccount,
+  DeviceService,
   Plugin,
   PluginsList,
   SkillRequirement
@@ -45,13 +46,13 @@ export const CONNECTOR_SHELVES: { description?: string; id: string; title: strin
   },
   {
     description:
-      "Computer Use sees and uses the screens of each bot's computers, set in Settings, Environments.",
+      "Computer Use sees and uses the screens of each bot's computers, set in Settings, Devices.",
     id: 'computer',
-    title: 'Environments'
+    title: 'Computer Use'
   },
   {
     description:
-      "Your phone and your Macs, while Hexbot is open on them. Each shares only what you turn on there: a phone under This phone in the mobile app's Settings, a Mac under Mac apps in Settings, Environments.",
+      'Open Settings, Devices on your Mac or phone to share an app, calendar or location. Then choose which bots can use it.',
     id: 'devices',
     title: 'On your devices'
   },
@@ -80,6 +81,25 @@ export function isConnected(plugin: Plugin): boolean {
  */
 export function onShelf(plugin: Plugin): boolean {
   return !isConnected(plugin) || (plugin.category === 'devices' && !plugin.bots.length)
+}
+
+/** A shared service is available before its first bot is chosen. Keep saved
+ * grants visible here even when a device is offline or an account needs repair. */
+export function inMyPlugins(plugin: Plugin, services: DeviceService[]): boolean {
+  if (plugin.kind !== 'connector' || plugin.category === 'mcp') {
+    return true
+  }
+
+  if (plugin.bots.length || plugin.waiting_bots?.length) {
+    return true
+  }
+
+  // A device connector can be installed for every bot while no device shares it.
+  if (plugin.category === 'devices') {
+    return services.some(source => source.service === plugin.id)
+  }
+
+  return isConnected(plugin) || Boolean(plugin.ready_bots?.length)
 }
 
 /**

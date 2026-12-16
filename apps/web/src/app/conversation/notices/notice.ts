@@ -9,7 +9,7 @@ import type { MenuItem } from '../../../components/ui/menu'
  * (`NoticeDock`). What belongs to one message (its "Not sent" line, a
  * question card, an approval) stays in the chat.
  */
-export type NoticeTone = 'accent' | 'danger' | 'info' | 'warning'
+export type NoticeTone = 'waiting' | 'danger' | 'info' | 'warning'
 
 export interface NoticeAction {
   label: string
@@ -37,7 +37,7 @@ export interface Notice {
  * you can act on (Retry, Enable) comes before what you can only read, then
  * the newest.
  */
-const RANK: Record<NoticeTone, number> = { accent: 1, danger: 0, info: 3, warning: 2 }
+const RANK: Record<NoticeTone, number> = { waiting: 1, danger: 0, info: 3, warning: 2 }
 
 const actionable = (notice: Notice) => (notice.actions?.length ? 0 : 1)
 

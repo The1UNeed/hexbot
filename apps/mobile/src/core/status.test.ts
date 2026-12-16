@@ -14,6 +14,25 @@ const tool = (partial: Partial<ChatTool>): ChatTool => ({
 })
 
 describe('waitingStatus', () => {
+  it('names a personal computer only during the running step', () => {
+    const live = tool({ name: 'computer_use', computerName: 'MacBook' })
+    expect(waitingStatus({ ...emptyTurn(), tools: [live] }).label).toEqual({
+      verb: 'Computer Use on',
+      object: 'MacBook'
+    })
+    expect(waitingStatus({ ...emptyTurn(), tools: [{ ...live, status: 'ok' }] }).label).toEqual({
+      verb: 'Working…'
+    })
+  })
+
+  it('thinks on send and shows work when opening a busy chat', () => {
+    const sending = { ...emptyTurn(), busy: true }
+    expect(waitingStatus(sending).label.verb).toBe('Thinking…')
+    const reopened = { ...sending, turnAt: 0 }
+    expect(waitingStatus(reopened)).toEqual({ label: { verb: 'Working…' }, mood: 'working' })
+    expect(waitingStatus({ ...reopened, startedFresh: true }).label.verb).toBe('Thinking…')
+  })
+
   it('thinks before anything happens and works between steps', () => {
     expect(waitingStatus(emptyTurn())).toEqual({ label: { verb: 'Thinking…' }, mood: 'thinking' })
     expect(waitingStatus({ ...emptyTurn(), tools: [tool({ status: 'ok' })] })).toEqual({
@@ -41,8 +60,10 @@ describe('waitingStatus', () => {
     ).toEqual({ label: { object: 'notes.md', verb: 'Reading' }, mood: 'reading' })
     // A command is never quoted.
     expect(
-      waitingStatus({ ...emptyTurn(), tools: [tool({ action: 'rm -rf ./x', args: { command: 'rm -rf ./x' } })] })
-        .label
+      waitingStatus({
+        ...emptyTurn(),
+        tools: [tool({ action: 'rm -rf ./x', args: { command: 'rm -rf ./x' } })]
+      }).label
     ).toEqual({ object: 'a command', verb: 'Running' })
   })
 
@@ -53,5 +74,22 @@ describe('waitingStatus', () => {
       mood: 'listening'
     })
     expect(waitingStatus({ ...asking, checking: 'Checking this step' }).label.verb).toBe('Working…')
+    // A question names the bot it asks; one for the user names nobody.
+    const question = (args: Record<string, unknown>) =>
+      waitingStatus(
+        { ...emptyTurn(), tools: [tool({ action: 'Which?', args, name: 'clarify' })] },
+        () => 'Biology'
+      ).label
+    expect(question({ to: '@biology' })).toEqual({ object: 'Biology', verb: 'Asking' })
+    expect(question({})).toEqual({ object: 'you', verb: 'Asking' })
+    // The owner's handle (`local`) is no bot: the question asks you.
+    const forOwner = waitingStatus(
+      {
+        ...emptyTurn(),
+        tools: [tool({ action: 'Which?', args: { to: '@local' }, name: 'clarify' })]
+      },
+      handle => (handle === 'biology' ? 'Biology' : undefined)
+    )
+    expect(forOwner.label).toEqual({ object: 'you', verb: 'Asking' })
   })
 })

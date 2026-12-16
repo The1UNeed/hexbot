@@ -399,6 +399,32 @@ it('shows an empty chat once its history is read', async () => {
   expect(await screen.findByRole('button', { name: /What can you help me/i })).toBeInTheDocument()
   expect(screen.queryByRole('status', { name: "Opening Owl's chat" })).toBeNull()
 })
+it('shows a busy chat before its first bubble and clears it before the sidebar refreshes', async () => {
+  call.mockImplementation((method: string, input: { id?: string }) =>
+    method === 'hexbot.sections.open'
+      ? Promise.resolve({ section: section('old', 'live-old'), busy: true, messages: [] })
+      : reply(method, input)
+  )
+  render(<ConversationColumn />)
+  expect(await screen.findByRole('status', { name: 'Owl is working' })).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Owl' })).toBeNull()
+  act(() => {
+    useBots.setState({
+      byName: {
+        owl: {
+          ...useBots.getState().byName.owl,
+          status: 'working',
+          status_detail: { section_id: 'old' }
+        } as Bot
+      }
+    })
+    useTranscripts.getState().messageStart('live-old')
+  })
+  expect(screen.getByTestId('thinking')).toHaveTextContent('Thinking…')
+  act(() => useTranscripts.getState().messageComplete('live-old', { text: 'Done' }))
+  expect(screen.getByText('Done')).toBeVisible()
+  expect(screen.queryByTestId('thinking')).toBeNull()
+})
 it("shows a failure with nowhere else to show, such as a dream's, in an empty chat", async () => {
   useBots.setState({
     byName: {
@@ -485,19 +511,41 @@ it('renders only the streaming row on each delta, keeping finished rows and Mark
 
   for (let i = 0; i < 5; i++) {
     act(() => useTranscripts.getState().messageDelta('live-old', 'token'))
+    expect(screen.getByText('token'.repeat(i + 1))).toBeVisible()
   }
 
   expect(rowRender).toHaveBeenCalledTimes(5)
   expect(useTranscripts.getState().bySession['live-old']!.messages[0]).toBe(before[0])
   rowRender.mockRestore()
+  act(() => useTranscripts.getState().messageInterim('live-old', '', true))
+  act(() => useTranscripts.getState().messageDelta('live-old', 'Final words'))
+  expect(screen.getAllByText('token'.repeat(5))).toHaveLength(1)
+  expect(screen.getByText('Final words')).toBeVisible()
+  act(() => useTranscripts.getState().messageComplete('live-old', { text: 'Final words.' }))
+  expect(screen.queryByText('Final words')).toBeNull()
+  expect(screen.getAllByText('Final words.')).toHaveLength(1)
 })
 
-it('resets the rendered history window when navigating to another section', async () => {
+function historyViewport(message: HTMLElement) {
+  const viewport = message.closest('.overflow-y-auto') as HTMLDivElement
+  const rows = () => [...viewport.querySelectorAll('[data-search-id]')]
+  const first = rows()[0]!
+  Object.defineProperty(first, 'offsetTop', { get: () => rows().indexOf(first) * 20 })
+  Object.defineProperty(viewport, 'scrollHeight', {
+    configurable: true,
+    get: () => rows().length * 20
+  })
+  Object.defineProperty(viewport, 'clientHeight', { value: 400 })
+
+  return viewport
+}
+
+it('reveals one page per upward scroll and resets the window on navigation', async () => {
   call.mockImplementation((method: string, input: { id?: string }) =>
     method === 'hexbot.sections.open'
       ? Promise.resolve({
           section: section(input.id!, `live-${input.id}`),
-          messages: Array.from({ length: 130 }, (_, i) => ({
+          messages: Array.from({ length: 190 }, (_, i) => ({
             row_id: `r${i}`,
             role: 'assistant',
             text: `${input.id} ${i}`
@@ -507,6 +555,7 @@ it('resets the rendered history window when navigating to another section', asyn
   )
   // Frames wait for the test, so the first one is seen before the page fills in.
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+
   const firstFrame = async (text: string) => {
     await screen.findByText(text)
     // The newest few draw first, so switching paints at once; the page follows.
@@ -514,12 +563,72 @@ it('resets the rendered history window when navigating to another section', asyn
     act(() => void vi.advanceTimersToNextFrame())
     await waitFor(() => expect(screen.getAllByTestId('bot-message')).toHaveLength(60))
   }
+
   const view = render(<ConversationColumn />)
-  await firstFrame('old 129')
-  fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+  await firstFrame('old 189')
+  const viewport = historyViewport(screen.getByText('old 189'))
+  fireEvent.scroll(viewport, { target: { scrollTop: 300 } })
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(60)
+  fireEvent.scroll(viewport, { target: { scrollTop: 50 } })
   expect(screen.getAllByTestId('bot-message')).toHaveLength(120)
+  expect(viewport.scrollTop).toBe(1250)
+  fireEvent.scroll(viewport)
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(120)
+  // At the hard edge there is no scroll event for a pull or Page Up.
+  viewport.scrollTop = 0
+  fireEvent.touchStart(viewport, { touches: [{ clientY: 50 }] })
+  fireEvent.touchMove(viewport, { touches: [{ clientY: 95 }] })
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(180)
+  viewport.scrollTop = 0
+  fireEvent.keyDown(viewport, { key: 'PageUp' })
+  expect(screen.getAllByTestId('bot-message')).toHaveLength(190)
   params = { bot: 'owl', section: 'new' }
   useSections.setState({ byId: { new: section('new') } })
   view.rerender(<ConversationColumn />)
-  await firstFrame('new 129')
+  await firstFrame('new 189')
+})
+
+it('reads one earlier page at a time and keeps the latest scroll position while it loads', async () => {
+  const page = deferred()
+  const reads = () => call.mock.calls.filter(([method]) => method === 'hexbot.sections.history')
+  useConnection.setState({
+    daemon: { one_chat: true, install_id: 'paged', history_pages: true } as DaemonInfo
+  })
+  call.mockImplementation((method: string, input: { id?: string }) => {
+    if (method === 'hexbot.sections.history') {
+      return page.promise
+    }
+
+    return method === 'hexbot.sections.open'
+      ? Promise.resolve({
+          section: section('old', 'live-old'),
+          history_before: 'page-1',
+          messages: Array.from({ length: 60 }, (_, i) => ({
+            role: 'assistant',
+            row_id: `r${i}`,
+            text: `Recent ${i}`
+          }))
+        })
+      : reply(method, input)
+  })
+  render(<ConversationColumn />)
+
+  const viewport = historyViewport(await screen.findByText('Recent 0'))
+  expect(reads()).toHaveLength(0)
+  fireEvent.scroll(viewport, { target: { scrollTop: 50 } })
+  expect(await screen.findByText('Loading earlier messages…')).toBeVisible()
+  expect(reads()[0]?.[1]).toMatchObject({ history_before: 'page-1', history_bytes: 192 * 1024 })
+  fireEvent.scroll(viewport, { target: { scrollTop: 0 } })
+  fireEvent.wheel(viewport, { deltaY: -10 })
+  fireEvent.scroll(viewport, { target: { scrollTop: 200 } })
+  // A reply grew by 120px below the reader, in addition to the 20px prepended above.
+  Object.defineProperty(viewport, 'scrollHeight', { value: 1340 })
+  await act(async () => {
+    page.resolve({ messages: [{ role: 'assistant', row_id: 'first', text: 'First message' }] })
+  })
+  expect(screen.getByText('First message')).toBeVisible()
+  expect(viewport.scrollTop).toBe(220)
+  expect(screen.queryByText('Loading earlier messages…')).toBeNull()
+  fireEvent.scroll(viewport, { target: { scrollTop: 0 } })
+  expect(reads()).toHaveLength(1)
 })

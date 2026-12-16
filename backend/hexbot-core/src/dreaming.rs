@@ -1514,9 +1514,15 @@ impl Dreaming {
             // This ID was just generated for this dream. It has no legacy
             // conversation to import, even when the bot has an older store.
             runtime_store::mark_fresh(&self.home, stored)?;
+            // Only private dreams can consult this bot's existing device grants.
+            let tools: &[&str] = if room.is_some() {
+                &["memory"]
+            } else {
+                &["memory", "hexbot_devices"]
+            };
             let text = self
                 .runtime
-                .run_hidden_restricted(owner, bot, stored, &prompt, &["memory"])
+                .run_hidden_restricted(owner, bot, stored, &prompt, tools)
                 .await?;
             #[cfg(test)]
             snapshot_tests::before_cutoff(&self.home);
@@ -1875,7 +1881,7 @@ impl Dreaming {
         )? {
             return Err(Error::new(
                 4302,
-                "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Environments.",
+                "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Devices.",
             ));
         }
         let supplied = PathBuf::from(script);
@@ -2494,7 +2500,7 @@ fn script_terminal(home: &Path, bot: &str, job: &Value) -> Result<()> {
     {
         return Err(Error::new(
             4302,
-            "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Environments.",
+            "Scheduled scripts run on the computer Hexbot runs on, and this bot can't use its terminal. The user changes that in Settings, Devices.",
         ));
     }
     Ok(())

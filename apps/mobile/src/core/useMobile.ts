@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
-import type { GatewayEvent } from '@hermes/shared'
+import type { ComputerList, Device, DeviceService } from '../../../web/src/lib/types'
+import { type GatewayEvent, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 import { MobileSession, type MobileConnectionState } from './session'
 import {
   activeDaemonId,
@@ -12,9 +13,9 @@ import {
   selectDaemon
 } from './storage'
 import { pair } from './transport'
-import { presentNotice, registerPush } from './push'
+import { presentNotice } from './push'
 import { answerPhone, loadShares, offerPhone, setShare, type PhoneShares } from './phone'
-import { noticeFor, noticeShown, setOnScreen, settleFrom, settled } from './notices'
+import { noteSeen, noticeFor, setOnScreen, settleFrom, settled } from './notices'
 import { parsePairing, normalizeOrigin } from './links'
 import {
   answeredApproval,
@@ -22,6 +23,7 @@ import {
   emptyChat,
   heartbeatMessage,
   historyMessages,
+  isChatVisual,
   isFailedCompletion,
   latestRunEvents,
   mergeTurnTools,
@@ -47,7 +49,7 @@ import {
 import { forgetChats, loadChat, loadIndex, saveChat, type DiskIndex } from './chat-disk'
 import { mergeAsked, reduceRoom, restoreRoom, roomChat, roomMessage } from './room-chat'
 import { ALL_LISTS, listsFor, type ListPart } from './list-refresh'
-import { attachmentPrompt, unknownMethod } from './chat-send'
+import { attachmentPrompt, MissingAttachment, UnconfirmedSend, unknownMethod } from './chat-send'
 import { addNotice, type ComputersListed, latestReads } from './computer'
 import {
   applyReactions,
@@ -88,6 +90,7 @@ import type {
   SavedDaemon,
   Rpc
 } from './types'
+import { ClearedWaits } from '../../../web/src/lib/cleared-waits'
 import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
 import { voiceInstalled, voiceOn, type VoiceStatus } from '../../../web/src/lib/voice'
@@ -95,6 +98,10 @@ export type { ChatRoute }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** A room opens at its latest events and pages back this many at a time. */
 const ROOM_PAGE = 200
+const startsCard = (type: string) => type === 'approval.request' || type === 'clarify.request'
+const endsCard = (type: string) =>
+  type === 'approval.resolved' || type === 'approval.expire' ||
+  type === 'clarify.resolved' || type === 'clarify.expire'
 /** A bot posted on its own: its heartbeat, or a check-in on a daemon from before it. */
 const postedOnItsOwn = (type: string) =>
   type === 'hexbot.heartbeat.message' || type === 'hexbot.checkins.message'
@@ -142,6 +149,8 @@ export function useMobile() {
   const [settings, setSettings] = useState<Settings | null>(null)
   /** The bots' shared computer, once something shows it; events keep it current. */
   const [computer, setComputer] = useState<ComputerStatus | null>(null)
+  const [devices, setDevices] = useState<Device[] | null>(null)
+  const [deviceServices, setDeviceServices] = useState<DeviceService[]>([])
   const [computers, setComputersState] = useState<Computer[] | null>(null)
   // Whether something showed the computers, so a change reads them again.
   const computersShown = useRef(false)
@@ -168,9 +177,11 @@ export function useMobile() {
     // Shown even when it fails, so a change reads it again.
     computersShown.current = true
     try {
-      const result = await rpc<{ computers: Computer[] }>('hexbot.computers.list')
+      const result = await rpc<ComputerList>('hexbot.computers.list')
       if (latest()) {
         setComputersState(result.computers)
+        setDevices(result.devices ?? null)
+        setDeviceServices(result.services ?? [])
         setComputersListed('listed')
       }
       return result.computers
@@ -228,7 +239,15 @@ export function useMobile() {
   }, [])
   /** A profile or settings page is over the open chat, so what lands there is unseen. */
   const chatCovered = useRef(false)
+  const canSeeChat = () =>
+    !chatCovered.current &&
+    AppState.currentState === 'active' &&
+    session.current?.client.connectionState === 'open' &&
+    session.current.client.linkState !== 'down'
   const liveId = useRef<string | null>(null)
+  // The home list can be on screen while another client answers a card.
+  const pendingCards = useRef(new Map<string, Set<string>>())
+  const cleared = useRef(new ClearedWaits())
   // Live events for the open session's current in-flight turn, preserved across same-section reloads.
   const liveTurnEvents = useRef<{ sessionId: string; events: GatewayEvent[] } | null>(null)
   // A reconnect cannot restore an old owner row until canonical lookup succeeds.
@@ -237,8 +256,8 @@ export function useMobile() {
   const loadingEvents = useRef<GatewayEvent[] | null>(null)
   const loadingForSection = useRef<string | null>(null)
   const pendingSectionEvents = useRef<{ sectionId: string; events: GatewayEvent[] } | null>(null)
-  // Completed asks awaiting stored history confirmation, scoped by section so superseding reloads keep them.
-  const pendingAsksBySection = useRef(new Map<string, ChatTool[]>())
+  // Keep completed asks and visuals across superseding reads until history confirms them.
+  const pendingToolsBySection = useRef(new Map<string, ChatTool[]>())
   // Live turns and completing asks for any room behind an open peer thread, kept current while away so Back preserves them.
   const roomLiveByRoom = useRef(
     new Map<string, { lastSeq: number; room: Room; state: ChatState }>()
@@ -272,14 +291,6 @@ export function useMobile() {
   const phoneSharesRef = useRef(phoneShares)
   phoneSharesRef.current = phoneShares
   const phoneLoaded = useRef<Promise<PhoneShares> | null>(null)
-  if (!phoneLoaded.current) phoneLoaded.current = loadShares()
-  // Settings shows what was saved before any daemon answers, offline too.
-  useEffect(() => {
-    const loading = phoneLoaded.current
-    void loading?.then(shares => {
-      if (phoneLoaded.current === loading) setPhoneShares(shares)
-    })
-  }, [])
   /**
    * Files uploaded here for a message that was not sent, by session: their
    * ids, or `all` on a daemon from before `attachments.remove`.
@@ -381,23 +392,41 @@ export function useMobile() {
       throw new Error('The selected daemon changed. Retry on this daemon.')
     return value as never
   }, [])
+  /**
+   * Whether the daemon is still the one selected now. Taken when a question
+   * opens and checked on its answer, so a switch to another daemon meanwhile
+   * sends nothing there.
+   */
+  const sameSession = useCallback(() => {
+    const at = session.current
+    return () => session.current === at
+  }, [])
   // Offers what this phone shares on the connection up now; a daemon from
   // before phones refuses, and the phone simply shares nothing there.
   const offerSharesRef = useRef(async () => {})
   offerSharesRef.current = async () => {
-    const shares = await (phoneLoaded.current ?? loadShares())
+    const current = session.current
+    const loading = phoneLoaded.current
+    if (!loading) return
+    const shares = await loading
+    if (current !== session.current || loading !== phoneLoaded.current) return
+    phoneSharesRef.current = shares
     setPhoneShares(shares)
-    if (!shares.calendar && !shares.location) return
+    if (!Object.values(shares).some(Boolean)) return
     await offerPhone(rpc, shares).catch(() => undefined)
   }
   const setPhoneShare = useCallback(
     async (what: keyof PhoneShares, on: boolean) => {
       // From what was saved, even before it reached the screen, and after
       // any change still being made, so two quick ones both count.
-      const before = phoneLoaded.current ?? loadShares()
-      const change = before.then(saved => setShare(what, on, saved))
+      const connection = session.current
+      const pairing = connection?.daemon.deviceId
+      if (!pairing || !connection) throw new Error('Connect this phone first.')
+      const before = phoneLoaded.current ?? loadShares(pairing)
+      const change = before.then(saved => setShare(what, on, saved, pairing))
       phoneLoaded.current = change.catch(() => before)
       const next = await change
+      if (connection !== session.current) return
       phoneSharesRef.current = next
       setPhoneShares(next)
       if (session.current?.client.connectionState === 'open')
@@ -473,6 +502,7 @@ export function useMobile() {
       const want = (part: ListPart | 'info') =>
         part === 'info' ? !parts : !parts || parts.has(part)
       if (want('bots') || want('settings')) clearModels()
+      if (want('bots')) cleared.current = new ClearedWaits()
       const sequence = ++refreshSequence.current
       if (!parts) infoRead.current = sequence
       const asked = (parts ?? new Set(ALL_LISTS)) as ReadonlySet<ListPart>
@@ -538,7 +568,7 @@ export function useMobile() {
         return change ? { ...row, ...change.patch } : row
       }
       if (fresh.bots) {
-        const next = fresh.bots.map(bot => overlay(`bot:${bot.name}`, bot))
+        const next = fresh.bots.map(bot => overlay(`bot:${bot.name}`, cleared.current.apply(bot)))
         botsRef.current = next
         setBots(next)
         prefetchRef.current(next)
@@ -632,6 +662,47 @@ export function useMobile() {
     },
     []
   )
+  // A read lists all pending IDs but replays only one approval. Events during the read win.
+  const restorePending = useCallback((sessionId: string, ids: string[], events: GatewayEvent[]) => {
+    const pending = new Set(ids)
+    for (const event of events) {
+      if (event.session_id !== sessionId) continue
+      const id = (event.payload as { request_id?: string } | undefined)?.request_id
+      if (!id) continue
+      if (startsCard(event.type)) pending.add(id)
+      else if (endsCard(event.type)) pending.delete(id)
+    }
+    if (pending.size) {
+      cleared.current.resume(sessionId)
+      pendingCards.current.set(sessionId, pending)
+    } else pendingCards.current.delete(sessionId)
+  }, [])
+  const observedFinish = useRef<Section['done_at']>(null)
+  const readOnResume = useRef(false)
+  /** A phone can wake before the socket resumes. Recheck visibility then,
+   * using only the latest message actually shown in the open chat or room. */
+  const readOpenChat = useCallback(() => {
+    const target = routeRef.current
+    readOnResume.current = session.current?.client.linkState === 'down'
+    if (!target || !canSeeChat()) return
+    if (target.kind === 'room') {
+      const id = target.room.id
+      const seq = roomEvents.current.at(-1)?.seq
+      if (!seq) return
+      void rpc('hexbot.rooms.mark_read', { id, seq }).catch(() => {})
+      setRooms(list => {
+        const room = list.find(r => r.id === id)
+        if (!room?.unread_count || (room.unread_seq ?? 0) > seq) return list
+        return list.map(r => r === room ? { ...r, unread_count: 0 } : r)
+      })
+      return
+    }
+    if (target.section.id !== readIdRef.current) return
+    // A reconnect can replay this request after a different reply has arrived.
+    const done_at = observedFinish.current
+    if (done_at !== null)
+      void rpc('hexbot.sections.mark_read', { id: target.section.id, done_at: done_at ?? null }).catch(() => {})
+  }, [rpc])
   const syncRoom = useCallback(
     async (id: string) => {
       const sequence = ++openSequence.current
@@ -668,6 +739,10 @@ export function useMobile() {
         setHasEarlier((events[0]?.seq ?? 1) > 1)
         const buffered = loadingEvents.current ?? []
         loadingEvents.current = null
+        for (const turn of room.turns ?? []) {
+          if (turn.live_session_id && turn.pending_requests)
+            restorePending(turn.live_session_id, turn.pending_requests, buffered)
+        }
         const base = restoreRoom(room, events)
         const cached = roomLiveByRoom.current.get(id)
         roomLiveByRoom.current.delete(id)
@@ -733,9 +808,7 @@ export function useMobile() {
         const updated = { kind: 'room' as const, room }
         routeRef.current = updated
         setRoute(updated)
-        if (events.length)
-          void rpc('hexbot.rooms.mark_read', { id, seq: events.at(-1)!.seq }).catch(() => {})
-          setRooms(list => list.map(r => (r.id === id && r.unread_count ? { ...r, unread_count: 0 } : r)))
+        readOpenChat()
       } finally {
         if (sequence === openSequence.current) {
           loadingEvents.current = null
@@ -744,19 +817,21 @@ export function useMobile() {
         }
       }
     },
-    [rpc]
+    [rpc, readOpenChat, restorePending]
   )
   type SectionOpenResult = HistoryRead & {
     section: Section
     busy?: boolean
     asks?: import('./types').RoomTurnAsk[]
     pending_clarify?: Record<string, unknown>
+    pending_requests?: string[]
   }
   type PreloadedSection = {
     capture: { events: GatewayEvent[] }
     cursor?: string
     result?: SectionOpenResult
   }
+  const retryHistory = useRef<(() => void) | null>(null)
   const syncChat = useCallback(
     async (initialFailure: string | null = null, preloaded?: PreloadedSection) => {
       const target = routeRef.current
@@ -764,6 +839,21 @@ export function useMobile() {
       if (target.kind === 'room') return syncRoom(target.room.id)
       if (ownerPending.current) return
       let failure: string | null = initialFailure
+      // Only the latest read of this chat can request a catch-up. A short
+      // reconnect can run it early, or resume one deferred while offline.
+      const catchUp = (sequence: number, delay: number) => {
+        const retry = () => {
+          if (retryHistory.current !== retry || session.current?.client.linkState === 'down') return
+          retryHistory.current = null
+          if (sequence !== openSequence.current) return
+          const current = routeRef.current
+          void syncChatRef.current(failure).catch(e => {
+            if (routeRef.current === current) setError(errorText(e))
+          })
+        }
+        retryHistory.current = retry
+        setTimeout(retry, delay)
+      }
       const sameLive = liveId.current
       const sameLoading = loadingForSection.current === target.section.id
       const priorBuffered = sameLoading ? (loadingEvents.current ?? []) : []
@@ -867,12 +957,16 @@ export function useMobile() {
             return events
           }
           const replay = replayChat(snapshot, sessionEvents)
-          const replayedAsks = Object.values(replay.state.completingAsks ?? {}).flat()
-          if (replayedAsks.length) {
-            const existing = pendingAsksBySection.current.get(target.section.id) ?? []
-            pendingAsksBySection.current.set(
+          if (replay.reread) setReadId(null)
+          const replayedTools = [
+            ...Object.values(replay.state.completingAsks ?? {}).flat(),
+            ...(replay.state.completingVisuals ?? [])
+          ]
+          if (replayedTools.length) {
+            const existing = pendingToolsBySection.current.get(target.section.id) ?? []
+            pendingToolsBySection.current.set(
               target.section.id,
-              mergeTurnTools(existing, replayedAsks)
+              mergeTurnTools(existing, replayedTools)
             )
           }
           failure = replay.state.error
@@ -895,6 +989,7 @@ export function useMobile() {
           ? { sessionId: restoredLiveId, events: tailAfterComplete(sessionEvents) }
           : null
         let restored = { ...replay.state, error: failure }
+        observedFinish.current = result.section.done_at
         // Heartbeat messages that arrived while it loaded carry no session; match the section.
         for (const event of loadingEvents.current ?? []) {
           const p = (event.payload ?? {}) as Record<string, unknown>
@@ -903,8 +998,10 @@ export function useMobile() {
             p.section_id === target.section.id &&
             typeof p.row_id === 'string' &&
             typeof p.text === 'string'
-          )
+          ) {
             restored = heartbeatMessage(restored, p.row_id, p.text)
+            if (typeof p.timestamp === 'number') observedFinish.current = p.timestamp
+          }
         }
         // What arrived during the read is on screen but not in its rows.
         const missed = (loadingEvents.current ?? []).some(
@@ -912,6 +1009,17 @@ export function useMobile() {
             event.session_id === restoredLiveId ||
             (postedOnItsOwn(event.type) &&
               (event.payload as Record<string, unknown> | undefined)?.section_id === target.section.id)
+        )
+        const pending =
+          result.pending_requests ??
+          [...restored.questions, ...restored.approvals.filter(card => !card.decision)].map(
+            card => card.requestId
+          )
+        const buffered = loadingEvents.current ?? []
+        restorePending(
+          restoredLiveId,
+          pending,
+          attempt === 0 && preloaded?.result ? [...preloadedEvents, ...buffered] : buffered
         )
         loadingEvents.current = null
         loadingForSection.current = null
@@ -922,25 +1030,27 @@ export function useMobile() {
         liveId.current = restoredLiveId
         setChat(previous => {
           const sameSection = readIdRef.current === target.section.id || sameLive === restoredLiveId
-          const priorAsks = sameSection
+          const priorTools = sameSection
             ? [
                 ...(previous.completingAsks?.[target.section.bot] ?? []),
-                ...(previous.completingAsks?.[''] ?? [])
+                ...(previous.completingAsks?.[''] ?? []),
+                ...(previous.completingVisuals ?? [])
               ]
             : []
-          const sectionPending = pendingAsksBySection.current.get(target.section.id) ?? []
+          const sectionPending = pendingToolsBySection.current.get(target.section.id) ?? []
           const remaining = unconfirmedTurnTools(
-            mergeTurnTools(priorAsks, sectionPending),
+            mergeTurnTools(priorTools, sectionPending),
             restored.messages
           )
-          if (remaining.length) pendingAsksBySection.current.set(target.section.id, remaining)
-          else pendingAsksBySection.current.delete(target.section.id)
+          if (remaining.length) pendingToolsBySection.current.set(target.section.id, remaining)
+          else pendingToolsBySection.current.delete(target.section.id)
+          const asks = remaining.filter(t => t.name === 'message_bot')
           return {
             ...restored,
-            completingAsks: remaining.length ? { [target.section.bot]: remaining } : {}
+            completingVisuals: remaining.filter(isChatVisual),
+            completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
         })
-        setReadId(target.section.id)
         // A daemon from before one chat names no purpose; keep the one the list marked.
         const section =
           'purpose' in result.section
@@ -949,8 +1059,18 @@ export function useMobile() {
         const newRoute: ChatRoute = { ...target, section }
         routeRef.current = newRoute
         setRoute(newRoute)
-        void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
+        if (replay.reread) catchUp(sequence, 250)
+        else {
+          setReadId(target.section.id)
+          readOpenChat()
+        }
         return
+        } catch (error) {
+          if (sequence !== openSequence.current) return
+          if (readIdRef.current !== null || !/timeout|timed out|websocket closed/i.test(errorText(error)))
+            throw error
+          catchUp(sequence, 1000)
+          return
         } finally {
           if (!retrying && sequence === openSequence.current) {
             loadingEvents.current = null
@@ -959,7 +1079,7 @@ export function useMobile() {
           }
         }
     }
-  }, [rpc, syncRoom])
+  }, [rpc, syncRoom, readOpenChat, setReadId, restorePending])
   const syncChatRef = useRef(syncChat)
   syncChatRef.current = syncChat
   /**
@@ -1056,37 +1176,34 @@ export function useMobile() {
   }
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
-  /** Marks the open chat read while it is on screen: the app in front, no page over it. */
-  const readOpenChat = useCallback(() => {
-    const target = routeRef.current
-    if (target?.kind !== 'section' || chatCovered.current || AppState.currentState !== 'active')
-      return
-    void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
-  }, [rpc])
   /** The conversation on screen, a section or room id; null under a page or on the list. */
   const onScreenId = () => {
     const target = routeRef.current
-    if (!target || chatCovered.current) return null
+    if (!target || !canSeeChat()) return null
+    if (target.kind === 'section' && target.section.id !== readIdRef.current) return null
     return target.kind === 'section' ? target.section.id : target.room.id
   }
-  useEffect(() => setOnScreen(onScreenId()), [route])
+  useEffect(() => setOnScreen(onScreenId()), [route, readId, connection, connects])
   /** A page went over the open chat, or came off it; what landed meanwhile is seen now. */
   const setChatCovered = useCallback(
     (covered: boolean) => {
       if (chatCovered.current === covered) return
       chatCovered.current = covered
       setOnScreen(onScreenId())
-      if (covered) return
-      readOpenChat()
-      const target = routeRef.current
-      const seq = roomEvents.current.at(-1)?.seq
-      if (target?.kind === 'room' && seq)
-        void rpc('hexbot.rooms.mark_read', { id: target.room.id, seq }).catch(() => {})
+      if (!covered) readOpenChat()
     },
-    [readOpenChat, rpc]
+    [readOpenChat]
   )
-  const readRef = useRef(readOpenChat)
-  readRef.current = readOpenChat
+  // Clear the dot with the last card, before the batched list refresh.
+  const finishCard = useCallback((sessionId: string, requestId: string, sectionId?: string) => {
+    const pending = pendingCards.current.get(sessionId)
+    // A new connection can see an answer without knowing the other requests.
+    if (!pending?.delete(requestId) || pending.size) return
+    pendingCards.current.delete(sessionId)
+    const waits = cleared.current
+    waits.add(sessionId, sectionId)
+    setBots(list => list.map(waits.apply))
+  }, [])
   const onEvent = useCallback(
     (event: GatewayEvent) => {
       if (threadLookupCapture.current && !replayingRoom.current)
@@ -1102,7 +1219,13 @@ export function useMobile() {
           session.current === asked
             ? rpc(method, params, timeoutMs, options)
             : Promise.reject(new Error('The selected daemon changed.'))
-        if (p.kind === 'phone') void answerPhone(reply, p, phoneSharesRef.current).catch(() => undefined)
+        if (p.kind === 'phone') {
+          const current = (): PhoneShares =>
+            AppState.currentState === 'active' && session.current === asked
+              ? phoneSharesRef.current
+              : { calendar: false, location: false }
+          void answerPhone(reply, p, current(), current).catch(() => undefined)
+        }
         return
       }
       // A message for a conversation not on screen pops up now, while the app is
@@ -1113,10 +1236,8 @@ export function useMobile() {
           rooms: roomsRef.current,
           open: onScreenId()
         })
-        if (notice) {
-          noticeShown(notice.section ?? notice.room ?? '')
-          void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
-        }
+        noteSeen(event, notice)
+        if (notice) void presentNotice(notice, activeRef.current?.deviceId ?? null).catch(() => undefined)
       }
       // A room's count goes up as its messages land past what its list counted.
       if (
@@ -1142,6 +1263,17 @@ export function useMobile() {
             )
           )
       }
+      const sessionId = event.session_id
+      if (!replayingRoom.current && sessionId && typeof p.request_id === 'string') {
+        if (startsCard(event.type)) {
+          cleared.current.resume(sessionId)
+          const pending = pendingCards.current.get(sessionId) ?? new Set<string>()
+          pending.add(p.request_id)
+          pendingCards.current.set(sessionId, pending)
+        } else if (endsCard(event.type)) {
+          finishCard(sessionId, p.request_id, typeof p.section_id === 'string' ? p.section_id : undefined)
+        }
+      }
       // A card settled anywhere drops its kept edits, whatever is on screen.
       if (
         (event.type === 'approval.resolved' || event.type === 'approval.expire') &&
@@ -1149,6 +1281,8 @@ export function useMobile() {
       )
         forgetUnsentDraft(p.request_id)
       // A computer came online, went away or changed bots: read them again if shown.
+      if (event.type === 'hexbot.connectors.changed' && computersShown.current)
+        void readComputers().catch(() => {})
       if (event.type === 'hexbot.computers.changed') {
         if (computersShown.current) void readComputers().catch(() => {})
         return
@@ -1227,6 +1361,16 @@ export function useMobile() {
         }
       }
       if (loadingEvents.current) {
+        // These replies won't be visible until history arrives. A timeout
+        // must not let the next live reply acknowledge them in the meantime.
+        if (
+          target?.kind === 'section' &&
+          ((event.type === 'message.complete' && event.session_id === liveId.current) ||
+            (postedOnItsOwn(event.type) && p.section_id === target.section.id))
+        ) {
+          setReadId(null)
+          changed.current.add(target.section.id)
+        }
         loadingEvents.current.push(event)
         return
       }
@@ -1236,11 +1380,8 @@ export function useMobile() {
           const incoming = p.event as RoomEvent
           if (!incoming || roomEvents.current.some(e => e.seq === incoming.seq)) return
           roomEvents.current.push(incoming)
-          // Read as it lands, unless a page or another chat covers the room.
-          if (!chatCovered.current)
-            void rpc('hexbot.rooms.mark_read', { id: target.room.id, seq: incoming.seq }).catch(
-              () => {}
-            )
+          // A log refresh acknowledges its buffered events together.
+          if (!replayingRoom.current) readOpenChat()
         }
         setChat(c =>
           reduceRoom(
@@ -1260,8 +1401,8 @@ export function useMobile() {
             const [id, text] = [p.row_id, p.text]
             changed.current.add(target.section.id)
             setChat(c => heartbeatMessage(c, id, text))
-            // Seen as it arrived, so it is read.
-            void rpc('hexbot.sections.mark_read', { id: target.section.id }).catch(() => {})
+            observedFinish.current = typeof p.timestamp === 'number' ? p.timestamp : undefined
+            readOpenChat()
           }
           return
         }
@@ -1280,16 +1421,17 @@ export function useMobile() {
         } else {
           liveTurnEvents.current = { sessionId: event.session_id, events: [event] }
         }
-        // Read as it lands on screen, so the daemon does not wake this phone about it.
-        if (event.type === 'message.complete') readOpenChat()
         if (
           event.type === 'message.complete' &&
           (straddling.current === event.session_id || Boolean(target.section.peer_bot))
         ) {
           // Part of this turn was already in the history, or an out-of-band peer question
           // preceded this reply; re-read history so both question and reply stay separated,
-          // keeping completed ask chips visible under the same key until history confirms them.
+          // keeping completed asks and visuals visible until history confirms them.
           straddling.current = null
+          // The old rows stay on screen until the new history arrives. A
+          // suspension or a failed read in the meantime must keep the push.
+          setReadId(null)
           const failed = typeof p.error === 'string' ? p.error : null
           setChat(c => {
             const turnId =
@@ -1300,20 +1442,21 @@ export function useMobile() {
               !turnId && c.startedFresh && c.turnAt !== undefined ? c.turnAt : undefined
             const freshExchange = !turnId && c.startedFresh ? c.freshExchange : undefined
             const failedTurn = isFailedCompletion(p, c.error)
-            const finishedAsks = settleTurnTools(
-              c.tools.filter(t => t.name === 'message_bot'),
+            const finishedTools = settleTurnTools(
+              c.tools.filter(t => t.name === 'message_bot' || isChatVisual(t)),
               failedTurn,
               turnId,
               freshAfter,
               freshExchange
             )
-            if (finishedAsks.length) {
-              const sectionPending = pendingAsksBySection.current.get(target.section.id) ?? []
-              pendingAsksBySection.current.set(
+            if (finishedTools.length) {
+              const sectionPending = pendingToolsBySection.current.get(target.section.id) ?? []
+              pendingToolsBySection.current.set(
                 target.section.id,
-                mergeTurnTools(sectionPending, finishedAsks)
+                mergeTurnTools(sectionPending, finishedTools)
               )
             }
+            const finishedAsks = finishedTools.filter(t => t.name === 'message_bot')
             const existingAsks = c.completingAsks?.[target.section.bot] ?? []
             const completingAsks = finishedAsks.length
               ? {
@@ -1324,6 +1467,7 @@ export function useMobile() {
             return {
               ...reduceChat(c, event),
               messages: c.messages,
+              completingVisuals: mergeTurnTools(c.completingVisuals ?? [], finishedTools.filter(isChatVisual)),
               ...(completingAsks && { completingAsks })
             }
           })
@@ -1331,9 +1475,14 @@ export function useMobile() {
           return
         }
         setChat(c => reduceChat(c, event))
+        // Read as it lands on screen, so the daemon does not wake this phone about it.
+        if (event.type === 'message.complete') {
+          observedFinish.current = typeof p.done_at === 'number' ? p.done_at : undefined
+          readOpenChat()
+        }
       }
     },
-    [rpc, readOpenChat]
+    [rpc, readOpenChat, setReadId, finishCard]
   )
   // A bot's own chat keeps reactions, on a daemon that has them. Read once its
   // history shows and after every reconnect; another chat starts with none.
@@ -1407,13 +1556,24 @@ export function useMobile() {
       session.current?.stop()
       setError(null)
       setActive(daemon)
+      // Each pairing needs its own consent, including after a re-pair.
+      phoneSharesRef.current = { calendar: false, location: false }
+      setPhoneShares(phoneSharesRef.current)
+      const loading = loadShares(daemon.deviceId)
+      phoneLoaded.current = loading
+      void loading.then(shares => {
+        if (phoneLoaded.current === loading) setPhoneShares(shares)
+      })
       setComputer(null)
       setComputersState(null)
+      setDevices(null)
+      setDeviceServices([])
       setComputerNotices([])
       computersRead.drop()
       setComputersListed('loading')
       computersShown.current = false
       setBots([])
+      pendingCards.current.clear()
       setRooms([])
       setSections([])
       setInfo(null)
@@ -1429,7 +1589,7 @@ export function useMobile() {
       onDisk.current = new Set()
       disk.current = { daemon: daemon.id, index: loadIndex(daemon.id) }
       prefetched.current.clear()
-      pendingAsksBySection.current.clear()
+      pendingToolsBySection.current.clear()
       roomLiveByRoom.current.clear()
       sectionLiveBySection.current.clear()
       openSequence.current++
@@ -1474,6 +1634,7 @@ export function useMobile() {
           cancelNavigation()
           roomLiveByRoom.current.clear()
           sectionLiveBySection.current.clear()
+          pendingCards.current.clear()
           named.current.clear()
           prefetched.current.clear()
           const generation = navigation.current
@@ -1511,7 +1672,6 @@ export function useMobile() {
             if (botsRef.current.some(b => b.status === 'stopped')) {
               void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)
             }
-            void registerPush(rpc, daemon.deviceId).catch(() => undefined)
             void offerSharesRef.current()
           } catch (error) {
             if (current()) setError(errorText(error))
@@ -1524,11 +1684,13 @@ export function useMobile() {
         link => {
           if (session.current !== next || !mounted.current) return
           linkChanged(link)
-          // A new socket: the daemon let go of the old one's media links, so an
-          // open player asks for new ones. Nothing else is read again. What
-          // this phone shares went with the old socket, so it is offered again.
+          if (link === 'down') setOnScreen(null)
+          // Renew media links and phone shares on the new socket. Only
+          // retry history if the open chat missed a reply or timed out.
           if (link === 'up') {
             setConnects(count => count + 1)
+            retryHistory.current?.()
+            if (readOnResume.current) readOpenChat()
             void offerSharesRef.current()
           }
         }
@@ -1538,7 +1700,7 @@ export function useMobile() {
       await selectDaemon(daemon.id)
       await next.connect()
     },
-    [onEvent, releaseStaged, clearModels, cancelNavigation, leave, setReturn]
+    [onEvent, releaseStaged, clearModels, cancelNavigation, leave, setReturn, readOpenChat]
   )
   useEffect(() => {
     mounted.current = true
@@ -1555,12 +1717,15 @@ export function useMobile() {
         settleFrom()
         const alreadyOpen = session.current?.client.connectionState === 'open'
         void session.current?.connect().catch(e => setError(errorText(e)))
-        readRef.current()
+        setOnScreen(onScreenId())
+        if (alreadyOpen) readOpenChat()
         if (alreadyOpen && botsRef.current.some(b => b.status === 'stopped')) {
           void rpc('hexbot.providers.check_recovery', {}).catch(() => undefined)
         }
+      } else {
+        setOnScreen(null)
+        if (state === 'background') session.current?.suspend()
       }
-      else if (state === 'background') session.current?.suspend()
     })
     return () => {
       mounted.current = false
@@ -1571,12 +1736,17 @@ export function useMobile() {
       session.current?.stop()
       if (refreshTimer.current) clearTimeout(refreshTimer.current)
     }
-  }, [activate])
+  }, [activate, readOpenChat])
   const accept = useCallback(
     async (result: { daemon: SavedDaemon; token: string }) => {
-      await saveDaemon(result.daemon, result.token)
+      const daemon = result.daemon
+      const saved = (await loadDaemons()).find(
+        d => d.origin === daemon.origin && d.deviceId && d.deviceId === daemon.deviceId
+      )
+      const next = saved ? { ...daemon, id: saved.id } : daemon
+      await saveDaemon(next, result.token)
       setSaved(await loadDaemons())
-      await activate(result.daemon, result.token)
+      await activate(next, result.token)
     },
     [activate]
   )
@@ -1914,16 +2084,33 @@ export function useMobile() {
     input: string,
     hasAttachments = false,
     attachments?: string[],
-    files?: ChatMessage['attachments']
+    files?: ChatMessage['attachments'],
+    retryId?: string
   ) => {
     const text = attachmentPrompt(input, hasAttachments)
     const target = routeRef.current
     if (!target || !text) throw new Error('Enter a message or attach a file.')
     if (target.kind === 'section' && (target.section.peer_bot || !liveId.current))
       throw new Error('Open your chat before sending.')
-    const messageId = Crypto.randomUUID()
+    const stillSelected = sameSession()
+    const here = () =>
+      stillSelected() && routeRef.current && routeId(routeRef.current) === routeId(target)
+    const messageId = retryId ?? Crypto.randomUUID()
     // A daemon with transcript identity keys the message, so Recall can name it.
-    const inputId = infoRef.current?.transcript_identity ? messageId : undefined
+    const inputId =
+      target.kind === 'room' || infoRef.current?.transcript_identity ? messageId : undefined
+    // The original broadcast or a history read can beat the missing answer.
+    const landed = () =>
+      target.kind === 'room'
+        ? roomEvents.current.some(e => e.kind === 'message.user' && e.payload.input_id === messageId)
+        : heldRows(target.section.id)?.rows.some(
+            row => (row as { input_id?: string } | null)?.input_id === messageId
+          )
+    setError(null)
+    if (retryId && landed()) {
+      setChat(c => ({ ...c, error: null }))
+      return
+    }
     setChat(c => ({
       ...c,
       busy: true,
@@ -1944,16 +2131,25 @@ export function useMobile() {
           : c.messages
     }))
     try {
-      if (target.kind === 'room') await rpc('hexbot.rooms.send', { id: target.room.id, text })
-      else {
+      if (target.kind === 'room') {
+        const id = target.room.id
+        const { event } = await rpc<{ event: RoomEvent }>('hexbot.rooms.send', {
+          id,
+          text,
+          input_id: inputId
+        })
+        // A duplicate acknowledgement is not broadcast a second time.
+        if (here() && event && !roomEvents.current.some(e => e.seq === event.seq))
+          eventRef.current({ type: 'hexbot.rooms.event', payload: { room_id: id, event } })
+      } else {
         if (!liveId.current) throw new Error('Open this thread again before sending.')
         const sessionId = liveId.current
         await rpc('prompt.submit', {
           session_id: sessionId,
           text,
           attachments,
-          // A reply in progress stops first, so this message goes next.
-          interrupt: true,
+          // A retry may be the very reply that is running.
+          interrupt: !retryId,
           ...(inputId && { input_id: inputId })
         })
         // The message took the files it names; any others staged here stay tracked.
@@ -1964,17 +2160,30 @@ export function useMobile() {
         } else unsent.current.delete(sessionId)
       }
     } catch (e) {
-      // Another app cleared this thread's files after they were uploaded.
-      const error = /attachment not found/i.test(errorText(e))
-        ? new Error('A file was removed from the daemon before sending. Send again.')
-        : e
+      if (!here()) throw e
+      if (inputId && landed()) return
+      const detail = errorText(e)
+      const code = (e as { code?: number } | null)?.code
+      const reserved = code === 4202 && /already reserved/i.test(detail)
+      if (reserved && retryId) {
+        await syncChatRef.current().catch(() => {})
+        if (!here()) throw e
+        if (landed()) return
+      }
+      const missing = /attachment not found(?:: ([^;\s]+))?/i.exec(detail)
+      const error = missing
+        ? new MissingAttachment(missing[1])
+        : inputId && (retryId || reserved || code === undefined || code === 5200)
+          ? new UnconfirmedSend(inputId, reserved ? 'Waiting for the bot to take your message.' : detail)
+          : e
       setChat(c => ({
         ...c,
         messages: c.messages.filter(m => m.id !== messageId),
         // A refused follow-up leaves a reply that is still running as it was.
         busy:
           target.kind === 'room' ? Object.keys(c.turns).length > 0 : c.turnAt !== undefined,
-        error: errorText(error)
+        // An unconfirmed send's notice stays with its returned draft.
+        error: error instanceof UnconfirmedSend ? null : errorText(error)
       }))
       throw error
     }
@@ -1994,7 +2203,8 @@ export function useMobile() {
         page = await rpc<HistoryRead>('hexbot.sections.history', {
           id,
           history_before: before,
-          history_limit: rows
+          history_limit: rows,
+          ...(rows === OPEN_ROWS && { history_bytes: SCROLL_HISTORY_BYTES })
         })
       } catch (e) {
         // The chat changed under it, such as a message taken back: read it again.
@@ -2119,6 +2329,7 @@ export function useMobile() {
       throw new Error(draftAnswerError(errorText(e), answer.mail_action, pending.form.service_name))
     })
     // The card stays with its answer, as the daemon's approval.resolved says too.
+    finishCard(pending.sessionId, requestId)
     const answered = (a: PendingApproval) =>
       a.requestId === requestId ? answeredApproval(a, { choice, ...answer }) : a
     setChat(c => {
@@ -2136,12 +2347,17 @@ export function useMobile() {
   const answer = async (requestId: string, questionId: string, answer: string) => {
     const pending = chat.questions.find(q => q.requestId === requestId)
     if (!pending) return
-    await rpc('clarify.respond', {
+    const result = await rpc('clarify.respond', {
       session_id: pending.sessionId,
       request_id: requestId,
       question_id: questionId,
       answer
     })
+    if (
+      result?.status === 'answered' ||
+      (result?.status !== 'waiting' && pending.questions.length === 1)
+    )
+      finishCard(pending.sessionId, requestId)
     setChat(c => {
       const turn = c.turns[pending.sessionId]
       const questions = (turn ?? c).questions
@@ -2182,6 +2398,7 @@ export function useMobile() {
     setPhoneShare,
     saved,
     active,
+    activeOrigin: () => session.current?.client.httpOrigin ?? active?.origin,
     connection,
     /** True while a connected session waits for a new socket; calls made then wait with it. */
     reconnecting: connection === 'connected' && linkDown,
@@ -2237,8 +2454,21 @@ export function useMobile() {
     voiceOn: voice?.on ?? null,
     /** What a Voice change answered with, so the microphone follows at once. */
     voiceShown: showVoice,
+    sameSession,
     /** Every computer bots can use, once something showed it (`machines.rs`). */
     computers,
+    devices,
+    deviceServices,
+    refreshDevicePresence: async () => {
+      const current = session.current
+      try {
+        const answer = await rpc<{ devices: Device[] }>('hexbot.devices.list')
+        if (session.current === current)
+          setDevices(prior => (prior === devices ? answer.devices : prior))
+      } catch {
+        // Reconnect will request a fresh list.
+      }
+    },
     /** What the latest read of the computers said on this connection. */
     computersListed,
     /** Reads the computers again; a daemon from before computers refuses it. */

@@ -7,7 +7,7 @@ import { isNote } from './copy'
  */
 
 export type Job =
-  | { from: InstallOption | null; kind: 'install'; option: InstallOption; track: Track }
+  | { from: InstallOption | null; kind: 'install'; option: InstallOption; track: Track; useHost?: boolean }
   | { kind: 'repair'; option: InstallOption }
   | { kind: 'uninstall'; option: InstallOption | null; removeData: boolean }
 
@@ -44,7 +44,7 @@ export type Event =
   | { detection: Detection; type: 'detected' }
   | { event: Progress; run: number; type: 'progress' }
   | { message: string; run: number; type: 'failed' }
-  | { option: InstallOption; track: Track; type: 'install' }
+  | { option: InstallOption; track: Track; type: 'install'; useHost?: boolean }
   | { option: InstallOption; type: 'select' }
   | { result: InstallResult | null; run: number; type: 'finished' }
   | { type: 'askUninstall' }
@@ -190,7 +190,8 @@ export function reduce(state: State, event: Event): State {
         from: installed && installed !== event.option ? installed : null,
         kind: 'install',
         option: event.option,
-        track: event.track
+        track: event.track,
+        ...(event.useHost && { useHost: true })
       })
     }
 

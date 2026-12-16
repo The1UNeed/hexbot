@@ -45,6 +45,8 @@ export interface ClarifyRequestPayload {
   question?: string
   questions?: { choices?: null | string[]; multi_select?: boolean; qid: string; question: string }[]
   request_id?: string
+  /** Set for a card in a bot's conversation in a room: its notification opens the room. */
+  room_id?: string
 }
 
 export interface ClarifyRequest {
@@ -458,6 +460,10 @@ export interface ComputerCursor {
 
 /** Terminal or desktop on one computer: whether it can be used now, and the bots that may. */
 export interface ComputerCapability {
+  /** Saved permissions, including while sharing is paused. */
+  assigned?: string[] | null
+  /** Bots with the Computer Use plugin, including those without this screen. */
+  computer_use?: string[] | null
   available: boolean
   bots: string[]
   /** This computer's desktop: shared with the bots, and set up for Cua. */
@@ -475,6 +481,11 @@ export interface ComputerCapability {
  * online while Hexbot is open there and allowed.
  */
 export interface Computer {
+  default_terminal?: boolean | null
+  offered_folders?: Record<string, string> | null
+  can_share_folders?: boolean
+  folders?: Record<string, { path: string; bots: string[] }> | null
+  access?: DeviceAccess
   /** Apps a bot may always use there, by bot. */
   apps: Record<string, string[]>
   available: boolean
@@ -507,7 +518,8 @@ export interface ComputerRequest {
   command?: string
   /** The action the daemon last checked: only an already running Cua may send it. */
   final?: boolean
-  kind: 'desktop' | 'mac' | 'terminal'
+  kind: 'desktop' | 'mac' | 'terminal' | 'folder'
+  token?: string
   request_id: string
   timeout?: number
   tool?: string
@@ -551,6 +563,7 @@ export interface BotFace {
 
 export interface BotCreateInput {
   avatar?: string
+  fast?: boolean
   face?: BotFace | null
   description?: string
   display_name?: string
@@ -568,7 +581,6 @@ export type BotUpdatePatch = Partial<Omit<BotCreateInput, 'avatar' | 'name'>> & 
   approval_mode?: BotApprovalMode
   avatar?: null | string
   dream_enabled?: boolean
-  fast?: boolean
   notify?: boolean
   workdir?: null | string
   soul_char_limit?: null | number
@@ -857,7 +869,47 @@ export interface DaemonUpdateStatus {
   version: null | string
 }
 
+/** A service is granted per bot and source. Saved grants survive a disconnect. */
+export type AccessMode = 'blocked' | 'custom' | 'full'
+export type DeviceAccess = {
+  transfers?: { id: string; from: string; to: string; service: string; name: string }[]
+  paused?: boolean
+  blocked: string[]
+  full: string[]
+}
+
+export interface DeviceService {
+  assigned?: string[]
+  computer_use?: string[] | null
+  /** Present when several devices offer this service or a preference is saved. */
+  preferred?: boolean
+  access?: DeviceAccess
+  all_devices: string[]
+  available: boolean
+  bots: string[]
+  computer: string
+  name: string
+  service: string
+}
+
+export interface ComputerList {
+  computers: Computer[]
+  /** Older daemons return only the computers. */
+  devices?: Device[]
+  services?: DeviceService[]
+}
+
 export interface Device {
+  /** A shared pairing ID for sign-ins verified with the same key. */
+  installation_id?: string | null
+  access?: DeviceAccess
+  direct_lan?: boolean
+  connections?: {
+    route: string
+    latency_ms: number | null
+    address?: string
+    state?: 'active' | 'disabled' | 'standby' | 'unavailable'
+  }[]
   created_at: null | number
   current: boolean
   id: string
@@ -1064,6 +1116,9 @@ export interface Settings {
   approval_mode: ApprovalMode
   /** `provider/model` pre-filled for new bots. */
   default_model?: null | string
+  /** Copied to new bots on this model. Older daemons omit both fields. */
+  default_reasoning_effort?: null | ReasoningEffort
+  default_fast?: boolean
   /** `provider/model` bots fall back to when their own provider fails. */
   fallback_model?: null | string
   /** `provider/model` that reviews Auto mode's steps; null is each bot's own model. */
@@ -1496,6 +1551,8 @@ export interface RoomEvent {
     attachments?: unknown[]
     author?: { id?: string; name?: string }
     bot?: string
+    /** One id per send, including its retries. Absent on older daemons. */
+    input_id?: string
     text?: string
   }
   room_id: string
@@ -1537,6 +1594,7 @@ export interface StatusLine {
 }
 
 export interface ToolCall {
+  computerName?: string
   /** Assistant fragment that issued this call, when the daemon proves it. */
   messageId?: string
   /** Stable per-call occurrence identifier shared by events, snapshots, and history. */

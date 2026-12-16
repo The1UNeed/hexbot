@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../lib/api'
@@ -9,7 +9,7 @@ import {
   useTranscripts
 } from '../../stores/transcripts'
 
-import { CheckingRow, MessageRow } from './index'
+import { MessageRow, TurnStatus } from './index'
 
 const message = (partial: Partial<Message>): Message => ({
   attachments: [],
@@ -26,11 +26,101 @@ const row = (partial: Partial<Message>) =>
   render(<MessageRow message={message(partial)} onImage={() => {}} onRetry={() => {}} />)
 
 describe('MessageRow', () => {
-  it('shows only finished messages while the turn runs', () => {
+  it('shows the words before loading nearby images and visual frames', async () => {
+    const seen: (() => void)[] = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private notify: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe() {
+          seen.push(() => this.notify([{ isIntersecting: true }]))
+        }
+        disconnect() {}
+      }
+    )
+
+    const read = vi.spyOn(api, 'filesRead').mockResolvedValue({
+      mediaUrl: 'https://daemon.test/api/media/sales',
+      mime: 'image/png',
+      modified: 0,
+      name: 'sales.png',
+      path: '/sales.png',
+      size: 8,
+      version: 'v'
+    })
+
+    try {
+      const tool = { durationS: 1, result: 'ok', startedAt: 1, status: 'ok' as const }
+      render(
+        <MessageRow
+          message={message({
+            text: 'Your report is ready.',
+            toolCalls: [
+              {
+                ...tool,
+                args: { html: '<p>Totals</p>', title: 'Costs' },
+                name: 'hexbot_show_html',
+                toolId: 'v'
+              },
+              { ...tool, args: { path: 'sales.png' }, name: 'hexbot_share_file', toolId: 'i' }
+            ]
+          })}
+          onFile={() => {}}
+          onImage={() => {}}
+          onRetry={() => {}}
+          sessionId="s"
+        />
+      )
+      const text = screen.getByText('Your report is ready.')
+      expect(text).toBeVisible()
+      expect(read).not.toHaveBeenCalled()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      await act(async () => seen.forEach(start => start()))
+      expect(read).toHaveBeenCalledOnce()
+      expect(screen.getByTitle('Costs')).toBeInTheDocument()
+      expect(text).toBeVisible()
+    } finally {
+      read.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows new words alongside finished messages while the turn runs', () => {
     row({ parts: ['I will check.'], streaming: true, text: 'Do' })
     expect(screen.getByText('I will check.')).toBeInTheDocument()
-    expect(screen.queryByText('Do')).toBeNull()
-    expect(screen.getByRole('status')).toBeInTheDocument()
+    expect(screen.getByText('Do')).toBeVisible()
+  })
+
+  it('leaves the live line to the foot of the chat', () => {
+    const typing = message({ streaming: true, text: 'Do' })
+    const view = row(typing)
+    expect(screen.queryByRole('status')).toBeNull()
+    // Before its first words it draws nothing, so a card after it joins the bubble before.
+    view.rerender(
+      <MessageRow message={message({ streaming: true })} onImage={() => {}} onRetry={() => {}} />
+    )
+    expect(view.container).toBeEmptyDOMElement()
+  })
+
+  it('does not load a visual ahead of the first words, and allows a visual-only reply', () => {
+    const toolCalls: Message['toolCalls'] = [
+      {
+        args: { html: '<p>chart</p>', title: 'Costs' },
+        durationS: 0,
+        name: 'hexbot_show_html',
+        result: null,
+        startedAt: 0,
+        status: 'ok',
+        toolId: 't1'
+      }
+    ]
+
+    const view = row({ streaming: true, toolCalls })
+    expect(screen.queryByTitle('Costs')).toBeNull()
+    view.rerender(
+      <MessageRow message={message({ toolCalls })} onImage={() => {}} onRetry={() => {}} />
+    )
+    expect(screen.getByTitle('Costs')).toBeInTheDocument()
   })
 
   it('draws each message of a finished turn as its own bubble', () => {
@@ -166,52 +256,53 @@ describe('MessageRow', () => {
   })
 })
 
-describe('CheckingRow', () => {
+describe('TurnStatus', () => {
+  it('shows work after messaging a teammate without duplicating a live ask', () => {
+    const ask: Message['toolCalls'][number] = {
+      args: { to: 'writer', wait: false },
+      durationS: 1,
+      name: 'message_bot',
+      result: { status: 'sent' },
+      startedAt: 0,
+      status: 'ok',
+      toolId: 'ask'
+    }
+
+    const sent = message({ toolCalls: [ask] })
+    const { rerender } = render(<TurnStatus messages={[sent]} working />)
+    expect(screen.getByRole('status', { name: 'Bot is working' })).toHaveTextContent('Working…')
+    const asking = message({ toolCalls: [{ ...ask, status: 'running' }] })
+    rerender(<TurnStatus messages={[asking, message({})]} working />)
+    expect(screen.queryByRole('status')).toBeNull()
+    // A step still running on an earlier message keeps its line.
+    const step = { ...ask, name: 'terminal', status: 'running' as const, toolId: 'step' }
+    rerender(<TurnStatus messages={[message({ toolCalls: [step] }), asking]} working />)
+    expect(screen.getByRole('status')).toBeVisible()
+  })
+
   it('stays working after a card ends the message while a step is checked, until the clear', () => {
     useTranscripts.setState({ bySession: {} })
     setTranscriptEffects({ ackApproval: vi.fn(), notify: vi.fn(), touchSection: vi.fn() })
     const actions = useTranscripts.getState()
-    const transcript = () => useTranscripts.getState().bySession.s
+
+    const row = () => {
+      const { checking, messages } = useTranscripts.getState().bySession.s!
+
+      return <TurnStatus checking={checking} messages={messages} />
+    }
+
     actions.messageStart('s')
     actions.statusUpdate('s', { kind: 'checking', text: 'Checking this step' })
-    // While a message streams, its own row shows the line.
-    const { rerender } = render(<CheckingRow transcript={transcript()} />)
-    expect(screen.queryByRole('status')).toBeNull()
+    const { rerender } = render(row())
+    expect(screen.getByRole('status', { name: 'Bot is working' })).toBeVisible()
     // A card ends the message while the review still runs.
     actions.approvalRequest('s', { request_id: 'a' })
     resetTranscriptEffects()
-    rerender(<CheckingRow transcript={transcript()} />)
+    rerender(row())
     expect(screen.getByRole('status', { name: 'Bot is working' })).toBeVisible()
     actions.statusUpdate('s', { kind: 'checking', text: '' })
-    rerender(<CheckingRow transcript={transcript()} />)
+    rerender(row())
     expect(screen.queryByRole('status')).toBeNull()
-  })
-
-  it('leaves the line to the message while one of its steps still runs', () => {
-    useTranscripts.setState({ bySession: {} })
-    setTranscriptEffects({ ackApproval: vi.fn(), notify: vi.fn(), touchSection: vi.fn() })
-    const actions = useTranscripts.getState()
-    actions.messageStart('s')
-    actions.toolStart('s', { name: 'terminal', tool_id: 'a' })
-    actions.toolStart('s', { name: 'terminal', tool_id: 'b' })
-    actions.statusUpdate('s', { kind: 'checking', text: 'Checking this step' })
-    // Review A's card ends the message while review B still runs.
-    actions.approvalRequest('s', { request_id: 'a' })
-    resetTranscriptEffects()
-    const transcript = useTranscripts.getState().bySession.s!
-
-    render(
-      <>
-        <MessageRow
-          message={transcript.messages.findLast(item => item.role === 'assistant')!}
-          onImage={() => {}}
-          onRetry={() => {}}
-        />
-        <CheckingRow transcript={transcript} />
-      </>
-    )
-
-    expect(screen.getAllByRole('status')).toHaveLength(1)
   })
 })
 

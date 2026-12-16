@@ -702,7 +702,7 @@ fn size(home: &Path) -> &'static str {
 pub(crate) fn unavailable() -> Error {
     Error::new(
         4302,
-        "The computer needs Cua on the daemon's computer. Install it with `uv tool install cua`, start Docker, then try again.",
+        "The computer needs Cua on the daemon's computer. Install Cua and QEMU there, then try again.",
     )
 }
 /// The last line `cua` printed to stderr, without its log lines and colours.
@@ -962,24 +962,14 @@ async fn engine_ready(cfg: &Value, env: &BTreeMap<String, String>) -> Option<boo
         .find(|backend| backend["backend"] == "container")?["ready"]
         .as_bool()
 }
-/// Starts the container engine when Docker does not answer, and waits for it.
-/// `required`: the computer is in that engine, so one that cannot start is the
-/// error. Otherwise Cua may make a new computer wherever it can.
-async fn wake(
-    home: &Path,
-    cfg: &Value,
-    env: &BTreeMap<String, String>,
-    required: bool,
-) -> Result<()> {
+/// Older desktops can still live in a container engine. Only wake that
+/// engine for a previously created desktop, never to create a new VM.
+async fn wake(home: &Path, cfg: &Value, env: &BTreeMap<String, String>) -> Result<()> {
     if engine_ready(cfg, env).await != Some(false) {
         return Ok(());
     }
     let Some(engine) = engines::find(cfg, saved(home)["engine"].as_str()) else {
-        return if required {
-            Err(would_not_start(None, ""))
-        } else {
-            Ok(())
-        };
+        return Err(would_not_start(None, ""));
     };
     if let Err(error) = engines::start(&engine).await {
         return Err(would_not_start(Some(&engine), &error.message));
@@ -1010,8 +1000,8 @@ async fn create(home: &Path, cfg: &Value, env: &BTreeMap<String, String>) -> Res
         cfg,
         env,
         &[
-            "sb", "create", &image, "--name", &name, "--json", "--wait", "desktop", "--cpu", &cpu,
-            "--memory", &memory,
+            "sb", "create", &image, "--kind", "vm", "--name", &name, "--json", "--wait", "desktop",
+            "--cpu", &cpu, "--memory", &memory,
         ],
         1800,
     )
@@ -1123,7 +1113,7 @@ async fn bring_up(
     let found = match found {
         // After a restart the engine may not be up yet: the computer is in it.
         "missing" => {
-            wake(home, cfg, env, true).await?;
+            wake(home, cfg, env).await?;
             match state(info(home, cfg, env).await?.as_ref()) {
                 "missing" => return Err(removed()),
                 // Made again only when someone asks: it may hold files.
@@ -1135,11 +1125,6 @@ async fn bring_up(
                 }
                 found => found,
             }
-        }
-        // Made in the engine the user has, not wherever Cua finds room.
-        "absent" => {
-            wake(home, cfg, env, false).await?;
-            found
         }
         found => found,
     };
@@ -2455,7 +2440,7 @@ fn still_granted(home: &Path, bot: &str) -> Result<()> {
     } else {
         Err(Error::new(
             4302,
-            "You can't use the bots' computer's desktop any more. The user changes it in Settings, Environments.",
+            "You can't use the bots' computer's desktop any more. The user changes it in Settings, Devices.",
         ))
     }
 }

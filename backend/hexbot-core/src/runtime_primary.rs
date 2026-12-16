@@ -64,6 +64,8 @@ const ROOM_FIELDS: &[&str] = &["id", "name", "members", "main_bot", "approval_mo
 const SETTINGS: &[&str] = &[
     "approval_mode",
     "default_model",
+    "default_reasoning_effort",
+    "default_fast",
     "fallback_model",
     "review_model",
     "workspace_dir",
@@ -96,7 +98,7 @@ pub(super) fn descriptors() -> Vec<Value> {
                     "model": { "type": "string", "description": "A model id of that provider" },
                     "reasoning_effort": { "type": "string", "description": "An empty string returns to the model's default" },
                     "fast": { "type": "boolean", "description": "Fast mode: the same model answers faster at a higher price. It applies only on models that offer it, such as Claude Opus 5.5, and never to scheduled jobs or heartbeats" },
-                    "tools": { "type": "array", "description": "terminal gives the bot its default computer or takes every one; the user chooses its computers exactly in Settings, Environments. Computer Use is a plugin (hexbot_plugins), not a tool here", "items": { "type": "string", "enum": ["terminal", "files", "vision", "voice", "message_bots", "delegate", "scheduling"] } },
+                    "tools": { "type": "array", "description": "terminal gives the bot its default computer or takes every one; the user chooses its computers exactly in Settings, Devices. Computer Use is a plugin (hexbot_plugins), not a tool here", "items": { "type": "string", "enum": ["terminal", "files", "vision", "voice", "message_bots", "delegate", "scheduling"] } },
                     "skills": strings,
                     "approval_mode": { "type": "string", "enum": ["inherit", "manual", "smart", "off"], "description": "inherit follows Settings; smart is Auto; off is Bypass" },
                     "workdir": { "type": "string", "description": "A folder on this computer; an empty string returns the bot to the Settings workspace" },
@@ -161,7 +163,7 @@ pub(super) fn descriptors() -> Vec<Value> {
                     "action": { "type": "string", "enum": ["get", "set", "skill", "connector"] },
                     "patch": {
                         "type": "object",
-                        "description": "With set: approval_mode (manual, smart or off), default_model, fallback_model and review_model (provider/model, on a connected provider; review_model is the model that reviews Auto mode's steps, null for each bot's own), workspace_dir, dream_enabled, dream_time (HH:MM), room_bot_turns_per_human_turn, room_budget_tokens_per_human_turn, bot_daily_token_budget, soul_char_limit and memory_char_limit (500 to 20000 characters, the default for every bot without its own)"
+                        "description": "With set: approval_mode (manual, smart or off), default_model, fallback_model and review_model (provider/model, on a connected provider; review_model is the model that reviews Auto mode's steps, null for each bot's own), default_reasoning_effort and default_fast (boolean, costs more when on) for new bots on the default model, workspace_dir, dream_enabled, dream_time (HH:MM), room_bot_turns_per_human_turn, room_budget_tokens_per_human_turn, bot_daily_token_budget, soul_char_limit and memory_char_limit (500 to 20000 characters, the default for every bot without its own)"
                     },
                     "name": { "type": "string", "description": "With skill: the skill's name" },
                     "id": { "type": "string", "description": "With connector: the connector's id" },
@@ -809,6 +811,8 @@ fn setting_label(key: &str) -> &str {
     match key {
         "approval_mode" => "approval mode",
         "default_model" => "default model",
+        "default_reasoning_effort" => "reasoning for new bots",
+        "default_fast" => "fast mode for new bots",
         "fallback_model" => "fallback model",
         "review_model" => "review model",
         "workspace_dir" => "workspace folder",

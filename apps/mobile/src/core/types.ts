@@ -54,6 +54,7 @@ export interface ConnectDaemon {
   online: boolean
 }
 export interface ChatTool {
+  computerName?: string
   id: string
   name: string
   /** What the step does, as the daemon names it: a `computer_use` action such as `click`. */
@@ -182,6 +183,8 @@ export interface RoomTurnState extends TurnState {
 }
 export interface ChatState extends TurnState {
   messages: ChatMessage[]
+  /** Pages that finished while the chat was open, until history includes them. */
+  completingVisuals?: ChatTool[]
   /** Room turns in flight by live session id. A section keeps its own turn in the top-level fields. */
   turns: Record<string, RoomTurnState>
   /**
@@ -189,6 +192,8 @@ export interface ChatState extends TurnState {
    * the ask pill and face never vanish or remount across the wire gap.
    */
   completingAsks?: Record<string, ChatTool[]>
+  /** Room replies waiting for their saved message, indexed by bot. */
+  completingText?: Record<string, string>
   /** Room turn id that populated `completingAsks[bot]`, guarding against late older failures. */
   completingAskTurnIds?: Record<string, string>
   /** Most recent room turn id seen per bot in this room. */

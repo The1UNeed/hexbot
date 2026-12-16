@@ -1,11 +1,31 @@
 import { describe, expect, it } from 'vitest'
 
-import { labelText, phaseLabel, stepLabel, stepMood } from './work-label'
+import { labelText, phaseLabel, questionFor, stepLabel, stepMood } from './work-label'
 
 const line = (name: string, args?: unknown, summary?: string) =>
   labelText(stepLabel({ args, name, summary }))
 
 describe('stepLabel', () => {
+  it('names the computer selected by the daemon without exposing the command', () => {
+    const args = { command: 'private', computer_name: 'Spoofed' }
+    expect(labelText(stepLabel({ args, name: 'terminal', computerName: 'Mac mini' }))).toBe(
+      'Running a command on Mac mini'
+    )
+    expect(line('terminal', args)).toBe('Running a command')
+  })
+
+  it('keeps private paths and results out of device activity labels', () => {
+    const device = (args: unknown) =>
+      labelText(stepLabel({ name: 'hexbot_devices', computerName: 'Mac mini', args }))
+
+    expect(device({ action: 'write_file', folder: 'id', path: 'private' })).toBe(
+      'Writing files on Mac mini'
+    )
+    expect(device({ action: 'read_file', folder: 'id' })).toBe('Reading files on Mac mini')
+    expect(device({ service: 'location' })).toBe('Getting location from Mac mini')
+    expect(line('hexbot_devices', { computer_name: 'Spoofed' })).toBe('Checking devices')
+  })
+
   it('names a page by its site and a file by its own name', () => {
     expect(line('computer_use', { action: 'open', url: 'https://www.taobao.com/?spm=1' })).toBe(
       'Opening Taobao'
@@ -76,6 +96,12 @@ describe('stepLabel', () => {
     expect(line('memory', { action: 'note', text: 'x' })).toBe('Writing a note')
     expect(line('hexbot_soul', { action: 'write', text: 'x' })).toBe('Updating its soul')
     expect(line('message_bot', { to: 'biology', wait: false })).toBe('Messaging biology')
+  })
+
+  it('says a question asks you; the handle it names is read where bots are known', () => {
+    expect(line('clarify', { question: 'Which?' })).toBe('Asking you')
+    expect(questionFor({ question: 'Which?', to: 'user' })).toBe('')
+    expect(questionFor({ question: 'Which?', to: '@biology' })).toBe('biology')
   })
 })
 

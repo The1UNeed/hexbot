@@ -214,14 +214,14 @@ export function HeadlessDone({
           : `Hexbot Headless is ${job.kind === 'repair' ? 'up to date' : 'installed'}`
       }
     >
-      <div className="grid grid-cols-[1fr_200px] gap-8">
+      <div className="grid gap-5 sm:grid-cols-[1fr_200px] sm:gap-8">
         <div className="min-w-0">
           <h2 className="text-[length:var(--text-meta)] font-medium tracking-wide text-muted uppercase">
             Reach it at
           </h2>
           <ul className="mt-1.5 divide-y divide-border border-y border-border">
             {addresses.map(address => (
-              <li className="flex h-10 items-center gap-3" key={`${address.label}${address.value}`}>
+              <li className="flex min-h-10 items-center gap-3" key={`${address.label}${address.value}`}>
                 <span className="w-[108px] shrink-0 text-muted">{address.label}</span>
                 {address.value ? (
                   <>
@@ -231,7 +231,7 @@ export function HeadlessDone({
                     <CopyButton label={address.label} text={address.value} />
                   </>
                 ) : (
-                  <span className="min-w-0 flex-1 truncate text-muted">
+                  <span className="min-w-0 flex-1 text-muted">
                     Not set up. Run{' '}
                     <span className="font-mono text-foreground">hexbot connect</span>
                   </span>
@@ -246,10 +246,10 @@ export function HeadlessDone({
             {COMMANDS.map(([command, description]) => (
               <li className="flex items-center gap-1 py-1" key={command}>
                 <span className="min-w-0 flex-1">
-                  <span className="selectable block truncate font-mono text-[length:var(--text-secondary)]">
+                  <span className="selectable block font-mono text-[length:var(--text-secondary)]">
                     {command}
                   </span>
-                  <span className="block truncate text-[length:var(--text-meta)] text-muted">
+                  <span className="block text-[length:var(--text-meta)] text-muted">
                     {description}
                   </span>
                 </span>
@@ -287,6 +287,7 @@ function pairingLifetime(expires: string): number {
 }
 
 function PairingPanel({ api }: { api: InstallerApi }) {
+  const code = useRef<HTMLParagraphElement>(null)
   const [pairing, setPairing] = useState<null | (Pairing & { expiresAt: number })>(null)
   const [expired, setExpired] = useState(false)
   const [error, setError] = useState<null | string>(null)
@@ -294,6 +295,8 @@ function PairingPanel({ api }: { api: InstallerApi }) {
 
   useEffect(() => {
     if (!pairing) {return}
+
+    code.current?.scrollIntoView?.({ block: 'nearest' })
 
     const timer = setTimeout(() => {
       setPairing(null)
@@ -326,7 +329,8 @@ function PairingPanel({ api }: { api: InstallerApi }) {
           <PairingQr link={pairing.link} />
           <p
             aria-label="Pairing code"
-            className="selectable mt-3 font-mono text-[20px] font-semibold tracking-[0.08em]"
+            className="selectable mt-3 scroll-mb-6 font-mono text-[20px] font-semibold tracking-[0.08em]"
+            ref={code}
           >
             {pairing.code}
           </p>

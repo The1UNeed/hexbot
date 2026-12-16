@@ -1056,6 +1056,7 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
     for bad in [
         json!({"token":"https://evil.example/hook","platform":"ios"}),
         json!({"token":"ExponentPushToken[]","platform":"ios"}),
+        json!({"token":format!("ExpoPushToken[{}]", "x".repeat(161)),"platform":"ios"}),
         json!({"token":"ExponentPushToken[abc]","platform":"web"}),
         json!({"token":123,"platform":"ios"}),
     ] {
@@ -1904,7 +1905,7 @@ async fn remote_index_and_secure_cookies_do_not_expose_local_token() {
     let mut socket = fixture.socket(&fixture.token).await;
     assert_eq!(
         request(&mut socket, "info-version", "hexbot.info", json!({})).await["result"]["hermes_version"],
-        "1.5.2"
+        serde_json::from_str::<Value>(include_str!("../src/pi_catalog.json")).unwrap()["version"]
     );
     fixture.shutdown().await;
 }

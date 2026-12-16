@@ -466,16 +466,16 @@ type Log = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
 type LogSet = unsafe extern "C" fn(Option<Log>, *mut c_void);
 unsafe extern "C" fn quiet(_: c_int, _: *const c_char, _: *mut c_void) {}
 
-/// whisper.cpp says "Core ML model loaded" in its log once the Neural
-/// Engine's model is in, and otherwise carries on without it. The log is
+/// whisper.cpp logs this exact line once the Neural Engine's model is in
+/// (b5907, `whisper_init_state`), and otherwise carries on without it. The
+/// whole line is compared, as other lines carry the model's path. The log is
 /// read for that line alone; the rest stays unprinted.
+const COREML_LINE: &str = "whisper_init_state: Core ML model loaded";
 static COREML_LOADED: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" fn watch_coreml(_: c_int, text: *const c_char, _: *mut c_void) {
     if !text.is_null()
         // SAFETY: whisper.cpp logs NUL-terminated strings.
-        && unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .contains("Core ML model loaded")
+        && unsafe { CStr::from_ptr(text) }.to_bytes().trim_ascii_end() == COREML_LINE.as_bytes()
     {
         COREML_LOADED.store(true, Ordering::SeqCst);
     }
@@ -524,10 +524,7 @@ impl Whisper {
             }
             log(Some(quiet), std::ptr::null_mut());
             if coreml && !COREML_LOADED.load(Ordering::SeqCst) {
-                return Err(
-                    "The Neural Engine could not load this model. Delete it and download it again."
-                        .into(),
-                );
+                return Err("The Neural Engine could not load this model.".into());
             }
             let defaults: WhisperFullDefaults = library.get("whisper_full_default_params")?;
             // Greedy decoding, the way the other engines decode.

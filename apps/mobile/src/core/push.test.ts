@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { remoteShows, resetNoticesForTests } from './notices'
 const mock = vi.hoisted(() => ({
   os: 'ios',
   projectId: 'project-1' as string | undefined,
@@ -43,10 +44,12 @@ import {
   pushPermission,
   registerPush,
   setAppBadge,
-  testNotification
+  testNotification,
+  watchPush
 } from './push'
 
 beforeEach(() => {
+  resetNoticesForTests()
   mock.os = 'ios'
   mock.projectId = 'project-1'
   mock.status = 'granted'
@@ -58,16 +61,50 @@ beforeEach(() => {
   mock.channel.mockReset().mockResolvedValue(null)
 })
 describe('check-in push', () => {
+  afterEach(() => vi.useRealTimers())
   it('registers this phone with the daemon, once per token', async () => {
     const rpc = vi.fn().mockResolvedValue({ ok: true })
     await registerPush(rpc, 'device-1')
     await registerPush(rpc, 'device-1')
     expect(rpc).toHaveBeenCalledOnce()
+    expect(mock.token).toHaveBeenCalledOnce()
     expect(mock.token).toHaveBeenCalledWith({ projectId: 'project-1' })
     expect(rpc).toHaveBeenCalledWith('hexbot.devices.set_push', {
       token: 'ExponentPushToken[abc]',
       platform: 'ios'
     })
+  })
+  it('retries Expo and daemon failures while online, reusing an issued token', async () => {
+    vi.useFakeTimers()
+    mock.projectId = 'flaky'
+    mock.token.mockRejectedValueOnce(new Error('offline'))
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue({ ok: true })
+    const stop = watchPush(rpc, 'flaky-device')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rpc).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mock.token).toHaveBeenCalledTimes(2)
+    expect(rpc).toHaveBeenCalledTimes(2)
+    stop()
+    const again = watchPush(rpc, 'flaky-device')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(rpc).toHaveBeenCalledTimes(2)
+    expect(mock.token).toHaveBeenCalledTimes(2)
+    again()
+  })
+  it('does not register a late token on a connection the phone left', async () => {
+    vi.useFakeTimers()
+    mock.projectId = 'late'
+    let finish!: (value: { data: string }) => void
+    mock.token.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const rpc = vi.fn()
+    const stop = watchPush(rpc, 'old-phone')
+    await vi.advanceTimersByTimeAsync(0)
+    stop()
+    finish({ data: 'late-token' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mock.token).toHaveBeenCalledOnce()
+    expect(rpc).not.toHaveBeenCalled()
   })
   it('makes the Android channel before asking, as Android 13 needs', async () => {
     mock.os = 'android'
@@ -121,6 +158,12 @@ describe('notices while the app is open', () => {
       content: { title: 'Owl', body: 'Done.', data: { section: 's1', device: 'd1', local: true } },
       trigger: null
     })
+    expect(remoteShows({ section: 's1' })).toBe(false)
+  })
+  it('allows the remote push if scheduling the local notice failed', async () => {
+    mock.schedule.mockRejectedValueOnce(new Error('scheduling failed'))
+    await expect(presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, 'd1')).rejects.toThrow()
+    expect(remoteShows({ section: 's1' })).toBe(true)
   })
   it('shows nothing the system would not, and none in a build without pushes', async () => {
     mock.status = 'denied'

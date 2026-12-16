@@ -99,15 +99,22 @@ fn mint(
     platform: &str,
     owner: &str,
     jkt: Option<&str>,
+    sign_in: Option<&str>,
 ) -> Result<Value> {
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     let token = format!("hxb_{}", URL_SAFE_NO_PAD.encode(bytes));
-    let id = uuid::Uuid::new_v4().to_string();
     let time = now();
-    conn.execute(
-        "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at,last_seen_at,jkt) VALUES (?,?,?,?,?,?,?,?)",
-        params![id, name, platform, digest(&token), owner, time, time, jkt],
+    // A phone can save several addresses for one daemon with the same key.
+    // Rotate only this sign-in. Old credentials without an address stay valid.
+    let id: String = conn.query_row(
+        "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at,last_seen_at,jkt,sign_in) VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(owner_id,jkt,sign_in) WHERE revoked_at IS NULL AND jkt <> '' DO UPDATE SET
+            token_hash=excluded.token_hash,last_seen_at=excluded.last_seen_at,name=excluded.name,
+            platform=excluded.platform
+         RETURNING id",
+        params![uuid::Uuid::new_v4().to_string(), name, platform, digest(&token), owner, time, time, jkt, sign_in],
+        |row| row.get(0),
     )?;
     Ok(
         json!({"device_token": token, "device_id": id, "owner_id":owner, "daemon_name":daemon_name()}),
@@ -144,7 +151,7 @@ pub fn redeem_verified_grant(
         params![jti, exp],
     )
     .map_err(|_| Error::new(4231, "Hex Connect grant already used"))?;
-    let device = mint(&tx, name, platform, "local", jkt)?;
+    let device = mint(&tx, name, platform, "local", jkt, Some("connect"))?;
     tx.commit()?;
     Ok(device)
 }
@@ -155,6 +162,17 @@ pub fn redeem_code_from(
     platform: &str,
     client: &str,
     jkt: Option<&str>,
+) -> Result<Value> {
+    redeem_code_at(home, code, device_name, platform, client, jkt, None)
+}
+pub(crate) fn redeem_code_at(
+    home: &Path,
+    code: &str,
+    device_name: &str,
+    platform: &str,
+    client: &str,
+    jkt: Option<&str>,
+    host: Option<&str>,
 ) -> Result<Value> {
     check_attempt(home, client)?;
     let mut conn = db::open(home)?;
@@ -176,7 +194,8 @@ pub fn redeem_code_from(
     {
         return Err(invalid_code());
     }
-    let device = mint(&tx, device_name, platform, &owner, jkt)?;
+    let sign_in = jkt.and(host).map(|host| format!("pair:{host}"));
+    let device = mint(&tx, device_name, platform, &owner, jkt, sign_in.as_deref())?;
     tx.commit()?;
     Ok(device)
 }
@@ -255,7 +274,7 @@ pub fn local_token(home: &Path) -> Result<String> {
         "UPDATE devices SET revoked_at=? WHERE owner_id='local' AND name='This computer' AND platform='local' AND revoked_at IS NULL",
         [now()],
     )?;
-    let device = mint(&tx, "This computer", "local", "local", None)?;
+    let device = mint(&tx, "This computer", "local", "local", None, None)?;
     let token = device["device_token"].as_str().expect("mint token");
     common::atomic_write(&path, format!("{token}\n").as_bytes())?;
     #[cfg(unix)]
@@ -266,6 +285,27 @@ pub fn local_token(home: &Path) -> Result<String> {
     tx.commit()?;
     Ok(token.to_owned())
 }
+pub(crate) fn devices(home: &Path, owner: &str) -> Result<Vec<Value>> {
+    let mut devices = rows(
+        &db::open(home)?,
+        "SELECT id,name,platform,created_at,last_seen_at,push_token IS NOT NULL AS push,
+         CASE WHEN jkt <> '' THEN first_value(id) OVER (PARTITION BY jkt ORDER BY created_at,id) END AS installation_id
+         FROM devices WHERE revoked_at IS NULL AND owner_id=? ORDER BY created_at DESC,id",
+        &[&owner],
+    )?;
+    for device in &mut devices {
+        let id = crate::machines::device_computer(required(device, "id")?);
+        device["access"] = crate::device_access::summary(home, &id)?;
+        device["current"] = json!(false);
+        device["direct_lan"] =
+            json!(common::read_config_cached(home)?["computers"][&id]["direct_lan"] == true);
+        device["push"] = json!(device["push"] == 1);
+        device["connections"] =
+            crate::machines::connections(home, device["id"].as_str().unwrap_or_default());
+    }
+    Ok(devices)
+}
+
 pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result<Value>> {
     if !matches!(
         method,
@@ -315,16 +355,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 Ok(json!({"id":current["id"],"display_name":name,"can_rename":true}))
             }
             "hexbot.devices.list" => {
-                let mut devices = rows(
-                    &db::open(home)?,
-                    "SELECT id,name,platform,created_at,last_seen_at,push_token IS NOT NULL AS push FROM devices WHERE revoked_at IS NULL AND owner_id=? ORDER BY created_at DESC",
-                    &[&caller],
-                )?;
-                for device in &mut devices {
-                    device["current"] = json!(false);
-                    // A phone that takes pushes; the token itself stays on the daemon.
-                    device["push"] = json!(device["push"] == 1);
-                }
+                let devices = devices(home, caller)?;
                 Ok(json!({"devices":devices}))
             }
             "hexbot.devices.revoke" => {

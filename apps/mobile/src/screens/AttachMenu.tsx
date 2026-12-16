@@ -1,7 +1,16 @@
 import { Ionicons } from '@expo/vector-icons'
 import { useRef, useState } from 'react'
-import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native'
+import {
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View
+} from 'react-native'
 
+import { toolRequest, type ComposerTools } from '../../../web/src/lib/composer-tools'
 import type { AttachSource } from '../core/pickFile'
 import { Glass, glassMaterial, HIT, type IconName, Text, useTheme } from '../ui'
 
@@ -14,16 +23,23 @@ const choices = (): { source: AttachSource; label: string; icon: IconName }[] =>
         { source: 'video' as const, label: 'Record video', icon: 'videocam-outline' as const }
       ]
     : [{ source: 'camera' as const, label: 'Camera', icon: 'camera-outline' as const }]),
-  { source: 'files', label: 'Files', icon: 'document-outline' }
+  { source: 'files', label: 'Files', icon: 'document-outline' },
+  { source: 'folder', label: 'Share a folder', icon: 'folder-outline' },
+  { source: 'device', label: 'Choose a device', icon: 'laptop-outline' },
+  { source: 'screenshot', label: 'Screenshot from Photos', icon: 'scan-outline' }
 ]
 
 /** What the composer's + offers, in a small card above it. */
 export function AttachMenu({
   anchor,
+  loadTools,
+  onInsert,
   onChoose,
   onClose
 }: {
   anchor: { x: number; y: number; w: number; h: number } | null
+  loadTools?: () => Promise<ComposerTools>
+  onInsert: (text: string) => void
   onChoose: (source: AttachSource) => void
   onClose: () => void
 }) {
@@ -33,7 +49,27 @@ export function AttachMenu({
   // iOS shows a picker only once this menu has gone, so the choice waits for it.
   const chosen = useRef<AttachSource | null>(null)
   const [last, setLast] = useState(anchor)
-  if (anchor && anchor !== last) setLast(anchor)
+  const [kind, setKind] = useState<keyof ComposerTools | null>(null)
+  const [items, setItems] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const read = useRef(0)
+  if (anchor && anchor !== last) {
+    setLast(anchor)
+    setKind(null)
+  }
+  const open = async (category: keyof ComposerTools) => {
+    if (!loadTools) return
+    const version = ++read.current
+    setKind(category)
+    setItems(null)
+    setFailed(false)
+    try {
+      const result = await loadTools()
+      if (read.current === version) setItems(result[category])
+    } catch {
+      if (read.current === version) setFailed(true)
+    }
+  }
   const place = anchor ?? last
   if (!place) return null
 
@@ -79,19 +115,97 @@ export function AttachMenu({
         testID="chat-attach-menu"
       >
         <Glass radius={RADIUS} style={styles.card}>
-          {choices().map(choice => (
-            <Pressable
-              accessibilityLabel={choice.label}
-              accessibilityRole="menuitem"
-              key={choice.source}
-              onPress={() => choose(choice.source)}
-              style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.fill }]}
-              testID={`chat-attach-${choice.source}`}
-            >
-              <Ionicons color={theme.text} name={choice.icon} size={21} />
-              <Text variant="body">{choice.label}</Text>
-            </Pressable>
-          ))}
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            style={{ maxHeight: Math.max(96, place.y - 48) }}
+          >
+            {kind ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setKind(null)}
+                  style={styles.row}
+                >
+                  <Ionicons color={theme.text} name="chevron-back" size={20} />
+                  <Text variant="body">{kind === 'skills' ? 'Skills' : 'Plugins'}</Text>
+                </Pressable>
+                {!items?.length ? (
+                  <View style={styles.row}>
+                    <Text tone="muted" variant="callout">
+                      {failed
+                        ? 'Could not load tools'
+                        : items
+                          ? `No ${kind} on for this bot`
+                          : 'Loading…'}
+                    </Text>
+                  </View>
+                ) : null}
+                {items?.map(name => (
+                  <Pressable
+                    accessibilityRole="menuitem"
+                    key={name}
+                    onPress={() => {
+                      onInsert(toolRequest(kind, name))
+                      onClose()
+                    }}
+                    style={({ pressed }) => [
+                      styles.row,
+                      pressed && { backgroundColor: theme.fill }
+                    ]}
+                  >
+                    <Text variant="body" numberOfLines={1}>
+                      {name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </>
+            ) : (
+              <>
+                {choices().map(choice => (
+                  <Pressable
+                    accessibilityLabel={choice.label}
+                    accessibilityRole="menuitem"
+                    key={choice.source}
+                    onPress={() => choose(choice.source)}
+                    style={({ pressed }) => [
+                      styles.row,
+                      pressed && { backgroundColor: theme.fill }
+                    ]}
+                    testID={`chat-attach-${choice.source}`}
+                  >
+                    <Ionicons color={theme.text} name={choice.icon} size={21} />
+                    <Text variant="body">{choice.label}</Text>
+                  </Pressable>
+                ))}
+                {loadTools
+                  ? (['skills', 'plugins'] as const).map(category => (
+                      <Pressable
+                        accessibilityRole="menuitem"
+                        key={category}
+                        onPress={() => void open(category)}
+                        style={({ pressed }) => [
+                          styles.row,
+                          pressed && { backgroundColor: theme.fill }
+                        ]}
+                        testID={`chat-attach-${category}`}
+                      >
+                        <Ionicons
+                          color={theme.text}
+                          name={
+                            category === 'skills' ? 'sparkles-outline' : 'extension-puzzle-outline'
+                          }
+                          size={21}
+                        />
+                        <Text variant="body" style={{ flex: 1 }}>
+                          {category === 'skills' ? 'Skills' : 'Plugins'}
+                        </Text>
+                        <Ionicons color={theme.muted} name="chevron-forward" size={16} />
+                      </Pressable>
+                    ))
+                  : null}
+              </>
+            )}
+          </ScrollView>
         </Glass>
       </View>
     </Modal>

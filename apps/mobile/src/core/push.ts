@@ -1,7 +1,7 @@
 import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
 import { Linking, Platform } from 'react-native'
-import type { Notice } from './notices'
+import { noticeShown, type Notice } from './notices'
 import type { Rpc } from './types'
 
 /**
@@ -13,13 +13,15 @@ import type { Rpc } from './types'
  */
 /** The Android channel bot messages use; Connect names it in each push. Kept from check-ins. */
 export const CHANNEL = 'checkins'
-/** Daemon device and token pairs already sent this run of the app. */
-const registered = new Set<string>()
+/** The last token acknowledged by each daemon device, including token rotations. */
+const registered = new Map<string, { token: string; at: number }>()
+let cached: { project: string; token: string; at: number } | undefined
+const REFRESH_MS = 60 * 60_000
 /** Expo issues push tokens only to a build with an EAS project, and only on a phone. */
 function pushProject(): string | undefined {
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') return undefined
-  return (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas
-    ?.projectId
+  return Constants.easConfig?.projectId ??
+    (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId
 }
 export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   const projectId = pushProject()
@@ -33,17 +35,43 @@ export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
   let { status } = await Notifications.getPermissionsAsync()
   if (status === 'undetermined') status = (await Notifications.requestPermissionsAsync()).status
   if (status !== 'granted') return
-  const { data } = await Notifications.getExpoPushTokenAsync({ projectId })
-  // Reconnecting sends it again only when the token changed.
-  const key = `${device}\n${data}`
-  if (registered.has(key)) return
+  // Getting an Expo token is a network request. Reuse it across short drops
+  // and failed daemon registrations. Expo handles native token rotation.
+  if (cached?.project !== projectId || Date.now() - cached.at >= REFRESH_MS) {
+    const { data } = await Notifications.getExpoPushTokenAsync({ projectId })
+    cached = { project: projectId, token: data, at: Date.now() }
+  }
+  const token = cached.token
+  const previous = registered.get(device)
+  if (previous?.token === token && Date.now() - previous.at < REFRESH_MS) return
   try {
-    await rpc('hexbot.devices.set_push', { token: data, platform: Platform.OS })
-    registered.add(key)
+    await rpc('hexbot.devices.set_push', { token, platform: Platform.OS })
+    registered.set(device, { token, at: Date.now() })
   } catch (error) {
     // A daemon from before phone pushes has no such method; there is nothing to register with.
     if (!/unknown method|method not found/i.test(String((error as Error)?.message ?? error)))
       throw error
+  }
+}
+
+/** Start as soon as the daemon is reachable. A slow history load or a failed
+ * token lookup must not leave this phone without alerts for the whole session. */
+export function watchPush(rpc: Rpc, device: string): () => void {
+  if (!pushProject()) return () => {}
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const register = (attempt = 0) => {
+    const current: Rpc = (method, params) =>
+      stopped ? Promise.reject(new Error('Connection changed')) : rpc(method, params)
+    void registerPush(current, device).catch(() => {
+      if (stopped) return
+      timer = setTimeout(() => register(attempt + 1), Math.min(300_000, 5000 * 2 ** attempt))
+    })
+  }
+  register()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
   }
 }
 
@@ -93,6 +121,8 @@ export async function presentNotice(notice: Notice, device: string | null): Prom
     // Android takes the channel from the trigger; iOS shows it now either way.
     trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null
   })
+  // A failed local notification must leave the daemon's push free to show.
+  if (notice.section) noticeShown(notice.section)
 }
 
 /** The number on the app's icon: everything unread on the daemon in use. */

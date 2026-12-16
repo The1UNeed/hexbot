@@ -61,6 +61,18 @@ afterEach(async () => {
 })
 
 describe('switching to a bot', () => {
+  it('opens an empty chat in one request and keeps anything written since the list', async () => {
+    useSections.setState({ byId: { s: { ...section, message_count: 0 } } })
+    vi.mocked(sectionsOpen).mockResolvedValueOnce({
+      section,
+      messages: [said('One')]
+    })
+    await useSections.getState().open('s')
+    expect(sectionsHistory).not.toHaveBeenCalled()
+    expect(texts(shown()?.messages)).toEqual(['One'])
+    expect(sectionsOpen).toHaveBeenCalledOnce()
+  })
+
   it('shows a chat read ahead without starting its bot, and reads only what is new', async () => {
     vi.mocked(sectionsHistory).mockResolvedValueOnce({
       history_cursor: 'c1',
@@ -121,10 +133,8 @@ describe('switching to a bot', () => {
     })
     await useSections.getState().open('s')
     const messages = shown()!.messages
-    useTranscripts.setState(state => ({
-      bySession: { ...state.bySession, live: { ...state.bySession.live!, turnActive: true } }
-    }))
-    const before = shown()!.messages
+    expect(shown()?.turnActive).toBe(true)
+    expect(shown()?.streamingMessageId).toBeNull()
     vi.mocked(sectionsOpen).mockResolvedValueOnce({
       section,
       busy: false,
@@ -136,7 +146,6 @@ describe('switching to a bot', () => {
     await useSections.getState().open('s')
 
     expect(sectionsOpen).toHaveBeenLastCalledWith('s', 'c1', undefined)
-    expect(before).toBe(messages)
     // Ending the turn settles its last message; every message stays the one drawn.
     expect(shown()!.messages[0]).toBe(messages[0])
     expect(shown()!.turnActive).toBe(false)

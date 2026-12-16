@@ -167,7 +167,7 @@ test('Pi pre-prompt _checkCompaction refreshes before the new run first request'
   assert.deepEqual(state.requests, ['Original prompt', 'Changed prompt']);
 });
 
-// The todo list is restated after compaction drops it. Pi 1.5.2 counts a run
+// The todo list is restated after compaction drops it. Pi counts a run
 // that is starting as streaming, so before its first request the list must be
 // held for the run's start, which writes it ahead of the user's message.
 test('Pi pre-prompt compaction restates the todo list before the user message', {timeout:30000}, async t => {

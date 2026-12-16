@@ -26,6 +26,10 @@ export class HexbotRpcClient {
     return this.wsUrl
   }
 
+  get httpOrigin(): string | undefined {
+    return this.client.httpOrigin
+  }
+
   connect(): Promise<void> {
     return this.client.connect(this.wsUrl)
   }
@@ -127,9 +131,6 @@ export function sameConnection(): () => boolean {
   // meanwhile is not the one the user was asked about.
   return () => active === at
 }
-
-/** Said when the daemon changed while a confirmation was open. */
-export const DAEMON_CHANGED = 'The daemon changed while this was open. Nothing was changed.'
 
 /** How long a call waits for a connection before failing. */
 export const CONNECT_WAIT_MS = 15_000

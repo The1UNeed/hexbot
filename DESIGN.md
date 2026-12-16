@@ -34,7 +34,8 @@ own comes later; until then, consistency beats novelty.
 
 - **Neutral.** The chrome is greys, black and white. There is no signature
   colour. Unread dots, links, focus rings and selection use the text
-  colour. Red, green and amber appear only for status: error, ok, warning.
+  colour. Purple marks a bot waiting for you. Red, green and amber signal
+  errors, success and warnings.
 - **The faces are the colour.** Each bot's face and colour is its identity.
   Motion is allowed in two places only: the faces, and the bars that show
   the user's voice while Voice records.
@@ -48,10 +49,12 @@ own comes later; until then, consistency beats novelty.
   on a grey canvas. Rows in a list are rounded tiles (radius 12) inset from
   the pane edge; selection and press fill the tile. Settings rows lead with
   a 28px icon chip. The composer is one glass pill holding the attach
-  button, the field and send. Switches are black when on, never tinted.
+  button, the field and send. On phones the whole chat pane ends above the
+  keyboard, so the field and Send stay in reach. Switches are black when on,
+  never tinted.
 - **Notices** sit in one card just above the composer, never as a toast
   over the screen. The card is flat: solid surface, hairline, no tint, no
-  timestamp; only its icon is red, amber or blue. The title says what
+  timestamp; only its icon carries the status colour. The title says what
   happened, the detail says what to change, and the first button goes to
   the fix ("Change model"); Retry is plain text. Provider errors are put
   in plain words (`apps/web/src/lib/explain-error.ts`). Why you can't send
@@ -96,13 +99,24 @@ own comes later; until then, consistency beats novelty.
   initials at the top left open Settings. The dock at the bottom holds + (new
   bot, new room) and Search. Search also finds bots, rooms and scheduled
   jobs. There are no tabs and no other home buttons.
+- **Chats and rooms** open on the newest messages. Scrolling up
+  loads earlier messages a page at a time and keeps the reader's place.
 - **Status** is shown where it happens: a face's mood, "Waiting for you" in
-  the list, and notices stacked above the composer. There is no separate
-  status page.
+  the list, and notices stacked above the composer. Waiting clears as soon
+  as the last question or approval is answered or expires, even if the bot
+  is still working. There is no separate status page.
 - **A running turn is the normal state.** Every element renders correctly
   mid-turn. One line at the foot of a turn says what the bot is doing
   ("Searching the web for CER dates"), built in the app from the running
-  step, so it costs no tokens. It is gone when the turn is.
+  step, so it costs no tokens. On personal computers, terminal and Computer
+  Use steps name the computer while they run. Between steps, or when a chat
+  opens partway through a turn, the line says "Working…" until the next step
+  or reply. The line goes away when the turn ends. Nothing sits under it: a
+  card the bot waits on is above it.
+- **An answered approval** leaves one small line in the middle of the chat,
+  like the time between messages: what you chose and what it was for. It
+  opens to the reason, the command and the saved rule. In a room the card
+  just goes.
 
 ### Settings map
 
@@ -111,8 +125,8 @@ The same on desktop and phone:
 | Group | Sections |
 | --- | --- |
 | Models | Providers, Usage |
-| Bots | Plugins, Vault, Environments |
-| Clients | Clients, Hex Connect |
+| Bots | Plugins, Vault |
+| Connections | Devices, Hex Connect |
 | You | Memory, Voice, Approvals, Notifications, Appearance |
 | App | Updates, Privacy, About |
 | Advanced | Diagnostics, Experimental |
@@ -122,33 +136,123 @@ provider is chosen there. Usage appears when the
 daemon supports it. A bot's settings are likewise one list of sections,
 the same on both apps.
 
-## 3. Plugins, Environments, Clients
+## 3. Plugins and devices
 
-Three nouns, each with one page.
-
+- **My plugins** groups shared device services, connected services,
+  installed MCP servers and skills. A service appears as soon as a device
+  offers it, even before the first grant. **Discover** offers services
+  to connect, MCP servers to add and skills to create.
 - **Plugins** are what bots can use: connectors (a service such as Gmail,
   Notion or web search), MCP servers, and skills. The user connects a
   plugin once on the daemon, then chooses the bots that get it. Installing
-  or turning one on always asks the user, even in Bypass.
-- **Environments** are where bots work: the bots' computer (a shared Cua
-  Linux sandbox), this computer (the daemon's own), and any client the
-  user turns into an environment. Each environment decides what it shares:
-  a terminal, its screen (Computer Use), Mac apps, a phone's calendar and
-  location. A bot names an environment in each call; every call checks the
-  grant again, and a change never rebuilds the bot's prompt.
-- **Clients** are apps connected to a daemon: the desktop app, a phone, a
-  browser. A client becomes an environment only when its user turns on
-  "Let bots work here" on it.
-
-Direction, not built yet: Computer Use stops being a connector and becomes
-something an environment shares, and a bot's access becomes one switch per
-environment. Until then, Computer Use is still a connector in Plugins and
-the terminal is granted per environment.
+  or turning one on always asks the user, even in Bypass. Setting up a
+  connector saves and tests it in one step, and needs only the fields it
+  cannot work without: SearXNG with no URL runs on the daemon's computer.
+  What the test found stays on screen until the user clicks Done; an edit
+  returns to the test.
+- **Devices** shows the daemon computer, the bots’ shared Linux desktop
+  and every paired client, including those sharing nothing. Map and List
+  show the same devices. Signing in again with the same verified key
+  and address keeps that sign-in and its grants. A LAN pairing and a
+  Hex Connect sign-in remain independently revocable. Two operating systems on one
+  laptop have separate identities. Group offline browsers and older
+  sign-ins for the same key or default name under Other sign-ins unless they
+  have sharing or access configured. Search and revocation include them.
+  A device can have several live connections. Its Connection tab shows the current route,
+  latency, standby routes and failed probes. Paired apps check only addresses
+  advertised by the daemon. Verify a signed challenge before using a new
+  route. Prefer the lowest latency at connection time and preserve a live
+  chat. Switching from HTTPS to a direct HTTP route requires a fresh
+  signed check of this pairing’s opt-in before sending credentials.
+- **Sharing** has two decisions. The owner offers a capability on a device,
+  then chooses which bots may use it. The same grants appear under the
+  device, the plugin and the bot. A Mac can share Notes with one bot
+  without sharing a terminal. Phones can share calendar and location.
+  The phone supplies its time zone with Calendar. Freeze default time ranges
+  before asking for approval so the request covers exactly the dates shown.
+  An unavailable source keeps its grants and the owner can revoke them.
+  Older device plugins cover all sharing devices until the owner narrows
+  them. Revoking one source preserves the other known sources, including
+  those offline. A named source must never silently resolve to another device.
+  A preferred source wins among available, authorized devices when the
+  user leaves the choice open. A preference grants no permissions.
+- **Bot access** is per bot and device. Custom uses individual grants.
+  Full Access follows every service the device shares now or later. No
+  access suspends the bot's permissions without deleting them. The device
+  switch pauses all bots. Neither changes approval mode or OS consent.
+- **Environments** are the computers a bot can work on. A new Full or
+  Headless install defaults to one shared Linux VM. Without a VM, an
+  explicit installer choice enables the host terminal with Auto checks.
+  Give each bot a working folder and keep screen access separate. Missing
+  VM dependencies never grant host access. A paired desktop
+  can share its screen independently of its terminal. Custom screen
+  access requires the Computer Use plugin. Ask before enabling it for
+  a bot with other assigned screens. Phones
+  and tablets never offer a screen or terminal.
+- **Activity** shows recent device requests from the running daemon.
+  Keep only time, bot, action and outcome. Stop can cancel a pending
+  request to a paired device. Do not store arguments or results here.
+- The chat **+** menu uploads copies, shares live folders on supported
+  daemon computers and paired desktops, or names a device in the draft.
+  On a paired computer, use the native picker to offer a folder to this
+  pairing. The owner can assign that folder from any client. Keep the
+  absolute path on the source. Sharing a folder grants no terminal or
+  screen access. Shared folders include
+  existing and future subfolders and allow changes to the originals.
+  Existing file protections still apply. Paired Windows folders are
+  read-only in Auto and Manual. The chat picker keeps offline devices
+  searchable but disables them until they reconnect. Choosing an online
+  device adds its name and stable ID to the draft without changing access.
+  Bot settings and Devices both revoke access. Screenshots share only
+  the selected pixels. Choosing an enabled skill or plugin inserts a
+  request into the draft using the bot's existing permissions.
+- Ask about missing access in the owner's chat, including in Bypass.
+  Allow once covers the requested read, Always allow saves a grant to the
+  named source, and Deny refuses the request. The device tool only waits
+  for an offline service before sending work, never after dispatch.
+- Heartbeat and private Dreaming may use the bot’s standing read grants.
+  Preserve job restrictions and keep private device reads out of room dreams.
+  For a teammate, ask the owner in the sending bot’s private chat. Consent
+  covers one result or future reads of the named service on that device
+  in that direction. The recipient gains no independent device access.
+  Let the owner revoke the transfer in Devices, Bot access.
+- Health sharing on iOS is read-only, per category and per pairing. A bot
+  reads on demand while the app is open. Keep device switches separate
+  from HealthKit authorization and never infer consent from an empty result.
+  Today's summary is a separate switch for steps, active energy and average
+  heart rate, including synced Watch data, in a bot's own chat.
+- Device availability and routing never change a conversation's prompt.
+  Resolve and check a bot's device permissions on every call.
+- **Window screenshots on this Mac** lets you set a global shortcut in
+  Settings, Devices. Capture the active window before bringing Hexbot
+  forward. Focus the open bot draft, keeping its words and files, or
+  return to the last bot chat. **Attach recent window** in the + menu
+  selects the frontmost visible window outside Hexbot. Capture by window
+  ID only. The app name, icon and window title stay on the Mac.
+  Screenshots stay in the draft until Send.
+- **Choose window or area…** freezes the display at full clarity. Hover to
+  outline a window and show its app and title. Select the whole window,
+  drag a rectangle or choose the entire display. Hold Command to add more.
+  Preview the selections before attaching them to the draft.
+- On a Mac, **Hexbot Computer Use** owns the permissions for bots to see
+  and control the screen. The permission guide offers that helper to drag
+  into both lists in System Settings. Show **Allowed** under **Computer
+  Use permissions** when the helper confirms both grants. Bot access is
+  a separate choice.
+  On a Headless Mac, `hexbot devices permissions` prints the helper path
+  for the running service. Window screenshots you attach yourself still
+  use the desktop app’s own Screen Recording permission.
 
 ## 4. Bots
 
 - **Bot:** a profile with a soul (`SOUL.md`), memory (`MEMORY.md`), daily
   notes, skills, a model and an approval mode. No cap on bots.
+- **New bot:** the face itself opens and closes the shape and colour picker.
+  A shuffle icon beside it picks another face at random.
+- **Default model:** setup and Settings, Providers let you choose a model,
+  its reasoning level and Fast mode where available. New bots on that model
+  start with those choices unless you override them. Existing bots keep
+  their settings. Changing the default model resets reasoning and speed.
 - **Chat:** one ongoing conversation per bot, like a contact. It never
   ends; older messages are summarised. Deleting the bot deletes it.
 - **Prompt caching is sacred.** Each conversation is one persistent Pi
@@ -179,9 +283,14 @@ the terminal is granted per environment.
 - **Bots talking to bots:** bots are not each other's subagents. A bot asks
   another only for context the other likely has, in a private one-to-one
   thread the user can open. It passes on work only when the user asks.
+  The asked bot puts a question for the asking bot in its reply
+  (`clarify` with `to` set to that bot): no card, no notification. Only
+  a question for the user is a card that notifies them.
 - **Rooms:** a group chat. An @-mentioned bot answers; an optional main bot
   answers when nobody is mentioned. Limits per human turn (eight bot turns,
-  token budgets) stop runaway rooms. A bot tagging a person waits.
+  token budgets) stop runaway rooms. A bot tagging a person (`@user` or
+  their handle) waits, and notifies the owner as a card does; a bot
+  tagging a bot asks that bot, question or not, and notifies nobody.
   `rooms.rs` decides who speaks.
 - **Discord rooms:** a bot joins Discord as its own app. People there are
   not the owner, so a Discord room stays Manual with no main bot, and its
@@ -190,7 +299,18 @@ the terminal is granted per environment.
   user sends. No approval mode lets a bot send email on its own.
 - **Reactions, tags, visuals, shared files:** a chat shows what bots say,
   not how they got there. Files a bot touches while working stay out of
-  the chat; it shares the ones the user asked for.
+  the chat; it shares the ones the user asked for. Chats and rooms show the
+  words as they arrive and keep one copy of the finished reply.
+  Pictures and visuals load separately and can be retried in place. The
+  history keeps references to photos you sent so they open on other clients.
+- **Visuals** run directly in the chat on every client. They fill the chat
+  column and grow with the page up to 2,000 pixels, then scroll inside it.
+  Expand opens a second view beside the chat or in a sheet on the phone.
+  Both views use a neutral page in light and dark mode. The bot's colour
+  appears only behind the icon next to the title. The title appears once.
+  The app supplies CSS variables for readable text and labelled charts.
+  Secondary text has at least 7:1 contrast and status and series colours
+  at least 4.5:1 on the page and both raised surfaces.
 
 ## 5. Architecture
 
@@ -206,10 +326,21 @@ the terminal is granted per environment.
 - **One socket, made for a bad link.** Every client speaks JSON-RPC over one
   WebSocket at `/api/ws`, extended by `hexbot.*` methods. A request carries
   a key and runs once however often it is sent. Events have a position, and
-  a new socket resumes from the last one seen. Large answers arrive in
-  compressed pieces. Losing the socket never blanks the page: the app keeps
-  what it shows, waits and carries on. The wire types in
+  a new socket resumes from the last one seen. A phone can do the same after
+  a brief sleep. The client tries for 30 seconds and gives the first new
+  send during a drop a fresh 30 seconds. Retrying an unconfirmed message
+  keeps its ID in both chats and rooms. A second draft stays separate
+  until the first send is confirmed or discarded.
+- **Send less.** On a remote link, clients can ask for compressed answers
+  and repeated pieces of a streamed reply can share the message's identity.
+  Uploads start small and grow with the link. Tool screenshots stay with
+  the bot unless it shares them. The wire types in
   `apps/web/src/lib/types.ts` are the protocol reference.
+- **Phone notifications.** The daemon saves a pending notification with
+  each successful chat reply, heartbeat message or job message. A reply
+  waits four seconds for someone to see it. Retries survive a restart, skip
+  phones the push service already accepted and expire after six hours.
+  A covered chat or a lost connection cannot silence an unseen reply.
 - **Auth:** a browser on the daemon's computer signs in with a one-time
   link; other clients pair with a one-time code or QR and get a long-lived,
   revocable device token. The daemon listens on localhost until the user

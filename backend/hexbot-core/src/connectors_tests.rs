@@ -133,7 +133,7 @@ async fn testing_computer_use_says_which_screens_bots_reach_and_never_marks_it_b
     let test = rpc(h, "hexbot.connectors.test", json!({"id":"computer_use"})).await;
     let message = test["message"].as_str().unwrap();
     assert!(
-        message.contains("is off; turn it on in Settings, Environments"),
+        message.contains("is off; turn it on in Settings, Devices"),
         "{message}"
     );
     assert!(!message.contains("uv tool install"), "{message}");
@@ -188,8 +188,16 @@ async fn catalog_shapes_and_errors_match_clients() {
             "notion",
             "github",
             "x_search",
+            "phone_health",
             "phone_calendar",
             "location",
+            "health_steps",
+            "health_sleep",
+            "health_heart_rate",
+            "health_workouts",
+            "health_active_energy",
+            "health_distance",
+            "health_weight",
             "apple_calendar",
             "apple_reminders",
             "apple_contacts",
@@ -238,6 +246,10 @@ async fn catalog_shapes_and_errors_match_clients() {
             ["searxng", "tavily", "marginalia"].contains(&field["provider"].as_str().unwrap());
         assert_eq!(field["optional"] == true, free, "{field}");
     }
+    // A SearXNG URL of your own is asked for when SearXNG is picked, not
+    // under Show advanced.
+    let searxng = fields.iter().find(|f| f["key"] == "SEARXNG_URL").unwrap();
+    assert_eq!(searxng["advanced"], false);
     for row in rows {
         assert_eq!(row["scope"], "daemon");
         assert!(row["enabled_for_bot"].is_boolean());
@@ -1852,6 +1864,14 @@ async fn connectors_on_your_devices_are_ready_to_give_to_a_bot() {
     let h = home.path();
     for id in [
         "phone_calendar",
+        "phone_health",
+        "health_steps",
+        "health_sleep",
+        "health_heart_rate",
+        "health_workouts",
+        "health_active_energy",
+        "health_distance",
+        "health_weight",
         "location",
         "apple_calendar",
         "apple_reminders",

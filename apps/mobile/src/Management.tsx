@@ -2,7 +2,7 @@ import { USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Linking, StyleSheet, View } from 'react-native'
+import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native'
 import {
   Banner,
   BotFace,
@@ -14,6 +14,8 @@ import {
   Field,
   Form,
   Group,
+  HIT,
+  IconButton,
   Layer,
   moodForStatus,
   PageLook,
@@ -23,10 +25,27 @@ import {
   formatAgo,
   type SheetAction,
   SwitchRow,
+  Segmented,
   Text,
   useTheme,
   VaultIcon
 } from './ui'
+import {
+  accessMode,
+  deviceDirectory,
+  type DeviceEntry,
+  serviceDevices,
+  watchDevicePresence
+} from '../../web/src/lib/device-directory'
+import {
+  Activity,
+  BotAccess,
+  Devices,
+  DeviceConnection,
+  PluginSources,
+  ServiceAccess
+} from './screens/Devices'
+import { SharedFolders } from './screens/ResourceSheet'
 import { Licenses } from './Licenses'
 import { UpdateEverything } from './UpdateEverything'
 import { Usage } from './Usage'
@@ -44,8 +63,10 @@ import {
   type Room,
   type Rpc,
   type Section,
+  type Settings,
   type SkillRequirement
 } from './core/types'
+import { healthKeys, healthTypes, type PhoneShares } from './core/phone'
 import { botPhoto, refusesFace } from './core/avatar'
 import { currentComputers, latestReads } from './core/computer'
 import { scheduleChange } from './core/jobs'
@@ -58,7 +79,7 @@ import {
   CONNECTOR_SHELVES,
   discordBotText,
   isDiscord,
-  onShelf,
+  inMyPlugins,
   pluginRows,
   shelfOf,
   shownBots,
@@ -115,6 +136,7 @@ export type Panel = {
     | 'bot'
     | 'bot-create'
     | 'computer'
+    | 'device'
     | 'connect'
     | 'connector'
     | 'connectors'
@@ -297,7 +319,7 @@ function ComputerUse({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
         <Group title="Set up">
           <Row
             title="Your bots need Cua for their computer"
-            subtitle="Install Cua on the daemon's computer with uv tool install cua, and start Docker."
+            subtitle="Install QEMU and run uv tool install cua on the computer running Hexbot."
             subtitleLines={4}
             testID="computer-setup"
           />
@@ -390,11 +412,29 @@ function ComputerUse({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
   )
 }
 /**
- * Settings, Environments, as on the web: every computer bots can use
+ * Settings, Devices, as on the web: every computer bots can use
  * (`machines.rs`) and the bots that work on each one. This phone's own
  * shares sit above it, in the "This phone" group.
  */
-function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
+function Computers({
+  mobile,
+  selected,
+  phone,
+  open,
+  pair,
+  revoke,
+  active
+}: {
+  mobile: ReturnType<typeof useMobile>
+  selected?: string
+  phone: ReactNode
+  open: (entry: DeviceEntry) => void
+  pair: () => void
+  revoke: (id: string) => void
+  active: boolean
+}) {
+  const [tab, setTab] = useState<'sharing' | 'access' | 'connection' | 'activity'>('sharing')
+  const [search, setSearch] = useState('')
   // What an action here failed with; how reading the list went is in
   // `computersListed`, which an overtaken read never sets.
   const [error, setError] = useState<string | null>(null)
@@ -418,7 +458,11 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
   // Only this connection's list: grants may have changed while away, and a
   // switch must not show (or change from) what was true before.
   const listed = mobile.computersListed
-  const list = currentComputers(listed, mobile.computers)
+  const all = currentComputers(listed, mobile.computers)
+  useEffect(() => {
+    if (!active || offline || !mobile.devices) return
+    return watchDevicePresence(mobile.refreshDevicePresence)
+  }, [active, offline, mobile.connects, mobile.devices])
   // What actions left the user to do (Forget on a computer that didn't
   // confirm): kept for this daemon until each one's OK, wherever the user
   // went meanwhile.
@@ -438,13 +482,17 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
     return (
       <View style={styles.inset}>
         {noticeBanner}
+        {phone}
+        <Group>
+          <Row title="Pair a device" testID="devices-pair" chevron onPress={pair} />
+        </Group>
         <Text tone="muted" variant="footnote">
           Choosing bots for each computer needs a newer Hexbot on the daemon's computer.
         </Text>
         <ComputerUse mobile={mobile} />
       </View>
     )
-  if (!list) {
+  if (!all) {
     const failed = error ?? (typeof listed === 'object' ? listed.error : null)
     return (
       <>
@@ -465,34 +513,70 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
       </>
     )
   }
+  const entries = mobile.devices
+    ? deviceDirectory(all, mobile.devices, mobile.deviceServices)
+    : null
+  if (entries && !selected)
+    return (
+      <>
+        {noticeBanner}
+        <Devices entries={entries} open={open} pair={pair} />
+      </>
+    )
+  const entry = entries?.find(e => e.id === selected)
+  if (selected && !entry) return <Text tone="muted">This device is no longer available.</Text>
+  const list = entry ? all.filter(c => c.id === selected) : all
   const vm = list.find(c => c.kind === 'vm')
   const host = list.find(c => c.kind === 'host')
   const devices = list.filter(c => c.kind === 'device')
   const label = (c: Computer) => (c.kind === 'vm' ? "The bots' computer" : c.name)
-  // One switch per bot: the computer as one of its environments, where its
-  // terminal works. Its screen comes with the Computer Use plugin.
+  // Older clients share the terminal grant with Computer Use.
   const bots = (c: Computer) =>
-    c.terminal.available || c.terminal.bots.length ? (
+    c.terminal.available || c.terminal.bots.length || c.terminal.assigned?.length ? (
       <Group
-        footer="With the Computer Use plugin, a bot also sees and uses this computer's screen where it is shared."
-        title={`${label(c)} · Works here`}
+        footer="Computer Use has its own switch for each shared screen."
+        title={`${label(c)} · Terminal`}
       >
-        {mobile.bots.map(b => {
-          const on = c.terminal.bots.includes(b.name)
-          return (
-            <SwitchRow
-              disabled={offline || (!on && !c.terminal.available)}
-              key={b.name}
-              onValueChange={next =>
-                call('hexbot.computers.grant', { computer: c.id, capability: 'terminal', bot: b.name, on: next })
-              }
-              subtitle={c.desktop.bots.includes(b.name) ? 'Computer Use' : undefined}
-              testID={`computers-${c.id}-terminal-${b.name}`}
-              title={b.display_name}
-              value={on}
-            />
+        {mobile.bots.length > 6 ? (
+          <Field
+            hideLabel
+            label="Find a bot"
+            placeholder="Find a bot"
+            testID="device-bot-search"
+            value={search}
+            onChangeText={setSearch}
+          />
+        ) : null}
+        {mobile.bots
+          .filter(b =>
+            (b.name + ' ' + b.display_name).toLowerCase().includes(search.trim().toLowerCase())
           )
-        })}
+          .map(b => {
+            const on = (c.access?.paused ? c.terminal.assigned ?? [] : c.terminal.bots).includes(b.name)
+            return (
+              <SwitchRow
+                disabled={
+                  offline ||
+                  (!on && c.access?.paused) ||
+                  accessMode(c.access, b.name) !== 'custom' ||
+                  (!on && !c.terminal.available)
+                }
+                key={b.name}
+                onValueChange={next =>
+                  call('hexbot.computers.grant', {
+                    computer: c.id,
+                    capability: 'terminal',
+                    bot: b.name,
+                    on: next
+                  })
+                }
+                subtitle={c.desktop.bots.includes(b.name) ? 'Computer Use' : undefined}
+                testID={`computers-${c.id}-terminal-${b.name}`}
+                title={b.display_name}
+                value={on}
+              />
+            )
+          })}
       </Group>
     ) : null
   const apps = (c: Computer) => {
@@ -529,125 +613,209 @@ function Computers({ mobile }: { mobile: ReturnType<typeof useMobile> }) {
     <>
       {noticeBanner}
       {error ? <Banner message={error} tone="danger" testID="computers-error" /> : null}
-      {vm ? (
-        <>
-          <Group
-            title="The bots' computer"
-            footer={
-              vm.desktop.note
-                ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
-                : "A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto."
-            }
-          >
-            <SwitchRow
-              disabled={offline}
-              onValueChange={next => call('hexbot.computers.set', { computer: 'vm', on: next })}
-              testID="computers-vm-on"
-              title="Use the bots' computer"
-              value={vm.on}
-            />
-          </Group>
-          {vm.on ? (
-            <>
-              <ComputerUse mobile={mobile} />
-              {bots(vm)}
-            </>
-          ) : null}
-        </>
+      {entry && !vm ? (
+        <Segmented<'sharing' | 'access' | 'connection' | 'activity'>
+          options={[
+            { key: 'sharing', label: 'Sharing' },
+            ...(entry.access ? [{ key: 'access' as const, label: 'Bot access' }] : []),
+            { key: 'connection', label: 'Connection' },
+            ...(entry.access ? [{ key: 'activity' as const, label: 'Activity' }] : [])
+          ]}
+          selected={tab}
+          onChange={setTab}
+          testID="device-tabs"
+        />
       ) : null}
-      {host ? (
+      {entry && tab === 'activity' ? (
+        <Activity entry={entry} mobile={mobile} />
+      ) : entry && tab === 'access' ? (
+        <BotAccess entry={entry} mobile={mobile} />
+      ) : entry && tab === 'connection' ? (
+        <DeviceConnection
+          entry={entry}
+          revoke={revoke}
+          directLan={on => call('hexbot.computers.direct_lan', { computer: entry.id, on })}
+        />
+      ) : (
         <>
-          <Group
-            title={`${host.name}, where Hexbot runs`}
-            footer={
-              host.terminal.sandboxed
-                ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
-                : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
-            }
-          >
-            <SwitchRow
-              disabled={offline || (!host.desktop.on && !host.desktop.available)}
-              onValueChange={next => call('hexbot.computers.set', { computer: 'host', desktop: next })}
-              subtitle={
-                host.desktop.note ??
-                'Bots with Computer Use see its screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot.'
-              }
-              testID="computers-host-desktop"
-              title="Computer Use here"
-              value={!!host.desktop.on}
-            />
-          </Group>
-          {host.mac_apps?.available ? (
-            <Group
-              title={`Mac apps on ${host.name}`}
-              footer="Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time."
-            >
-              {MAC_APPS.map(app => (
-                <SwitchRow
-                  disabled={offline}
-                  key={app.id}
-                  onValueChange={next =>
-                    call('hexbot.computers.set', {
-                      computer: 'host',
-                      mac_apps: withMacApp(host.mac_apps?.on ?? [], app.id, next)
-                    })
-                  }
-                  subtitle={app.description}
-                  testID={`computers-host-mac-${app.id}`}
-                  title={app.name}
-                  value={(host.mac_apps?.on ?? []).includes(app.id)}
-                />
-              ))}
+          {!entries ? (
+            <Group>
+              <Row title="Pair a device" testID="devices-pair" chevron onPress={pair} />
             </Group>
           ) : null}
-          {bots(host)}
-          {apps(host)}
-        </>
-      ) : null}
-      <Group
-        title="Your computers"
-        footer="Online while Hexbot is open there. A computer is added when you let bots use it in Hexbot on that computer."
-      >
-        {devices.length ? (
-          devices.map(d => (
-            <Row
-              key={d.id}
-              meta={d.online ? 'Online' : 'Offline'}
-              subtitle={
-                d.mac_apps?.on.length
-                  ? `${d.os ? `${d.os}. ` : ''}Shares ${macAppNames(d.mac_apps.on)} with bots.`
-                  : d.os || undefined
-              }
-              testID={`computers-device-${d.id}`}
-              title={d.name}
-              trailing={
-                <Button
-                  disabled={offline}
-                  label="Forget"
-                  onPress={() =>
-                    confirm(
-                      `Forget ${d.name}?`,
-                      'Bots lose it and its allowed apps, and what they are doing there stops. It shows again, with no bots, when Hexbot there connects.',
-                      () => call('hexbot.computers.forget', { computer: d.id })
-                    )
-                  }
-                  size="small"
-                  testID={`computers-forget-${d.id}`}
-                  variant="secondary"
-                />
-              }
+          {entry?.access ? (
+            <Group>
+              <SwitchRow
+                title="Allow bots to use this device"
+                subtitle={
+                  entry.access.paused
+                    ? 'Sharing is paused. Turn it on to restore saved permissions.'
+                    : undefined
+                }
+                value={!entry.access.paused}
+                disabled={offline}
+                testID="device-sharing"
+                onValueChange={on => call('hexbot.computers.sharing', { computer: entry.id, on })}
+              />
+            </Group>
+          ) : null}
+          {entry?.access?.full.length ? (
+            <Text variant="footnote" tone="muted">
+              Everything shared here also goes to bots with Full Access, including{' '}
+              {entry.access.full.join(', ')}.
+            </Text>
+          ) : null}
+          {!entry || entry.current ? phone : null}
+          {entry?.services.map(source => (
+            <ServiceAccess
+              key={source.service}
+              mobile={mobile}
+              source={source}
+              compact={entry.services.length > 1}
+              device={entry.name}
             />
-          ))
-        ) : (
-          <Row testID="computers-none" title="None yet" subtitle="Open Hexbot on another computer and let bots use it there." subtitleLines={3} />
-        )}
-      </Group>
-      {devices.map(d => (
-        <View key={d.id}>
-          {bots(d)}
-          {apps(d)}
-        </View>
-      ))}
+          ))}
+          {entry && !list.length && !entry.services.length && !(entry.current && phone) ? (
+            <Text tone="muted">
+              {entry.online
+                ? 'Nothing shared. Open Devices on ' + entry.name + ' to choose what to share.'
+                : 'This device is offline. Open Hexbot there to reconnect.'}
+            </Text>
+          ) : null}
+          {vm ? (
+            <>
+              <Group
+                title="The bots' computer"
+                footer={
+                  vm.desktop.note
+                    ? `A Linux computer of their own, separate from yours, that every bot shares. ${vm.desktop.note}`
+                    : 'A Linux desktop of their own, separate from yours, that every bot shares. Suggested: easy to reset, so commands and saved vault fills run there without prompting in Auto.'
+                }
+              >
+                <SwitchRow
+                  disabled={offline}
+                  onValueChange={next => call('hexbot.computers.set', { computer: 'vm', on: next })}
+                  testID="computers-vm-on"
+                  title="Use the bots' computer"
+                  value={vm.on}
+                />
+              </Group>
+              {vm.on ? (
+                <>
+                  <ComputerUse mobile={mobile} />
+                  {bots(vm)}
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {host ? (
+            <>
+              <Group
+                title={`${host.name}, where Hexbot runs`}
+                footer={
+                  host.terminal.sandboxed
+                    ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
+                    : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
+                }
+              >
+                <SwitchRow
+                  disabled={offline || (!host.desktop.on && !host.desktop.available)}
+                  onValueChange={next =>
+                    call('hexbot.computers.set', { computer: 'host', desktop: next })
+                  }
+                  subtitle={
+                    host.desktop.note ??
+                    'Bots with Computer Use see its screen, click and type in the apps you allow (in Bypass, without asking), never in terminals, editors or Hexbot.'
+                  }
+                  testID="computers-host-desktop"
+                  title="Computer Use here"
+                  value={!!host.desktop.on}
+                />
+              </Group>
+              {host.mac_apps?.available ? (
+                <Group
+                  title={`Mac apps on ${host.name}`}
+                  footer="Bots reach an app shared here once its plugin is on for them in Settings, Plugins. macOS asks once for each app the first time."
+                >
+                  {MAC_APPS.map(app => (
+                    <SwitchRow
+                      disabled={offline}
+                      key={app.id}
+                      onValueChange={next =>
+                        call('hexbot.computers.set', {
+                          computer: 'host',
+                          mac_apps: withMacApp(host.mac_apps?.on ?? [], app.id, next)
+                        })
+                      }
+                      subtitle={app.description}
+                      testID={`computers-host-mac-${app.id}`}
+                      title={app.name}
+                      value={(host.mac_apps?.on ?? []).includes(app.id)}
+                    />
+                  ))}
+                </Group>
+              ) : null}
+              <SharedFolders mobile={mobile} computer="host" />
+              {bots(host)}
+              {apps(host)}
+            </>
+          ) : null}
+          {devices.map(device => (
+            <SharedFolders mobile={mobile} computer={device.id} key={device.id} />
+          ))}
+          {devices.length || !entry ? (
+            <Group
+              title="Your computers"
+              footer="Online while Hexbot is open there. A computer is added when you let bots use it in Hexbot on that computer."
+            >
+              {devices.length ? (
+                devices.map(d => (
+                  <Row
+                    key={d.id}
+                    meta={d.online ? 'Online' : 'Offline'}
+                    subtitle={
+                      d.mac_apps?.on.length
+                        ? `${d.os ? `${d.os}. ` : ''}Shares ${macAppNames(d.mac_apps.on)} with bots.`
+                        : d.os || undefined
+                    }
+                    testID={`computers-device-${d.id}`}
+                    title={d.name}
+                    trailing={
+                      <Button
+                        disabled={offline}
+                        label="Forget"
+                        onPress={() =>
+                          confirm(
+                            `Forget ${d.name}?`,
+                            'Bots lose it and its allowed apps, and what they are doing there stops. It shows again, with no bots, when Hexbot there connects.',
+                            () => call('hexbot.computers.forget', { computer: d.id })
+                          )
+                        }
+                        size="small"
+                        testID={`computers-forget-${d.id}`}
+                        variant="secondary"
+                      />
+                    }
+                  />
+                ))
+              ) : (
+                <Row
+                  testID="computers-none"
+                  title="None yet"
+                  subtitle="Open Hexbot on another computer and let bots use it there."
+                  subtitleLines={3}
+                />
+              )}
+            </Group>
+          ) : null}
+          {devices.map(d => (
+            <View key={d.id}>
+              {bots(d)}
+              {apps(d)}
+            </View>
+          ))}
+        </>
+      )}
     </>
   )
 }
@@ -674,10 +842,8 @@ export function Management({
   onSaved?: () => void
   onOpenRoom?: (room: Room) => void
   /** What this phone shares with bots; leave out where it can't share. */
-  phoneShares?: {
-    calendar: boolean
-    location: boolean
-    onChange: (what: 'calendar' | 'location', on: boolean) => void
+  phoneShares?: PhoneShares & {
+    onChange: (what: keyof PhoneShares, on: boolean) => void
   }
   /** This phone's own anonymous usage data switch; leave out where it can't send. */
   phoneUsage?: { available: boolean; on: boolean; setOn: (on: boolean) => void }
@@ -698,10 +864,11 @@ export function Management({
   const [notice, setNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadedPanel, setLoadedPanel] = useState<Panel | null>(null)
-  // The new-bot card's shapes and colours, behind its Change face button.
   const [choosingFace, setChoosingFace] = useState(false)
   // Experimental, on this phone only: Plugins as a table in place of the list.
   const [pluginsTable, setPluginsTable] = useState(false)
+  const [pluginPage, setPluginPage] = useState<'mine' | 'discover'>('mine')
+  const [pluginQuery, setPluginQuery] = useState('')
   useEffect(() => {
     void loadPluginsTable()
       .then(setPluginsTable)
@@ -722,12 +889,34 @@ export function Management({
     ? (mobile.rooms.find(r => r.id === panel.room!.id) ?? panel.room)
     : undefined
   const kind = panel?.kind ?? ''
-  // The bot's chosen model, for what it offers beyond its levels.
-  const chosenModel = useCurrentModel(mobile.models, {
-    provider: str(values.provider),
-    model: str(values.model),
-    reasoning: ''
-  })
+  // A keyed connector shows what saving found beside its actions. A Google or
+  // Microsoft page keeps its sign-in notices at the top, by the code to copy.
+  const resultBelow =
+    kind === 'connector' && !(panel?.data as unknown as Connector | undefined)?.account
+  const editingDefaults = ['providers', 'settings', 'approvals'].includes(kind)
+  // Keep the daemon's choices separate from edits. Saving one field must
+  // never put back a paid speed another client has since turned off.
+  const defaults = extra.defaults as Settings | undefined
+  const defaultId = str(values.default_model ?? defaults?.default_model)
+  const [defaultProvider, ...modelId] = defaultId.split('/')
+  const inherited = defaultId === defaults?.default_model ? defaults : null
+  const defaultModel = {
+    provider: defaultProvider,
+    model: modelId.join('/'),
+    reasoning: str(values.default_reasoning_effort ?? inherited?.default_reasoning_effort)
+  }
+  const botDefaults =
+    !bot && defaults?.default_model === `${values.provider}/${values.model}` ? defaults : null
+  const chosenModel = useCurrentModel(
+    mobile.models,
+    editingDefaults
+      ? defaultModel
+      : {
+          provider: str(values.provider),
+          model: str(values.model),
+          reasoning: ''
+        }
+  )
   // A new bot's face, kept with its draft; typing a name never changes it.
   const newFace: FaceStyle | null =
     kind === 'bot-create' && values.face_shape && values.face_color
@@ -781,19 +970,47 @@ export function Management({
     let fields: Values = {}
     let detail: RowData = {}
     switch (kind) {
+      case 'providers': {
+        const [list, settings] = await Promise.all([
+          rpc<{ providers: RowData[] }>('hexbot.providers.list'),
+          rpc<Settings>('hexbot.settings.get')
+        ])
+        data = list.providers
+        detail.defaults = settings
+        // Returning from a provider keeps edits unless it was disconnected.
+        const draft = panel?.data?.draft as Values | undefined
+        const provider = str(draft?.default_model).split('/')[0]
+        if (
+          draft &&
+          (!draft.expectedModel || draft.expectedModel === settings.default_model) &&
+          (!provider || data.some(p => p.id === provider && p.configured))
+        ) {
+          fields = draft
+        }
+        break
+      }
       case 'settings':
       case 'approvals':
       case 'daemon-memory':
-      case 'privacy':
+      case 'privacy': {
+        const settings = editingDefaults
+          ? await rpc<Settings>('hexbot.settings.get')
+          : mobile.settings
+        detail.defaults = settings
         fields = Object.fromEntries(
-          Object.entries(mobile.settings ?? {})
+          Object.entries(settings ?? {})
             .filter(
-              ([, v]) => typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number'
+              ([k, v]) =>
+                (settings?.default_fast === undefined || !k.startsWith('default_')) &&
+                (typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number')
             )
             .map(([k, v]) => [k, typeof v === 'number' ? String(v) : v])
         ) as Values
         break
+      }
       case 'bot-create': {
+        const settings = await rpc<Settings>('hexbot.settings.get')
+        detail.defaults = settings
         // A face picked once for this draft, none of the other bots has; a name never changes it.
         const face = randomFace(mobile.bots.flatMap(b => [b.face, b.kept_face]))
         fields = {
@@ -804,9 +1021,8 @@ export function Management({
           title: '',
           description: '',
           persona: '',
-          provider: str(mobile.settings?.default_model).split('/')[0] ?? '',
-          model: str(mobile.settings?.default_model).split('/').slice(1).join('/'),
-          reasoning_effort: ''
+          provider: str(settings.default_model).split('/')[0] ?? '',
+          model: str(settings.default_model).split('/').slice(1).join('/')
         }
         break
       }
@@ -867,9 +1083,6 @@ export function Management({
             budget_tokens_per_human_turn: str(room.limits.budget_tokens_per_human_turn)
           }
         break
-      case 'providers':
-        data = (await rpc<{ providers: RowData[] }>('hexbot.providers.list')).providers
-        break
       case 'provider':
         fields = { key: '' }
         break
@@ -927,6 +1140,7 @@ export function Management({
         }
         break
       case 'plugins':
+        void mobile.loadComputers().catch(() => {})
         data = pluginRows(await rpc<PluginsList>('hexbot.plugins.list')) as unknown as RowData[]
         break
       case 'vault': {
@@ -1085,7 +1299,7 @@ export function Management({
       setRows(data)
       // A plugin card reloads after each action; keep values typed but not
       // yet saved. It opens empty, and Save values clears them itself.
-      if (kind !== 'plugin' && !keep) setValues(fields)
+      if (kind !== 'plugin' && (!keep || kind === 'providers')) setValues(fields)
       // An open vault item read again keeps what it showed, so an identity's
       // edits still save with its fields.
       if (keep && kind === 'vault-item')
@@ -1260,7 +1474,14 @@ export function Management({
     }, 2000)
     return () => clearInterval(timer)
   }, [signingIn, extra.login_id])
-  const set = (key: string, value: string | boolean) => setValues(v => ({ ...v, [key]: value }))
+  const set = (key: string, value: string | boolean) => {
+    setValues(v => ({ ...v, [key]: value }))
+    // A connector's result was for what it tested: an edit clears it.
+    if (resultBelow) {
+      setNotice(null)
+      setError(null)
+    }
+  }
   const field = (
     key: string,
     label: string,
@@ -1295,17 +1516,25 @@ export function Management({
       maxLength={maxLength}
     />
   )
-  const toggle = (key: string, label: string) => (
+  const toggle = (key: string, label: string, fallback = false) => (
     <SwitchRow
       key={key}
       title={label}
       testID={`toggle-${key}`}
-      value={values[key] === true}
+      value={(values[key] ?? fallback) === true}
       onValueChange={v => set(key, v)}
       disabled={busy || mobile.connection !== 'connected'}
     />
   )
-  const keepDraft = ['bot', 'bot-create'].includes(kind) ? values : undefined
+  const expectedModel =
+    values.default_model === undefined &&
+    (values.default_fast !== undefined || values.default_reasoning_effort !== undefined)
+      ? defaults?.default_model
+      : undefined
+  const keepDraft =
+    kind === 'providers'
+      ? { ...values, expectedModel: expectedModel ?? '' }
+      : ['bot', 'bot-create'].includes(kind) ? values : undefined
   const navigate = (next: Panel['kind'], data?: RowData) =>
     onNavigate({ kind: next, bot, room, data }, keepDraft)
   const row = (title: string, next: Panel['kind'], subtitle?: string, data?: RowData) => (
@@ -1359,9 +1588,54 @@ export function Management({
       </Group>
     )
   }
+  const supportsDefaults = typeof defaults?.default_fast === 'boolean'
+  const defaultPatch = {
+    ...(values.default_model !== undefined ? { default_model: values.default_model || null } : {}),
+    ...(values.default_reasoning_effort
+      ? { default_reasoning_effort: values.default_reasoning_effort }
+      : {}),
+    ...(values.default_fast !== undefined ? { default_fast: values.default_fast } : {})
+  }
+  const defaultGroup = () => (
+    <Group
+      title="Default for new bots"
+      footer={
+        chosenModel?.fast
+          ? 'Tap the model to change reasoning. Fast mode costs more per token.'
+          : 'Choose a model and how hard it thinks. Existing bots keep their own settings.'
+      }
+    >
+      <View style={styles.inset}>
+        <ModelPill
+          defaultForNewBots
+          disabled={busy || mobile.connection !== 'connected'}
+          models={mobile.models}
+          onChange={next => {
+            const id = next.model && next.provider ? `${next.provider}/${next.model}` : ''
+            if (next.model !== undefined && id !== defaultId)
+              setValues(v => {
+                const {
+                  default_fast: _fast,
+                  default_reasoning_effort: _level,
+                  default_model: _model,
+                  ...rest
+                } = v
+                return id === str(defaults?.default_model) ? rest : { ...rest, default_model: id }
+              })
+            if (next.reasoning !== undefined) set('default_reasoning_effort', next.reasoning)
+          }}
+          rpc={rpc}
+          testID="default-model"
+          value={defaultModel}
+        />
+      </View>
+      {chosenModel?.fast ? toggle('default_fast', 'Fast mode', inherited?.default_fast) : null}
+    </Group>
+  )
   /** Saves the daemon's settings that this page's fields hold. */
   const saveDaemonSettings = () =>
         rpc('hexbot.settings.set', {
+          expected_default_model: expectedModel,
           patch: {
             approval_mode: values.approval_mode,
             workspace_dir: values.workspace_dir,
@@ -1375,7 +1649,7 @@ export function Management({
             ...(typeof mobile.settings?.usage_data === 'boolean'
               ? { usage_data: values.usage_data }
               : {}),
-            default_model: values.default_model || null,
+            ...(editingDefaults ? defaultPatch : {}),
             fallback_model: values.fallback_model || null,
             // A daemon from before the review model has no such setting.
             ...(mobile.settings && 'review_model' in mobile.settings
@@ -1456,8 +1730,9 @@ export function Management({
             />
           ) : null}
           {chooseMode('approval_mode', false)}
+          {supportsDefaults ? defaultGroup() : null}
           <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
-            {field('default_model', 'Default for new bots')}
+            {supportsDefaults ? null : field('default_model', 'Default for new bots')}
             {field('fallback_model', 'Fallback when a provider fails')}
             {mobile.settings && 'review_model' in mobile.settings
               ? field(
@@ -1524,8 +1799,9 @@ export function Management({
             />
           ) : null}
           {chooseMode('approval_mode', false)}
+          {supportsDefaults ? defaultGroup() : null}
           <Group title="Models" footer="Provider/model, such as anthropic/claude-sonnet-5.">
-            {field('default_model', 'Default for new bots')}
+            {supportsDefaults ? null : field('default_model', 'Default for new bots')}
             {field('fallback_model', 'Fallback when a provider fails')}
             {mobile.settings && 'review_model' in mobile.settings
               ? field(
@@ -1614,29 +1890,67 @@ export function Management({
       )
       break
     case 'computer':
+    case 'device':
       content = (
-        <>
-          {phoneShares ? (
-            <Group
-              footer="This phone becomes one of your environments: bots you give Phone calendar or Location in Plugins reach them while Hexbot is open here. Where it is is read only when a bot asks."
-              title="This phone"
-            >
-              <SwitchRow
-                onValueChange={on => phoneShares.onChange('calendar', on)}
-                testID="settings-phone-calendar"
-                title="Share its calendar with bots"
-                value={phoneShares.calendar}
-              />
-              <SwitchRow
-                onValueChange={on => phoneShares.onChange('location', on)}
-                testID="settings-phone-location"
-                title="Share where it is with bots"
-                value={phoneShares.location}
-              />
-            </Group>
-          ) : null}
-          <Computers mobile={mobile} />
-        </>
+        <Computers
+          mobile={mobile}
+          selected={str(panel?.data?.device)}
+          active={active !== false}
+          open={entry => navigate('device', { device: entry.id, name: entry.name })}
+          pair={() => navigate('network')}
+          revoke={id =>
+            void run(async () => {
+              await rpc('hexbot.devices.revoke', { id })
+              await mobile.loadComputers()
+            }, true)
+          }
+          phone={
+            phoneShares ? (
+              <>
+                <Group
+                  footer="Choose which bots can use each service while Hexbot is open. Bots with access to all sharing devices can use it immediately. Location is read on demand."
+                  title="This phone"
+                >
+                  <SwitchRow
+                    onValueChange={on => phoneShares.onChange('calendar', on)}
+                    testID="settings-phone-calendar"
+                    title="Share its calendar with bots"
+                    value={phoneShares.calendar}
+                  />
+                  <SwitchRow
+                    onValueChange={on => phoneShares.onChange('location', on)}
+                    testID="settings-phone-location"
+                    title="Share where it is with bots"
+                    value={phoneShares.location}
+                  />
+                </Group>
+                {Platform.OS === 'ios' ? (
+                  <Group
+                    title="Apple Health"
+                    footer="Read only, while Hexbot is open. Choose the bots for each category below. iOS controls which records are available."
+                  >
+                    <SwitchRow
+                      testID="settings-phone-health"
+                      title="Today’s summary"
+                      subtitle="Steps, active energy and average heart rate"
+                      value={!!phoneShares.health}
+                      onValueChange={on => phoneShares.onChange('health', on)}
+                    />
+                    {healthKeys.map(key => (
+                      <SwitchRow
+                        key={key}
+                        testID={'settings-' + key}
+                        title={healthTypes[key]}
+                        value={Boolean(phoneShares[key])}
+                        onValueChange={on => phoneShares.onChange(key, on)}
+                      />
+                    ))}
+                  </Group>
+                ) : null}
+              </>
+            ) : null
+          }
+        />
       )
       break
     case 'bot-create':
@@ -1653,7 +1967,10 @@ export function Management({
           ...(values.provider && values.model
             ? { provider: values.provider, model: values.model }
             : {}),
-          reasoning_effort: values.reasoning_effort || null,
+          ...(bot || values.reasoning_effort
+            ? { reasoning_effort: values.reasoning_effort || null }
+            : {}),
+          ...(!bot && chosenModel?.fast && values.fast !== undefined ? { fast: values.fast } : {}),
           ...(bot
             ? {
                 approval_mode: values.approval_mode,
@@ -1687,21 +2004,46 @@ export function Management({
       content = (
         <>
           <View style={[styles.identity, { backgroundColor: theme.surface }]}>
-            <BotFace
-              face={bot ? bot.face : newFace}
-              imageUri={botPhoto(bot)}
-              // What the bot is doing now, wherever it is, as in Library.
-              mood={bot ? moodForStatus(botStatusOf(bot, mobile.sections)) : undefined}
-              name={
-                bot ? bot.display_name : str(values.display_name) || str(values.name) || 'New bot'
-              }
-              size={88}
-            />
-            <View style={styles.pictureActions}>
-              {bot ? null : (
+            {bot ? (
+              <>
+                <BotFace
+                  face={bot.face}
+                  imageUri={botPhoto(bot)}
+                  mood={moodForStatus(botStatusOf(bot, mobile.sections))}
+                  name={bot.display_name}
+                  size={88}
+                />
                 <Button
                   disabled={busy}
-                  label="Shuffle"
+                  label="Change face"
+                  onPress={() => navigate('face')}
+                  size="small"
+                  style={{ alignSelf: 'center' }}
+                  testID="action-change-face"
+                  variant="secondary"
+                />
+              </>
+            ) : (
+              <View style={styles.facePreview}>
+                <Pressable
+                  accessibilityLabel="Change face"
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: busy, expanded: choosingFace }}
+                  disabled={busy}
+                  onPress={() => setChoosingFace(open => !open)}
+                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                  testID="new-bot-face-preview"
+                >
+                  <BotFace
+                    face={newFace}
+                    name={str(values.display_name) || str(values.name) || 'New bot'}
+                    size={88}
+                  />
+                </Pressable>
+                <IconButton
+                  accessibilityLabel="Shuffle face"
+                  disabled={busy}
+                  icon="shuffle"
                   onPress={() => {
                     const face = randomFace([
                       newFace,
@@ -1709,20 +2051,13 @@ export function Management({
                     ])
                     setValues(v => ({ ...v, face_color: face.color, face_shape: face.shape }))
                   }}
-                  size="small"
+                  size={36}
+                  style={styles.shuffleFace}
                   testID="action-shuffle-face"
-                  variant="secondary"
+                  variant="tinted"
                 />
-              )}
-              <Button
-                disabled={busy}
-                label="Change face"
-                onPress={() => (bot ? navigate('face') : setChoosingFace(open => !open))}
-                size="small"
-                testID="action-change-face"
-                variant={bot ? 'secondary' : 'plain'}
-              />
-            </View>
+              </View>
+            )}
             {!bot && choosingFace && newFace ? (
               <View style={styles.newFace}>
                 <FacePicker
@@ -1736,7 +2071,7 @@ export function Management({
             ) : null}
             {bot ? null : (
               <Text align="center" tone="muted" variant="footnote">
-                Renaming it keeps this face. You can add a photo after it is created.
+                You can add a photo later.
               </Text>
             )}
           </View>
@@ -1776,8 +2111,8 @@ export function Management({
           <Group
             title="Model"
             footer={
-              bot && chosenModel?.fast
-                ? 'Applies from the next message. Fast mode answers faster and costs more for each token; scheduled jobs and the heartbeat keep the standard speed.'
+              chosenModel?.fast
+                ? 'Fast mode costs more per token. Scheduled jobs and the heartbeat keep the standard speed.'
                 : 'Applies from the next message.'
             }
           >
@@ -1785,24 +2120,25 @@ export function Management({
               <ModelPill
                 disabled={busy || mobile.connection !== 'connected'}
                 models={mobile.models}
-                onChange={next =>
-                  setValues(v => ({
-                    ...v,
-                    ...(next.provider !== undefined ? { provider: next.provider } : {}),
-                    ...(next.model !== undefined ? { model: next.model } : {}),
-                    ...(next.reasoning !== undefined ? { reasoning_effort: next.reasoning } : {})
-                  }))
-                }
+                onChange={next => {
+                  if (next.reasoning !== undefined) set('reasoning_effort', next.reasoning)
+                  if (!next.provider || !next.model) return
+                  if (next.provider === values.provider && next.model === values.model) return
+                  setValues(v => {
+                    const { fast: _fast, reasoning_effort: _level, ...rest } = v
+                    return { ...(bot ? v : rest), ...next }
+                  })
+                }}
                 rpc={rpc}
                 testID="manage-models"
                 value={{
                   model: str(values.model),
                   provider: str(values.provider),
-                  reasoning: str(values.reasoning_effort)
+                  reasoning: str(values.reasoning_effort ?? botDefaults?.default_reasoning_effort)
                 }}
               />
             </View>
-            {bot && chosenModel?.fast ? toggle('fast', 'Fast mode') : null}
+            {chosenModel?.fast ? toggle('fast', 'Fast mode', botDefaults?.default_fast) : null}
           </Group>
           {bot ? (
             <>
@@ -1923,32 +2259,35 @@ export function Management({
     case 'tools': {
       const available = bot?.available_tools as string[] | undefined
       content = (
-        <Group
-          footer={`What ${bot?.display_name ?? 'this bot'} can do. Which computers it uses is in Settings, Environments. Tools the daemon isn't set up for don't appear. Changes apply from the next message.`}
-        >
-          {TOOLS.filter(tool => !available || available.includes(tool.key)).map(tool => (
-            <SwitchRow
-              key={tool.key}
-              title={tool.label}
-              subtitle={tool.description}
-              testID={`tool-${tool.key}`}
-              value={(bot?.tools as string[] | undefined)?.includes(tool.key) ?? false}
-              disabled={busy || mobile.connection !== 'connected'}
-              onValueChange={enabled => {
-                if (bot)
-                  void run(async () => {
-                    const result = await rpc<{ bot: Bot }>('hexbot.bots.update', {
-                      name: bot.name,
-                      tools: enabled
-                        ? [...bot.tools, tool.key]
-                        : bot.tools.filter(t => t !== tool.key)
+        <>
+          {bot && <SharedFolders mobile={mobile} bot={bot.name} />}
+          <Group
+            footer={`What ${bot?.display_name ?? 'this bot'} can do. Which computers it uses is in Settings, Devices. Tools the daemon isn't set up for don't appear. Changes apply from the next message.`}
+          >
+            {TOOLS.filter(tool => !available || available.includes(tool.key)).map(tool => (
+              <SwitchRow
+                key={tool.key}
+                title={tool.label}
+                subtitle={tool.description}
+                testID={`tool-${tool.key}`}
+                value={(bot?.tools as string[] | undefined)?.includes(tool.key) ?? false}
+                disabled={busy || mobile.connection !== 'connected'}
+                onValueChange={enabled => {
+                  if (bot)
+                    void run(async () => {
+                      const result = await rpc<{ bot: Bot }>('hexbot.bots.update', {
+                        name: bot.name,
+                        tools: enabled
+                          ? [...bot.tools, tool.key]
+                          : bot.tools.filter(t => t !== tool.key)
+                      })
+                      onNavigate({ kind: 'tools', bot: result.bot })
                     })
-                    onNavigate({ kind: 'tools', bot: result.bot })
-                  })
-              }}
-            />
-          ))}
-        </Group>
+                }}
+              />
+            ))}
+          </Group>
+        </>
       )
       break
     }
@@ -2154,9 +2493,13 @@ export function Management({
       // the server row on top of the rest: adding a server never connects it.
       const connected = rows.filter(p => p.configured === true && !adds(p))
       const rest = [...rows.filter(adds), ...rows.filter(p => p.configured !== true && !adds(p))]
+      if (supportsDefaults && (connected.length || defaults?.default_model))
+        save = () =>
+          rpc('hexbot.settings.set', { patch: defaultPatch, expected_default_model: expectedModel })
       content = (
         <>
           {connected.length ? <Group title="Connected">{connected.map(provider)}</Group> : null}
+          {save ? defaultGroup() : null}
           {rest.length ? (
             <Group title={connected.length ? 'More providers' : 'All providers'}>
               {rest.map(provider)}
@@ -2614,7 +2957,7 @@ export function Management({
                     .join(' · ')}
                   testID={`connector-provider-${p.id}`}
                   selected={values.provider === p.id}
-                  onPress={() => set('provider', p.id)}
+                  onPress={() => values.provider !== p.id && set('provider', p.id)}
                 />
               ))}
             </Group>
@@ -2656,8 +2999,15 @@ export function Management({
                 f.secret
               )
             )}
+          {c.group === 'devices' ? (
+            <PluginSources mobile={mobile} service={c.id} bot={bot?.name} />
+          ) : null}
           <Group>
-            {bot ? (
+            {bot &&
+            (c.group !== 'devices' ||
+              (mobile.computersListed === 'listed' && !mobile.devices) ||
+              mobile.computersListed === 'older' ||
+              (c.enabled_for_bot && !mobile.deviceServices.some(s => s.service === c.id))) ? (
               <SwitchRow
                 title="Enabled for this bot"
                 testID="connector-enabled"
@@ -2676,17 +3026,33 @@ export function Management({
                 : chosen?.sign_in
                   ? 'Use subscription'
                   : 'Save credentials',
-              () =>
-                rpc('hexbot.connectors.setup', {
-                  id: c.id,
-                  provider: values.provider || undefined,
-                  ...(bot ? { bot: bot.name } : {}),
-                  values: Object.fromEntries(
-                    c.fields
-                      .filter(f => values[f.key] !== undefined && values[f.key] !== '')
-                      .map(f => [f.key, values[f.key]])
-                  )
-                }),
+              async () => {
+                const sent = values
+                const { test } = await rpc<{ test?: { message?: string; ok?: boolean } }>(
+                  'hexbot.connectors.setup',
+                  {
+                    id: c.id,
+                    provider: values.provider || undefined,
+                    ...(bot ? { bot: bot.name } : {}),
+                    values: Object.fromEntries(
+                      c.fields
+                        .filter(f => values[f.key] !== undefined && values[f.key] !== '')
+                        .map(f => [f.key, values[f.key]])
+                    )
+                  }
+                )
+                // Saving tests too; say what the test found, as the web sheet does.
+                // An own OAuth client is only saved: its test waits for the sign-in.
+                // An edit made meanwhile was not tested, so this answer is not its.
+                if (account || latestValues.current !== sent) return
+                if (test?.ok === false) {
+                  // The values are saved even when the test fails.
+                  await mobile.refresh().catch(() => {})
+                  if (latestValues.current !== sent) return
+                  throw new Error(str(test.message) || 'The test failed.')
+                }
+                if (test?.message) setNotice(test.message)
+              },
               false,
               '',
               needsSignIn
@@ -2713,6 +3079,15 @@ export function Management({
                 )
               : null}
           </Group>
+          {/* What saving or testing found, next to the actions, not above the providers. */}
+          {error && resultBelow ? (
+            <Banner message={error} tone="danger" testID="management-error" />
+          ) : null}
+          {notice && resultBelow ? (
+            <Text selectable tone="muted" testID="management-notice">
+              {notice}
+            </Text>
+          ) : null}
         </>
       )
       break
@@ -2797,23 +3172,51 @@ export function Management({
     case 'plugins': {
       const bots = pluginRoster
       const plugins = rows as unknown as Plugin[]
-      const servers = plugins.filter(p => p.category === 'mcp')
-      const skills = plugins.filter(
+      const mine = pluginPage === 'mine'
+      const directory = deviceDirectory(
+        mobile.computers ?? [],
+        mobile.devices ?? [],
+        mobile.deviceServices
+      )
+      const visible = plugins.filter(
+        p =>
+          inMyPlugins(p, mobile.deviceServices) === mine &&
+          [
+            p.name,
+            p.description,
+            p.category,
+            shelfOf(p),
+            p.category === 'devices' ? serviceDevices(directory, p.id) : ''
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(pluginQuery.trim().toLowerCase())
+      )
+      const servers = visible.filter(p => p.category === 'mcp')
+      const skills = visible.filter(
         p => p.kind === 'skill' || (p.kind === 'package' && p.category !== 'mcp')
       )
       const item = (p: Plugin) => {
         // One that stopped working says so and nothing else, in red, as on
         // the web; a connected one no bot has yet says that, not "Off".
         const failed = p.state === 'error'
-        const who = pluginBots(p, bots)
+        const source = p.category === 'devices' ? serviceDevices(directory, p.id) : ''
+        const sources = source ? mobile.deviceServices.filter(s => s.service === p.id) : []
+        const who = pluginBots(
+          sources.length ? { ...p, bots: sources.flatMap(s => s.bots) } : p,
+          bots
+        )
         const waits = p.kind === 'connector' && p.category !== 'mcp' && who === 'Off'
         return (
           <Row
             key={keyOf(p)}
             leading={<PluginIcon icon={p.icon} />}
             title={p.name}
-            subtitle={failed ? p.state_text : `${p.state_text} · ${waits ? 'No bot yet' : who}`}
+            subtitle={
+              failed ? p.state_text : `${source || p.state_text} · ${waits ? 'No bot yet' : who}`
+            }
             subtitleTone={failed ? 'danger' : undefined}
+            subtitleLines={source ? 2 : 1}
             testID={`plugin-${keyOf(p)}`}
             chevron
             onPress={() => navigate('plugin', p as unknown as RowData)}
@@ -2822,8 +3225,9 @@ export function Management({
       }
       // Connectors as on the web: what is connected first, then what each
       // account, and each kind of service, still offers.
-      const connectors = plugins.filter(p => p.kind === 'connector' && p.category !== 'mcp')
-      const connected = connectors.filter(p => !onShelf(p))
+      const connectors = visible.filter(p => p.kind === 'connector' && p.category !== 'mcp')
+      const devicePlugins = connectors.filter(p => p.category === 'devices')
+      const connected = connectors.filter(p => p.category !== 'devices')
       const offer = (p: Plugin) => (
         <Row
           key={keyOf(p)}
@@ -2842,12 +3246,39 @@ export function Management({
           onOpen={() => navigate('voice')}
           onShown={mobile.voiceShown}
           rpc={rpc}
+          sameSession={mobile.sameSession}
         />
       )
       const list = (
         <>
-          {voice}
-          {connected.length ? (
+          <Segmented<'mine' | 'discover'>
+            options={[
+              { key: 'mine', label: 'My plugins' },
+              { key: 'discover', label: 'Discover' }
+            ]}
+            selected={pluginPage}
+            onChange={next => {
+              setPluginPage(next)
+              setPluginQuery('')
+            }}
+            testID="plugin-pages"
+          />
+          <Field
+            hideLabel
+            label="Search plugins"
+            placeholder="Search plugins"
+            value={pluginQuery}
+            onChangeText={setPluginQuery}
+            testID="plugin-search"
+            autoCapitalize="none"
+          />
+          {mine && devicePlugins.length ? (
+            <Group title="Device services">{devicePlugins.map(item)}</Group>
+          ) : null}
+          {mine && (!pluginQuery.trim() || 'voice'.includes(pluginQuery.toLowerCase().trim()))
+            ? voice
+            : null}
+          {mine && connected.length ? (
             <Group
               title="Connected"
               footer="Open one to choose its bots, test it or disconnect it."
@@ -2855,25 +3286,28 @@ export function Management({
               {connected.map(item)}
             </Group>
           ) : null}
-          {CONNECTOR_SHELVES.map(shelf => {
-            const waiting = connectors.filter(p => onShelf(p) && shelfOf(p) === shelf.id)
-            return waiting.length ? (
-              <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
-                {waiting.map(offer)}
-              </Group>
-            ) : null
-          })}
-          <Group
-            title="MCP servers"
-            footer="Servers you or your bots add. A bot that needs one asks you first."
-          >
-            {row('Add MCP server', 'mcp')}
-            {servers.map(item)}
-          </Group>
-          <Group title="Skills">
-            {row('Create skill', 'skill-create')}
-            {skills.map(item)}
-          </Group>
+          {!mine && !pluginQuery && (
+            <Group>
+              {row('Add MCP server', 'mcp')}
+              {row('Create skill', 'skill-create')}
+            </Group>
+          )}
+          {!mine &&
+            CONNECTOR_SHELVES.map(shelf => {
+              const waiting = connectors.filter(p => shelfOf(p) === shelf.id)
+              return waiting.length ? (
+                <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
+                  {waiting.map(offer)}
+                </Group>
+              ) : null
+            })}
+          {servers.length ? <Group title="MCP servers">{servers.map(item)}</Group> : null}
+          {skills.length ? <Group title="Skills">{skills.map(item)}</Group> : null}
+          {!visible.length &&
+          pluginQuery.trim() &&
+          !(mine && 'voice'.includes(pluginQuery.toLowerCase().trim())) ? (
+            <Text tone="muted">No matching plugins</Text>
+          ) : null}
         </>
       )
       // Voice is the user's and no bot's, so it is no column in the table.
@@ -2908,6 +3342,7 @@ export function Management({
           connected={mobile.connection === 'connected'}
           onShown={mobile.voiceShown}
           rpc={rpc}
+          sameSession={mobile.sameSession}
         />
       )
       break
@@ -2960,6 +3395,9 @@ export function Management({
                 <Row key={ability} title={ability} testID={`plugin-ability-${ability}`} />
               ))}
             </Group>
+          ) : null}
+          {p.connector?.group === 'devices' ? (
+            <PluginSources mobile={mobile} service={p.id} bot={bot?.name} />
           ) : null}
           {/* Discord is connected in each bot's own settings: turning it on for
               a bot opens them, and a connected bot is disconnected before it
@@ -3036,7 +3474,34 @@ export function Management({
           {/* Until it is set up, a plugin can be taken away from bots but not given,
               except to a bot whose own settings hold its key. */}
           {/* With plugins as a table, bots are ticked there, where a change is reviewed and undone. */}
-          {isDiscord(p) || (pluginsTable && !bot) ? null : (
+          {p.connector?.group === 'devices' &&
+          mobile.computersListed !== 'older' &&
+          !(mobile.computersListed === 'listed' && !mobile.devices) ? (
+            mobile.computersListed === 'listed' &&
+            !mobile.deviceServices.some(s => s.service === p.id) &&
+            shown.bots.length ? (
+              <Group title="All sharing devices">
+                {bots
+                  .filter(b => shown.bots.includes(b.name))
+                  .map(b => (
+                    <Row
+                      key={b.name}
+                      title={b.display_name}
+                      testID={'device-remove-' + b.name}
+                      trailing={
+                        <Button
+                          label="Remove access"
+                          size="small"
+                          variant="secondary"
+                          testID={'remove-access-' + b.name}
+                          onPress={() => choose(shown.bots.filter(name => name !== b.name))}
+                        />
+                      }
+                    />
+                  ))}
+              </Group>
+            ) : null
+          ) : isDiscord(p) || (pluginsTable && !bot) ? null : (
             <Group
               title="Bots"
               footer={p.ready ? undefined : `Set up ${p.name} before giving it to a bot.`}
@@ -4214,7 +4679,8 @@ export function Management({
     approvals: 'Approvals',
     'daemon-memory': 'Memory',
     privacy: 'Privacy',
-    computer: 'Environments',
+    computer: 'Devices',
+    device: str(panel?.data?.name) || 'Device',
     'bot-create': 'New bot',
     bot: bot ? `Edit ${bot.display_name}` : 'Edit bot',
     memory: 'Memory',
@@ -4229,8 +4695,8 @@ export function Management({
     providers: 'Providers',
     provider: str(panel?.data?.label),
     server: str(panel?.data?.label) || SERVER_TITLE,
-    network: 'Clients',
-    devices: 'Clients',
+    network: 'Pair a device',
+    devices: 'Devices',
     notifications: 'Notifications',
     usage: 'Usage',
     connectors: 'Connectors',
@@ -4263,7 +4729,7 @@ export function Management({
       'Speak your messages instead of typing them. Press the microphone beside Send, then edit the words before you send them.',
     about: 'About you goes to every bot you own. Each bot keeps its own memory in its profile.',
     activity: 'Messages your bots sent each other.',
-    computer: 'Where your bots work. Choose which bots use each environment.',
+    computer: 'Choose a device to manage sharing and bot access.',
     connect:
       'Reach this daemon from outside your network. Chat traffic never passes through Connect.',
     devices: 'Phones, browsers and computers that can use this daemon.',
@@ -4311,8 +4777,11 @@ export function Management({
             {descriptions[kind]}
           </Text>
         ) : null}
-        {error ? <Banner message={error} tone="danger" testID="management-error" /> : null}
-        {notice ? (
+        {/* A keyed connector shows its result beside its actions. */}
+        {error && !resultBelow ? (
+          <Banner message={error} tone="danger" testID="management-error" />
+        ) : null}
+        {notice && !resultBelow ? (
           <Text selectable tone="muted" testID="management-notice">
             {notice}
           </Text>
@@ -4350,14 +4819,9 @@ const styles = StyleSheet.create({
   controls: { flexDirection: 'row', gap: 6 },
   description: { marginBottom: -8, marginTop: 4, paddingHorizontal: 4 },
   dot: { borderRadius: 4, height: 8, width: 8 },
+  facePreview: { paddingHorizontal: HIT },
   identity: { alignItems: 'center', borderRadius: radius.panel, gap: 12, padding: 18 },
   inset: { gap: 14, paddingHorizontal: 16, paddingVertical: 14 },
   newFace: { alignSelf: 'stretch' },
-  pictureActions: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 4,
-    justifyContent: 'center'
-  }
+  shuffleFace: { bottom: 4, position: 'absolute', right: 4 }
 })

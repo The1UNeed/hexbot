@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import { FIRST_PART_BYTES } from '../../../web/src/lib/upload-parts'
 import {
   attachInParts,
   attachmentPrompt,
   encodeAnswer,
   imageMime,
-  PART_CHARS,
   WholeFilesOnly
 } from './chat-send'
 import { avatarSrc, botPhoto } from './avatar'
+
+const PART_CHARS = (FIRST_PART_BYTES / 3) * 4
 
 describe('attachments and avatars', () => {
   it('gives attachment-only submissions a nonempty prompt', () => {
@@ -47,6 +49,30 @@ describe('question answers', () => {
 })
 
 describe('uploads in parts', () => {
+  it('paces parts on a slow uplink without losing bytes or stalling the heartbeat', async () => {
+    let now = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const data = 'The phone changed networks. '.repeat(4000)
+      let received = ''
+      const rpc = vi.fn(async (method: string, params: { offset: number; data: string }) => {
+        if (method === 'attachments.part') {
+          expect(params.offset).toBe(received.length)
+          // 32 kbit/s and 250 ms round trip.
+          const elapsed = Math.ceil(params.data.length / 4) + 250
+          expect(elapsed).toBeLessThan(received.length ? 4000 : 10000)
+          now += elapsed
+          received += atob(params.data)
+        }
+        return {}
+      })
+      await attachInParts(rpc as never, 'slow', 'file.attach', { content_base64: btoa(data) }, 'u')
+      expect(received).toBe(data)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('sends a file in parts, saying how much the daemon has, then names the upload', async () => {
     const rpc = vi.fn(async () => ({ id: 'srv-1' }))
     const base64 = 'QUJD'.repeat(PART_CHARS / 4 + 2)

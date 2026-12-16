@@ -1,4 +1,4 @@
-//! Stop recovery clears Pi 1.5.2's actual queues, then replays the daemon's
+//! Stop recovery clears Pi's actual queues, then replays the daemon's
 //! unprojected input ledger. Pi's returned text metadata can omit queued input.
 use super::*;
 
@@ -246,6 +246,7 @@ impl Runtime {
                 if !input.queued {
                     // A started prompt owns a new Pi operation, even if the daemon
                     // still considered the previous operation busy at enqueue.
+                    state.deferred_settlement = None;
                     state.busy = true;
                     state.input_run = Some(input.intent.clone());
                     // Restore the room generation captured when this input was
@@ -387,6 +388,11 @@ impl Runtime {
                             || state.stop_epoch != epoch
                             || s.stop_pending_atomic.load(Ordering::Acquire) != 0
                         {
+                            break;
+                        }
+                        // A replay can itself end before we release admission.
+                        // Reclaim its retained queue before sending anything else.
+                        if !state.busy && state.inputs.iter().any(|input| input.in_pi) {
                             break;
                         }
                         let Some(index) = state.inputs.iter().position(|input| !input.in_pi) else {
@@ -693,6 +699,8 @@ impl Runtime {
                         if fresh && s.end_turn(&mut state) {
                             runtime.reload(&s);
                         }
+                        drop(state);
+                        runtime.finish_after_preflight(&s)?;
                         rejected
                     } else {
                         Ok(())

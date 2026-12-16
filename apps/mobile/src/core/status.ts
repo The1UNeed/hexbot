@@ -1,12 +1,13 @@
 import {
   phaseLabel,
+  questionFor,
   stepLabel,
   stepMood,
   type StepMood,
   type WorkLabel
 } from '../../../web/src/lib/work-label'
 
-import type { TurnState } from './types'
+import type { ChatState } from './types'
 
 /** The waiting row: what the bot does right now, and the face that goes with it. */
 export interface Waiting {
@@ -22,20 +23,36 @@ export interface Waiting {
  * `nameOf`. While Auto mode checks a step the row only says the bot works.
  */
 export function waitingStatus(
-  turn: Pick<TurnState, 'checking' | 'interim' | 'tools'>,
-  nameOf: (handle: string) => string = handle => handle
+  turn: Pick<ChatState, 'checking' | 'interim' | 'startedFresh' | 'tools' | 'turnAt'>,
+  nameOf: (handle: string) => string | undefined = handle => handle
 ): Waiting {
   const step = turn.checking ? undefined : turn.tools.findLast(tool => tool.status === 'running')
   if (!step) {
-    const started = turn.checking || turn.tools.length || turn.interim.length
+    // Opening mid-turn sets turnAt. An optimistic send has no turn yet.
+    const started =
+      turn.checking ||
+      turn.tools.length ||
+      turn.interim.length ||
+      (turn.turnAt !== undefined && !turn.startedFresh)
     return started
       ? { label: phaseLabel('working'), mood: 'working' }
       : { label: phaseLabel('thinking'), mood: 'thinking' }
   }
-  const label = stepLabel({ args: step.args, name: step.name, summary: step.action })
+  const label = stepLabel({
+    args: step.args,
+    computerName: step.computerName,
+    name: step.name,
+    summary: step.action
+  })
+  // A question names the bot it asks; one for a person (the owner, say) asks you.
+  const object =
+    step.name === 'message_bot' && label.object
+      ? (nameOf(label.object) ?? label.object)
+      : step.name === 'clarify'
+        ? questionFor(step.args) && nameOf(questionFor(step.args))
+        : undefined
   return {
-    label:
-      step.name === 'message_bot' && label.object ? { ...label, object: nameOf(label.object) } : label,
+    label: object ? { ...label, object } : label,
     mood: stepMood({ args: step.args, name: step.name, summary: step.action })
   }
 }

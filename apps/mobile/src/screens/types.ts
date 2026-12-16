@@ -4,6 +4,7 @@
  * network. Times are epoch milliseconds.
  */
 
+import type { SearchVisual } from '../../../web/src/lib/search'
 import type { BotStatus, FaceSource } from '../ui'
 
 export type { BotStatus, FaceSource } from '../ui'
@@ -95,7 +96,7 @@ export interface ApprovalRequestView {
   reason?: string | null
   toolLabel?: string | null
   choices: ApprovalChoice[]
-  /** Set once answered; the card stays and shows the answer. */
+  /** Set once answered; the card leaves a line in the chat that shows the answer. */
   decision?: ApprovalChoice | null
   /** The user agreed, but what the card was for didn't work. */
   failed?: boolean
@@ -197,7 +198,7 @@ export type ChatItem =
       running?: boolean
     }
   /** A bot's interactive visual, shown as its own card. */
-  | { kind: 'visual'; id: string; title: string; index: number }
+  | { kind: 'visual'; id: string; visual: SearchVisual }
   | { kind: 'approval'; id: string; request: ApprovalRequestView }
   | { kind: 'notice'; id: string; text: string; tone?: 'danger' | 'neutral' }
   | { kind: 'day'; id: string; at: number }

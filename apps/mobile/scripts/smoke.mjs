@@ -6,11 +6,12 @@ import { access, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promise
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium, expect } from '@playwright/test'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const daemonPath = path.join(root, 'backend/hexbot-core/target/debug/hexbot')
+const daemonPath = process.env.HEXBOT_BIN ?? path.join(root, 'backend/hexbot-core/target/debug/hexbot')
 const piPath = path.join(root, 'backend/pi-runtime/node_modules/.bin/pi')
 await Promise.all([access(daemonPath), access(piPath)])
 let appUrl = process.env.HEXBOT_MOBILE_URL || 'http://127.0.0.1:8181'
@@ -23,6 +24,12 @@ const workspace = await mkdtemp(path.join(tmpdir(), 'hexbot-mobile-workspace-'))
 await mkdir(artifacts, { recursive: true })
 const errors = []
 const modelRequests = []
+const connectionCheck = 'Check the mobile connection'
+const firstSentence = 'Your daemon received this from mobile.'
+const firstSentenceShown = Promise.withResolvers()
+const followUp = 'Check the connection again'
+const followUpReply = 'Still connected.'
+const modelTimes = new Map()
 let retainedUploadPath
 let daemon,
   browser,
@@ -105,7 +112,7 @@ const model = createServer(async (req, res) => {
               name: 'hexbot_show_html',
               args: {
                 title: 'Mobile chart',
-                html: '<!doctype html><html><body><h1>42 completed tasks</h1></body></html>'
+                html: '<!doctype html><h2>42 completed tasks</h2><details><summary>Breakdown</summary><p>28 at home, 14 at work</p></details>'
               }
             }
           : !toolAnswered && prompt.includes('Ask for approval')
@@ -160,7 +167,9 @@ const model = createServer(async (req, res) => {
                     ? 'Sent. Ana has your reply.'
                   : prompt.includes('Set up X search')
                     ? 'X search has its token.'
-                  : 'Your daemon received this from mobile. The connection is working.'
+                  : prompt.includes(followUp)
+                    ? followUpReply
+                    : 'Your daemon received this from mobile. The connection is working.'
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     const frame = (delta, finish_reason = null) =>
       JSON.stringify({
@@ -176,8 +185,15 @@ const model = createServer(async (req, res) => {
       )
       res.write(`data: ${frame({}, 'tool_calls')}\n\n`)
     } else {
-      res.write(`data: ${frame({ role: 'assistant', content: answer.slice(0, 20) })}\n\n`)
-      res.write(`data: ${frame({ content: answer.slice(20) })}\n\n`)
+      const checking = prompt.includes(connectionCheck)
+      const split = checking ? firstSentence.length : 20
+      if (checking || prompt.includes(followUp)) {
+        modelTimes.set(checking ? connectionCheck : followUp, Date.now())
+      }
+      res.write(`data: ${frame({ role: 'assistant', content: answer.slice(0, split) })}\n\n`)
+      // A client that waits for completion cannot pass this check.
+      if (checking) await firstSentenceShown.promise
+      res.write(`data: ${frame({ content: answer.slice(split) })}\n\n`)
       res.write(`data: ${frame({}, 'stop')}\n\n`)
     }
     res.end('data: [DONE]\n\n')
@@ -362,6 +378,26 @@ try {
     )
   }
   const section = bots.owl.section.id
+  const clients = new DatabaseSync(path.join(home, 'hexbot.db'))
+  clients.exec(`INSERT INTO devices(id,name,platform,created_at,last_seen_at) VALUES
+     ('browser','Chrome on macOS','connect',1,2),
+     ('laptop','Hexbot on linux','connect',1,3)`)
+  clients.close()
+  // Give Fern more than one page without making the model run 60 turns.
+  const db = new DatabaseSync(path.join(home, 'hexbot-runtime.db'))
+  const insert = db.prepare(
+    'INSERT INTO native_messages(session_id, seq, message_json) VALUES (?, ?, ?)'
+  )
+  for (let seq = 1; seq <= 120; seq++) {
+    const row = {
+      row_id: `fern-${seq}`,
+      turn_id: `turn-${Math.ceil(seq / 2)}`,
+      role: seq % 2 ? 'user' : 'assistant',
+      text: `Inbox update ${seq}`
+    }
+    insert.run(bots.fern.section.id, seq, JSON.stringify(row))
+  }
+  db.close()
   // A bot has one chat: asking for another returns it.
   assert.equal((await rpc('hexbot.sections.create', { bot: 'owl' })).section.id, section)
   const room = (
@@ -456,6 +492,23 @@ try {
   await expect(page.getByPlaceholder('Message Owl', { exact: true })).toBeVisible({
     timeout: 30000
   })
+  // A paired device without a live connection stays searchable but cannot be selected.
+  const offline = page.getByTestId('choose-device:laptop')
+  await page.getByTestId('chat-attach').click()
+  await page.getByTestId('chat-attach-device').click()
+  await expect(offline).toBeDisabled()
+  await expect(offline).toContainText('Offline')
+  await settle()
+  await shot('choose-device')
+  await page.getByTestId('resource-search').fill('hexbot on linux')
+  await expect(offline).toBeDisabled()
+  await expect(page.getByTestId('choose-host')).not.toBeVisible()
+  await page.getByTestId('resource-search-clear').click()
+  await page.getByTestId('choose-device:' + device.id).click()
+  await expect(page.getByTestId('chat-input')).toHaveValue(
+    `Use "${device.name}" (device:${device.id}) for this message. `
+  )
+  await page.getByTestId('chat-input').fill('')
   await page.getByTestId('chat-settings').click()
   await page.getByTestId('manage-models').click()
   // The menu asks each connected provider for its current list: mobile-live
@@ -485,8 +538,33 @@ try {
   // The intro reads the level the model runs at, like the picker.
   await expect(page.getByTestId('chat-intro-model')).toHaveText('mobile-test, thinking high')
   await shot('chat-empty')
-  await page.getByTestId('chat-input').fill('Check the mobile connection')
-  await page.getByTestId('chat-send').click()
+  // Time the tap and the first visible frame in the page. Playwright's
+  // button readiness checks and retry intervals can add hundreds of ms.
+  const timeReply = async (prompt, text) => {
+    await page.getByTestId('chat-input').fill(prompt)
+    const sendButton = page.getByTestId('chat-send')
+    await sendButton.evaluate(button => {
+      button.addEventListener('pointerdown', () => performance.mark('chat-send'), { once: true })
+    })
+    await sendButton.click()
+    const firstPaint = await page.waitForFunction(expected => {
+      const visible = [...document.querySelectorAll('[data-testid^="chat-message-"]')].some(
+        node => node.textContent.includes(expected) && node.checkVisibility({ opacityProperty: true })
+      )
+      if (!visible) return false
+      return {
+        at: Date.now(),
+        tapToTextMs: Math.round(performance.measure('reply', 'chat-send').duration)
+      }
+    }, text)
+    const { at, tapToTextMs } = await firstPaint.jsonValue()
+    await expect(message(text, { exact: true })).toBeVisible()
+    assert(modelTimes.has(prompt))
+    return { tapToTextMs, modelToTextMs: at - modelTimes.get(prompt) }
+  }
+  const afterModelChange = await timeReply(connectionCheck, firstSentence)
+  await shot('chat-streaming')
+  firstSentenceShown.resolve()
   await expect(
     message('Your daemon received this from mobile. The connection is working.', {
       exact: true
@@ -497,14 +575,17 @@ try {
     .poll(async () => (await owl()).sections_recent?.[0]?.done_at ?? null, { timeout: 10000 })
     .toBe(null)
   await page.screenshot({ path: path.join(artifacts, 'chat.png') })
+  await expect.poll(async () => (await owl()).status).toBe('idle')
+  const openChat = await timeReply(followUp, followUpReply)
+  await expect.poll(async () => (await owl()).status).toBe('idle')
   await page.getByTestId('chat-input').fill('Ask two questions')
   await page.getByTestId('chat-send').click()
   await expect(page.getByTestId('question-choice-Morning')).toBeVisible({ timeout: 30000 })
   await page.getByTestId('question-sheet-close').click()
   const answerFile = page.waitForEvent('filechooser')
-  // The + offers the phone's photos, its camera, and its files.
+  // The + includes screenshots and the bot’s tools alongside files and photos.
   await page.getByTestId('chat-attach').click()
-  for (const source of ['library', 'camera', 'files'])
+  for (const source of ['library', 'camera', 'files', 'screenshot', 'skills', 'plugins'])
     await expect(page.getByTestId(`chat-attach-${source}`)).toBeVisible()
   await settle()
   await shot('chat-attach-menu')
@@ -544,8 +625,22 @@ try {
   await expect(message('The mobile visual is ready.', { exact: true })).toBeVisible({
     timeout: 30000
   })
-  await page.locator('[data-testid^="visual-open-"]').first().click()
-  await expect(page.frameLocator('iframe').getByText('42 completed tasks')).toBeVisible()
+  // The page is live before any tap. Its frame grows and shrinks with it.
+  const inline = page.getByTestId('chat-transcript').locator('iframe')
+  const chart = inline.contentFrame()
+  await expect(chart.getByText('42 completed tasks')).toBeVisible()
+  await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
+  const frameHeight = () => inline.evaluate(el => el.clientHeight)
+  await expect.poll(frameHeight).toBeLessThan(120)
+  const collapsed = await frameHeight()
+  await chart.getByText('Breakdown').click()
+  await expect.poll(frameHeight).toBeGreaterThan(collapsed)
+  await chart.getByText('Breakdown').click()
+  await expect.poll(frameHeight).toBe(collapsed)
+  await page.getByRole('button', { name: 'Expand visual' }).click()
+  await expect(
+    page.getByTestId('visual-sheet').frameLocator('iframe').getByText('42 completed tasks')
+  ).toBeVisible()
   await settle()
   await page.screenshot({ path: path.join(artifacts, 'visual.png') })
   await page.getByTestId('visual-sheet-close').click()
@@ -672,6 +767,14 @@ try {
     path.join(home, 'profiles/owl/config.yaml'),
     `model:\n  provider: lmstudio\n  default: mobile-test\n  base_url: ${modelBase}\n  api_key: test-key\ntools:\n  enabled_toolsets: [file]\ncomputer_use:\n  command: ${process.execPath}\napproval_mode: manual\n`
   )
+  await page.getByTestId('chat-attach').click()
+  await page.getByTestId('chat-attach-plugins').click()
+  const useComputer = page.getByTestId('chat-attach-menu').getByText('Computer Use', { exact: true })
+  await expect(useComputer).toBeVisible()
+  await settle()
+  await shot('chat-plugins')
+  await useComputer.click()
+  await expect(page.getByTestId('chat-input')).toHaveValue(/hexbot:plugin\/Computer%20Use/)
   await page.getByTestId('chat-input').fill('Sign in to the school site')
   await page.getByTestId('chat-send').click()
   // The card folds its form behind Sign in, like a plugin's Connect.
@@ -922,7 +1025,7 @@ try {
     'activity',
     'usage',
     'voice',
-    'network',
+    'computer',
     'connect',
     'updates'
   ]) {
@@ -931,6 +1034,41 @@ try {
     await expect(page.getByTestId('management-error')).not.toBeVisible()
     await settle()
     await shot(`area-${area}`)
+    if (area === 'providers') {
+      await page.getByTestId('default-model').click()
+      await page.getByTestId('default-model-menu-level-high').click()
+      await page.getByTestId('default-model-menu-backdrop').click({ position: { x: 12, y: 12 } })
+      await page.getByTestId('management-sheet-action').click()
+      await expect
+        .poll(async () => (await rpc('hexbot.settings.get')).default_reasoning_effort)
+        .toBe('high')
+      await expect(page.getByTestId('management-sheet')).not.toBeVisible()
+      await page.getByTestId('daemon-providers').click()
+      await expect(page.getByTestId('default-model')).toContainText('High')
+    }
+    if (area === 'computer') {
+      await expect(page.getByTestId('device-host')).toBeVisible()
+      await expect(page.getByTestId('device-vm')).toBeVisible()
+      await expect(page.getByTestId('device-device:laptop')).toBeVisible()
+      await expect(page.getByTestId('device-device:browser')).not.toBeVisible()
+      await page.getByTestId('devices-other').click()
+      await expect(page.getByTestId('device-device:browser')).toBeVisible()
+      await page.getByTestId('devices-view-list').click()
+      await page.getByTestId('devices-search').fill('Android')
+      await expect(page.getByTestId('device-host')).not.toBeVisible()
+      await page.getByTestId('device-device:' + device.id).click()
+      await page.getByTestId('device-tabs-connection').click()
+      await expect(page.getByTestId('device-route-0')).toBeVisible()
+      await expect(page.getByTestId('device-revoke')).not.toBeVisible()
+      await settle()
+      await shot('device-connection')
+      await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('devices-search').fill('')
+      await page.getByTestId('devices-view-map').click()
+      await page.getByTestId('devices-pair').click()
+      await expect(page.getByTestId('network-lan')).toBeVisible()
+      await page.getByTestId('management-sheet-back').click()
+    }
     if (area === 'voice') {
       // Looking through what there is changes nothing.
       await expect(page.getByTestId('voice-in-use')).toContainText('Voice is off')
@@ -997,6 +1135,9 @@ try {
         void popup.close()
       }
       page.on('popup', popups)
+      await page.getByTestId('plugin-pages-discover').click()
+      await page.getByTestId('plugin-search').fill('Outlook')
+      await expect(page.getByTestId('plugin-connector:gmail')).toHaveCount(0)
       await page.getByTestId('plugin-connector:outlook').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await expect(page.getByTestId('manage-connector')).toContainText('Connect')
@@ -1017,6 +1158,7 @@ try {
       await page.getByTestId('management-sheet-back').click()
       await page.getByTestId('management-sheet-back').click()
       // One plugin card chooses the bots that get it.
+      await page.getByTestId('plugin-pages-mine').click()
       await page.getByTestId('plugin-skill:pdf').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await settle()
@@ -1030,6 +1172,7 @@ try {
         )
         .toBe(false)
       await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('plugin-pages-discover').click()
       await page.getByTestId('manage-mcp').click()
       await page.getByTestId('field-name').fill('calendar')
       await page.getByTestId('mcp-http').click()
@@ -1039,6 +1182,7 @@ try {
       await shot('mcp')
       await page.getByTestId('management-sheet-action').click()
       // The server's card takes the token it needs.
+      await page.getByTestId('plugin-pages-mine').click()
       await page.getByTestId('plugin-package:calendar').click()
       await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
       await page.getByTestId('field-new_key').fill('Authorization')
@@ -1060,6 +1204,7 @@ try {
         )
         .toEqual([])
       await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('plugin-pages-discover').click()
       await page.getByTestId('manage-skill-create').click()
       await page.getByTestId('field-name').fill('mobile-update')
       await page.getByTestId('field-description').fill('Send brief updates from your phone')
@@ -1126,10 +1271,24 @@ try {
   await shot('home-new')
   await page.getByTestId('home-new-bot').click()
   await expect(page.getByTestId('field-name')).toBeVisible()
+  await expect(page.getByTestId('manage-models')).toContainText('High')
   await settle()
   await shot('bot-new')
-  await page.getByTestId('management-sheet-close').click()
+  const facePreview = page.getByTestId('new-bot-face-preview')
+  await page.getByTestId('action-shuffle-face').tap()
+  await expect(page.getByTestId('new-bot-face')).not.toBeVisible()
+  await facePreview.tap()
+  await expect(page.getByTestId('new-bot-face')).toBeVisible()
+  await shot('bot-new-face')
+  await facePreview.tap()
+  await expect(page.getByTestId('new-bot-face')).not.toBeVisible()
+  // Editing the face leaves the bot on the latest default reasoning level.
+  await rpc('hexbot.settings.set', { patch: { default_reasoning_effort: 'low' } })
+  await page.getByTestId('field-name').fill('robin')
+  await page.getByTestId('management-sheet-action').click()
   await expect(page.getByTestId('management-sheet')).not.toBeVisible()
+  assert.equal((await rpc('hexbot.bots.get', { name: 'robin' })).bot.reasoning_effort, 'low')
+  await back()
   await page.getByTestId('bot-row-owl').click()
   // The chat opens at its newest message, and the list draws only the
   // messages near it: scroll up to the first reply and the visual.
@@ -1152,10 +1311,18 @@ try {
       exact: true
     })
   )
-  await scrolledTo(page.locator('[data-testid^="visual-open-"]').first())
-  await page.locator('[data-testid^="visual-open-"]').first().click()
-  await expect(page.frameLocator('iframe').getByText('42 completed tasks')).toBeVisible()
-  await page.getByTestId('visual-sheet-close').click()
+  await scrolledTo(page.getByRole('button', { name: 'Expand visual' }))
+  await expect(chart.getByText('42 completed tasks')).toBeVisible()
+  await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
+  await back()
+  await page.getByTestId('bot-row-fern').click()
+  await expect(message('Inbox update 120', { exact: true })).toBeVisible({ timeout: 30000 })
+  const earlierReads = () =>
+    sent.filter(m => m.params?.id === bots.fern.section.id && m.params.history_before)
+  assert.equal(earlierReads().length, 0)
+  await scrolledTo(message('Inbox update 1', { exact: true }))
+  assert.equal(earlierReads().length, 1)
+  assert.equal(earlierReads()[0].params.history_bytes, 192 * 1024)
   // A reload keeps metadata, but the browser preview intentionally has no persistent secrets.
   // Reconnect the same client by disconnecting and selecting its saved target.
   await back()
@@ -1166,11 +1333,11 @@ try {
   await page.locator('[data-testid^="connection-saved-"]').first().click()
   await expect(page.getByTestId('bot-row-owl')).toBeVisible({ timeout: 30000 })
   await page.getByTestId('bot-row-owl').click()
-  await expect(
+  await scrolledTo(
     message('Your daemon received this from mobile. The connection is working.', {
       exact: true
     })
-  ).toBeVisible({ timeout: 30000 })
+  )
   assert(
     modelRequests.length >= 2,
     'The real Pi process must call the streaming model for chat and room'
@@ -1182,8 +1349,11 @@ try {
     realDaemon: true,
     realPi: true,
     model: 'local streaming fixture',
+    afterModelChange,
+    openChat,
     scenarios: [
       'pairing with device proof',
+      'chat device search disables offline devices and inserts the selected online device ID',
       'bot chat and streaming',
       'batched questions, multiple choices and explicit retention of attached files',
       'sandboxed bot visual',
@@ -1193,6 +1363,7 @@ try {
       'email draft card the user edits and sends, with a comma in a name',
       'Gmail and Outlook account panels: disconnect, connect with others, and a code before the page',
       'chat list, and one chat per bot opened from its row',
+      'scrolling up in a long chat loads the earlier page once',
       'a long press pins a chat and renames it from its face',
       'model menu lists connected providers from their live lists and shows the level the model runs at',
       'tool card',
@@ -1202,6 +1373,7 @@ try {
       'isolated bot memory',
       'About you',
       'daemon management panels and unlimited room turn budget',
+      'chat menu inserts a plugin enabled for the current bot',
       'skill creation',
       'rooms in the chat list, archive and restore from All rooms',
       'scheduled jobs, edits that keep the schedule, and pause',
@@ -1233,6 +1405,7 @@ try {
   )
   throw e
 } finally {
+  firstSentenceShown.resolve()
   await writeFile(
     path.join(artifacts, 'model-requests.json'),
     JSON.stringify(modelRequests, null, 2) + '\n'

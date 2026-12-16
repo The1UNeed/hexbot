@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import MAC_DESKTOP_SCRIPT from '../../../../backend/hexbot-core/assets/mac-desktop.js?raw'
 
 import {
   capOutput,
@@ -90,7 +92,8 @@ describe('Mac apps', () => {
     expect(refusal({ action: 'list', app: 'toString', kind: 'mac' }, on, 'darwin')).toMatch(/not one Hexbot knows/)
     expect(refusal({ action: '../x', app: 'mail', kind: 'mac' }, on, 'darwin')).toMatch(/not allowed/)
     const off = { ...on, terminal: false }
-    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, off, 'darwin')).toMatch(/does not share Mail/)
+    expect(refusal({ action: 'search', app: 'mail', kind: 'mac' }, off, 'darwin')).toBeNull()
+    expect(refusal({ command: 'ls', kind: 'terminal' }, off, 'darwin')).toMatch(/does not let bots/)
   })
 
   it('asks before sharing a Mac app, never before taking one away, and runs it with the script', async () => {
@@ -115,10 +118,18 @@ describe('Mac apps', () => {
         return { messages: [] }
       }
     )
-    // Not a computer bots work on: nothing to ask, nothing shared.
+    // Native consent can share an app on its own, including after restart.
     await computer.allow({ mac_apps: ['mail'] })
-    expect(asked).toEqual([])
-    expect(computer.allowedNow.macApps).toEqual([])
+    expect(asked).toEqual([['mac', ['Mail']]])
+    expect(readAllowed(file, 'darwin')).toEqual({
+      desktop: false,
+      macApps: ['mail'],
+      terminal: false
+    })
+    await expect(computer.run({ kind: 'terminal', command: 'ls' })).rejects.toThrow(
+      /does not let bots/
+    )
+    await computer.allow({ mac_apps: [] })
     await computer.allow({ terminal: true })
     asked.length = 0
     const share = await computer.allow({ mac_apps: ['mail', 'notes'] })
@@ -143,9 +154,9 @@ describe('Mac apps', () => {
     await expect(computer.run({ action: 'search', app: 'notes', kind: 'mac' })).rejects.toThrow(
       /does not share Notes/
     )
-    // Taking the computer away, or Stop, takes the Mac apps too.
+    // The terminal is independent. Stop still takes all services away.
     await computer.allow({ terminal: false })
-    expect(computer.allowedNow.macApps).toEqual([])
+    expect(computer.allowedNow.macApps).toEqual(['mail'])
     answer = true
     await computer.allow({ mac_apps: ['mail'], terminal: true })
     await computer.stop()
@@ -266,6 +277,59 @@ describe('this computer', () => {
     expect(result.output.trim()).toBe('done')
     expect(result.timed_out).toBe(false)
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+
+  it.runIf(process.platform === 'darwin')('types Unicode into a Mac text field', () => {
+    // Deliver only to a disposable field, never to the user's focused app.
+    const script = MAC_DESKTOP_SCRIPT + `
+      function run() {
+        $.NSApplication.sharedApplication
+        const field = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 80))
+        field.keyDown($.NSEvent.eventWithCGEvent(keyEvent(0, 0, true, 'café 💡 你好')))
+        return field.string.js
+      }`
+    const value = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
+      encoding: 'utf8'
+    })
+    expect(value.trim()).toBe('café 💡 你好')
+  })
+
+  it.runIf(process.platform === 'darwin')('uses Hexbot Computer Use only while the desktop is shared', async () => {
+    const dir = temp()
+    const program = join(dir, 'Hexbot Computer Use')
+    const status = 'Allow Hexbot Computer Use in Accessibility on this Mac.'
+    // A real helper refuses stdio from a test runner. Run the same tools
+    // with a fixed permission response so this test needs no Mac grants.
+    writeFileSync(join(dir, 'tools.js'), MAC_DESKTOP_SCRIPT)
+    writeFileSync(program, `#!/bin/sh
+if [ "$1" = --permissions ]; then echo "${status}"; exit 0; fi
+[ "$1" = --stdio ] || exit 1
+exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
+`, { mode: 0o755 })
+    const computer = new ThisComputer(join(dir, 'c.json'), {
+      computerUseProgram: program,
+      acting: () => {},
+      changed: () => {},
+      confirm: async () => true
+    })
+    const request = { kind: 'desktop', tool: 'computer_get_screen_size' }
+    expect(await computer.setupDesktop()).toMatchObject({ desktopReady: true, desktop: false })
+    await expect(computer.run(request)).rejects.toThrow(/does not let/)
+    expect(await computer.allow({ desktop: true })).toMatchObject({
+      desktop: true,
+      desktopReady: false,
+      desktopNote: status
+    })
+    try {
+      const result = await computer.run(request) as { content: { text: string }[] }
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+        width: expect.any(Number), height: expect.any(Number)
+      })
+      await expect(computer.run({ ...request, tool: 'computer_shell' })).rejects.toThrow(/not allowed/)
+    } finally {
+      await computer.allow({ desktop: false })
+    }
+    await expect(computer.run(request)).rejects.toThrow(/does not let/)
   })
 
   it('starts Cua with only the desktop tool groups', async () => {
@@ -414,9 +478,10 @@ describe('this computer', () => {
     expect(changes.length).toBeGreaterThan(0)
   })
 
-  it('lets Computer Use reach the screen only while bots may work here', async () => {
+  it('asks for and persists screen access separately from the terminal', async () => {
     const asked: string[] = []
-    const computer = new ThisComputer(join(temp(), 'c.json'), {
+    const file = join(temp(), 'c.json')
+    const computer = new ThisComputer(file, {
       acting: () => {},
       changed: () => {},
       confirm: async what => {
@@ -424,17 +489,17 @@ describe('this computer', () => {
         return true
       }
     })
-    // Not a computer bots work on: nothing to ask, nothing turned on.
     await computer.allow({ desktop: true })
-    expect(asked).toEqual([])
-    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
-    // Both in one go: bots may work here, then its screen.
-    await computer.allow({ desktop: true, terminal: true })
-    expect(asked).toEqual(['terminal', 'desktop'])
+    expect(asked).toEqual(['desktop'])
+    expect(readAllowed(file)).toEqual({ desktop: true, macApps: [], terminal: false })
+    await expect(computer.run({ kind: 'terminal', command: 'echo hello' })).rejects.toThrow()
+    await computer.allow({ terminal: true })
+    expect(asked).toEqual(['desktop', 'terminal'])
     expect(computer.allowedNow).toEqual({ desktop: true, macApps: [], terminal: true })
-    // Taking the computer away takes its screen too.
     await computer.allow({ terminal: false })
-    expect(computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
+    expect(computer.allowedNow).toEqual({ desktop: true, macApps: [], terminal: false })
+    await computer.stop()
+    expect(readAllowed(file).desktop).toBe(false)
   })
 
   it('ends running commands, and what they started, when the user stops bots here', async () => {
@@ -531,16 +596,40 @@ describe('this computer', () => {
 
   it('drops an Allow that comes after Stop', async () => {
     let answer: (yes: boolean) => void = () => {}
-    const computer = new ThisComputer(join(temp(), 'c.json'), {
-      acting: () => {},
-      changed: () => {},
-      confirm: () => new Promise(resolve => (answer = resolve))
-    })
+    const file = join(temp(), 'c.json')
+    const computer = new ThisComputer(
+      file,
+      {
+        acting: () => {},
+        changed: () => {},
+        confirm: () => new Promise(resolve => (answer = resolve))
+      },
+      undefined,
+      'darwin'
+    )
     const allowing = computer.allow({ terminal: true })
     await computer.stop()
     answer(true)
     await allowing
     expect(computer.allowedNow.terminal).toBe(false)
+    const notes = computer.allow({ mac_apps: ['notes'] })
+    answer(true)
+    await notes
+    expect(computer.allowedNow.macApps).toEqual(['notes'])
+    const terminal = computer.allow({ terminal: true })
+    answer(true)
+    await terminal
+    const combined = computer.allow({ terminal: false, mac_apps: ['notes', 'mail'] })
+    await computer.release()
+    answer(true)
+    await combined
+    expect(readAllowed(file, 'darwin')).toEqual({ desktop: false, macApps: ['notes'], terminal: false })
+    const adding = computer.allow({ mac_apps: ['notes', 'mail'] })
+    await computer.stop()
+    answer(true)
+    await adding
+    expect(computer.allowedNow.macApps).toEqual([])
+    expect(readAllowed(file, 'darwin').macApps).toEqual([])
   })
 
   it('ends one stopped request and leaves the others running', async () => {
@@ -622,7 +711,7 @@ describe('this computer', () => {
     await expect(waiting).rejects.toThrow(/stopped/)
   })
 
-  it('keeps desktop work waiting here when the terminal is turned on, and ends it on Stop, a release, or the terminal or desktop turned off', async () => {
+  it('keeps desktop work waiting here through terminal changes, ending it on Stop, release or screen sharing off', async () => {
     const make = () => {
       // Every lookup waits for one answer: the request's, and the offer's after a save.
       const waiting: ((value: { note: null; target: string }) => void)[] = []
@@ -669,8 +758,7 @@ describe('this computer', () => {
       // Past the switch, it reaches Cua: not stopped.
       expect(String(await waiting)).toMatch(/Cua reached/)
 
-      // Turning the terminal off takes the screen with it (Computer Use here
-      // sits on Let bots work here): desktop work waiting there ends.
+      // A terminal change leaves screen access alone.
       const terminalOff = make()
       ;(terminalOff.computer as unknown as { allowed: object; on: object }).allowed = {
         desktop: true,
@@ -689,10 +777,12 @@ describe('this computer', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       terminalOff.found()
       await turnedTerminalOff
-      expect(terminalOff.computer.allowedNow).toEqual({ desktop: false, macApps: [], terminal: false })
-      expect(String(await stillWaiting)).toMatch(
-        /stopped|does not let Computer Use reach its screen/
-      )
+      expect(terminalOff.computer.allowedNow).toEqual({
+        desktop: true,
+        macApps: [],
+        terminal: false
+      })
+      expect(String(await stillWaiting)).toMatch(/Cua reached/)
 
       // A release keeps the switch on: only the desktop's generation ends it.
       const released = make()

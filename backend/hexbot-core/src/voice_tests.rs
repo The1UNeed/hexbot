@@ -1002,10 +1002,16 @@ async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
     assert_eq!(ids, ["onnx", "whisper_cpp", "neural_engine", "mlx", "vllm"]);
     let available =
         |id: &str| runtimes.iter().find(|r| r["id"] == id).unwrap()["available"] == true;
-    assert!(available("onnx") && available("whisper_cpp"));
+    // On a Mac, each runtime has its own oldest macOS.
+    let since = |needed: (u32, u32)| local::macos().is_none_or(|here| here >= needed);
+    assert!(available("onnx"));
+    assert_eq!(available("whisper_cpp"), since((13, 3)));
     let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    assert_eq!(available("mlx"), apple);
-    assert_eq!(available("neural_engine"), apple);
+    assert_eq!(available("mlx"), apple && since((13, 5)));
+    assert_eq!(available("neural_engine"), apple && since((13, 3)));
+    if cfg!(target_os = "macos") {
+        assert!(local::macos().is_some(), "this Mac's version can be read");
+    }
     if !available("vllm") {
         let vllm = runtimes.iter().find(|r| r["id"] == "vllm").unwrap();
         assert!(vllm["reason"].as_str().unwrap().contains("NVIDIA"));
@@ -1035,6 +1041,18 @@ async fn each_runtime_says_what_it_needs_and_what_runs_in_it() {
         .await
         .is_err()
     );
+    // A runtime this computer can't run is never chosen, even with its
+    // model already downloaded.
+    if !available("vllm") {
+        let error = rpc(
+            h,
+            "hexbot.voice.setup",
+            json!({"provider":"whisper","runtime":"vllm"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("NVIDIA"), "{}", error.message);
+    }
     let error = rpc(
         h,
         "hexbot.voice.install",
@@ -1063,15 +1081,15 @@ fn runtime_requirements_compare_as_versions() {
     assert_eq!(macos("onnx"), None);
     assert_eq!(macos("whisper_cpp").as_deref(), Some("13.3"));
     assert_eq!(macos("neural_engine").as_deref(), Some("13.3"));
-    assert_eq!(macos("mlx").as_deref(), Some("13.0"));
+    assert_eq!(macos("mlx").as_deref(), Some("13.5"));
 }
 
 /// Stands in for vLLM: a Python server on the Unix socket `--uds` names,
-/// which answers only with the run's key. With `die` it starts an engine
-/// process in its group, then exits before it is ready, as vLLM does when
-/// the graphics card is short of memory.
+/// which answers only with the run's key. With `engine`, it starts an engine
+/// process in its group that holds a connection to that socket open, then
+/// exits before it is ready, as vLLM does when the card is short of memory.
 #[cfg(unix)]
-fn fake_vllm(home: &Path, die: bool) {
+fn fake_vllm(home: &Path, engine: Option<&Path>) {
     let build = local::build("whisper", "vllm").unwrap();
     let dir = local::model_dir(home, "vllm", "whisper");
     fs::create_dir_all(&dir).unwrap();
@@ -1098,9 +1116,15 @@ fn fake_vllm(home: &Path, die: bool) {
 args = sys.argv[1:]
 assert "--host" not in args and "--port" not in args, args
 uds = args[args.index("--uds") + 1]
-if {die}:
-    engine = subprocess.Popen(["sleep", "300"])
-    open("engine.pid", "w").write(str(engine.pid))
+# The engine's own sockets go in the same private folder.
+assert os.environ["VLLM_RPC_BASE_PATH"] == os.path.dirname(uds), os.environ["VLLM_RPC_BASE_PATH"]
+engine = {engine}
+if engine:
+    import socket
+    held = socket.socket(socket.AF_UNIX)
+    held.connect(engine)
+    subprocess.Popen(["sleep", "60"], stdout=held.fileno())
+    held.close()
     sys.exit(1)
 key = "Bearer " + os.environ["VLLM_API_KEY"]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1127,7 +1151,10 @@ class Server(socketserver.UnixStreamServer):
         return request, ("socket", 0)
 Server(uds, Handler).serve_forever()
 "#,
-            die = if die { "True" } else { "False" }
+            engine = engine.map_or("None".to_owned(), |path| format!(
+                "{:?}",
+                path.display().to_string()
+            ))
         ),
     )
     .unwrap();
@@ -1149,7 +1176,7 @@ Server(uds, Handler).serve_forever()
 async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
     let home = fixture();
     let h = home.path();
-    fake_vllm(h, false);
+    fake_vllm(h, None);
     let out = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
         .await
         .unwrap();
@@ -1160,12 +1187,58 @@ async fn vllm_answers_on_a_socket_of_its_own_with_the_runs_key() {
     assert_eq!(local::loaded(h), None);
 }
 
+/// A model downloaded and chosen before this computer could no longer run
+/// its runtime, as after moving to a computer without an NVIDIA card.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_chosen_where_its_runtime_no_longer_runs_is_not_ready() {
+    if local::unavailable(local::runtime("vllm").unwrap()).is_none() {
+        return;
+    }
+    let home = fixture();
+    let h = home.path();
+    fake_vllm(h, None);
+    common::update_config(h, |config| {
+        config["voice_input"] =
+            json!({"provider": "whisper", "runtime": "vllm", "installed": true});
+        Ok(())
+    })
+    .unwrap();
+    let status = rpc(h, "hexbot.voice.status", json!({})).await.unwrap();
+    assert_eq!(status["ready"], false);
+    for method in ["hexbot.voice.transcribe", "hexbot.voice.test"] {
+        let error = rpc(h, method, encoded(&loud(RATE))).await.unwrap_err();
+        assert!(
+            error.message.contains("NVIDIA"),
+            "{method}: {}",
+            error.message
+        );
+    }
+    // vLLM never started.
+    assert!(!local::python_dir(h, "vllm").join("home/asked").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
+    use tokio::io::AsyncReadExt;
     let home = fixture();
     let h = home.path();
-    fake_vllm(h, true);
+    // The engine holds a connection to this socket; it ends only once the
+    // engine has gone, killed with vLLM's group. A short folder keeps the
+    // path within a socket's limit.
+    let short = tempfile::Builder::new()
+        .prefix("hx")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = short.path().join("engine.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    fake_vllm(h, Some(&path));
+    let ended = tokio::spawn(async move {
+        let (mut held, _) = listener.accept().await.unwrap();
+        let mut out = vec![];
+        held.read_to_end(&mut out).await.unwrap();
+    });
     let error = local::transcribe(h, "vllm", "whisper", &[&loud(RATE)])
         .await
         .unwrap_err();
@@ -1174,23 +1247,8 @@ async fn vllm_that_dies_while_loading_takes_its_engine_processes_with_it() {
         "{}",
         error.message
     );
-    let pid: i32 = fs::read_to_string(local::python_dir(h, "vllm").join("home/engine.pid"))
-        .unwrap()
-        .trim()
-        .parse()
+    tokio::time::timeout(std::time::Duration::from_secs(30), ended)
+        .await
+        .expect("the engine process outlived vLLM")
         .unwrap();
-    // The engine was killed with the group; it is gone once its parent,
-    // which exited, has had it reaped by init.
-    let mut alive = true;
-    for _ in 0..100 {
-        // SAFETY: signal 0 only asks whether the process exists.
-        alive = unsafe { libc::kill(pid, 0) } == 0
-            && !fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|stat| stat.contains(") Z "));
-        if !alive {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(!alive, "the engine process {pid} outlived vLLM");
 }

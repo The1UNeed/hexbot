@@ -161,11 +161,13 @@ describe('installer', () => {
 
     await screen.findByText('48 MB, then Python and voice tools')
     expect(api.fetchManifest).toHaveBeenCalledWith('nightly')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: 'Nightly builds' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('switch', { name: 'Shared Linux virtual machine' }))
+    expect(screen.getByText(/Screen access stays off/)).toBeVisible()
     click('Install Headless')
 
     await screen.findByText('Hexbot Headless is running')
-    expect(api.apply).toHaveBeenCalledWith('headless', 'nightly', expect.any(Function))
+    expect(api.apply).toHaveBeenCalledWith('headless', 'nightly', expect.any(Function), true)
     expect(screen.getByText('192.168.1.24:9119')).toBeInTheDocument()
     expect(screen.getByText('100.101.102.103:9119')).toBeInTheDocument()
     expect(screen.getByText('hexbot service logs')).toBeInTheDocument()
@@ -308,7 +310,7 @@ describe('installer', () => {
     expect(screen.getByRole('button', { name: 'Install Full' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
 
-    await waitFor(() => expect(screen.getByRole('switch')).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Nightly builds' })).not.toBeDisabled())
   })
 })
 
@@ -561,7 +563,7 @@ it.each(['nightly', 'stable'] as const)('the Nightly toggle overrides the %s def
   click('Continue')
   await waitFor(() => expect(screen.getByRole('button', { name: 'Install Headless' })).toBeEnabled())
   expect(api.fetchManifest).toHaveBeenCalledWith(track)
-  fireEvent.click(screen.getByRole('switch'))
+  fireEvent.click(screen.getByRole('switch', { name: 'Nightly builds' }))
   await waitFor(() => expect(api.fetchManifest).toHaveBeenLastCalledWith(other))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Install Headless' })).toBeEnabled())
   click('Install Headless')

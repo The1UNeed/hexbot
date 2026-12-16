@@ -1244,11 +1244,21 @@ async fn idle_restart_preserves_live_id_prompt_tools_and_client_watermarks() {
     #[cfg(unix)]
     assert_exited(&after[1]);
 }
+// Give the fake model a small window independent of Pi's OpenAI catalog.
+fn setup_small_context() -> (common::TestHome, Arc<Runtime>, EventHub) {
+    let (home, runtime, hub) = setup();
+    common::write_config(
+        home.path(),
+        &json!({"model_overrides":{"openai":{"fixture":{"context_window":32768}}}}),
+    )
+    .unwrap();
+    (home, runtime, hub)
+}
 #[tokio::test]
 async fn sessions_pass_no_approve_and_write_hexbots_compaction_budget() {
     // Fake Pi records arguments only; this checks daemon launch configuration,
     // not Pi's handling of project settings.
-    let (home, runtime, _hub) = setup();
+    let (home, runtime, _hub) = setup_small_context();
     fs::create_dir_all(home.workspace().join(".pi")).unwrap();
     fs::write(
         home.workspace().join(".pi/settings.json"),
@@ -1266,7 +1276,7 @@ async fn sessions_pass_no_approve_and_write_hexbots_compaction_budget() {
     .unwrap();
     assert_eq!(settings["compaction"]["enabled"], true);
     assert_eq!(settings["compaction"]["reserveTokens"], 16384);
-    // "fixture" has no known window, so it is assumed small and compacts at 75%.
+    // The 32k window compacts at 75%.
     assert_eq!(
         settings["compaction"]["modelOverrides"]["openai/fixture"],
         json!({"reserveTokens":8192,"keepRecentTokens":8192})
@@ -1279,7 +1289,7 @@ async fn sessions_pass_no_approve_and_write_hexbots_compaction_budget() {
 /// a turn and around a compaction, in order, and says when it is recounting.
 #[tokio::test]
 async fn sections_report_context_usage_and_compaction_point() {
-    let (home, runtime, hub) = setup();
+    let (home, runtime, hub) = setup_small_context();
     // The plain fake answers every command with no data: Pi without a model.
     let opened = runtime
         .call("alice", "hexbot.sections.open", &json!({"id":"first"}))
@@ -1303,7 +1313,7 @@ async fn sections_report_context_usage_and_compaction_point() {
         .await
         .unwrap()
         .unwrap();
-    // "fixture" has an unknown window, so its reserve is a quarter of it (8192).
+    // The reserve is a quarter of the 32k window (8192).
     let seq = opened["context"]["seq"].as_u64().unwrap();
     assert!(seq > first_seq);
     assert_eq!(

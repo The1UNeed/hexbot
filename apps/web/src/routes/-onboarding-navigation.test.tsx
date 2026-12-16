@@ -307,7 +307,7 @@ it('legacy Escape leaves Continue usable and saves a later explicit choice', asy
   expect(call.mock.calls.some(([method]) => method === 'hexbot.sections.create')).toBe(false)
 })
 
-async function firstBot() {
+async function openDefaults() {
   existing = false
   useBots.setState({ byName: {}, order: [], loaded: true })
   useUi.setState({ lastSection: null })
@@ -320,6 +320,49 @@ async function firstBot() {
   fireEvent.click(providers)
   const defaults = await screen.findByTestId('onboarding-defaults-continue')
   await waitFor(() => expect(defaults).toBeEnabled())
+
+  return { defaults, view }
+}
+
+it('saves reasoning and fast mode with the chosen model during setup', async () => {
+  call.mockImplementation(async (method: string) => {
+    if (method === 'hexbot.settings.get') {
+      return { default_fast: false, default_reasoning_effort: null }
+    }
+
+    if (method === 'hexbot.providers.list') {
+      return { providers: [{ id: 'openai-codex', label: 'ChatGPT', configured: true }] }
+    }
+
+    if (method === 'hexbot.models.list') {
+      return {
+        all: [{ id: 'gpt', label: 'GPT', fast: true, reasoning_levels: ['medium', 'high'] }],
+        curated: []
+      }
+    }
+
+    return reply(method)
+  })
+  const { defaults } = await openDefaults()
+  fireEvent.click(screen.getByRole('switch', { name: 'Fast mode' }))
+  fireEvent.click(screen.getByRole('combobox', { name: 'Reasoning' }))
+  const high = await screen.findByRole('option', { name: 'High' })
+  fireEvent.mouseMove(high)
+  fireEvent.click(high)
+  fireEvent.click(defaults)
+  await screen.findByTestId('onboarding-tools-continue')
+  expect(call).toHaveBeenCalledWith('hexbot.settings.set', {
+    patch: {
+      default_model: 'openai-codex/gpt',
+      default_reasoning_effort: 'high',
+      default_fast: true,
+      fallback_model: null
+    }
+  })
+})
+
+async function firstBot() {
+  const { defaults, view } = await openDefaults()
   fireEvent.click(defaults)
   fireEvent.click(await screen.findByTestId('onboarding-tools-continue'))
   fireEvent.click(await screen.findByTestId('onboarding-computers-continue'))

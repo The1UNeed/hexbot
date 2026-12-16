@@ -266,13 +266,18 @@ pub async fn identity_response(home: &Path, host: &str, nonce: &str) -> Result<O
         .key
         .as_ref()
         .ok_or_else(|| Error::new(5241, IDENTITY_UNAVAILABLE))?;
-    let message = format!(
-        "hexbot-identity-v1\n{}\n{host}\n{nonce}",
-        identity.daemon_id
-    );
-    Ok(Some(json!({"daemon_id": identity.daemon_id,
+    Ok(Some(signed_identity(key, &identity.daemon_id, host, nonce)))
+}
+
+pub(crate) fn route_key() -> Result<Arc<Ed25519KeyPair>> {
+    parse_identity_key(new_identity_key()?.as_bytes())
+}
+
+pub(crate) fn signed_identity(key: &Ed25519KeyPair, id: &str, host: &str, nonce: &str) -> Value {
+    let message = format!("hexbot-identity-v1\n{id}\n{host}\n{nonce}");
+    json!({"daemon_id": id,
         "public_key": URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
-        "signature": URL_SAFE_NO_PAD.encode(key.sign(message.as_bytes()).as_ref())})))
+        "signature": URL_SAFE_NO_PAD.encode(key.sign(message.as_bytes()).as_ref())})
 }
 
 struct Workers {
@@ -536,47 +541,68 @@ async fn daemon_request(
     }
     result
 }
-/// Asks Hex Connect to wake the owner's phones about a heartbeat message or an
-/// unread reply. `targets` are
-/// `{token, device}`; the push carries only the section and the device id to
-/// open it from, never the message: chat stays off Connect. Without a
-/// section it is silent and only sets the number on the app's icon. Returns
-/// the tokens the push service no longer knows, for the caller to forget, and
-/// the receipt ids (`{id, token}`) to ask about once the phones' services have
-/// answered.
+/// What a push opens on the phone: a bot's chat or thread, or a room.
+#[derive(Clone, Copy, Debug)]
+pub enum Opens<'a> {
+    Section(&'a str),
+    Room(&'a str),
+}
+
+/// Match Connect's pushTokenPattern. One bad target rejects the entire batch.
+pub(crate) fn valid_push_token(token: &str) -> bool {
+    token
+        .strip_prefix("ExpoPushToken[")
+        .or_else(|| token.strip_prefix("ExponentPushToken["))
+        .and_then(|id| id.strip_suffix(']'))
+        .is_some_and(|id| {
+            (1..=160).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+#[derive(Default, Deserialize)]
+pub struct PushResult {
+    pub gone: Vec<String>,
+    pub failed: usize,
+    #[serde(default)]
+    pub tickets: Vec<Value>,
+}
+/// Asks Hex Connect to wake the owner's phones about a heartbeat message, an
+/// unread reply or a bot waiting on them. `targets` are
+/// `{token, device}`; the push carries only the section or room and the device
+/// id to open it from, never the message: chat stays off Connect. Without
+/// either it is silent and only sets the number on the app's icon. A successful
+/// HTTP response may still report failed phones alongside accepted tickets.
 pub async fn push(
     home: &Path,
     targets: &[Value],
-    section: Option<&str>,
+    opens: Option<Opens<'_>>,
     badge: i64,
-) -> Result<(Vec<String>, Vec<Value>)> {
+) -> Result<PushResult> {
     let Some(config) = ConnectConfig::load(home)?
         .filter(|c| !c.daemon_id.is_empty() && !c.daemon_token.is_empty())
     else {
-        return Ok((vec![], vec![]));
+        return Ok(PushResult::default());
     };
+    // The count of unread messages for the icon: a number, never a name or words.
+    let mut body = json!({"targets":targets,"badge":badge.clamp(0, 9999)});
+    match opens {
+        Some(Opens::Section(section)) => body["section"] = json!(section),
+        Some(Opens::Room(room)) => body["room"] = json!(room),
+        None => {}
+    }
     let reply = daemon_request(
         home,
         &config,
         Method::POST,
         &format!("/api/daemons/{}/push", config.daemon_id),
-        // The count of unread messages for the icon: a number, never a name or words.
-        Some(match section {
-            Some(section) => {
-                json!({"targets":targets,"section":section,"badge":badge.clamp(0, 9999)})
-            }
-            None => json!({"targets":targets,"badge":badge.clamp(0, 9999)}),
-        }),
+        Some(body),
     )
     .await?;
-    let gone = reply["gone"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t.as_str().map(str::to_owned))
-        .collect();
-    let tickets = reply["tickets"].as_array().cloned().unwrap_or_default();
-    Ok((gone, tickets))
+    serde_json::from_value(reply)
+        .map_err(|_| Error::new(5241, "Hex Connect returned an invalid push result"))
 }
 
 /// Which of these receipt ids say the phone's app is gone (`push`).
@@ -1625,7 +1651,7 @@ pub fn prune_current_native(home: &Path, first: bool) -> Result<()> {
 
 // Unknown running state defers cleanup. Setup can run from a different bundle
 // than the daemon which still owns this home's lock.
-fn recorded_native_runtime(native: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn recorded_native_runtime(native: &Path) -> Result<Option<PathBuf>> {
     let runtime = native
         .parent()
         .ok_or_else(|| Error::new(5243, "Missing runtime directory"))?;

@@ -84,7 +84,7 @@ function WindowLines({ x }: { x: number }) {
 
 export function OptionIllustration({ option }: { option: InstallOption }) {
   return (
-    <svg aria-hidden className="h-[52px] w-[120px] text-foreground" viewBox="0 0 120 52">
+    <svg aria-hidden className="hidden h-[52px] w-[120px] text-foreground sm:block" viewBox="0 0 120 52">
       {option === 'full' ? (
         <Laptop x={38}>
           <Daemon size={18} x={60} y={26} />

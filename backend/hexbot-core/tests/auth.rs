@@ -438,3 +438,60 @@ fn a_revoked_computer_leaves_every_bot() {
     assert!(!machines::has(h, "owl", &computer, "terminal").unwrap());
     assert!(!machines::has(h, "owl", &computer, "desktop").unwrap());
 }
+
+#[test]
+fn a_phone_keeps_independently_revocable_lan_and_connect_sign_ins() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let code = auth::new_code(h, "local").unwrap();
+    let lan = auth::redeem_code_from(
+        h,
+        code["code"].as_str().unwrap(),
+        "Phone",
+        "ios",
+        "local",
+        Some("phone-key"),
+    )
+    .unwrap();
+    let grant = |jti, key| {
+        auth::redeem_verified_grant(
+            h,
+            "Phone",
+            "connect",
+            jti,
+            hexbot_core::common::now() + 300.,
+            key,
+        )
+        .unwrap()
+    };
+    let first = grant("first", Some("phone-key"));
+    let id = first["device_id"].as_str().unwrap();
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE devices SET push_token='push' WHERE id=?", [id])
+        .unwrap();
+    let again = grant("again", Some("phone-key"));
+    assert_eq!(again["device_id"], id);
+    assert_ne!(lan["device_id"], id);
+    let valid = |credential: &Value| {
+        auth::verify_token(h, credential["device_token"].as_str().unwrap())
+            .unwrap()
+            .is_some()
+    };
+    assert!(!valid(&first) && valid(&again) && valid(&lan));
+    let devices = rpc(h, "local", "hexbot.devices.list", json!({})).unwrap();
+    let list = devices["devices"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter()
+            .all(|d| d["installation_id"] == lan["device_id"])
+    );
+    assert!(list.iter().any(|d| d["id"] == id && d["push"] == true));
+    rpc(h, "local", "hexbot.devices.revoke", json!({"id":id})).unwrap();
+    assert!(valid(&lan) && !valid(&again));
+    assert_ne!(grant("new", Some("phone-key"))["device_id"], id);
+    assert_ne!(
+        grant("one", None)["device_id"],
+        grant("two", None)["device_id"]
+    );
+}

@@ -25,7 +25,9 @@ export function mediaUri(
   connection = 0
 ): Promise<string> {
   const local = made.get(key)
-  if (local) return Promise.resolve(local)
+  // iOS may purge the cache directory while the app is in the background.
+  if (local && (Platform.OS === 'web' || new File(local).exists)) return Promise.resolve(local)
+  if (local) made.delete(key)
 
   const request = JSON.stringify([key, connection])
   const reading = pending.get(request)

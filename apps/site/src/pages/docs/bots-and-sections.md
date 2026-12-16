@@ -6,6 +6,8 @@ description: Configure a Hexbot bot and keep one ongoing chat with it.
 
 A bot has a name, face, model, soul, skills, and memory. You have one chat with each bot, like a contact in a messaging app. It keeps going: there is no new conversation to start and nothing to archive.
 
+You can start reading a reply as the bot writes it. Pictures and visuals load separately. A notification tells you when the bot finishes if you have notifications turned on and you're away from the chat.
+
 ## Give a bot a role
 
 Use Bot settings to configure how it works:
@@ -15,7 +17,7 @@ Use Bot settings to configure how it works:
 | Profile    | Display name, face, and teammate description.                        |
 | Soul       | How the bot behaves and speaks. You and the bot can edit it.         |
 | Model      | The provider and model this bot uses.                                |
-| Tools      | Workspace tools, senses, working with other bots, and the working directory. Which computers it works on is in Settings, Environments. |
+| Tools      | Workspace tools, senses, working with other bots, and the working directory. Which computers it works on is in Settings, Devices. |
 | Connectors | Outside services and MCP servers this bot can use.                   |
 | Skills     | Instructions for particular kinds of work.                           |
 | Approvals  | A bot-specific override of the daemon's approval mode.               |
@@ -25,7 +27,9 @@ The teammate description tells other bots what this one would know about you and
 
 ## Faces and colours
 
-A bot's settings have a **Face** page, which **Change face** on Profile also opens. It shows the bot as it will look, on a stage in its colour over a sample of its message bubble, then every shape and colour: nineteen shapes in twenty-one colours. Each pick is saved at once. **Shuffle** gives a face none of your other bots has, and **Use a photo** takes a picture in its place; picking a shape or a colour again, or **Back to a face**, brings the face back. A new bot gets a face at random, with Shuffle and Change face in the New bot window. A picked face is kept with the bot on the daemon, so the web app, the desktop app, and the mobile app all draw it. The bot's message bubbles take a light wash of its face colour in chats and rooms, so you can tell bots apart at a glance. A bot with a photo keeps grey bubbles. The mobile app has the same page behind **Change face** on a bot's profile. On an older daemon a picked face is saved only as a picture: the web and desktop apps still draw it live, and the mobile app shows the picture.
+In **New bot**, click or tap the face to choose its shape and colour. The shuffle icon beside it gives you another random face.
+
+A bot's settings have a **Face** page, which **Change face** on Profile also opens. It shows the bot as it will look, on a stage in its colour over a sample of its message bubble, then every shape and colour: nineteen shapes in twenty-one colours. Each pick is saved at once. **Shuffle** gives a face none of your other bots has, and **Use a photo** takes a picture in its place; picking a shape or a colour again, or **Back to a face**, brings the face back. A picked face is kept with the bot on the daemon, so the web app, the desktop app, and the mobile app all draw it. The bot's message bubbles take a light wash of its face colour in chats and rooms, so you can tell bots apart at a glance. A bot with a photo keeps grey bubbles. The mobile app has the same page behind **Change face** on a bot's profile. On an older daemon a picked face is saved only as a picture: the web and desktop apps still draw it live, and the mobile app shows the picture.
 
 Faces have two capsule eyes, as on the Hexbot icon. In the web and desktop apps, a face sways, glances, and blinks while idle. While the bot thinks, the face folds into three bobbing dots; while it writes, into a pencil; while it searches, it peers around; while it reads, its eyes go down the page a line at a time; while it waits on your answer, it listens; while it works, it bobs and narrows its eyes in concentration. Now and then a busy or happy face turns all the way round. Faces in the roster and in chat and room headers, including every face in a room, match their status dot: working, listening (a tilt from side to side) when it needs you, or happy (a hop) when an unseen reply is done. Two bots asking each other turn toward each other. The Hexbot mark dozes while the app has lost its connection. Reduced motion keeps each expression without animation. Mobile draws the same settled expressions.
 
@@ -72,6 +76,8 @@ Right-click a bot or a room in the sidebar to pin it, mark it as read, rename it
 
 Select a bot in the sidebar to open its chat and carry on where you left off. Closing the app or restarting the daemon does not end it. Behind the chat is one persistent Pi conversation.
 
+Chats and rooms open on the newest messages. As you scroll up, earlier messages load automatically above the ones you're reading.
+
 Changes reach the chat at different times:
 
 | Change                                         | When the chat has it                                                                                                              |
@@ -88,7 +94,9 @@ A summary keeps the thread of the work but not every detail. What lasts goes int
 
 ## What a bot is doing
 
-While a bot works, a line under its messages says what it is doing: "Thinking…" before anything happens, then the step it is on, such as "Opening Taobao", "Searching the web for CER dates", or "Reading notes.md", and "Typing…" while it writes its reply. Its face beside the line follows the step. Hexbot builds the words from the step itself and never asks the model, so they cost nothing. A page is named by its site and a file by its own name; a command is never shown. The line goes when the bot is done. The side panel's Computer tab still lists every step.
+The line under a bot’s messages shows what it’s doing. It says "Thinking…" when the bot starts and "Typing…" while it writes its reply. Between steps, or if you reopen the chat before the next step arrives, it says "Working…". The line disappears when the bot finishes.
+
+When a step starts, the line names it, for example "Searching the web for CER dates" or "Reading notes.md". The bot’s face follows the step. Hexbot builds the words from the step itself, so they cost no tokens. It names a page by its site and a file by its own name and never shows a command. The side panel’s Computer tab lists every step.
 
 ## Tags
 
@@ -126,7 +134,9 @@ A failed send or upload keeps the bot's current answer running, including with a
 
 Close a Stopped card with its **×** once you have read it. If the bot shows Stopped for this chat, that clears too. On the phone, the card has the same button. Once the chat moves past a failure, it stays in the history as one short line.
 
-Everything a chat wants you to know that is not a message, such as a stopped turn, "Waiting on you", tools that did not connect or the offer to turn on notifications, shows as a card above the message box. When there are several, the most urgent is in front and the others peek out behind it; choose **N more** to see them all.
+When a bot needs an answer or approval, a purple **Waiting** indicator appears in the chat list. It clears as soon as you answer the last request or the bot stops waiting, even if the bot is still writing.
+
+Notices such as "Waiting on you", a stopped turn, tools that did not connect or the offer to turn on notifications appear above the message box. When there are several, the most urgent is in front and the others peek out behind it. Choose **N more** to see them all.
 
 ## Files beside the chat
 
@@ -134,7 +144,7 @@ In the web and desktop apps, choose the panel button at the top right of a bot's
 
 ## Search a chat
 
-In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (show earlier ones to search further back on the phone).
+In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (scroll up in the room to search further back on the phone).
 
 ## Recall a message
 

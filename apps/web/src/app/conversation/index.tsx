@@ -32,6 +32,7 @@ import { StatusDot } from '../../components/ui/status-dot'
 import {
   approvalRespond,
   attachFile,
+  attachmentRemove,
   type AttachResult,
   botsClearStatus,
   newInputId,
@@ -41,10 +42,12 @@ import {
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
+import { insertIntoDraft } from '../../lib/composer-tools'
 import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
+import { Screenshot } from '../../lib/screen'
 import { useTurnCues } from '../../lib/sounds'
 import { toMillis } from '../../lib/time'
 import type {
@@ -57,7 +60,7 @@ import type {
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'
-import { withSpoken } from '../../lib/voice'
+import { phaseLabel } from '../../lib/work-label'
 import { botMissing, useBot, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
@@ -84,7 +87,6 @@ import {
   useSections
 } from '../../stores/sections'
 import {
-  type Transcript,
   transcriptActions,
   type TranscriptMessage,
   useTranscript,
@@ -93,6 +95,7 @@ import {
 import { useUi } from '../../stores/ui'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 
+import { AddMenu } from './add-menu'
 import { AskingRow } from './asking-row'
 import { ClarifyCard } from './clarify-card'
 import { CommentChips } from './comment-chips'
@@ -101,6 +104,7 @@ import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './dra
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { filesOf, type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
+import { useHistoryScroll } from './history-scroll'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
 import {
@@ -115,6 +119,7 @@ import { NoticeDock } from './notices/notice-dock'
 import { PluginCard } from './plugin-card'
 import { providerGone, ProviderGoneCard } from './provider-gone-card'
 import { BubbleReactions, ReactButton } from './reactions'
+import { ResourceDialog } from './resource-dialog'
 import { RoomConversation } from './room'
 import { useSearchJump } from './search-jump'
 import { SignInCard } from './sign-in-card'
@@ -126,7 +131,7 @@ import { VaultSecretCard } from './vault-secret-card'
 import { visualsOf } from './visual'
 import { Visuals } from './visual-frame'
 import { placeCaret, useVoice } from './voice'
-import { isWorking, LiveStatus } from './work-status'
+import { isWorking, LiveStatus, StatusLine } from './work-status'
 
 // The chat's Markdown is drawn in markdown.tsx; callers keep importing it from here.
 export { Markdown }
@@ -247,27 +252,6 @@ export function botBubbleStyle(color: null | string): CSSProperties {
 
 /** The transcript column: centred and capped so lines stay readable on wide windows. */
 export const transcriptClass = 'mx-auto max-w-[52rem] px-5 py-2'
-
-export function LoadEarlierMessages({
-  onClick,
-  pending = false
-}: {
-  onClick: () => void
-  /** Older messages are on their way from the daemon. */
-  pending?: boolean
-}) {
-  return (
-    <button
-      aria-busy={pending || undefined}
-      className="hex-focus mx-auto mb-3 block rounded-full px-3 py-1 text-[length:var(--text-secondary)] text-muted transition-colors duration-[var(--hex-motion-fast)] hover:bg-surface-2 hover:text-foreground disabled:hover:bg-transparent"
-      disabled={pending}
-      onClick={onClick}
-      type="button"
-    >
-      {pending ? 'Loading earlier messages…' : 'Load earlier messages'}
-    </button>
-  )
-}
 
 /**
  * What a message carries, above its bubble: the files you sent, or the ones the
@@ -697,13 +681,16 @@ export const MessageRow = memo(function MessageRow({
     return null
   }
 
-  // A bot's words show one finished message at a time, never mid-sentence:
-  // while the turn runs, what it is still writing stays behind the status.
-  // Each bubble keeps the history row it came from, which a reaction names.
-  const words: { row?: string; text: string }[] = assistant
+  // Show the current words in the same bubble they will settle into. Only
+  // finished bubbles have a history row the person can react to.
+  const words: { row?: string; text: string; streaming?: boolean }[] = assistant
     ? [
         ...(message.parts ?? []).map((text, index) => ({ row: message.partIds?.[index], text })),
-        ...(message.streaming ? [] : [{ row: message.textId, text: message.text }])
+        {
+          row: message.streaming ? undefined : message.textId,
+          text: message.text,
+          streaming: message.streaming
+        }
       ]
     : [{ row: message.id, text: message.text }]
 
@@ -732,13 +719,14 @@ export const MessageRow = memo(function MessageRow({
   const last = bubbles.length - 1
   const name = bot?.display_name ?? 'Bot'
 
-  // Visuals sit above the bot's final reply, under what it said before. They
-  // take the column's full width; bubbles keep theirs.
-  const visuals = assistant ? visualsOf(message) : []
+  // Give the first words a chance to arrive before starting the bot's
+  // downloads. A reply containing only media shows it when the turn ends.
+  const showMedia = assistant && (!message.streaming || bubbles.length > 0)
+  const visuals = showMedia ? visualsOf(message) : []
 
-  const replied = assistant && !message.streaming && Boolean(message.text.trim())
+  const replied = assistant && Boolean(message.text.trim())
 
-  const column = said.map(({ row, text }, index) => (
+  const column = said.map(({ row, streaming, text }, index) => (
     <div
       className={cn(
         'group/bubble flex gap-1',
@@ -758,7 +746,7 @@ export const MessageRow = memo(function MessageRow({
         >
           {text ? (
             <div className="hex-prose">
-              <Markdown text={text} />
+              <Markdown streaming={streaming} text={text} />
             </div>
           ) : null}
         </div>
@@ -840,7 +828,7 @@ export const MessageRow = memo(function MessageRow({
   // Under the reply: the files the bot shared and what its media tools made. A
   // picture, video or audio file shows or plays there; any other is a card.
   const shared: Attachment[] =
-    assistant && onFile
+    showMedia && onFile
       ? [
           ...filesOf(message).map(file => ({
             id: file.path!,
@@ -873,16 +861,16 @@ export const MessageRow = memo(function MessageRow({
   // padding would push the card after it away from the message before.
   if (
     !column.length &&
-    !(assistant && (isWorking(message) || asks(message).length)) &&
+    !(assistant && asks(message).length) &&
     !(delivery === 'failed' && resend && !lined)
   ) {
     return null
   }
 
-  // The column reads in order: the bot's messages, then at the foot the live
-  // status while the turn runs. Nothing stays for how it got there. The bots
-  // it asked get their own row under the turn, two faces turned toward each
-  // other.
+  // The column reads in order: the bot's messages. Nothing stays for how it
+  // got there, and the live status is `TurnStatus`, under the whole
+  // conversation. The bots it asked get their own row under the turn, two
+  // faces turned toward each other.
   return (
     <TagScope onFile={onFile} speaker={assistant ? (bot?.name ?? null) : null}>
       <article
@@ -924,22 +912,6 @@ export const MessageRow = memo(function MessageRow({
               }
             />
           ) : null}
-          {assistant && isWorking(message) ? (
-            <LiveStatus
-              face={
-                showFace ? undefined : (
-                  <Avatar
-                    {...botFace(bot)}
-                    mood={emotion ?? liveMood(message) ?? 'working'}
-                    name={name}
-                    size="sm"
-                  />
-                )
-              }
-              message={message}
-              name={name}
-            />
-          ) : null}
         </div>
       </article>
       {assistant ? <AskingRow fresh={fresh} message={message} sender={bot?.name ?? null} /> : null}
@@ -948,28 +920,60 @@ export const MessageRow = memo(function MessageRow({
 })
 
 /**
- * The live status at the foot of a bot's chat while Auto mode still reviews
- * a step and no message streams: an approval card from an overlapping review
- * ended the message that showed it. A message with a step still running
- * shows the line itself.
+ * The one live line of a running turn, under everything else in the chat: a
+ * card the bot waits on or one you answered sits above it, never below. It
+ * says what the running step does, and "Working…" between steps or when the
+ * chat opened partway through a turn.
  */
-export function CheckingRow({ bot, transcript }: { bot?: Bot; transcript?: Transcript }) {
-  const checking = transcript?.streamingMessageId ? undefined : transcript?.checking
-  const message = checking && transcript?.messages.findLast(item => item.role === 'assistant')
+export function TurnStatus({
+  bot,
+  checking,
+  messages,
+  working
+}: {
+  bot?: Bot
+  checking?: string
+  messages: TranscriptMessage[]
+  working?: boolean
+}) {
+  // The newest message still at work says what the bot is doing.
+  const live = messages.findLast(message => message.role === 'assistant' && isWorking(message))
 
-  if (!checking || !message || isWorking(message)) {
+  // A live face shows what the bot feels over what it is doing.
+  const emotion = useEmotion(live?.streaming ? bot?.name : undefined)
+  const name = bot?.display_name ?? 'Bot'
+
+  const face = (
+    <Avatar
+      {...botFace(bot)}
+      mood={(live && (emotion ?? liveMood(live))) ?? 'working'}
+      name={name}
+      size="sm"
+    />
+  )
+
+  if (live) {
+    return (
+      <div className="flex pt-1">
+        <LiveStatus face={face} message={live} name={name} />
+      </div>
+    )
+  }
+
+  // A turn that only waits on a teammate leaves the line to its ask row.
+  if (
+    !(checking || working) ||
+    messages.some(
+      message =>
+        message.role === 'assistant' && message.toolCalls.some(call => call.status === 'running')
+    )
+  ) {
     return null
   }
 
-  const name = bot?.display_name ?? 'Bot'
-
   return (
     <div className="flex pt-1">
-      <LiveStatus
-        face={<Avatar {...botFace(bot)} mood="working" name={name} size="sm" />}
-        message={message}
-        name={name}
-      />
+      <StatusLine face={face} label={phaseLabel('working')} name={name} />
     </div>
   )
 }
@@ -1053,8 +1057,9 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     </pre>
   ) : null
 
-  // Once answered, collapse to the compact footprint of a normal bot message bubble.
-  // Clicking opens the details (reason, command, saved rule) in place.
+  // Once answered, the card leaves one small line in the middle of the chat,
+  // like the time between messages: a record of what you chose, not something
+  // the bot said. Clicking opens the details (reason, command, saved rule).
   if (approval.decision) {
     const denied = approval.decision === 'deny'
     const summary = approval.title || approval.command?.trim().split('\n')[0] || approval.reason
@@ -1065,70 +1070,47 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     )
 
     return (
-      <div
-        className={cn(
-          'hex-bubble min-w-0 max-w-[min(85%,28rem)] rounded-[20px] bg-bubble transition-colors duration-[var(--hex-motion-fast)]',
-          open ? 'w-full ring-1 ring-inset ring-foreground/[0.07]' : 'w-fit hover:bg-surface-2'
-        )}
-      >
+      <div className="my-2 min-w-0 flex-1 px-6 text-[length:var(--text-meta)] text-muted">
         <button
           aria-expanded={open}
-          className="group/approval hex-focus flex w-full items-center gap-2 rounded-[20px] px-3.5 py-2 text-left leading-[1.4]"
+          className="group/approval hex-focus mx-auto flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 leading-[1.4] transition-colors duration-[var(--hex-motion-fast)] hover:text-foreground"
           onClick={() => setOpen(!open)}
           type="button"
         >
           {denied ? (
-            <X aria-hidden className="shrink-0 text-danger" size={14} strokeWidth={2.25} />
+            <X aria-hidden className="shrink-0 text-danger" size={13} strokeWidth={2.5} />
           ) : (
-            <Check aria-hidden className="shrink-0 text-success" size={14} strokeWidth={2.25} />
+            <Check aria-hidden className="shrink-0 text-success" size={13} strokeWidth={2.5} />
           )}
-          <span
-            className={cn(
-              'shrink-0 text-[length:var(--text-secondary)] font-medium',
-              denied ? 'text-danger' : 'text-foreground'
-            )}
-          >
+          <span className={cn('shrink-0', denied ? 'text-danger' : 'text-foreground/85')}>
             {APPROVAL_CHOICES[approval.decision]}
           </span>
           {summary ? (
-            <span
-              className={cn(
-                'min-w-0 truncate text-[length:var(--text-secondary)] text-muted',
-                open && 'flex-1',
-                mono && 'font-mono text-[length:var(--text-meta)]'
-              )}
-            >
-              {summary}
-            </span>
-          ) : open ? (
-            <span className="flex-1" />
+            <>
+              <span aria-hidden className="shrink-0 opacity-60">
+                ·
+              </span>
+              <span className={cn('min-w-0 truncate', mono && 'font-mono')}>{summary}</span>
+            </>
           ) : null}
           {hasDetails ? (
             <ChevronDown
               aria-hidden
               className={cn(
-                'ml-0.5 shrink-0 text-muted/60 transition-[color,transform] duration-[var(--hex-motion-fast)] group-hover/approval:text-muted',
-                open && 'rotate-180 text-muted'
+                'shrink-0 opacity-60 transition-transform duration-[var(--hex-motion-fast)]',
+                open && 'rotate-180'
               )}
-              size={13}
+              size={12}
             />
           ) : null}
         </button>
         {open && hasDetails ? (
-          <div className="hex-unfold border-t border-foreground/[0.07] px-3.5 pt-2.5 pb-3">
-            <div className="space-y-2">
-              {approval.reason ? (
-                <p className="text-[length:var(--text-secondary)] leading-[1.45] text-muted">
-                  {approval.reason}
-                </p>
-              ) : null}
-              {commandBlock}
-              {approval.decision === 'always' && approval.rule ? (
-                <p className="border-t border-foreground/[0.06] pt-2 text-[length:var(--text-meta)] text-muted">
-                  Saved rule: {approval.rule}
-                </p>
-              ) : null}
-            </div>
+          <div className="hex-unfold mx-auto mt-2 max-w-[26rem] space-y-2 rounded-[12px] bg-foreground/[0.04] px-3 py-2.5">
+            {approval.reason ? <p className="leading-[1.45]">{approval.reason}</p> : null}
+            {commandBlock}
+            {approval.decision === 'always' && approval.rule ? (
+              <p className="leading-[1.45]">Saved rule: {approval.rule}</p>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1234,13 +1216,14 @@ async function submitOrReopen(
   text: string,
   retry: {
     current: () => boolean
-    files: File[]
+    draft?: SentDraft
     pending: TranscriptMessage
     uploads: string[]
     resend?: boolean
   }
 ): Promise<boolean> {
-  const { current, files, uploads } = retry
+  const { current, draft, uploads } = retry
+  const files = draft?.files ?? []
   let pending = retry.pending
   const identified = useConnection.getState().daemon?.transcript_identity === true
   // A message sent while the bot works cuts its reply off and goes next. A
@@ -1249,6 +1232,10 @@ async function submitOrReopen(
 
   if (!current()) {
     return false
+  }
+
+  if (identified && draft && pending.inputId) {
+    sentDrafts.set(pending.inputId, draft)
   }
 
   const { target, epoch } = useConnection.getState()
@@ -1326,6 +1313,7 @@ async function submitOrReopen(
               .bySession[active]?.messages.some(message => message.id === pending.id)
           ) {
             pending = transcriptActions().appendUserMessage(active, text, pending.attachments)
+            rekeyDraft(retry.pending.inputId, pending.inputId!)
           }
 
           // Closing a process can discard its staged uploads. Send the
@@ -1333,7 +1321,7 @@ async function submitOrReopen(
           begin()
           const attachments: string[] = []
 
-          for (const file of files) {
+          for (const { file } of files) {
             const upload = await attachFile(active, file)
 
             if (!current()) {
@@ -1350,7 +1338,7 @@ async function submitOrReopen(
           if (identified) {
             const inputId = newInputId()
             transcriptActions().setInputId(active, pending.id, inputId)
-            rekeyDraft(retry.pending.inputId, inputId)
+            rekeyDraft(pending.inputId, inputId)
             pending = { ...pending, inputId }
           }
 
@@ -1441,10 +1429,14 @@ async function submitOrReopen(
  * stays until the bot takes the message, so a reload never loses one that did
  * not send.
  */
-const sentDrafts = new Map<
-  string,
-  { comments: FileComment[]; files: DraftAttachment[]; section: null | string; text: string }
->()
+type SentDraft = {
+  comments: FileComment[]
+  files: DraftAttachment[]
+  section: null | string
+  text: string
+}
+
+const sentDrafts = new Map<string, SentDraft>()
 
 /** The bot took it: its saved draft goes, unless something new was typed since. */
 function settleDraft(key: string) {
@@ -1487,6 +1479,7 @@ function Composer({
   draftVersion,
   onFile,
   onImage,
+  onScreenshot,
   sectionId,
   sessionId,
   status,
@@ -1502,6 +1495,7 @@ function Composer({
   onFile: (file: FileTarget) => void
   /** Opens an uploaded picture over the chat. */
   onImage: ImageOpener
+  onScreenshot: () => void
   sectionId: string | null
   sessionId: string | null
   status?: BotStatus
@@ -1523,24 +1517,17 @@ function Composer({
       : saved
   })
 
+  const [captureError, setCaptureError] = useState('')
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
   const draft = useDraftFiles(sending ? null : sessionId)
-  const { files } = draft
+  const { add, files } = draft
   // Comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
+  const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
-
-  // A picture marked up beside the chat joins the composer's files.
-  useEffect(() => {
-    if (chat && outbox) {
-      draft.add(fileCommentsActions().takeFiles(chat))
-    }
-    // `draft.add` is new each render; each file is taken once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat, outbox])
 
   // One page copy per file, so opening it again goes back to its tab.
   const copies = useRef(new Map<string, string>())
@@ -1557,8 +1544,30 @@ function Composer({
   const [queued, setQueued] = useState(false)
   // The newest send owns `sending`: an earlier one ending never unlocks it.
   const sends = useRef(0)
-  const flushing = useRef(false)
+  const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+
+  // A screenshot arriving during an earlier Send waits for the next draft.
+  useEffect(() => {
+    if (chat && outbox) {
+      const busy = sending || queued || flushing
+
+      const incoming = fileCommentsActions().takeFiles(
+        chat,
+        busy ? file => !(file instanceof Screenshot) : undefined
+      )
+
+      add(incoming)
+
+      if (incoming.some(file => file instanceof Screenshot)) {
+        setCaptureError('')
+        onScreenshot()
+        const field = document.getElementById('conversation-composer')
+        // Wait for the + menu to finish returning focus to its trigger.
+        requestAnimationFrame(() => field?.focus({ preventScroll: true }))
+      }
+    }
+  }, [add, chat, flushing, onScreenshot, outbox, queued, sending])
 
   // The send that runs once open files are saved, with what the composer holds then.
   const sendRef = useRef<() => Promise<void>>(async () => {})
@@ -1580,15 +1589,12 @@ function Composer({
     // second Send while the files save does nothing; the send itself then
     // takes what the composer holds, typing done while it waited included.
     if (!flushed) {
-      if (flushing.current) {
+      if (flushing) {
         return
       }
 
-      flushing.current = true
-
-      const saved = await flushOpenFiles().finally(() => {
-        flushing.current = false
-      })
+      setFlushing(true)
+      const saved = await flushOpenFiles().finally(() => setFlushing(false))
 
       // Only while this composer is still on screen: leaving the chat drops it.
       if (saved && picker.current?.isConnected) {
@@ -1605,20 +1611,20 @@ function Composer({
     const { target, epoch, daemon } = useConnection.getState()
     const source = picker.current
 
-    const current = () =>
+    const sameDaemon = () =>
       target === useConnection.getState().target &&
       epoch === useConnection.getState().epoch &&
       daemon?.install_id === useConnection.getState().daemon?.install_id &&
       daemon?.one_chat === useConnection.getState().daemon?.one_chat &&
-      daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity &&
-      Boolean(source?.isConnected)
+      daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity
+
+    const current = () => sameDaemon() && Boolean(source?.isConnected)
+    const staged: string[] = []
 
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
 
-      // Each file was staged as it arrived; `ready` says each is in this
-      // session. One kept here for a daemon from before part uploads goes
-      // now, as before.
+      // Screenshots and files kept for an older daemon only upload on Send.
       const answers: AttachResult[] = []
 
       for (const item of files) {
@@ -1630,12 +1636,14 @@ function Composer({
 
         const uploaded = await attachFile(sessionId, item.file)
 
-        if (!current()) {
-          return
+        if (typeof uploaded.id === 'string') {
+          staged.push(uploaded.id)
+        } else if (identified) {
+          throw new Error('The daemon did not return an attachment ID. Attach the file again.')
         }
 
-        if (identified && typeof uploaded.id !== 'string') {
-          throw new Error('The daemon did not return an attachment ID. Attach the file again.')
+        if (!current()) {
+          return
         }
 
         answers.push(uploaded)
@@ -1687,21 +1695,18 @@ function Composer({
       // with Retry if it does not, so the field clears at once. Older daemons
       // cannot say which send failed and keep the draft until one is taken.
       if (identified) {
-        sentDrafts.set(pending.inputId!, {
-          comments: sentComments,
-          files,
-          section: sectionId,
-          text
-        })
         setText('')
         draft.take()
         setSending(false)
       }
 
+      // From here the submitted message owns the uploads, including on retry.
+      staged.length = 0
+
       if (
         !(await submitOrReopen(sessionId, sectionId, said, {
           current,
-          files: files.map(item => item.file),
+          draft: { comments: sentComments, files, section: sectionId, text },
           pending,
           uploads
         }))
@@ -1728,6 +1733,11 @@ function Composer({
         )
       }
     } finally {
+      // A later upload failed or the chat closed before we could submit.
+      if (staged.length && sameDaemon()) {
+        await Promise.all(staged.map(id => attachmentRemove(sessionId, id)))
+      }
+
       if (sends.current === own) {
         setSending(false)
       }
@@ -1740,10 +1750,10 @@ function Composer({
 
   sendRef.current = () => send(true)
 
-  const voice = useVoice(sectionId ?? sessionId, spoken => {
+  const insert = (spoken: string) => {
     const field = document.getElementById('conversation-composer') as HTMLTextAreaElement | null
     const now = field?.value ?? text
-    const next = withSpoken(now, spoken, field?.selectionStart, field?.selectionEnd)
+    const next = insertIntoDraft(now, spoken, field?.selectionStart, field?.selectionEnd)
 
     setText(next.text)
 
@@ -1752,7 +1762,9 @@ function Composer({
     }
 
     placeCaret(field, next.caret)
-  })
+  }
+
+  const voice = useVoice(sectionId ?? sessionId, insert)
 
   const speaking = voice.phase !== 'idle'
 
@@ -1899,15 +1911,69 @@ function Composer({
         ) : null
       }
       accessory={accessory}
+      addMenu={
+        <AddMenu
+          bot={bot?.name}
+          onAttach={() => picker.current?.click()}
+          onError={setCaptureError}
+          onRequest={insert}
+          onResource={bot ? setResource : undefined}
+          onScreen={files => {
+            if (!(files[0] instanceof Screenshot)) {
+              add(files)
+
+              return
+            }
+
+            if (chat && picker.current?.isConnected) {
+              for (const file of files) {
+                fileCommentsActions().attach(chat, file)
+              }
+            }
+          }}
+        />
+      }
       canSend={(Boolean(text.trim()) || files.length > 0 || comments.length > 0) && draft.ready}
-      dock={dock}
-      onAttach={() => picker.current?.click()}
+      dock={
+        <>
+          {dock}
+          {captureError ? (
+            <button
+              className="mb-2 text-danger"
+              onClick={() => setCaptureError('')}
+              role="alert"
+              type="button"
+            >
+              {captureError} ×
+            </button>
+          ) : null}
+        </>
+      }
       onSend={() => void send()}
       sending={sending || queued}
       status={status}
       streaming={streaming}
       voice={voice}
     >
+      {resource && bot && (
+        <ResourceDialog
+          bot={bot}
+          close={() => setResource(null)}
+          insert={hint => {
+            const next = (text.trim() ? text.trimEnd() + ' ' : '') + hint
+            setText(next)
+
+            if (sectionId) {
+              draftsActions().set(sectionId, next)
+            }
+
+            setResource(null)
+            document.getElementById('conversation-composer')?.focus()
+          }}
+          key={bot.name}
+          kind={resource}
+        />
+      )}
       <input
         className="hidden"
         multiple
@@ -1995,16 +2061,12 @@ const botBefore = (timeline: TimelineItem[], position: number) => {
     if (bubbleShown(message) || message.parts?.some(part => part.trim())) {
       return !message.streaming
     }
-
-    if (isWorking(message) || message.attachments.length) {
-      return false
-    }
   }
 
   return false
 }
 
-/** Messages drawn when a chat opens, and how many more each Load earlier adds. */
+/** Messages drawn when a chat opens, and how many more each page adds. */
 const FIRST_PAINT = 10
 const PAGE = 60
 
@@ -2132,6 +2194,8 @@ function BotConversation() {
     []
   )
 
+  const closeImage = useCallback(() => setLightbox(null), [])
+
   // Files dragged over the chat, on their way to the composer. Enters and
   // leaves are counted: every child the drag crosses sends both, and Safari
   // gives no `relatedTarget` to tell them apart.
@@ -2184,20 +2248,6 @@ function BotConversation() {
       clearTimeout(timer)
     }
   }, [params.section, visible])
-
-  const loadEarlier = () => {
-    const node = viewport.current
-
-    if (node) {
-      earlierAnchor.current = {
-        height: node.scrollHeight,
-        section: params.section,
-        top: node.scrollTop
-      }
-    }
-
-    setWindow({ section: params.section, count: Math.max(visible, PAGE) + PAGE })
-  }
 
   const [atBottom, setAtBottom] = useState(true)
   const viewport = useRef<HTMLDivElement>(null)
@@ -2274,39 +2324,21 @@ function BotConversation() {
 
   const [fetchingEarlier, setFetchingEarlier] = useState<string | null>(null)
 
-  const fetchedAnchor = useRef<{
-    first?: string
-    height: number
-    section: string
-    top: number
-  } | null>(null)
+  const fetching = fetchingEarlier === params.section
+  const more = messages.length > visible || (earlierOnDaemon && messages.length > 0)
 
   const showEarlier = () => {
     const id = params.section
+    setWindow({ section: id, count: Math.min(visible, messages.length) + PAGE })
 
     if (messages.length > visible || !id) {
-      loadEarlier()
-
       return
     }
 
-    // Everything held shows. The window grows now, which changes nothing on
-    // screen, so the older messages come in above in one go, where the reader is kept.
-    const node = viewport.current
-
-    fetchedAnchor.current = node
-      ? { first: messages[0]?.id, height: node.scrollHeight, section: id, top: node.scrollTop }
-      : null
-    setWindow({ section: id, count: Math.max(visible, PAGE) + PAGE })
     setFetchingEarlier(id)
     void useSections
       .getState()
       .loadEarlier(id)
-      .then(loaded => {
-        if (!loaded && fetchedAnchor.current?.section === id) {
-          fetchedAnchor.current = null
-        }
-      })
       .catch(() => undefined)
       .finally(() => setFetchingEarlier(current => (current === id ? null : current)))
   }
@@ -2359,6 +2391,10 @@ function BotConversation() {
     transcript && liveId ? liveSectionsOf({ [liveId]: transcript }) : {},
     chat
   )
+
+  // An explicit completion or idle read wins over a slower sidebar refresh.
+  const working =
+    (status === 'idle' || status === 'working') && (transcript?.turnActive ?? status === 'working')
 
   // The header wears the face the reply wears, as the sidebar does.
   const liveFace =
@@ -2556,7 +2592,7 @@ function BotConversation() {
     if (atBottom) {
       toEnd()
     }
-  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure])
+  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure, working])
   // The turn, not its bubble: a card closes the bubble while the turn runs on.
   const busy = Boolean(transcript?.turnActive) || streaming
   // A finished reply notifies from lib/events.ts, for every bot's chat.
@@ -2571,17 +2607,14 @@ function BotConversation() {
       clarifies.filter(card => !card.expired && !Object.keys(card.answers).length).length
   })
   const shown = messages.slice(-visible)
-  const firstShown = shown[0]?.id
 
-  useLayoutEffect(() => {
-    const node = viewport.current
-    const anchor = fetchedAnchor.current
-
-    if (node && anchor && anchor.section === params.section && anchor.first !== firstShown) {
-      node.scrollTop = anchor.top + node.scrollHeight - anchor.height
-      fetchedAnchor.current = null
-    }
-  }, [firstShown, params.section])
+  const history = useHistoryScroll(
+    viewport,
+    params.section,
+    shown[0]?.id,
+    visible >= PAGE && more ? showEarlier : undefined,
+    fetching
+  )
 
   // Messages, question cards and approval cards in the order they happened.
   // Restored history (createdAt 0) stays first, each question it asked and
@@ -2909,7 +2942,6 @@ function BotConversation() {
       rekeyDraft(pending.inputId, inputId)
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: { ...pending, inputId },
         uploads: source.uploads ?? []
       })
@@ -2935,7 +2967,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, null, input.text, {
         current: canPrompt,
-        files: [],
         pending: input,
         resend: true,
         uploads: source.uploads ?? []
@@ -3012,7 +3043,6 @@ function BotConversation() {
         if (pending && canPrompt()) {
           void submitOrReopen(liveId, sectionId, input.text, {
             current: canPrompt,
-            files: [],
             pending,
             uploads: []
           })
@@ -3098,7 +3128,6 @@ function BotConversation() {
 
       void submitOrReopen(liveId, section.id, prompt, {
         current: canPrompt,
-        files: [],
         pending,
         uploads: []
       }).finally(() => void sectionsActions().settleTitle(section.id))
@@ -3299,10 +3328,12 @@ function BotConversation() {
       {/* Messages fade out under the header and the composer, as every
           scroller does (`.hex-fade-mask`), and are whole where they end. */}
       <div
+        {...history.edgeProps}
         className="hex-fade-mask absolute inset-0 overflow-y-auto"
         onScroll={event => {
           const node = event.currentTarget
           setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80)
+          history.onScroll(node)
         }}
         ref={viewport}
         style={{
@@ -3331,7 +3362,7 @@ function BotConversation() {
           >
             <Avatar {...botFace(bot)} mood="loading" name={name} size="xl" />
           </div>
-        ) : messages.length === 0 && clarifies.length === 0 ? (
+        ) : messages.length === 0 && clarifies.length === 0 && !working ? (
           <div className="hex-rise grid h-full place-content-center justify-items-center gap-6 p-8 text-center">
             <Avatar {...botFace(bot)} name={name} size="xl" />
             <div>
@@ -3357,13 +3388,13 @@ function BotConversation() {
           </div>
         ) : (
           <div className={transcriptClass} key={params.section}>
-            {/* Not while the first page fills in, or it flashes at the top. */}
-            {messages.length > Math.max(visible, PAGE) ||
-            (earlierOnDaemon && visible >= PAGE && messages.length > 0) ? (
-              <LoadEarlierMessages
-                onClick={showEarlier}
-                pending={fetchingEarlier === params.section}
-              />
+            {earlierOnDaemon ? (
+              <div
+                className="h-6 text-center text-[length:var(--text-secondary)] text-muted"
+                role="status"
+              >
+                {fetching ? 'Loading earlier messages…' : null}
+              </div>
             ) : null}
             {timeline.map((item, position) => {
               if (item.kind === 'clarify') {
@@ -3478,7 +3509,12 @@ function BotConversation() {
                 </div>
               )
             })}
-            <CheckingRow bot={bot} transcript={transcript} />
+            <TurnStatus
+              bot={bot}
+              checking={transcript?.checking}
+              messages={shown}
+              working={working}
+            />
             <div className="h-2" />
           </div>
         )}
@@ -3558,18 +3594,19 @@ function BotConversation() {
               key={params.section}
               onFile={openBeside}
               onImage={showImage}
+              onScreenshot={closeImage}
               sectionId={params.section ?? null}
               sessionId={liveId}
               // A stopped turn is its card above the field; the field stays calm.
               status={status === 'stopped' ? 'idle' : status}
               // The bot works for the whole turn, tools and cards included.
-              streaming={Boolean(transcript?.turnActive) || streaming}
+              streaming={busy}
             />
           </div>
         ) : null}
       </div>
       <Dialog
-        onOpenChange={open => !open && setLightbox(null)}
+        onOpenChange={open => !open && closeImage()}
         open={Boolean(lightbox)}
         toolbar={
           <>
@@ -3622,7 +3659,7 @@ function BotConversation() {
             <button
               aria-label="Close image"
               className="hex-glass hex-glass-press hex-focus grid size-9 shrink-0 place-items-center rounded-full text-foreground/70 hover:text-foreground"
-              onClick={() => setLightbox(null)}
+              onClick={closeImage}
               type="button"
             >
               <X size={16} />

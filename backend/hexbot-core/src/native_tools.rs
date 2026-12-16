@@ -255,6 +255,11 @@ fn edge_command(home: &Path, options: &Value) -> String {
     };
     text(options, "command", &fallback.to_string_lossy()).to_owned()
 }
+fn has_desktop_tools(id: &str, cfg: &Value) -> bool {
+    crate::machines::device_id(id).is_some()
+        || id == crate::machines::HOST && crate::machines::mac_desktop(cfg)
+}
+
 /// Toolsets missing the program they run or the service they call on this
 /// computer. They are never offered to a model and never shown in bot
 /// settings.
@@ -267,12 +272,12 @@ pub(crate) fn not_set_up_with_config(
     cfg: &Value,
 ) -> Result<Vec<&'static str>> {
     let env = connectors::profile_credentials(home, &crate::catalog::profile(home, bot)?)?;
-    // Computer use also works through a user's computer's own Cua.
+    // A paired computer or the Mac host can provide its own desktop tools.
     let desktop_elsewhere = || {
         crate::machines::granted(home, bot).is_ok_and(|granted| {
             granted
                 .iter()
-                .any(|(id, _, desktop)| *desktop && crate::machines::device_id(id).is_some())
+                .any(|(id, _, desktop)| *desktop && has_desktop_tools(id, cfg))
         })
     };
     Ok(
@@ -366,13 +371,12 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
         "web".to_owned(),
         connectors::tool_available(home, bot, "web_search")?,
     );
-    // computer_use acts on the bots' computer through this computer's Cua, or
-    // on a user's computer through Cua there: either is enough.
+    // A desktop on any granted computer is enough.
     // Asked only without Cua here: tool lists are built often.
     let computer_use = set_up(home, &cfg, &env, "computer_use")
         || crate::machines::granted(home, bot)?
             .iter()
-            .any(|(id, _, desktop)| *desktop && crate::machines::device_id(id).is_some());
+            .any(|(id, _, desktop)| *desktop && has_desktop_tools(id, &cfg));
     ready.insert("computer_use".to_owned(), computer_use);
     let mut add = |family: &str, d: Value| {
         if enabled.iter().any(|v| v == family)

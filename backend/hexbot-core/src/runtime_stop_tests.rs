@@ -3,7 +3,7 @@ use super::*;
 #[path = "runtime_stop_boundary_tests.rs"]
 mod boundary;
 
-fn install_stop_pi(home: &Path) {
+pub(super) fn install_stop_pi(home: &Path) {
     fs::write(
         home.join("pi.cjs"),
         r#"#!/usr/bin/env node
@@ -392,7 +392,7 @@ async fn stopping_cancels_an_inflight_auto_review_without_a_fallback_card() {
     runtime.shutdown().await;
 }
 
-// Pi 1.5.2 queues follow-ups while streaming, retains them on abort, and
+// Pi queues follow-ups while streaming, retains them on abort, and
 // starts a fresh run for a prompt received while idle. stop-queue.test.mjs
 // checks this contract against the pinned package with a local provider.
 pub(super) fn install_queue_pi(home: &Path, idle_before_settled: bool) {
@@ -410,6 +410,7 @@ const idleBeforeSettled = JSON.parse(fs.readFileSync(__dirname + '/idle-before-s
 // Some aborts end in an error message instead, such as "This operation was aborted".
 const abortError = fs.existsSync(__dirname + '/abort-error') ? fs.readFileSync(__dirname + '/abort-error', 'utf8') : null;
 let active = false, abort;
+let heldInput;
 const queue = [], steering = [];
 const delivered = text => emit({type:'message_end', message:{role:'user', content:text}});
 const finishAbort = () => {
@@ -434,9 +435,21 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     return;
   }
   if (c.type === 'clear_queue') { response(c, {steering:steering.splice(0), followUp:queue.splice(0)}); return; }
+  if (c.type === 'prompt' && c.message === 'hold input') { heldInput = c; status('prompt waiting'); return; }
+  if (c.type === 'fail_prompt') {
+    emit({type:'response', id:heldInput.id, command:'prompt', success:false, error:'fixture rejection'});
+    heldInput = undefined;
+  }
   response(c, c.type === 'get_state' ? {isStreaming:active, pendingMessageCount:queue.length + steering.length} : ['prompt','steer'].includes(c.type) ? {disposition:active || c.type === 'steer' ? 'queued' : 'started'} : {});
   if (c.type === 'release_abort') finishAbort();
   if (c.type === 'release_settled') emit({type:'agent_settled'});
+  if (c.type === 'provider_abort') {
+    active = false;
+    emit({type:'message_end', message:{role:'assistant', content:[], stopReason:'aborted'}});
+    emit({type:'agent_end'});
+    emit({type:'agent_settled'});
+    status('provider idle');
+  }
   if (c.type === 'steer') { steering.push(c.message); return; }
   if (c.type === 'prompt') {
     if (active && c.streamingBehavior === 'followUp') { queue.push(c.message); return; }
@@ -763,7 +776,7 @@ async fn stop_never_cancels_again_a_late_dialog_its_task_already_answered() {
 }
 
 // Control command replies independently of run events. Idle abort and manual
-// compaction do not produce agent_settled in Pi 1.5.2.
+// compaction do not produce agent_settled in Pi.
 fn install_stop_lifecycle_pi(home: &Path) {
     fs::write(home.join("pi.cjs"), r#"#!/usr/bin/env node
 const fs = require('node:fs');

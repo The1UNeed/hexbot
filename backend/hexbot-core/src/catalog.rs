@@ -1653,7 +1653,12 @@ fn shape_bot(
             });
         }
     }
-    let enabled = crate::connectors::toolsets(home, name)?;
+    let mut enabled = crate::connectors::toolsets(home, name)?;
+    if !enabled.iter().any(|t| t == "terminal")
+        && crate::machines::selected_vm_terminal(home, name)?
+    {
+        enabled.push("terminal".into());
+    }
     let missing = crate::native_tools::not_set_up(home, name)?;
     let available = TOOLS
         .iter()
@@ -2160,6 +2165,7 @@ fn create_primary(home: &Path, caller: &str, p: &Value) -> Result<Value> {
             "provider",
             "model",
             "reasoning_effort",
+            "fast",
             "avatar",
             "face",
         ]
@@ -2194,6 +2200,37 @@ fn set_primary(home: &Path, caller: &str, name: &str) -> Result<Value> {
     }
     Ok(json!({"bot":bot(home,caller,name)?}))
 }
+/// Copy the defaults once, before the bot's first chat. An explicit level
+/// (including null) or speed always wins, even on the same model.
+fn apply_model_defaults(home: &Path, patch: &mut Value) -> Result<()> {
+    let settings = crate::settings::get(home)?;
+    let Some((provider, model)) = settings["default_model"]
+        .as_str()
+        .and_then(|s| s.split_once('/'))
+    else {
+        return Ok(());
+    };
+    if patch["provider"].is_null() && patch["model"].is_null() {
+        patch["provider"] = json!(provider);
+        patch["model"] = json!(model);
+    }
+    if patch["model"] == model
+        && crate::providers::canonical_provider(patch["provider"].as_str().unwrap_or_default())
+            == crate::providers::canonical_provider(provider)
+    {
+        if patch.get("reasoning_effort").is_none() {
+            patch["reasoning_effort"] = settings["default_reasoning_effort"].clone();
+        }
+        if patch.get("fast").is_none()
+            && settings["default_fast"] == true
+            && crate::providers::supports_fast(home, provider, model)
+        {
+            patch["fast"] = json!(true);
+        }
+    }
+    Ok(())
+}
+
 fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> {
     user(home, caller)?;
     validate_patch(home, p)?;
@@ -2211,6 +2248,8 @@ fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> 
     {
         return Err(Error::new(4202, "invalid or reserved bot name"));
     }
+    let mut patch = p.clone();
+    apply_model_defaults(home, &mut patch)?;
     // Reserve the name and profile against journal cleanup. Release the catalog
     // write reservation before taking the skills/config locks below.
     let mut conn = db::open(home)?;
@@ -2239,7 +2278,6 @@ fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> 
     if dir.try_exists()? {
         return Err(Error::new(4208, format!("profile already exists: {name}")));
     }
-    let mut patch = p.clone();
     let display = p["display_name"]
         .as_str()
         .map(str::trim)
@@ -3068,10 +3106,17 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                     )?;
                 }
                 _ => {
-                    tx.execute(
-                        "UPDATE sections SET done_at=NULL,unread_count=0 WHERE id=?",
-                        [id],
-                    )?;
+                    // A read may replay after a sleeping phone reconnects. Only
+                    // clear the finish it saw. Older clients omit the stamp.
+                    if tx.execute(
+                        "UPDATE sections SET done_at=NULL,unread_count=0 WHERE id=?1 AND (?2 OR done_at=?3)",
+                        params![id, p.get("done_at").is_none(), p["done_at"].as_f64()],
+                    )? > 0 {
+                        tx.execute(
+                            "DELETE FROM chat_pushes WHERE section_id=? AND message_id=''",
+                            [id],
+                        )?;
+                    }
                 }
             }
             // None of these is a message: the bot keeps its place in the list.
@@ -3607,25 +3652,37 @@ mod parity_tests {
         assert!(section(home.path(), "alice", "first").unwrap()["title_by"].is_null());
         assert!(!adopt_section_title(home.path(), "first", "Overwrite user title").unwrap());
         // Unread messages show as a count until the chat is read on any app.
-        db::open(home.path())
-            .unwrap()
-            .execute(
-                "UPDATE sections SET done_at=1,unread_count=3 WHERE id='first'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(
-            section(home.path(), "alice", "first").unwrap()["unread_count"],
-            3
-        );
-        let read = call(
-            home.path(),
-            "alice",
-            "hexbot.sections.mark_read",
-            &json!({"id":"first"}),
+        let conn = db::open(home.path()).unwrap();
+        conn.execute(
+            "UPDATE sections SET done_at=1,unread_count=3 WHERE id='first'",
+            [],
         )
-        .unwrap()
         .unwrap();
+        assert!(crate::dreaming::heartbeat::queue_reply(&conn, "first", 1.).unwrap());
+        let pending = || {
+            !rows(
+                &conn,
+                "SELECT 1 FROM chat_pushes WHERE section_id='first'",
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        };
+        let mark = |done_at: f64| {
+            call(
+                home.path(),
+                "alice",
+                "hexbot.sections.mark_read",
+                &json!({"id":"first","done_at":done_at}),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // A read still in flight when the phone slept must leave a newer push intact.
+        assert_eq!(mark(0.5)["section"]["unread_count"], 3);
+        assert!(pending());
+        let read = mark(1.);
+        assert!(!pending());
         assert_eq!(read["section"]["unread_count"], 0);
         assert!(read["section"]["done_at"].is_null());
         assert_eq!(clean_title(&"x".repeat(100)).len(), 60);

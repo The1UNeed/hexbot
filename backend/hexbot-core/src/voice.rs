@@ -479,16 +479,27 @@ async fn choose(home: &Path, provider: Option<&str>, runtime: Option<&str>) -> R
     local::settle(home).await;
     Ok(())
 }
-/// The local model in use, as `(runtime, model)`.
+/// The local model in use, as `(runtime, model)`, both from one reading of
+/// the settings, so a change between them never pairs one choice's model
+/// with another's runtime.
 pub(super) fn chosen_model(home: &Path) -> Option<(String, String)> {
-    let provider = chosen(home).ok()??;
-    is_model(&provider).then_some(())?;
-    Some((chosen_runtime(home).ok()?, provider))
+    let voice = voice_config(home).ok()?;
+    let provider = voice["provider"]
+        .as_str()
+        .filter(|provider| known(provider) && is_model(provider))?;
+    let runtime = voice["runtime"]
+        .as_str()
+        .filter(|runtime| local::runtime(runtime).is_ok())
+        .unwrap_or("onnx");
+    Some((runtime.to_owned(), provider.to_owned()))
 }
-/// Whether `provider` can transcribe now.
+/// Whether `provider` can transcribe now. A model chosen in a runtime this
+/// computer can no longer run is not, though its files are here.
 fn provider_ready(home: &Path, provider: &str) -> bool {
     if is_model(provider) {
-        chosen_runtime(home).is_ok_and(|runtime| local::ready(home, &runtime, provider))
+        chosen_runtime(home).is_ok_and(|runtime| {
+            local::ready(home, &runtime, provider) && local::runs_here(provider, &runtime).is_ok()
+        })
     } else {
         saved(home).is_ok_and(|values| request_for(&values, provider).is_ok())
     }
@@ -675,7 +686,7 @@ async fn setup(home: &Path, p: &Value) -> Result<()> {
     }
     if is_model(provider) {
         let runtime = runtime_param(p)?;
-        local::build(provider, &runtime)?;
+        local::runs_here(provider, &runtime)?;
         if !local::ready(home, &runtime, provider) {
             if chosen(home)?.is_some_and(|now| provider_ready(home, &now)) {
                 return Err(not_ready(home, provider, &runtime));
@@ -753,7 +764,9 @@ async fn configure(home: &Path, p: &Value) -> Result<()> {
 async fn test(home: &Path) -> Result<Value> {
     let provider = chosen(home)?.ok_or_else(not_chosen)?;
     if is_model(&provider) {
-        local::transcribe(home, &chosen_runtime(home)?, &provider, &[&tone()]).await?;
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        local::transcribe(home, &runtime, &provider, &[&tone()]).await?;
     } else {
         send(request_for(&saved(home)?, &provider)?, &tone()).await?;
     }
@@ -840,7 +853,9 @@ async fn transcribe(home: &Path, p: &Value) -> Result<Value> {
             .into_iter()
             .filter(|piece| !silent(piece))
             .collect::<Vec<_>>();
-        join(&local::transcribe(home, &chosen_runtime(home)?, &provider, &audible).await?)
+        let runtime = chosen_runtime(home)?;
+        local::runs_here(&provider, &runtime)?;
+        join(&local::transcribe(home, &runtime, &provider, &audible).await?)
     } else {
         send(request_for(&saved(home)?, &provider)?, &audio).await?
     };

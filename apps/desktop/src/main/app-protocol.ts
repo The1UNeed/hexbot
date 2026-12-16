@@ -204,8 +204,12 @@ export function registerAppScheme(): void {
 }
 
 /** Install the handler; call after app.whenReady(). */
-export function installAppProtocol(rootDir: string, exists: (file: string) => boolean): void {
-  protocol.handle(APP_SCHEME, async request => {
+export function installAppProtocol(
+  rootDir: string,
+  exists: (file: string) => boolean,
+  handler = protocol
+): void {
+  handler.handle(APP_SCHEME, async request => {
     const url = new URL(request.url)
     if (url.host !== 'app') return new Response('Not found', { status: 404 })
     const { file, mime } = resolveAppRequest(url.pathname, rootDir, exists)

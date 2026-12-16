@@ -1,6 +1,6 @@
 /**
  * Every computer bots can use and the bots on each (`machines.rs`). Loaded
- * when Settings, Environments or onboarding shows it; `hexbot.computers.changed`
+ * when Settings, Devices or onboarding shows it; `hexbot.computers.changed`
  * keeps it current as computers come online, go away, or change bots.
  */
 
@@ -12,9 +12,14 @@ import {
   computersList,
   computersRemoveApp,
   computersSet,
+  devicesList,
+  grantDeviceService,
+  preferDevice,
+  setDeviceAccess,
+  setDeviceSharing,
   unknownMethod
 } from '../lib/api'
-import type { Computer } from '../lib/types'
+import type { Computer, Device, DeviceService } from '../lib/types'
 
 import { useConnection } from './connection'
 
@@ -22,6 +27,13 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export interface ComputersState {
   computers: Computer[] | null
+  devices: Device[] | null
+  services: DeviceService[]
+  prefer: (...args: Parameters<typeof preferDevice>) => Promise<void>
+  sharing: (computer: string, on: boolean) => Promise<void>
+  setAccess: (...args: Parameters<typeof setDeviceAccess>) => Promise<void>
+  grantService: (computer: string, service: string, bot: string, on: boolean) => Promise<void>
+  refreshPresence: () => Promise<void>
   /** Clears one notice once the user has read it. */
   dismissNotice: (notice: string) => void
   error: null | string
@@ -42,12 +54,7 @@ export interface ComputersState {
   /** Why this connection's list failed, apart from what Settings actions report in `error`. */
   listFailed: { connects: number; message: string } | null
   forget: (computer: string) => Promise<void>
-  grant: (
-    computer: string,
-    capability: 'terminal',
-    bot: string,
-    on: boolean
-  ) => Promise<void>
+  grant: (...args: Parameters<typeof computersGrant>) => Promise<void>
   refresh: () => Promise<void>
   /** Refresh only when something already showed the list. */
   refreshLoaded: () => Promise<void>
@@ -84,6 +91,31 @@ export const useComputers = create<ComputersState>((set, get) => {
 
   return {
     computers: null,
+    devices: null,
+    services: [],
+    prefer: (...args) => run(() => preferDevice(...args)),
+    sharing: (computer, on) => run(() => setDeviceSharing(computer, on)),
+    setAccess: (...args) => run(() => setDeviceAccess(...args)),
+    grantService: (computer, service, bot, on) =>
+      run(() => grantDeviceService(computer, service, bot, on)),
+    async refreshPresence() {
+      const { connects, target } = useConnection.getState()
+      const mine = latest
+
+      try {
+        const { devices } = await devicesList()
+
+        if (
+          mine === latest &&
+          useConnection.getState().target === target &&
+          get().answered === connects
+        ) {
+          set({ devices })
+        }
+      } catch {
+        // A dropped socket is handled by the reconnect flow.
+      }
+    },
     error: null,
     dismissNotice: notice =>
       set(state => ({ notices: state.notices.filter(other => other !== notice) })),
@@ -105,8 +137,7 @@ export const useComputers = create<ComputersState>((set, get) => {
     older: false,
     answered: null,
     listFailed: null,
-    grant: (computer, capability, bot, on) =>
-      run(() => computersGrant(computer, capability, bot, on)),
+    grant: (...args) => run(() => computersGrant(...args)),
     async refresh() {
       const { connects, target } = useConnection.getState()
       const mine = ++latest
@@ -119,10 +150,18 @@ export const useComputers = create<ComputersState>((set, get) => {
       set({ listFailed: null })
 
       try {
-        const { computers } = await computersList()
+        const { computers, devices, services } = await computersList()
 
         if (current()) {
-          set({ answered: connects, computers, error: null, listFailed: null, older: false })
+          set({
+            answered: connects,
+            computers,
+            devices: devices ?? null,
+            services: services ?? [],
+            error: null,
+            listFailed: null,
+            older: false
+          })
         }
       } catch (error) {
         if (!current()) {

@@ -39,7 +39,12 @@ import type { Bot, BotStatus, DaemonInfo, Message, RoomTurnAsk, Section } from '
 
 import { useBots } from './bots'
 import { connectionRead, useConnection } from './connection'
-import { releaseHeartbeatMessages, useTranscripts } from './transcripts'
+import {
+  needsAnswer,
+  releaseHeartbeatMessages,
+  type Transcript,
+  useTranscripts
+} from './transcripts'
 
 /** Interrupted hidden kickoffs must stay hidden in cached and fresh history. */
 function chatMessages(rows: HistoryRow[], busy = false, asks?: RoomTurnAsk[]) {
@@ -758,9 +763,15 @@ export const useSections = create<SectionsState>((set, get) => ({
           onDisk: true,
           touched: Date.now()
         })
-      } else if (!memory && !disk && daemon?.section_history && !get().liveSessionId[id]) {
-        // Nothing to show: the stored history comes first, without waiting for
-        // the bot to start, and the open after it sends only what is newer.
+      } else if (
+        !memory &&
+        !disk &&
+        daemon?.section_history &&
+        get().byId[id]?.message_count !== 0 &&
+        !get().liveSessionId[id]
+      ) {
+        // Show existing history without waiting for Pi. For an empty chat,
+        // open at once. It also returns anything written since the last list.
         try {
           const first = await sectionsHistory(id, undefined, false, limit)
 
@@ -1446,7 +1457,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
     ...Object.values(useSections.getState().byId),
     ...Object.values(useBots.getState().byName).flatMap(bot => bot.sections_recent ?? [])
   ]) {
-    if (ids.includes(section.id) && section.done_at != null) {
+    if (ids.includes(section.id) && section.done_at != null && !before.has(section.id)) {
       before.set(section.id, section.done_at)
     }
   }
@@ -1455,7 +1466,7 @@ export function markSectionsRead(ids: string[]): Promise<void> {
 
   return Promise.all(
     ids.map(id =>
-      sectionsMarkRead(id).catch((error: unknown) => {
+      sectionsMarkRead(id, before.get(id) ?? null).catch((error: unknown) => {
         if (before.has(id)) {
           setDone(new Map([[id, before.get(id)]]), section => section.done_at == null)
         }
@@ -1519,12 +1530,7 @@ export type LiveSections = Record<string, BotStatus>
 export function liveSectionsOf(
   bySession: Record<
     string,
-    {
-      approvals: { decision?: unknown }[]
-      clarifies: { answers: Record<string, string>; expired?: boolean; questions: unknown[] }[]
-      sectionId?: string
-      streamingMessageId: null | string
-    }
+    Pick<Transcript, 'approvals' | 'clarifies' | 'pending' | 'sectionId' | 'streamingMessageId'>
   >
 ): LiveSections {
   const live: LiveSections = {}
@@ -1534,14 +1540,9 @@ export function liveSectionsOf(
       continue
     }
 
-    const asking =
-      transcript.clarifies.some(
-        item => !item.expired && Object.keys(item.answers).length < item.questions.length
-      ) || transcript.approvals.some(item => !item.decision)
-
-    if (asking) {
+    if (needsAnswer(transcript)) {
       live[transcript.sectionId] = 'needs_you'
-    } else if (transcript.streamingMessageId) {
+    } else if (transcript.streamingMessageId && live[transcript.sectionId] !== 'needs_you') {
       live[transcript.sectionId] = 'working'
     }
   }
@@ -1571,8 +1572,7 @@ export function statusIsHere(
 }
 
 /**
- * A section's state: the daemon's status when it is about this section,
- * else what the live transcript says.
+ * A live card can arrive before the bot list catches up. Failures still take priority.
  */
 export function sectionStatusOf(
   bot: Bot | undefined,
@@ -1581,6 +1581,10 @@ export function sectionStatusOf(
   chat = false
 ): BotStatus {
   const status = botStatus(bot)
+
+  if (status !== 'stopped' && sectionId && live[sectionId] === 'needs_you') {
+    return 'needs_you'
+  }
 
   if (status !== 'idle' && statusIsHere(bot, sectionId, chat)) {
     return status

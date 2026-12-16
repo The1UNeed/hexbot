@@ -273,7 +273,7 @@ export interface ComputerSheetProps {
    */
   onEnable?: (older: boolean) => void
   /**
-   * The bots' computer as Settings, Environments lists it. A bot's Computer use
+   * The bots' computer as Settings, Devices lists it. A bot's Computer use
    * may be a desktop elsewhere; this says whether it works here.
    */
   vm?: Computer
@@ -285,7 +285,7 @@ export interface ComputerSheetProps {
    * makes it 'loading' again.
    */
   listed: ComputersListed
-  /** Opens Settings, Environments, where the bots' computer is turned on. */
+  /** Opens Settings, Devices, where the bots' computer is turned on. */
   onSettings?: () => void
   /** Moves on at every reconnect; a restarted daemon forgets the old link. */
   connects: number
@@ -464,7 +464,7 @@ export function ComputerSheet({
     return (
       <View style={styles.body}>
         {placeholder(
-          "To give your bots a computer, install Cua on the daemon's computer (uv tool install cua) and start Docker."
+          "To give your bots a computer, install Cua on the daemon's computer (uv tool install cua) and install QEMU."
         )}
       </View>
     )
@@ -488,9 +488,9 @@ export function ComputerSheet({
     return (
       <View style={styles.body}>
         {placeholder(
-          "Your bots aren't using their computer. Turn on Use the bots' computer in Settings, Environments.",
+          "Your bots aren't using their computer. Turn on Use the bots' computer in Settings, Devices.",
           onSettings
-            ? { label: 'Open Environments', onPress: onSettings, testID: 'computer-settings' }
+            ? { label: 'Open Devices', onPress: onSettings, testID: 'computer-settings' }
             : undefined
         )}
       </View>

@@ -11,6 +11,7 @@ import {
 import {
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,9 +20,12 @@ import {
   useSyncExternalStore
 } from 'react'
 
+import { Button } from '../../components/ui/button'
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
+import { VISUAL_MAX_HEIGHT } from '../../lib/visual-style'
+import { useConnection } from '../../stores/connection'
 import { useUi } from '../../stores/ui'
 import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
 import { RecentPage } from '../panel/files/recent-page'
@@ -29,15 +33,13 @@ import { RecentPage } from '../panel/files/recent-page'
 import { closeTabs, FileTabView } from './file-tab'
 import {
   hostContext,
-  mixHex,
   readVisualTheme,
-  themeOnSurface,
   type Visual,
   VISUAL_FRAME_SRC,
-  VISUAL_MAX_HEIGHT,
   visualDocument,
   type VisualTheme
 } from './visual'
+import { WhenNearby } from './when-nearby'
 
 import { botBubbleStyle } from './index'
 
@@ -55,38 +57,13 @@ function systemDark(): boolean {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
 }
 
-/**
- * The theme a visual sees; it changes when the user's theme or the system's
- * mode does. `surface` names the app token the page sits on, so a page drawn
- * inside a bubble or a card has that background. `tint` washes it with a
- * bot's face colour, the way `botBubbleStyle` washes the bubble around it.
- */
-function useVisualTheme(surface: string, tint: null | string): VisualTheme {
+function useVisualTheme(): VisualTheme {
   const choice = useUi(state => state.theme)
   const dark = useSyncExternalStore(subscribeToSystemTheme, systemDark)
 
   // The store applies a theme to the document before its subscribers render.
-  return useMemo(() => {
-    const theme = readVisualTheme()
-    const root = getComputedStyle(document.documentElement)
-    const value = root.getPropertyValue(surface).trim()
-
-    if (!value || surface === '--hex-background') {
-      return theme
-    }
-
-    if (!tint) {
-      return themeOnSurface(theme, value)
-    }
-
-    const wash = parseFloat(root.getPropertyValue('--hex-bot-wash')) / 100
-    const washed = themeOnSurface(theme, mixHex(value, tint, wash) ?? value)
-    const muted = root.getPropertyValue('--hex-bot-muted').trim()
-
-    // Secondary text takes the bot bubble's muted colour, readable on every wash.
-    return muted ? { ...washed, variables: { ...washed.variables, '--muted': muted } } : washed
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choice, dark, surface, tint])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => readVisualTheme(), [choice, dark])
 }
 
 /** An http(s) URL the page asked to open, or null for anything else. */
@@ -110,28 +87,68 @@ function openLink(url: URL) {
   }
 }
 
-/**
- * A visual's page in a frame sandboxed without allow-same-origin, themed like
- * the app. The frame stays invisible until the page reports its height, then
- * fades in at that height, so nothing jumps into place.
- */
-export function VisualPage({
-  onLink,
-  surface = '--hex-background',
-  tint = null,
-  visual
-}: {
+interface VisualPageProps {
   onLink: (url: URL) => void
-  surface?: string
-  tint?: null | string
   visual: Visual
-}) {
+}
+
+/** A failed iframe navigation can fire load without ever running our bootstrap. */
+export function VisualPage(props: VisualPageProps) {
+  const [attempt, setAttempt] = useState(0)
+  const failed = useCallback(() => setAttempt(value => value + 1), [])
+
+  useEffect(() => {
+    if (attempt < 2) {
+      return
+    }
+
+    // A long outage may outlast both attempts. Only a failed visual needs
+    // a new frame when the connection returns.
+    return useConnection.subscribe((state, previous) => {
+      if (state.connects !== previous.connects) {
+        setAttempt(0)
+      }
+    })
+  }, [attempt])
+
+  return (
+    <WhenNearby label={`Loading ${props.visual.title}`} visual>
+      {attempt < 2 ? (
+        <VisualFrame {...props} key={attempt} onFailure={failed} />
+      ) : (
+        <Button onClick={() => setAttempt(0)} variant="pill">
+          Reload visual
+        </Button>
+      )}
+    </WhenNearby>
+  )
+}
+
+/**
+ * A fresh, opaque sandbox per attempt. Only this instance's bootstrap
+ * receives its link port, even if an earlier frame reports ready late.
+ */
+function VisualFrame({
+  onFailure,
+  onLink,
+  visual
+}: VisualPageProps & { onFailure: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState<number>()
-  const theme = useVisualTheme(surface, tint)
+  const theme = useVisualTheme()
   const current = useRef(theme)
   const link = useRef(onLink)
   const clicks = useRef<MessagePort | null>(null)
+
+  useEffect(() => {
+    if (height !== undefined) {
+      return
+    }
+
+    const timer = window.setTimeout(onFailure, 12_000)
+
+    return () => window.clearTimeout(timer)
+  }, [height, onFailure])
 
   useEffect(() => {
     link.current = onLink
@@ -204,8 +221,10 @@ export function VisualPage({
         const next = Number(data.params?.height)
 
         // A hidden tab, or a page of only positioned content, measures 0.
-        if (Number.isFinite(next) && next > 0) {
-          setHeight(Math.min(Math.ceil(next), VISUAL_MAX_HEIGHT))
+        if (Number.isFinite(next) && next >= 0) {
+          setHeight(previous =>
+            next > 0 ? Math.min(Math.ceil(next), VISUAL_MAX_HEIGHT) : (previous ?? FIRST_HEIGHT)
+          )
         }
       } else if (data.method === 'ui/open-link') {
         // A link the page's own script asks for only gets offered; opening
@@ -301,11 +320,7 @@ function Action({
   )
 }
 
-/**
- * One visual in the chat: a bot bubble with the page inside, live to hover
- * and click, under a title row whose one action, Expand, opens it beside the
- * chat as a tab.
- */
+/** The page uses the same neutral background here and beside the chat. */
 export function VisualBubble({
   color = null,
   fresh = false,
@@ -321,13 +336,17 @@ export function VisualBubble({
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <div
-        className={cn('w-full rounded-[20px] bg-bubble pb-3.5', fresh && 'hex-message')}
+        className={cn('w-full rounded-[16px] border border-border bg-background pb-4', fresh && 'hex-message')}
         data-testid="visual-bubble"
-        style={botBubbleStyle(color)}
       >
-        <div className="flex h-11 items-center gap-2 pr-2 pl-4">
-          <ChartColumn className="shrink-0 text-muted" size={14} />
-          <span className="min-w-0 flex-1 truncate text-[length:var(--text-secondary)] font-medium">
+        <div className="flex h-12 items-center gap-2 pr-2.5 pl-4">
+          <span
+            className="grid size-6 shrink-0 place-items-center rounded-lg bg-bubble"
+            style={botBubbleStyle(color)}
+          >
+            <ChartColumn size={14} />
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[length:var(--text-body)] font-medium">
             {visual.title}
           </span>
           <Action
@@ -339,7 +358,7 @@ export function VisualBubble({
           </Action>
         </div>
         <div className="px-4">
-          <VisualPage onLink={setLink} surface="--hex-bubble" tint={color} visual={visual} />
+          <VisualPage onLink={setLink} visual={visual} />
         </div>
       </div>
       {offer}
@@ -347,7 +366,7 @@ export function VisualBubble({
   )
 }
 
-/** The visuals of one bot message, each its own bubble, washed like the bot's others. */
+/** The visuals of one bot message, each with its own title and expand button. */
 export function Visuals({
   color,
   fresh,

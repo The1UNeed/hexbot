@@ -1,10 +1,12 @@
 import {
   DeviceProofError,
+  DeviceRoutes,
   JsonRpcGatewayClient,
   type GatewayEvent,
   type LinkState
 } from '@hermes/shared'
 import { gunzipSync } from 'fflate'
+import { watchPush } from './push'
 import { gatewayAddress, openGateway, RevokedError } from './transport'
 import type { SavedDaemon } from './types'
 export type MobileConnectionState = 'connecting' | 'connected' | 'offline' | 'revoked'
@@ -30,28 +32,46 @@ export class MobileSession {
     inflate: gunzipSync,
     reopen: attempt => this.reopen(attempt)
   })
+  private routes = new DeviceRoutes()
+  private reportRoutes() {
+    this.routes.report(params => this.client.request('hexbot.devices.routes', params))
+  }
   private stopped = false
   private suspended = false
   private connecting = false
   private failures = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private connectedAt = 0
+  private stopPush?: () => void
   constructor(
     readonly daemon: SavedDaemon,
     private token: string,
     private onState: (state: MobileConnectionState, error?: Error) => void,
     private onReady: () => Promise<void>,
     onEvent: (event: GatewayEvent) => void,
-    onLink?: (link: LinkState) => void
+    private onLink?: (link: LinkState) => void
   ) {
     this.client.onEvent(onEvent)
     this.client.onLink(link => {
+      if (link === 'up') {
+        this.reportRoutes()
+        this.startPush()
+      } else this.stopPush?.()
       if (!this.stopped && !this.suspended) onLink?.(link)
     })
     this.client.onState(state => {
+      if (state === 'closed' || state === 'error') this.stopPush?.()
       if (!this.stopped && !this.connecting && (state === 'closed' || state === 'error'))
         this.schedule()
     })
+  }
+  private startPush(): void {
+    if (this.stopped || this.suspended) return
+    this.stopPush?.()
+    this.stopPush = watchPush(
+      (method, params) => this.client.request(method, params),
+      this.daemon.deviceId
+    )
   }
   async connect(): Promise<void> {
     this.suspended = false
@@ -59,20 +79,26 @@ export class MobileSession {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     if (this.client.connectionState === 'open') {
-      // Back in front: find out now whether the socket survived.
+      // A short absence replays from the last event. Reopening every chat
+      // here would clear the visible reply and race the replay.
+      if (this.client.linkState === 'down') this.onLink?.('down')
       this.client.probe()
-      await this.onReady()
-      return
+      if (this.client.connectionState === 'open') return
+      // The resume window expired while JS was asleep.
+      if (this.timer) clearTimeout(this.timer)
+      this.timer = null
     }
     this.connecting = true
     this.onState('connecting')
     try {
-      await openGateway(this.client, this.daemon, this.token)
+      await openGateway(this.client, this.daemon, this.token, this.routes, this.failures > 0)
       if (this.stopped || this.suspended) {
         this.client.close()
         return
       }
+      this.reportRoutes()
       this.connectedAt = Date.now()
+      this.startPush()
       await this.onReady()
       if (!this.stopped && !this.suspended) this.onState('connected')
     } catch (error) {
@@ -101,7 +127,9 @@ export class MobileSession {
       return await gatewayAddress(
         this.daemon,
         this.token,
-        REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10000
+        REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10000,
+        this.routes,
+        attempt > 1
       )
     } catch (error) {
       if (error instanceof RevokedError || error instanceof DeviceProofError) return null
@@ -122,8 +150,9 @@ export class MobileSession {
     this.suspended = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    // The daemon keeps running turns while the phone sleeps.
-    this.client.close()
+    // Only a connection which finished its initial sync can resume without it.
+    if (this.connecting) this.client.close()
+    else this.client.suspend()
   }
   stop(): void {
     this.stopped = true

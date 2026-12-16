@@ -117,6 +117,17 @@ impl Span {
         }
         Ok(span)
     }
+    /// Explicit bounds for a device read. Encode a day as local midnight
+    /// so the client doesn't include the end day a second time.
+    pub(crate) fn device_bounds(&self) -> (String, String) {
+        let text = |when| match when {
+            When::Instant(at) => at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            When::Local(at) => local_text(at),
+            When::Day(day) => format!("{day}T00:00:00"),
+        };
+        (text(self.from), text(self.to))
+    }
+
     fn local(at: When) -> Option<NaiveDateTime> {
         match at {
             When::Instant(_) => None,

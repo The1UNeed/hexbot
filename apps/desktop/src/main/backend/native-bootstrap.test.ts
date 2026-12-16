@@ -11,7 +11,9 @@ import { performBootstrap, pruneNativeRuntimes, runChild, type BootstrapDeps } f
 const migration = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('../service', () => ({ migrateLegacyService: migration }))
 
+const helper = 'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'
 const bundleFiles = [
+  helper,
   'hexbot',
   'hexbot-core',
   'node',
@@ -122,6 +124,7 @@ describe('native runtime bootstrap', () => {
     try {
       await f.bundle('1.0.0', 100)
       await writeFile(join(f.source, 'hexbot-core'), 'signed daemon')
+      await writeFile(join(f.source, helper), 'signed helper')
       const original = await readFile(join(f.source, 'manifest.json'), 'utf8')
       const activation = await performBootstrap(f.options('1.0.0'))
       expect(activation?.version).toBe('1.0.0')
@@ -136,6 +139,7 @@ describe('native runtime bootstrap', () => {
       )
       expect(Object.keys(effective.files).sort()).toEqual([...bundleFiles].sort())
       expect(effective.files['hexbot-core']).toBe(sha256('signed daemon'))
+      expect(effective.files[helper]).toBe(sha256('signed helper'))
       const pip = f.commands.find(item => item.args[0] === 'pip')!.args
       expect(pip).toEqual(expect.arrayContaining(['--require-hashes', '--no-deps', '--no-build']))
     } finally {
@@ -259,6 +263,7 @@ it.skipIf(!process.env.HEXBOT_NATIVE_TEST_BUNDLE)(
     const source = process.env.HEXBOT_NATIVE_TEST_BUNDLE!
     const metadata = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8')) as {
       version: string
+      piVersion: string
     }
     const root = await mkdtemp(join(tmpdir(), 'hexbot native installed '))
     const oldHome = process.env.HEXBOT_HOME
@@ -278,7 +283,7 @@ it.skipIf(!process.env.HEXBOT_NATIVE_TEST_BUNDLE)(
       expect(result.stdout.trim()).toBe(metadata.version)
       const installed = dirname(await realpath(launcher))
       const pi = await promisify(execFile)(join(installed, 'pi/hexbot-pi'), ['--version'])
-      expect(pi.stdout).toContain('1.5.2')
+      expect(pi.stdout.trim()).toBe(metadata.piVersion)
       const daemon = spawn(launcher, ['serve', '--port', '0', '--host', '127.0.0.1'], {
         env: { ...process.env, HEXBOT_HOME: root },
         stdio: ['ignore', 'pipe', 'pipe']

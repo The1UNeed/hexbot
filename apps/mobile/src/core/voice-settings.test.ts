@@ -129,8 +129,14 @@ let answer: (method: string, params?: Record<string, unknown>) => Promise<unknow
 const rpc = vi.fn((method: string, params?: Record<string, unknown>) =>
   method === 'hexbot.voice.status' ? Promise.resolve(status) : answer(method, params)
 )
+// The daemon selected now; a question checks it is still the one it opened on.
+let selected = 'a'
+const sameSession = () => {
+  const at = selected
+  return () => selected === at
+}
 const ui = (changes = 0) =>
-  createElement(VoiceSettings, { changes, connected: true, rpc: rpc as never })
+  createElement(VoiceSettings, { changes, connected: true, rpc: rpc as never, sameSession })
 const open = async (next: VoiceStatus) => {
   status = next
   const view = render(ui())
@@ -142,6 +148,7 @@ const changesMade = () => rpc.mock.calls.filter(([method]) => method !== 'hexbot
 
 beforeEach(() => {
   vi.clearAllMocks()
+  selected = 'a'
   answer = async () => LOCAL
 })
 afterEach(cleanup)
@@ -172,6 +179,17 @@ it('never puts a button inside a row that is one, and asks before deleting', asy
   answer = async () => OFF
   await act(async () => asked.confirm.mock.calls[0]![2]())
   expect(changesMade()[0]![0]).toBe('hexbot.voice.remove')
+})
+
+it('never deletes or turns off on a daemon switched to while the question was open', async () => {
+  await open(LOCAL)
+  fireEvent.click(screen.getByTestId('voice-model-delete-parakeet'))
+  fireEvent.click(screen.getByTestId('voice-turn-off'))
+  selected = 'b'
+  await act(async () => asked.confirm.mock.calls[0]![2]())
+  await act(async () => asked.confirm.mock.calls[1]![2]())
+  expect(changesMade()).toHaveLength(0)
+  expect(screen.getAllByText(/now connected to another daemon/).length).toBeGreaterThan(0)
 })
 
 it('changes nothing by looking, and keeps what works and what was typed when a key fails', async () => {
@@ -296,7 +314,13 @@ it('offers to install Voice when it is not installed, and tells the app it is', 
   status = { ...OFF, installed: false }
   const shown = vi.fn()
   render(
-    createElement(VoiceSettings, { changes: 0, connected: true, onShown: shown, rpc: rpc as never })
+    createElement(VoiceSettings, {
+      changes: 0,
+      connected: true,
+      onShown: shown,
+      rpc: rpc as never,
+      sameSession
+    })
   )
   answer = async () => ({ ...OFF, installed: true })
   fireEvent.click(await screen.findByTestId('voice-install'))

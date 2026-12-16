@@ -11,12 +11,7 @@ import { RoomEventRow } from './room'
 describe('composer status', () => {
   it('colours the pill to match the bot dot', () => {
     const { rerender } = render(
-      <ComposerShell
-        canSend
-        onSend={vi.fn()}
-        status="stopped"
-        streaming={false}
-      >
+      <ComposerShell canSend onSend={vi.fn()} status="stopped" streaming={false}>
         <textarea />
       </ComposerShell>
     )
@@ -24,16 +19,11 @@ describe('composer status', () => {
     expect(document.querySelector('[data-status="stopped"]')).toHaveClass('border-danger/70')
 
     rerender(
-      <ComposerShell
-        canSend
-        onSend={vi.fn()}
-        status="needs_you"
-        streaming={false}
-      >
+      <ComposerShell canSend onSend={vi.fn()} status="needs_you" streaming={false}>
         <textarea />
       </ComposerShell>
     )
-    expect(document.querySelector('[data-status="needs_you"]')).toHaveClass('border-accent/70')
+    expect(document.querySelector('[data-status="needs_you"]')).toHaveClass('border-waiting/70')
   })
 })
 

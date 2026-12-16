@@ -755,26 +755,25 @@ fn the_apps_know_the_words_a_closed_or_failed_card_returns() {
     );
 }
 
-/// A paired Mac that shares Mail and Messages, and a phone that shares
-/// where it is, each answering as its app would; every request is kept.
+/// A paired Mac and phone answering as their apps would. Keep every request.
 fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
     db::open(h)
         .unwrap()
         .execute_batch(
             "INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
                ('mac','MacBook','desktop','h1','alice',0),
-               ('phone','Pixel','mobile','h2','alice',1);",
+               ('phone','iPhone','mobile','h2','alice',1);",
         )
         .unwrap();
     let asked = Arc::new(Mutex::new(vec![]));
     for (device, offer) in [
         (
             "mac",
-            json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","messages"]}),
+            json!({"terminal":true,"os":"macOS","name":"MacBook","mac_apps":["mail","messages","calendar"]}),
         ),
         (
             "phone",
-            json!({"phone_location":true,"os":"Android","name":"Pixel"}),
+            json!({"phone_location":true,"phone_health":true,"phone_calendar":true,"os":"iOS","name":"iPhone"}),
         ),
     ] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -817,6 +816,8 @@ fn paired_devices(h: &Path) -> Arc<Mutex<Vec<Value>>> {
                         json!({"messages": [{"id": "42", "subject": "Lunch", "from": "Ana <ana@example.com>"}]})
                     }
                     (Some("mail"), Some("deliver")) => json!({"sent": p["args"]["send"], "id": ""}),
+                    (Some("calendar"), Some("list")) => json!({"events":[]}),
+                    (Some("health"), Some("today")) => json!({"steps":1250}),
                     (Some("location"), Some("where")) => {
                         json!({"latitude": -36.85, "longitude": 174.76, "accuracy_m": 12, "place": {"city": "Auckland"}})
                     }
@@ -1019,4 +1020,323 @@ async fn a_macs_messages_and_mail_send_only_from_the_card_and_location_reads_the
         "{}",
         mac.message
     );
+}
+
+#[tokio::test]
+async fn a_teammate_gets_one_approved_read_in_the_parent_chat() {
+    let (home, runtime, hub) = setup();
+    let h = home.path();
+    db::open(h).unwrap().execute_batch("INSERT INTO bots(name,owner_id) VALUES ('fox','alice');UPDATE bots SET approval_mode='off';").unwrap();
+    let requests = paired_devices(h);
+    crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
+    let session = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let args = json!({"device":"device:phone","service":"location","operation":"where","reason":"Choose a restaurant."});
+    for choice in ["once", "always", "deny"] {
+        let waiting = approval_card(&hub);
+        let read = tokio::spawn({
+            let (runtime, s, args) = (runtime.clone(), s.clone(), args.clone());
+            async move { runtime.share_device_read(&s, "fox", &args).await }
+        });
+        let card = waiting.await;
+        assert_eq!(card["choices"], json!(["once", "always", "deny"]));
+        let title = card["command"].as_str().unwrap();
+        assert!(
+            ["owl", "iPhone", "fox"]
+                .iter()
+                .all(|word| title.contains(word))
+        );
+        runtime
+            .call(
+                "alice",
+                "approval.respond",
+                &json!({"session_id":session,"request_id":card["request_id"],"choice":choice}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let result = read.await.unwrap();
+        if choice == "always" {
+            result.unwrap();
+            use crate::device_access as access;
+            let id = access::transfer(h, "device:phone", "owl", "fox", "location")
+                .unwrap()
+                .unwrap();
+            assert!(
+                access::transfer(h, "device:phone", "fox", "owl", "location")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                access::transfer(h, "device:phone", "owl", "fox", "phone_calendar")
+                    .unwrap()
+                    .is_none()
+            );
+            runtime.share_device_read(&s, "fox", &args).await.unwrap();
+            access::revoke_transfer(h, "alice", &json!({"computer":"device:phone","id":id}))
+                .await
+                .unwrap();
+        } else if choice == "once" {
+            assert_eq!(result.unwrap()["result"]["place"]["city"], "Auckland");
+        } else {
+            assert_eq!(result.unwrap_err().code, 4302);
+            assert_eq!(
+                runtime
+                    .share_device_read(&s, "fox", &args)
+                    .await
+                    .unwrap_err()
+                    .code,
+                4302
+            );
+            assert_eq!(
+                runtime
+                    .location_tool(&s, &json!({"action":"where"}))
+                    .await
+                    .unwrap()["place"]["city"],
+                "Auckland"
+            );
+        }
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    assert!(crate::device_access::check(h, "fox", "location", "device:phone").is_err());
+}
+
+#[tokio::test]
+async fn device_denials_cover_dedicated_tools_until_the_turn_ends() {
+    let (home, runtime, _) = setup();
+    let h = home.path();
+    let requests = paired_devices(h);
+    for id in [
+        "apple_calendar",
+        "phone_calendar",
+        "apple_mail",
+        "apple_messages",
+        "phone_health",
+        "location",
+    ] {
+        crate::connectors::set_enabled(h, "owl", id, true).unwrap();
+    }
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let reads = [
+        ("hexbot_calendar", json!({"action":"list","account":"mac"})),
+        (
+            "hexbot_calendar",
+            json!({"action":"list","account":"phone"}),
+        ),
+        ("hexbot_mail", json!({"action":"search","account":"mac"})),
+        ("hexbot_messages", json!({"action":"chats"})),
+        ("hexbot_health", json!({"action":"today"})),
+    ];
+    s.state
+        .lock()
+        .unwrap()
+        .denied_services
+        .extend(["calendar", "apple_mail", "apple_messages", "health_steps"].map(String::from));
+    for (tool, args) in &reads {
+        assert_eq!(
+            runtime.tool(&s, tool, args).await.unwrap_err().code,
+            4302,
+            "{tool} {args}"
+        );
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    runtime
+        .tool(&s, "hexbot_location", &json!({"action":"where"}))
+        .await
+        .unwrap();
+    s.state.lock().unwrap().end_turn();
+    for (tool, args) in &reads {
+        runtime.tool(&s, tool, args).await.unwrap();
+    }
+    assert_eq!(requests.lock().unwrap().len(), reads.len() + 1);
+}
+
+#[tokio::test]
+async fn todays_health_summary_stays_in_the_bots_own_chat() {
+    for (surface, overrides) in [
+        ("job", Some(json!({"job":"job-one"}))),
+        ("heartbeat", Some(json!({"heartbeat":"check"}))),
+        ("dream", None),
+        ("chat", None),
+    ] {
+        let (home, runtime, _hub) = setup();
+        let h = home.path();
+        crate::connectors::set_enabled(h, "owl", "phone_health", true).unwrap();
+        let requests = paired_devices(h);
+        let tools = ["hexbot_devices"];
+        let s = runtime
+            .open_session_with_tools(
+                "alice",
+                "owl",
+                "first",
+                (surface == "dream").then_some(tools.as_slice()),
+                overrides.as_ref(),
+                false,
+            )
+            .await
+            .unwrap();
+        let list = runtime
+            .tool(&s, "hexbot_devices", &json!({"action":"list"}))
+            .await
+            .unwrap();
+        let phone = list["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|device| device["id"] == "device:phone")
+            .unwrap();
+        let services = phone["services"].as_array().unwrap();
+        let read = runtime
+            .tool(
+                &s,
+                "hexbot_devices",
+                &json!({"action":"read","device":"device:phone","service":"phone_health","operation":"today"}),
+            )
+            .await;
+        if surface == "chat" {
+            assert_eq!(read.unwrap()["result"]["steps"], 1250);
+        } else {
+            assert!(
+                requests.lock().unwrap().is_empty(),
+                "{surface} reached the phone"
+            );
+            assert!(read.is_err(), "{surface}");
+        }
+        assert_eq!(
+            services
+                .iter()
+                .any(|service| service["id"] == "phone_health"),
+            surface == "chat",
+            "{surface}"
+        );
+        assert!(services.iter().any(|service| service["id"] == "location"));
+    }
+}
+
+#[tokio::test]
+async fn health_requires_a_live_grant_even_in_an_open_chat() {
+    let (home, runtime, _hub) = setup();
+    let h = home.path();
+    crate::connectors::set_enabled(h, "owl", "phone_health", true).unwrap();
+    let requests = paired_devices(h);
+    let _id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let args = json!({"action":"today"});
+    assert!(
+        runtime
+            .tool(&s, "hexbot_health", &json!({"action":"write"}))
+            .await
+            .is_err()
+    );
+    let result = runtime.tool(&s, "hexbot_health", &args).await.unwrap();
+    assert_eq!(result["summary"]["steps"], 1250);
+    crate::connectors::set_enabled(h, "owl", "phone_health", false).unwrap();
+    assert!(runtime.tool(&s, "hexbot_health", &args).await.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn revoking_location_before_the_phone_replies_withholds_the_position() {
+    let (home, runtime, _hub) = setup();
+    let h = home.path();
+    crate::connectors::set_enabled(h, "owl", "location", true).unwrap();
+    let _id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    paired_devices(h);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::machines::attach(
+        h,
+        "alice",
+        "phone",
+        crate::machines::connection_id(),
+        tx,
+        &json!({"phone_location": true, "os": "iOS"}),
+    )
+    .unwrap();
+    let args = json!({"action":"where"});
+    let (answer, ()) = tokio::join!(runtime.tool(&s, "hexbot_location", &args), async {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = &frame["params"]["payload"];
+        assert_eq!(request["app"], "location");
+        crate::connectors::set_enabled(h, "owl", "location", false).unwrap();
+        let late = crate::machines::reply(
+            h,
+            "phone",
+            &json!({
+                "request_id": request["request_id"], "result":{"latitude":1}
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(late.code, 4204);
+    });
+    assert_eq!(answer.unwrap_err().code, 4302);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paired_folder_needs_no_terminal_and_revocation_stops_a_pending_read() {
+    use crate::machines;
+    let (home, runtime, _) = setup();
+    let h = home.path();
+    db::open(h).unwrap().execute_batch("INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES ('mac','Laptop','desktop','h1','alice',0)").unwrap();
+    let root = "4a18281c-b481-4b0c-b766-f8df4103d58a";
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = machines::connection_id();
+    let offer = json!({"name":"Laptop","os":"macOS","folders":[{"id":root,"name":"Notes"}]});
+    machines::attach(h, "alice", "mac", connection, tx.clone(), &offer).unwrap();
+    let grant = json!({"action":"share","computer":"device:mac","root":root,"path":"Notes","full":[],"bot":"owl"});
+    let result = folders::manage(h, "alice", &grant).await.unwrap();
+    let id = &result["folder"];
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    assert_eq!(
+        folders::visible(h, "owl").unwrap()[0]["device"],
+        "device:mac"
+    );
+    let read = json!({"folder":id,"path":"nested/status.txt","action":"read_file"});
+    let (answer, ()) = tokio::join!(runtime.device_tool(&s, &read), async {
+        let request = rx.recv().await.unwrap()["params"]["payload"].clone();
+        assert_eq!(request["kind"], "folder");
+        assert_eq!(request["args"]["root"], root);
+        assert_eq!(request["args"]["path"], "nested/status.txt");
+        machines::reply(
+            h,
+            "mac",
+            &json!({"request_id":request["request_id"],"result":{"content":"ok"}}),
+        )
+        .unwrap();
+    });
+    assert_eq!(answer.unwrap()["content"], "ok");
+    machines::detach(h, "mac", connection);
+    assert!(folders::manage(h, "alice", &grant).await.is_err());
+    assert!(runtime.device_tool(&s, &read).await.is_err());
+    machines::attach(h, "alice", "mac", connection, tx, &offer).unwrap();
+    let (answer, ()) = tokio::join!(runtime.device_tool(&s, &read), async {
+        let request = rx.recv().await.unwrap()["params"]["payload"].clone();
+        folders::manage(
+            h,
+            "alice",
+            &json!({"action":"revoke","computer":"device:mac","bot":"owl","folder":id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rx.recv().await.unwrap()["params"]["payload"]["kind"],
+            "cancel"
+        );
+        assert!(
+            machines::reply(
+                h,
+                "mac",
+                &json!({"request_id":request["request_id"],"result":{"content":"late"}})
+            )
+            .is_err()
+        );
+    });
+    assert!(answer.is_err());
+    assert_eq!(folders::visible(h, "owl").unwrap(), json!([]));
 }

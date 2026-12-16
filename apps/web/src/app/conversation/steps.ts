@@ -1,6 +1,14 @@
 import { type Ask, ASKING_TOOL, asksOf } from '../../lib/asks'
 import type { Message, ToolCall } from '../../lib/types'
-import { phaseLabel, stepLabel, stepMood, type WorkLabel, workspaceLabel } from '../../lib/work-label'
+import {
+  phaseLabel,
+  questionFor,
+  stepLabel,
+  stepMood,
+  type WorkLabel,
+  workspaceLabel
+} from '../../lib/work-label'
+import { useBots } from '../../stores/bots'
 import { useConnectors } from '../../stores/connectors'
 
 /** Present and past phrasing per built-in tool; unknown tools fall back to their name. */
@@ -260,6 +268,17 @@ function connectorName(tool: string): null | string {
   return SERVICES[server.toLowerCase()] ?? words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+/** The bot a `clarify` call asks, by its name on screen; null for the user or a person. */
+function askedBot(args: unknown): null | string {
+  const handle = questionFor(args).toLowerCase()
+
+  const bot = Object.values(useBots.getState().byName).find(
+    item => item.name.toLowerCase() === handle
+  )
+
+  return bot ? bot.display_name || bot.name : null
+}
+
 /**
  * The running step for the side panel, in plain words: "Scout is searching
  * the web", "Scout is running a command", or "Connecting to GitHub" for a
@@ -286,6 +305,12 @@ export function activityLabel(call: ToolCall, name: string): string {
     return `${name} is ${workspace.replace(/^\w/, c => c.toLowerCase())}`
   }
 
+  const asked = call.name === 'clarify' ? askedBot(call.args) : null
+
+  if (asked) {
+    return `${name} is asking ${asked} something`
+  }
+
   return `${name} ${ACTIVITY[call.name] ?? `is using ${humanize(call.name)}`}`
 }
 
@@ -294,13 +319,7 @@ export function activityLabel(call: ToolCall, name: string): string {
  * listening for someone's answer, working, or on the computer.
  */
 export type LiveMood =
-  | 'computer'
-  | 'listening'
-  | 'reading'
-  | 'searching'
-  | 'thinking'
-  | 'working'
-  | 'writing'
+  'computer' | 'listening' | 'reading' | 'searching' | 'thinking' | 'working' | 'writing'
 
 /** The step the status line and the face follow; an ask in progress has its own row. */
 const runningStep = (message: Message) =>
@@ -350,7 +369,11 @@ export function workLabel(message: Message): WorkLabel {
   const running = message.checking ? undefined : runningStep(message)
 
   if (running) {
-    return stepLabel(running, connectorName(running.name))
+    const asked = running.name === 'clarify' ? askedBot(running.args) : null
+
+    return asked
+      ? { object: asked, verb: 'Asking' }
+      : stepLabel(running, connectorName(running.name))
   }
 
   if (!message.streaming || message.checking || message.activity) {

@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ToolCall } from '../../lib/types'
+import { useConnection } from '../../stores/connection'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 
-import { readVisualTheme, themeOnSurface, visualDocument, visualsOf } from './visual'
+import { readVisualTheme, visualDocument, visualsOf } from './visual'
 import { VisualBubble, VisualPanel } from './visual-frame'
 
 const call = (partial: Partial<ToolCall>): ToolCall => ({
@@ -84,50 +85,54 @@ describe('readVisualTheme', () => {
   })
 })
 
-describe('themeOnSurface', () => {
-  it('steps the surfaces and border over a bubble the way the app steps them over its background', () => {
-    const dark = {
-      appearance: 'dark' as const,
-      variables: {
-        '--background': '#0e0e0e',
-        '--border': '#2a2a2a',
-        '--foreground': '#f4f4f4',
-        '--surface': '#171717',
-        '--surface-2': '#262626'
-      }
-    }
-
-    // Over the app background the steps land on the app's own tokens, give or take one.
-    expect(themeOnSurface(dark, '#0e0e0e').variables).toMatchObject({
-      '--border': '#2a2a2a',
-      '--surface': '#171717',
-      '--surface-2': '#252525'
-    })
-    // Over the dark bubble every step is lighter than the bubble, none darker.
-    expect(themeOnSurface(dark, '#232326').variables).toEqual({
-      '--background': '#232326',
-      '--border': '#3c3c3f',
-      '--foreground': '#f4f4f4',
-      '--surface': '#2b2b2e',
-      '--surface-2': '#38383b'
-    })
-  })
-
-  it('only swaps the background when a colour is not plain hex', () => {
-    const variables = { '--foreground': 'rgb(0 0 0)', '--surface': '#f5f5f5' }
-
-    expect(themeOnSurface({ appearance: 'light', variables }, '#f0f0f2').variables).toEqual({
-      ...variables,
-      '--background': '#f0f0f2'
-    })
-  })
-})
-
 const costs = { html: '<p>chart</p>', title: 'Costs', toolId: 't1' }
 const map = { html: '<svg></svg>', title: 'Map', toolId: 't2' }
 
 describe('VisualBubble', () => {
   afterEach(() => visualsActions().closeAll())
+
+  it('recovers from a lost frame and bounds retries if the bootstrap never loads', () => {
+    vi.useFakeTimers()
+
+    try {
+      render(<VisualBubble visual={costs} />)
+      const first = screen.getByTitle('Costs')
+
+      const miss = () =>
+        act(() => {
+          vi.advanceTimersByTime(12_000)
+        })
+
+      miss()
+      expect(screen.getByTitle('Costs')).not.toBe(first)
+      miss()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Reload visual' }))
+      miss()
+      miss()
+      expect(screen.queryByTitle('Costs')).toBeNull()
+      act(() => useConnection.getState().resumed())
+      const recovered = screen.getByTitle('Costs') as HTMLIFrameElement
+      expect(recovered).toHaveAttribute('sandbox', 'allow-scripts')
+      // A drawing made of absolutely positioned elements can measure zero.
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { method: 'ui/notifications/size-changed', params: { height: 0 } },
+            source: recovered.contentWindow
+          })
+        )
+      })
+      act(() => {
+        vi.advanceTimersByTime(60_000)
+      })
+      act(() => useConnection.getState().resumed())
+      expect(screen.getByTitle('Costs')).toBe(recovered)
+      expect(recovered).toHaveClass('opacity-100')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('writes the page once the frame is ready and follows its height', () => {
     render(<VisualBubble visual={costs} />)
@@ -241,10 +246,10 @@ describe('VisualBubble', () => {
     }
   })
 
-  it("is washed with the bot's face colour, and so is the page inside it", () => {
+  it("keeps the bot's colour on the icon and the page on a neutral background", () => {
     const root = document.documentElement.style
     root.setProperty('--hex-bubble', '#232326')
-    root.setProperty('--hex-bot-wash', '20%')
+    root.setProperty('--hex-background', '#fff')
     root.setProperty('--hex-bot-muted', '#bebebe')
     render(<VisualBubble color="#ef4444" visual={costs} />)
     const frame = screen.getByTitle('Costs') as HTMLIFrameElement
@@ -259,11 +264,12 @@ describe('VisualBubble', () => {
       )
     })
 
-    expect(screen.getByTestId('visual-bubble').style.backgroundColor).toContain('#ef4444')
-    // 20% of the way from the bubble to the face colour, as CSS color-mix draws the bubble.
+    const card = screen.getByTestId('visual-bubble')
+    expect(card.style.backgroundColor).toBe('')
+    expect(card.querySelector('svg')?.parentElement?.style.backgroundColor).toContain('#ef4444')
     const page = post.mock.calls[0]?.[0] as { params: { document: string } }
-    expect(page.params.document).toContain('"--background":"#4c2a2c"')
-    expect(page.params.document).toContain('"--muted":"#bebebe"')
+    expect(page.params.document).toContain('"--background":"#fff"')
+    expect(page.params.document).not.toContain('#bebebe')
     root.cssText = ''
   })
 

@@ -110,6 +110,65 @@ describe('settings', () => {
   const group = (title: string) =>
     screen.getByText(title, { selector: 'p' }).parentElement!.nextElementSibling as HTMLElement
 
+  it('offers the selected default model’s reasoning levels and fast mode for new bots', async () => {
+    const patch = vi.fn().mockResolvedValue(undefined)
+    vi.mocked(providerModels).mockResolvedValueOnce([
+      {
+        id: 'gpt',
+        label: 'GPT',
+        provider: 'openai-codex',
+        fast: true,
+        reasoning_levels: ['low', 'high']
+      },
+      { id: 'small', label: 'Small', provider: 'openai-codex', reasoning_levels: [] }
+    ])
+    useSettings.setState({
+      providers: [
+        {
+          auth_type: 'oauth',
+          configured: true,
+          id: 'openai-codex',
+          label: 'ChatGPT',
+          models_source: 'api'
+        }
+      ],
+      patch,
+      refresh: vi.fn().mockResolvedValue(undefined),
+      refreshProviders: vi.fn().mockResolvedValue(undefined),
+      settings: {
+        approval_mode: 'smart',
+        billing_notice_ack: false,
+        default_fast: false,
+        default_model: 'openai-codex/gpt',
+        default_reasoning_effort: null,
+        dream_enabled: true,
+        dream_time: '03:00',
+        lan_enabled: false,
+        service_installed: false,
+        workspace_dir: ''
+      }
+    })
+    render(<ProvidersSettings />)
+    const reasoning = await screen.findByRole('combobox', { name: 'Reasoning' })
+    expect(reasoning).toHaveTextContent('High')
+    fireEvent.click(reasoning)
+    const low = await screen.findByRole('option', { name: 'Low' })
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    fireEvent.mouseMove(low)
+    fireEvent.click(low)
+    expect(patch).toHaveBeenCalledWith({ default_reasoning_effort: 'low' }, 'openai-codex/gpt')
+    const fast = screen.getByRole('switch', { name: 'Fast mode' })
+    fireEvent.click(fast)
+    expect(patch).toHaveBeenLastCalledWith({ default_fast: true }, 'openai-codex/gpt')
+    act(() =>
+      useSettings.setState(state => ({
+        settings: { ...state.settings!, default_model: 'openai-codex/small' }
+      }))
+    )
+    expect(screen.queryByRole('switch', { name: 'Fast mode' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Reasoning' })).toBeNull()
+  })
+
   it('adds and tests a provider key', async () => {
     // Saving marks the provider configured, as the daemon does; the row moves
     // to Connected and keeps its editor open, its pending test and its result.

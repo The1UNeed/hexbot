@@ -19,7 +19,7 @@ import { Text } from './Text'
 import { useTheme } from './theme'
 
 /**
- * One colour per state, the same as the web app: blue while it works, accent
+ * One colour per state, the same as the web app: blue while it works, purple
  * when it needs you, red when it stopped, green when it finished and you have
  * not looked yet. Idle draws nothing.
  */
@@ -63,7 +63,7 @@ function useStatusColor(status?: BotStatus) {
     case 'working':
       return theme.info
     case 'needs_you':
-      return theme.accent
+      return theme.waiting
     case 'stopped':
       return theme.danger
     case 'done':

@@ -232,12 +232,21 @@ async fn fetch_manifest(track: Track) -> CommandResult<ManifestView> {
 #[tauri::command]
 async fn apply(
     busy: State<'_, Busy>,
+    use_host: Option<bool>,
     option: InstallOption,
     track: Track,
     on_progress: Channel<Progress>,
 ) -> CommandResult<InstallResult> {
     let _claim = busy.claim()?;
-    blocking(move || Installer::from_env()?.apply(option, track, &mut forward(on_progress))).await
+    blocking(move || {
+        Installer::from_env()?.apply_with_home(
+            option,
+            track,
+            use_host.unwrap_or(false),
+            &mut forward(on_progress),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

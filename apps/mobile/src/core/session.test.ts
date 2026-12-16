@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileSession, type MobileConnectionState } from './session'
+import { watchPush } from './push'
 import type { SavedDaemon } from './types'
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
+vi.mock('./push', () => ({ watchPush: vi.fn(() => vi.fn()) }))
 vi.mock('expo-crypto', () => ({
   randomUUID: () => 'fresh-request',
   getRandomBytes: (n: number) => new Uint8Array(n).fill(9)
@@ -87,6 +89,7 @@ async function connect(session: MobileSession) {
 }
 describe('a phone that changes network', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
     FakeWebSocket.instances = []
     sockets = FakeWebSocket.instances
     tickets = 0
@@ -162,5 +165,41 @@ describe('a phone that changes network', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(sockets).toHaveLength(1)
     expect(links).toEqual([])
+    session.stop()
+  })
+  it('starts push registration before chat sync, even if loading the chat fails', async () => {
+    const { ready, session } = start()
+    ready.mockRejectedValueOnce(new Error('history failed'))
+    await connect(session)
+    expect(watchPush).toHaveBeenCalledWith(expect.any(Function), daemon.deviceId)
+    expect(watchPush).toHaveBeenCalledBefore(ready)
+    expect(vi.mocked(watchPush).mock.results[0]!.value).toHaveBeenCalled()
+    session.stop()
+  })
+  it('resumes a backgrounded send without fetching all the lists or losing the acknowledgment', async () => {
+    const { links, session, ready } = start()
+    await connect(session)
+    const first = sockets[0]!
+    const call = session.client.request('prompt.submit', { text: 'Hello' })
+    session.suspend()
+    expect(first.readyState).toBe(3)
+    expect(vi.mocked(watchPush).mock.results[0]!.value).toHaveBeenCalled()
+    await session.connect()
+    await vi.waitFor(() => expect(sockets).toHaveLength(2))
+    const second = sockets[1]!
+    expect(second.param('resume')).toBe('e1.7')
+    second.open()
+    second.ready({ resumed: { complete: true, events: 0 } })
+    await vi.waitFor(() => expect(links).toEqual(['down', 'up']))
+    expect(watchPush).toHaveBeenCalledTimes(2)
+    expect(ready).toHaveBeenCalledOnce()
+    expect(second.sent).toEqual(first.sent)
+    second.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ id: JSON.parse(first.sent[0]!).id, result: 'sent' })
+    }))
+    await expect(call).resolves.toBe('sent')
+    await session.connect()
+    expect(ready).toHaveBeenCalledOnce()
+    session.stop()
   })
 })
