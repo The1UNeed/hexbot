@@ -2,9 +2,10 @@ import { useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { Textarea } from '../../components/ui/textarea'
 import type { Bot } from '../../lib/types'
 
-import { Group, Heading, Row } from './shared'
+import { errorText, Group, Heading, Row } from './shared'
 
 export function AdvancedTab({ bot, onDelete }: { bot: Bot; onDelete: () => Promise<void> }) {
   if (bot.primary) {
@@ -30,9 +31,25 @@ export function AdvancedTab({ bot, onDelete }: { bot: Bot; onDelete: () => Promi
 }
 
 export function DeleteBot({ bot, onDelete }: { bot: Bot; onDelete: () => Promise<void> }) {
+  const name = (bot.display_name || bot.name).replace(/\r\n?/g, '\n')
+  const NameField = name.includes('\n') ? Textarea : Input
   const [confirming, setConfirming] = useState(false)
   const [typed, setTyped] = useState('')
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const remove = async () => {
+    setBusy(true)
+    setError(null)
+
+    try {
+      await onDelete()
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <Group title="Danger zone">
@@ -44,37 +61,44 @@ export function DeleteBot({ bot, onDelete }: { bot: Bot; onDelete: () => Promise
             </Button>
           )
         }
-        description="Removes the bot, its chat, and its memory."
+        description="Removes the bot, its chat, memory, and scheduled jobs."
         title="Delete bot"
       />
       {confirming ? (
         <div className="hex-fade space-y-3 px-4 py-4">
           <p className="text-[length:var(--text-secondary)]">
-            Type <strong className="font-semibold">{bot.name}</strong> to delete this bot and its
-            chat.
+            Type{' '}
+            <strong className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {name}
+            </strong>{' '}
+            exactly as shown, including capital letters and spaces.
           </p>
-          <Input
+          <NameField
             aria-label="Confirm bot name"
+            autoCapitalize="none"
+            autoComplete="off"
+            autoCorrect="off"
             autoFocus
+            disabled={busy}
             onChange={event => setTyped(event.target.value)}
+            spellCheck={false}
             value={typed}
           />
           <div className="flex gap-2">
             <Button
-              disabled={typed !== bot.name}
-              onClick={() =>
-                void onDelete().catch(cause =>
-                  setError(cause instanceof Error ? cause.message : String(cause))
-                )
-              }
+              busy={busy}
+              disabled={typed !== name}
+              onClick={() => void remove()}
               variant="danger"
             >
               Delete permanently
             </Button>
             <Button
+              disabled={busy}
               onClick={() => {
                 setConfirming(false)
                 setTyped('')
+                setError(null)
               }}
               variant="ghost"
             >

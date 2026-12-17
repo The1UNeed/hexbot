@@ -1,5 +1,5 @@
 import { Redirect, router, usePreventRemove } from 'expo-router'
-import { useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { useAppScreens } from '../App'
 import { type BarAction, chatActions, ChatTitle } from '../src/screens'
@@ -37,17 +37,19 @@ export default function Chat() {
   // The chat closed from inside, as when its room is archived: back to the
   // list rather than a second list on top of it.
   const gone = !app.chat || !app.chatProps
+  // The stack still draws this screen as it slides back to the list.
+  const outgoing = useRef<ReactNode>(null)
   useEffect(() => {
     if (gone && router.canGoBack()) router.back()
   }, [gone])
 
   if (!app.chat || !app.chatProps) {
-    return router.canGoBack() ? null : <Redirect href="/" />
+    return router.canGoBack() ? outgoing.current : <Redirect href="/" />
   }
 
   const props = app.chatProps
 
-  return (
+  outgoing.current = (
     <Pushed
       center={<ChatTitle {...props} />}
       testID="chat-bar"
@@ -66,4 +68,5 @@ export default function Chat() {
       {app.chat}
     </Pushed>
   )
+  return outgoing.current
 }

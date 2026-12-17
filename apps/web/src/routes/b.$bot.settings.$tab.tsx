@@ -23,15 +23,17 @@ import {
   rememberTab,
   TAB_LABELS
 } from '../app/bot-settings'
-import { Avatar } from '../components/ui/avatar'
+import { Avatar, useReducedMotion } from '../components/ui/avatar'
 import {
   SettingsShell,
   type SettingsTabGroup,
   type SettingsTabItem
 } from '../components/ui/settings-shell'
 import { botFace } from '../lib/avatar-builder'
+import { landingSection } from '../lib/landing-section'
+import type { Bot } from '../lib/types'
 import { useChatSelection } from '../lib/use-chat-selection'
-import { botMissing, useBots } from '../stores/bots'
+import { botMissing, selectBotList, useBots } from '../stores/bots'
 import { sectionsActions } from '../stores/sections'
 import { useSettings } from '../stores/settings'
 import { uiActions } from '../stores/ui'
@@ -91,7 +93,12 @@ function BotSettingsDialog() {
   const { bot: botName, tab } = Route.useParams()
   const { connector } = Route.useSearch()
   const navigate = useNavigate()
-  const bot = useBots(state => state.byName[botName])
+  const reducedMotion = useReducedMotion()
+  // The roster can drop the bot before the delete reply or the next chat arrives.
+  const [deleting, setDeleting] = useState<Bot | null>(null)
+  const listed = useBots(state => state.byName[botName])
+  const leaving = deleting?.name === botName
+  const bot = listed ?? (leaving && tab === 'advanced' ? deleting : undefined)
   const loaded = useBots(state => state.loaded)
   const gone = useBots(state => botMissing(state, botName))
   const refresh = useBots(state => state.refresh)
@@ -107,6 +114,50 @@ function BotSettingsDialog() {
       rememberTab(botName, tab)
     }
   }, [botName, tab])
+
+  const remove = async () => {
+    if (!listed || deleting) {
+      return
+    }
+
+    const current = startSelection()
+    setDeleting(listed)
+    setCloseError(null)
+
+    try {
+      await useBots.getState().remove(botName)
+      // Going through Home with no remembered chat would show setup while it
+      // reads the roster again. Resolve the destination under the dialog.
+      const bots = selectBotList(useBots.getState())
+      const next = await landingSection(bots, current)
+
+      if (!current() || (!next && bots.length > 0)) {
+        setDeleting(null)
+
+        return
+      }
+
+      const options = { replace: true, viewTransition: !reducedMotion }
+
+      if (next) {
+        await navigate({ ...options, params: next, to: '/b/$bot/s/$section' })
+      } else {
+        await navigate({ ...options, to: '/' })
+      }
+    } catch (error) {
+      setDeleting(null)
+
+      if (!current()) {
+        return
+      }
+
+      if (botMissing(useBots.getState(), botName)) {
+        setCloseError(error instanceof Error ? error.message : String(error))
+      } else {
+        throw error
+      }
+    }
+  }
 
   const close = async () => {
     const current = startSelection()
@@ -158,7 +209,7 @@ function BotSettingsDialog() {
   const heartbeat = useSettings(state => state.settings?.heartbeat_enabled !== undefined)
   const current = isBotSettingsTab(tab) && (tab !== 'heartbeat' || heartbeat) ? tab : 'profile'
 
-  const name = bot?.display_name ?? botName
+  const name = bot?.display_name || botName
 
   return (
     <>
@@ -170,7 +221,7 @@ function BotSettingsDialog() {
           <div className="mr-2 flex shrink-0 items-center gap-2.5 @min-[600px]:mr-0 @min-[600px]:mb-4 @min-[600px]:px-3 @min-[600px]:pt-2">
             {bot ? <Avatar {...botFace(bot)} name={name} size="md" /> : null}
             <span className="min-w-0">
-              <span className="block truncate text-[length:var(--text-body)] font-semibold">
+              <span className="block truncate text-[length:var(--text-body)] font-semibold whitespace-pre">
                 {name}
               </span>
               <span className="hidden text-[length:var(--text-meta)] text-muted @min-[600px]:block">
@@ -181,8 +232,9 @@ function BotSettingsDialog() {
         }
         label={`${name} bot settings`}
         navLabel="Bot settings tabs"
-        onClose={() => void close()}
+        onClose={() => !leaving && void close()}
         onSelect={item =>
+          !leaving &&
           void navigate({ params: { bot: botName, tab: item }, to: '/b/$bot/settings/$tab' })
         }
         tabs={tabsFor(heartbeat, bot?.discord !== false)}
@@ -193,7 +245,13 @@ function BotSettingsDialog() {
           </p>
         ) : null}
         {bot ? (
-          <BotSettingsPanel bot={bot} connector={connector} tab={current} />
+          <BotSettingsPanel
+            bot={bot}
+            connector={connector}
+            key={botName}
+            onDelete={remove}
+            tab={current}
+          />
         ) : (
           <p className="p-10 text-muted">{gone ? 'This bot no longer exists.' : 'Loading…'}</p>
         )}

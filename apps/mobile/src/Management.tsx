@@ -145,6 +145,7 @@ export type Panel = {
     | 'approvals'
     | 'bot'
     | 'bot-create'
+    | 'bot-delete'
     | 'computer'
     | 'device'
     | 'connect'
@@ -945,6 +946,10 @@ export function Management({
     setNotice(null)
     try {
       await action()
+      if (kind === 'bot-delete') {
+        if (current === epoch.current) onClose()
+        return
+      }
       await mobile.refresh()
       if (current !== epoch.current) return
       setNotice(previous => previous ?? 'Saved')
@@ -2229,24 +2234,63 @@ export function Management({
                     )
                   : null}
                 {/* The primary bot stays; the daemon refuses to delete it too. */}
-                {bot.primary
-                  ? null
-                  : action(
-                      'Delete bot',
-                      async () => {
-                        await rpc('hexbot.bots.delete', { name: bot.name })
-                        mobile.back()
-                        onClose()
-                      },
-                      true,
-                      'This deletes the bot, its chat, memory and scheduled jobs.'
-                    )}
+                {bot.primary ? null : (
+                  <Row
+                    destructive
+                    disabled={busy || mobile.connection !== 'connected'}
+                    onPress={() => navigate('bot-delete')}
+                    testID="action-delete-bot"
+                    title="Delete bot"
+                  />
+                )}
               </Group>
             </>
           ) : null}
         </>
       )
       break
+    case 'bot-delete': {
+      if (!bot || bot.primary) {
+        content = null
+        break
+      }
+      const name = (bot.display_name || bot.name).replace(/\r\n?/g, '\n')
+      content = (
+        <>
+          <View style={styles.identity}>
+            <BotFace face={bot.face} imageUri={botPhoto(bot)} name={name} size={64} />
+            <Text align="center" variant="headline" selectable>
+              {name}
+            </Text>
+            <Text align="center" variant="callout" tone="muted">
+              This permanently deletes the bot, its chat, memory, and scheduled jobs.
+            </Text>
+          </View>
+          <Field
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus
+            editable={!busy}
+            label="Type the name exactly as shown, including capital letters and spaces."
+            multiline={name.includes('\n')}
+            onChangeText={text => set('confirm', text)}
+            testID="field-confirm-bot-name"
+            value={str(values.confirm)}
+          />
+          <Button
+            busy={busy}
+            busyLabel="Deleting…"
+            disabled={!requested || values.confirm !== name || mobile.connection !== 'connected'}
+            label="Delete permanently"
+            onPress={() => void run(() => mobile.deleteBot(bot.name))}
+            testID="confirm-delete-bot"
+            variant="destructive"
+            wide
+          />
+        </>
+      )
+      break
+    }
     case 'memory':
       save = () => rpc('hexbot.memory.bot.set', { bot: bot?.name, memory_md: values.memory_md })
       content = (
@@ -4867,6 +4911,7 @@ export function Management({
     computer: 'Devices',
     device: str(panel?.data?.name) || 'Device',
     'bot-create': 'New bot',
+    'bot-delete': 'Delete bot',
     bot: bot ? `Edit ${bot.display_name}` : 'Edit bot',
     memory: 'Memory',
     soul: 'Soul',
@@ -4982,7 +5027,7 @@ export function Management({
         {!panelLoading && rows.length === 0 && empty[kind] ? (
           <Text tone="muted">{empty[kind]}</Text>
         ) : null}
-        {busy ? <Text tone="muted">Working…</Text> : null}
+        {busy && kind !== 'bot-delete' ? <Text tone="muted">Working…</Text> : null}
       </Form>
     </PageLook.Provider>
   )

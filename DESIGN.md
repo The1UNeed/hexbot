@@ -264,6 +264,9 @@ the same on both apps.
   their settings. Changing the default model resets reasoning and speed.
 - **Chat:** one ongoing conversation per bot, like a contact. It never
   ends; older messages are summarised. Deleting the bot deletes it.
+- **Delete bot:** type the bot's displayed name exactly, including capitals
+  and spaces. On success, desktop fades from settings to a remaining chat
+  and the phone dismisses the card over the updated list.
 - **Prompt caching is sacred.** Each conversation is one persistent Pi
   session with a cached prefix. Never mutate past context, swap tools or
   rebuild the system prompt mid-conversation. Exceptions: after a
