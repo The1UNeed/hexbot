@@ -103,7 +103,7 @@ vi.mock('expo-audio', () => ({
 vi.mock('expo-video', () => ({ useVideoPlayer: () => ({}), VideoView: () => null }))
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
 vi.mock('../ui', async () => {
-  const { createContext, createElement } = await import('react')
+  const { createElement } = await import('react')
   const format = await import('../ui/format')
   const view = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children)
@@ -129,9 +129,8 @@ vi.mock('../ui', async () => {
     )
   return {
     ...format,
-    InPane: createContext(false),
     Text: text, Screen: view, Glass: view, TopBar: () => null,
-    EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
+    FloatingBar: view, ScrollSurface: view, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, RoomFace: () => null, LoadingFace: () => null,
     Button: ({ accessibilityLabel, onPress, disabled, busy }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; busy?: boolean }) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress, disabled: disabled || busy }),
@@ -139,7 +138,7 @@ vi.mock('../ui', async () => {
     NoticeStack: ({ notices }: { notices: { title: string; actions: { label: string; onPress: () => void }[] }[] }) =>
       createElement('div', null, notices[0].title,
         ...notices[0].actions.map(action => createElement('button', { onClick: action.onPress }, action.label))),
-    useKeyboardVisible: () => false, useTheme: () => ({ fill: '#eeeeee', hairline: '#dddddd' }),
+    useDockInsets: (gap: number) => ({ bottom: gap, keyboardInset: 0 }), useTheme: () => ({ fill: '#eeeeee', hairline: '#dddddd' }),
     bubbleFill: () => 'grey', faceColor: () => null, faceWash: () => 'grey', withAlpha: () => 'grey', radius: {}, mono: 'monospace',
     Field: () => null, HIT: 44, useCover: () => {},
     ModalSheet: ({ children, testID, visible }: { children?: ReactNode; testID?: string; visible: boolean }) =>

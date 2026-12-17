@@ -37,7 +37,7 @@ export interface GlassProps {
 export function Glass({ children, interactive, radius = 999, style, testID }: GlassProps) {
   const theme = useTheme()
   const material = theme.reduceTransparency ? 'solid' : glassMaterial
-  const shape: ViewStyle = { borderRadius: radius, overflow: 'hidden' }
+  const shape: ViewStyle = { borderCurve: 'continuous', borderRadius: radius, overflow: 'hidden' }
 
   if (material === 'liquid') {
     return (

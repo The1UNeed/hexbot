@@ -1,9 +1,9 @@
 import { router, Stack } from 'expo-router'
 import type { ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { Pane, Screen, TopBar, useKeyboardVisible, useTheme } from '../ui'
+import { FLOAT_GAP, FloatingBar, HIT, PhoneHeader, TopBar, useFloatHeight, useTheme } from '../ui'
 
 /**
  * The app as one stack: the chat list draws its own header and dock, and a
@@ -23,12 +23,7 @@ export function PhoneStack() {
   )
 }
 
-/**
- * A screen pushed on the stack, under Hexbot's top bar with its back button.
- * A chat floats as one rounded pane on the canvas, bar and all, as the
- * desktop's chat pane does; grouped screens such as Settings already read as
- * cards on grey and fill the screen.
- */
+/** A screen pushed under Hexbot's top bar with its back button. */
 export function Pushed({
   background = 'background',
   center,
@@ -46,36 +41,28 @@ export function Pushed({
 }) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const keyboard = useKeyboardVisible()
+  const [measured, onLayout] = useFloatHeight()
+  const height = measured || insets.top + HIT + 12
   const bar = (
-    <TopBar
-      center={center}
-      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-      testID={testID}
-      title={title}
-      trailing={trailing}
-    />
+    <FloatingBar
+      color={theme[background]}
+      edge="top"
+      onLayout={onLayout}
+      size={height + FLOAT_GAP}
+      style={[styles.header, { paddingTop: insets.top }]}
+    >
+      <TopBar
+        center={center}
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+        testID={testID}
+        title={title}
+        trailing={trailing}
+      />
+    </FloatingBar>
   )
-
-  if (background === 'background') {
-    // The keyboard reports screen coordinates. Measure from the top of
-    // the window, before the pane insets and chat bar take their space.
-    return (
-      <Screen avoidKeyboard background="canvas" edges={[]} testID="chat-pane">
-        <Pane keyboard={keyboard}>
-          {bar}
-          <View style={styles.fill}>{children}</View>
-        </Pane>
-      </Screen>
-    )
-  }
-
-  return (
-    <View style={[styles.fill, { backgroundColor: theme[background] }]}>
-      <View style={{ paddingTop: insets.top }}>{bar}</View>
-      <View style={styles.fill}>{children}</View>
-    </View>
-  )
+  return <PhoneHeader.Provider value={{ bar, height }}>{children}</PhoneHeader.Provider>
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 } })
+const styles = StyleSheet.create({
+  header: { left: 0, position: 'absolute', right: 0, top: 0, zIndex: 1 }
+})

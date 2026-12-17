@@ -1,4 +1,4 @@
-import { type ComponentRef, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Modal,
@@ -17,10 +17,10 @@ import {
   Button,
   ContextMenu,
   CountBadge,
-  EdgeFade,
   EmptyState,
   Field,
   FLOAT_GAP,
+  FloatingBar,
   formatListTime,
   Glass,
   HIT,
@@ -28,16 +28,16 @@ import {
   type MenuFrame,
   type MenuItem,
   ModalSheet,
-  Pane,
   PersonFace,
   radius,
   RoomFace,
   Screen,
+  ScrollSurface,
   SoftEdges,
   Text,
   type Theme,
+  useDockInsets,
   useFloatHeight,
-  useKeyboardVisible,
   useTheme
 } from '../ui'
 import type { BotSummary, ConnectionState, ConversationSummary, DaemonOverview } from './types'
@@ -141,23 +141,6 @@ export const conversationLine = (
   return { color: live?.color, text: text?.replace(/\s+/g, ' ') ?? null }
 }
 
-/** The list's frame: a pane on a phone, the bare column in the iPad split. */
-function Body({
-  children,
-  keyboard,
-  paned
-}: {
-  children: ReactNode
-  keyboard: boolean
-  paned: boolean
-}) {
-  return paned ? (
-    <Pane keyboard={keyboard}>{children}</Pane>
-  ) : (
-    <View style={styles.fill}>{children}</View>
-  )
-}
-
 const matches = (query: string, c: ConversationSummary) => {
   const needle = query.trim().toLowerCase()
 
@@ -178,7 +161,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const { conversations, daemon, onRefresh, refreshing } = props
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const keyboard = useKeyboardVisible()
+  const { bottom, keyboardInset } = useDockInsets(10)
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const system = !!props.systemHeader
@@ -194,14 +177,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const canCreate = !!(props.onNewBot || props.onNewRoom)
   const [measuredTop, onTop] = useFloatHeight()
   const [measuredDock, onDock] = useFloatHeight()
-  // On a phone the list is a pane on the canvas, as the desktop's chat pane;
-  // the pane keeps clear of the status bar and home indicator itself. In the
-  // iPad split the system's column holds it instead.
-  const paned = !system
-  const top = paned ? 4 : insets.top
-  const bottom = paned || keyboard ? 10 : Math.max(insets.bottom, 10)
+  const top = insets.top
   // Before the bars are measured, keep the list clear of them.
-  const topHeight = measuredTop || top
+  const topHeight = measuredTop || top + (system ? 0 : HIT + 8)
   const dockHeight = measuredDock || 52 + bottom
   const list = useRef<FlatList<ConversationSummary>>(null)
   // The reason a row's action failed sits atop the list: bring it into view.
@@ -211,13 +189,8 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [showError, props.error])
 
   return (
-    <Screen
-      avoidKeyboard
-      background={paned ? 'canvas' : 'background'}
-      edges={paned ? [] : ['left', 'right']}
-      testID="home-screen"
-    >
-      <Body keyboard={keyboard} paned={paned}>
+    <Screen edges={['left', 'right']} testID="home-screen">
+      <ScrollSurface style={{ marginBottom: keyboardInset }}>
         <SoftEdges>
           <FlatList
             ListEmptyComponent={<Empty {...props} query={query} />}
@@ -340,16 +313,13 @@ export function HomeScreen(props: HomeScreenProps) {
             testID="home-list"
           />
         </SoftEdges>
-        <EdgeFade edge="top" size={topHeight + FLOAT_GAP} />
-        <EdgeFade edge="bottom" size={dockHeight + FLOAT_GAP} />
-        {/* The bars float over the list as glass, and the list fades out
-            under them instead of stopping at a line, as on the desktop. */}
-        <View
-          onLayout={onTop}
-          pointerEvents="box-none"
-          style={[styles.float, styles.floatTop, { paddingTop: top }]}
-        >
-          {system ? null : (
+        {system ? null : (
+          <FloatingBar
+            edge="top"
+            onLayout={onTop}
+            size={topHeight + FLOAT_GAP}
+            style={[styles.float, styles.floatTop, { paddingTop: top }]}
+          >
             <View style={styles.header}>
               <AccountButton daemon={daemon} onPress={props.onOpenSettings} user={props.user} />
               <View style={styles.headerCenter}>
@@ -359,16 +329,13 @@ export function HomeScreen(props: HomeScreenProps) {
               </View>
               <View style={styles.headerSpacer} />
             </View>
-          )}
-        </View>
-        <View
+          </FloatingBar>
+        )}
+        <FloatingBar
+          edge="bottom"
           onLayout={onDock}
-          pointerEvents="box-none"
-          style={[
-            styles.float,
-            styles.dock,
-            { paddingBottom: bottom }
-          ]}
+          size={dockHeight + FLOAT_GAP}
+          style={[styles.float, styles.dock, { paddingBottom: bottom }]}
         >
           {canCreate ? (
             <IconButton
@@ -409,12 +376,12 @@ export function HomeScreen(props: HomeScreenProps) {
               />
             ) : null}
           </Glass>
-        </View>
-      </Body>
+        </FloatingBar>
+      </ScrollSurface>
 
       {canCreate ? (
         <NewMenu
-          bottom={dockHeight + 8}
+          bottom={keyboardInset + dockHeight + FLOAT_GAP}
           onClose={() => setCreating(false)}
           onNewBot={props.onNewBot}
           onNewRoom={props.onNewRoom}
@@ -1117,7 +1084,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
     gap: 12,
-    minHeight: HIT + 16,
+    minHeight: HIT + 8,
     paddingHorizontal: 16
   },
   headerCenter: { alignItems: 'center', flex: 1, minWidth: 0 },

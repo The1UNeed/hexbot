@@ -1,18 +1,18 @@
 import { Ionicons } from '@expo/vector-icons'
-import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
 
 import {
   Banner,
   Button,
   Group,
+  GroupedList,
   IconChip,
   type IconName,
   radius,
   Row,
   Screen,
-  SoftEdges,
+  ScrollSurface,
   Text,
-  TopFade,
   useTheme
 } from '../ui'
 import type { ConnectionState, DaemonOverview } from './types'
@@ -96,17 +96,8 @@ export function SettingsScreen({
 
   return (
     <Screen background="grouped" edges={['left', 'right']} testID="settings-screen">
-      <SoftEdges>
-        <ScrollView
-          contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
-          contentInsetAdjustmentBehavior="automatic"
-          refreshControl={
-            onRefresh ? (
-              <RefreshControl onRefresh={onRefresh} refreshing={!!refreshing} />
-            ) : undefined
-          }
-          testID="settings-list"
-        >
+      <ScrollSurface color={theme.grouped}>
+        <GroupedList onRefresh={onRefresh} refreshing={refreshing} testID="settings-list">
           <Pressable
             accessibilityHint="Switch to another daemon"
             accessibilityRole="button"
@@ -226,16 +217,14 @@ export function SettingsScreen({
               ) : null}
             </View>
           ) : null}
-        </ScrollView>
-      </SoftEdges>
-      <TopFade color={theme.grouped} />
+        </GroupedList>
+      </ScrollSurface>
     </Screen>
   )
 }
 
 const styles = StyleSheet.create({
   switchMark: { alignItems: 'center', borderRadius: 22, height: 44, justifyContent: 'center', width: 44 },
-  content: { gap: 24, paddingHorizontal: 16, paddingTop: 8 },
   daemon: {
     alignItems: 'center',
     borderRadius: radius.panel,

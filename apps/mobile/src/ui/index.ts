@@ -22,7 +22,17 @@ export {
 } from './Button'
 export { confirm } from './confirm'
 export { ContextMenu, type MenuFrame, type MenuItem } from './ContextMenu'
-export { EdgeFade, FLOAT_GAP, SoftEdges, TopFade, useFloatHeight, useUnderBar } from './EdgeFade'
+export {
+  FLOAT_GAP,
+  FloatingBar,
+  GroupedList,
+  PhoneHeader,
+  ScrollSurface,
+  SoftEdges,
+  TopFade,
+  useFloatHeight,
+  useUnderBar
+} from './EdgeFade'
 export { EmptyState, type EmptyStateProps } from './EmptyState'
 export { FacePicker } from './FacePicker'
 export {
@@ -44,6 +54,7 @@ export {
   ChoiceRow,
   Group,
   type GroupProps,
+  IconChip,
   InGroup,
   PageLook,
   Row,
@@ -78,6 +89,5 @@ export {
   useReduceTransparency,
   useTheme
 } from './theme'
-export { useKeyboardVisible } from './useKeyboard'
+export { useDockInsets } from './useKeyboard'
 export { VaultIcon } from './VaultIcon'
-export { IconChip, InPane, Pane, PANE_GAP } from './Pane'

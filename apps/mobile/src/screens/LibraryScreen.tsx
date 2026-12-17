@@ -1,7 +1,16 @@
 import { Ionicons } from '@expo/vector-icons'
-import { ScrollView, StyleSheet } from 'react-native'
 
-import { BotFace, Group, IconChip, Row, Screen, SoftEdges, Text, TopFade, useTheme } from '../ui'
+import {
+  BotFace,
+  Group,
+  GroupedList,
+  IconChip,
+  Row,
+  Screen,
+  ScrollSurface,
+  Text,
+  useTheme
+} from '../ui'
 import type { BotSummary } from './types'
 
 export interface LibraryScreenProps {
@@ -34,12 +43,8 @@ export function LibraryScreen({
 
   return (
     <Screen background="grouped" edges={['left', 'right']} testID="library-screen">
-      <SoftEdges>
-        <ScrollView
-          contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
-          contentInsetAdjustmentBehavior="automatic"
-          testID="library-list"
-        >
+      <ScrollSurface color={theme.grouped}>
+        <GroupedList testID="library-list">
           <Group separatorInset={70} title="Bots">
             {sorted.map(bot => (
               <Row
@@ -90,13 +95,8 @@ export function LibraryScreen({
               No bots yet.
             </Text>
           ) : null}
-        </ScrollView>
-      </SoftEdges>
-      <TopFade color={theme.grouped} />
+        </GroupedList>
+      </ScrollSurface>
     </Screen>
   )
 }
-
-const styles = StyleSheet.create({
-  content: { gap: 24, paddingHorizontal: 16, paddingTop: 8 }
-})

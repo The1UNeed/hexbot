@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import {
   Children,
+  type ComponentProps,
   createContext,
   Fragment,
   isValidElement,
@@ -21,6 +22,23 @@ import { HIT, radius, type TypeVariant, useTheme } from './theme'
 export const PageLook = createContext(false)
 /** Inside a group's panel, where a field is one row among others. */
 export const InGroup = createContext(false)
+
+/** A row's icon on a small rounded chip, as the desktop's settings rows. */
+export function IconChip({
+  color,
+  name
+}: {
+  name: ComponentProps<typeof Ionicons>['name']
+  color?: string
+}) {
+  const theme = useTheme()
+
+  return (
+    <View style={[styles.chip, { backgroundColor: withAlpha(theme.text, 0.06) }]}>
+      <Ionicons color={color ?? withAlpha(theme.text, 0.75)} name={name} size={16} />
+    </View>
+  )
+}
 
 export interface RowProps {
   title: string
@@ -347,6 +365,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 22
   },
+  chip: { alignItems: 'center', borderRadius: 9, height: 28, justifyContent: 'center', width: 28 },
   group: { gap: 6 },
   groupTitle: { paddingHorizontal: 16 },
   leading: { alignItems: 'center', justifyContent: 'center' },

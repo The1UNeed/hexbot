@@ -12,8 +12,7 @@ export interface ScreenProps {
   testID: string
   /** Safe-area edges to pad. Screens with a floating bottom bar leave out `bottom`. */
   edges?: Edge[]
-  /** `grouped` for settings-style screens, `canvas` behind a floating pane. */
-  background?: 'background' | 'canvas' | 'grouped'
+  background?: 'background' | 'grouped'
   /** Lift the content above the keyboard. */
   avoidKeyboard?: boolean
 }
@@ -73,8 +72,7 @@ export interface TopBarProps {
 
 /**
  * The bar at the top of a pushed screen: a glass back button, a centred
- * title, and up to two glass actions. It sits on the screen colour, so the
- * title never fights with content scrolling under it.
+ * title, and glass actions. The list scrolls behind the controls.
  */
 export function TopBar({
   backLabel = 'Back',
@@ -85,7 +83,7 @@ export function TopBar({
   trailing
 }: TopBarProps) {
   return (
-    <View style={styles.bar} testID={testID}>
+    <View pointerEvents="box-none" style={styles.bar} testID={testID}>
       <View style={styles.side}>
         {onBack ? (
           <IconButton
@@ -98,7 +96,7 @@ export function TopBar({
           />
         ) : null}
       </View>
-      <View style={styles.center}>
+      <View pointerEvents="box-none" style={styles.center}>
         {center ??
           (title ? (
             <Text accessibilityRole="header" numberOfLines={1} variant="headline">

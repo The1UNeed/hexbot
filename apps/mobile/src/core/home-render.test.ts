@@ -29,8 +29,8 @@ vi.mock('../ui', async () => {
   const view = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children)
   return {
-    Text: view, Screen: view, Glass: view, IconButton: () => null, Pane: view, radius: {},
-    EdgeFade: () => null, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
+    Text: view, Screen: view, Glass: view, IconButton: () => null, radius: {},
+    FloatingBar: view, ScrollSurface: view, SoftEdges: view, FLOAT_GAP: 8, useFloatHeight: () => [0, () => undefined], useUnderBar: () => 0,
     BotFace: () => null, PersonFace: () => null, RoomFace: () => null,
     ContextMenu: () => null, Field: () => null, ModalSheet: () => null,
     Banner: ({ message, testID }: { message: string; testID: string }) =>
@@ -39,7 +39,7 @@ vi.mock('../ui', async () => {
       createElement('button', { 'data-testid': testID }, label),
     EmptyState: ({ action, message, testID, title }: { action?: ReactNode; message?: string; testID: string; title: string }) =>
       createElement('div', { 'data-testid': testID }, title, message, action),
-    formatListTime: () => '', useKeyboardVisible: () => false, useTheme: () => ({}), HIT: 44
+    formatListTime: () => '', useDockInsets: (gap: number) => ({ bottom: gap, keyboardInset: 0 }), useTheme: () => ({}), HIT: 44
   }
 })
 afterEach(cleanup)
