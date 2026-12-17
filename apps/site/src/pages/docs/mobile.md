@@ -18,16 +18,16 @@ install TestFlight if asked, then install Hexbot and pair it with your daemon
 as described in [Connect locally](#connect-locally). Every nightly reaches
 TestFlight once Apple has reviewed it, and TestFlight installs it for you.
 
-iOS 26 uses native Liquid Glass for floating controls. Older iOS uses system
-blur. Android and Reduce Transparency use solid controls. The app follows
+On iOS 26, messages and list rows blur gradually as they scroll behind the
+Liquid Glass controls. Older iOS uses system blur. Android and Reduce
+Transparency use solid controls with a soft fade underneath. The app follows
 light and dark appearance and supports larger text.
 
-One list holds every bot and room. Your initials open Settings, + makes a bot
-or a room, and the grid button beside Search opens Bots & jobs. On iPhone Duo
-open and on iPad, the list sits beside the chat, like Messages. On iPhone and
-on iPhone Duo closed, a chat opens over the list with the system's back
-button, and on the closed Duo its buttons sit in the rail by the clock. It
-works in portrait and landscape.
+One list holds every bot and room. On a phone, the list fills the screen.
+Tap a chat or room to open it full screen, then tap Back to return to the
+list. Your initials open Settings, + makes a bot or a room, and Search stays
+above the keyboard as you type. On an open iPhone Duo or an iPad, the list
+sits beside the chat when there’s room.
 
 ## Build from source
 

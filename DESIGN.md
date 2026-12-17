@@ -45,13 +45,16 @@ own comes later; until then, consistency beats novelty.
   Transparency, glass falls back to a solid chrome colour.
 - **Flat, not boxed.** Structure comes from whitespace, hairlines and one
   level of rounded cards. Never nest cards.
-- **Rounded.** The chat and the list float as panes (radius 22) inset 7px
-  on a grey canvas. Rows in a list are rounded tiles (radius 12) inset from
-  the pane edge; selection and press fill the tile. Settings rows lead with
-  a 28px icon chip. The composer is one glass pill holding the attach
-  button, the field and send. On phones the whole chat pane ends above the
-  keyboard, so the field and Send stay in reach. Switches are black when on,
-  never tinted.
+- **Rounded.** On desktop, the chat and the list float as panes (radius 22)
+  inset 7px on a grey canvas. On phones, the list and conversations fill
+  the screen edge to edge. The buttons clear the status bar and home
+  indicator. Content scrolls under the floating controls with a soft edge.
+  iOS 26 shapes the blur around the glass. Other platforms fade into the
+  screen colour. Search and the composer stay just above the keyboard.
+  Rows in a list are rounded tiles (radius 12) that fill on press
+  or selection. Settings rows lead with a 28px icon chip. The composer is
+  one glass pill holding the attach button, the field and Send. Switches
+  are black when on, never tinted.
 - **Notices** sit in one card just above the composer, never as a toast
   over the screen. The card is flat: solid surface, hairline, no tint, no
   timestamp; only its icon carries the status colour. The title says what

@@ -1375,7 +1375,25 @@ try {
   await expect(page.getByTestId('visual-sheet')).not.toBeVisible()
   await back()
   await page.getByTestId('bot-row-fern').click()
-  await expect(message('Inbox update 120', { exact: true })).toBeVisible({ timeout: 30000 })
+  const newest = message('Inbox update 120', { exact: true })
+  await expect(newest).toBeVisible({ timeout: 30000 })
+  await expect(page.getByTestId('chat-input')).toHaveAttribute('placeholder', 'Message Fern')
+  await settle()
+  // Both bars float over the transcript. At rest the newest line is clear of the composer.
+  const transcript = await page.getByTestId('chat-transcript').boundingBox()
+  const header = await page.getByTestId('chat-bar').boundingBox()
+  const input = await page.getByTestId('chat-input').boundingBox()
+  const line = await newest.boundingBox()
+  assert(transcript.y <= header.y && transcript.y + transcript.height >= input.y + input.height)
+  assert(line.y >= header.y + header.height && line.y + line.height < input.y)
+  await shot('chat-scroll-edges')
+  // Tab into the chat from its beginning, before the long list of messages.
+  await page.getByTestId('chat-screen').evaluate(screen => {
+    screen.tabIndex = -1
+    screen.focus()
+  })
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId('chat-bar-back')).toBeFocused()
   const earlierReads = () =>
     sent.filter(m => m.params?.id === bots.fern.section.id && m.params.history_before)
   assert.equal(earlierReads().length, 0)

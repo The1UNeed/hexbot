@@ -4,7 +4,6 @@ import {
   memo,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -27,7 +26,6 @@ import {
   useWindowDimensions,
   View
 } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { FileComment } from '../../../web/src/lib/file-comments'
 import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
@@ -46,8 +44,8 @@ import {
   type BotStatus,
   bubbleFill,
   Button,
-  EdgeFade,
   FLOAT_GAP,
+  FloatingBar,
   faceWash,
   dividesChat,
   type FaceMood,
@@ -55,17 +53,17 @@ import {
   formatDayDivider,
   Glass,
   IconButton,
-  InPane,
   mono,
   palettes,
   NoticeStack,
   radius,
   RoomFace,
   Screen,
+  ScrollSurface,
   SoftEdges,
   Text,
+  useDockInsets,
   useFloatHeight,
-  useKeyboardVisible,
   useTheme,
   useUnderBar,
   withAlpha
@@ -355,13 +353,11 @@ export function ChatTitle(props: ChatScreenProps) {
  * bubbles on the left, yours on ink bubbles on the right. Tool use folds into
  * one quiet line per run, and approvals stop the transcript with a card.
  *
- * The screen is the transcript and the composer. Its bar belongs to the
- * system: `ChatTitle` and `chatActions` give the route what to put there.
+ * The route supplies the header using `ChatTitle` and `chatActions`.
  */
 export function ChatScreen(props: ChatScreenProps) {
-  const paned = useContext(InPane)
   return (
-    <Screen avoidKeyboard={!paned} edges={paned ? [] : ['left', 'right']} testID="chat-screen">
+    <Screen edges={['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
     </Screen>
   )
@@ -409,13 +405,8 @@ function ChatBody(props: ChatScreenProps) {
   // A stopped turn's error, in plain words and with where its fix is.
   const explained = props.error && props.errorBot ? explainError(props.error, props.errorBot) : null
   const theme = useTheme()
-  const keyboard = useKeyboardVisible()
-  const insets = useSafeAreaInsets()
-  // The system's bar above, which the transcript runs under on iOS.
+  const { bottom, keyboardInset } = useDockInsets(8)
   const top = useUnderBar()
-  // In a pane the home indicator sits on the canvas below, not under the composer.
-  const paned = useContext(InPane)
-  const bottom = keyboard || paned ? 8 : Math.max(insets.bottom, 8)
   const [measuredDock, onDock] = useFloatHeight()
   // The message box's own row; anything above it in the dock is words.
   const [row, onRow] = useFloatHeight()
@@ -606,7 +597,7 @@ function ChatBody(props: ChatScreenProps) {
         onReact={emoji => reacting && onReact?.(reacting.rowId, emoji)}
         onSelect={() => reacting && setSelecting(reacting.text)}
       />
-      <View style={styles.fill}>
+      <ScrollSurface style={{ marginBottom: keyboardInset }}>
         {items.length === 0 && !waiting && opening ? (
           <View style={[styles.empty, clear]} testID="chat-opening">
             <LoadingFace {...(face ?? { name: title })} name={title} />
@@ -616,6 +607,7 @@ function ChatBody(props: ChatScreenProps) {
           <SoftEdges key="empty">
             <ScrollView
               contentContainerStyle={[styles.empty, clear]}
+              contentInsetAdjustmentBehavior="never"
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               testID="chat-empty"
@@ -637,7 +629,7 @@ function ChatBody(props: ChatScreenProps) {
             </ScrollView>
           </SoftEdges>
         ) : (
-          <SoftEdges key="transcript">
+          <SoftEdges inverted key="transcript">
             <FlatList
               ListFooterComponent={
                 hasEarlier ? (
@@ -713,10 +705,9 @@ function ChatBody(props: ChatScreenProps) {
             />
           </SoftEdges>
         )}
-        {/* The system's bar above and the composer below float over the
-            transcript as glass, and it fades out under them, as on the desktop. */}
-        <EdgeFade edge="top" size={top ? top + FLOAT_GAP : 0} />
-        <EdgeFade
+        <FloatingBar
+          onLayout={onDock}
+          style={styles.dock}
           edge="bottom"
           // Words in the dock (archived, elsewhere, a note) sit on a solid stretch.
           hold={
@@ -725,8 +716,7 @@ function ChatBody(props: ChatScreenProps) {
               : 0
           }
           size={dockHeight + FLOAT_GAP}
-        />
-        <View onLayout={onDock} pointerEvents="box-none" style={styles.dock}>
+        >
           {error ? (
             // Notices float above the composer, never in the chat (the web's NoticeDock).
             <View style={styles.error}>
@@ -797,8 +787,8 @@ function ChatBody(props: ChatScreenProps) {
               <Composer {...props} bottom={bottom} busy={busy} onRowLayout={onRow} />
             </>
           )}
-        </View>
-      </View>
+        </FloatingBar>
+      </ScrollSurface>
     </>
   )
 }
@@ -1817,7 +1807,6 @@ const styles = StyleSheet.create({
   archived: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 },
   dock: { bottom: 0, left: 0, position: 'absolute', right: 0 },
   elsewhereActions: { flexDirection: 'row', gap: 8 },
-  fill: { flex: 1 },
   // In the middle of the column, like the time between messages.
   ask: {
     alignItems: 'center',
