@@ -1306,6 +1306,22 @@ describe('switching to a bot read ahead', () => {
   })
 })
 
+it('removes a deleted bot while a newer list is pending, even when an old list arrives', async () => {
+  const hook = await connected()
+  await act(async () => { await hook.result.current.openSection(bot) })
+  const old = pause('hexbot.bots.list')
+  const reading = hook.result.current.refresh(false, new Set(['bots']))
+  const newer = pause('hexbot.bots.list')
+  await act(async () => {
+    await hook.result.current.deleteBot('owl')
+    await newer.called
+    old.resolve({ bots: [bot, other] })
+    await reading
+  })
+  expect(hook.result.current.bots).toEqual([other])
+  expect(hook.result.current.route).toBeNull()
+})
+
 describe('changes shown before the daemon answers', () => {
   it('pins and renames at once, and a list read before they settle keeps them', async () => {
     const hook = await connected()

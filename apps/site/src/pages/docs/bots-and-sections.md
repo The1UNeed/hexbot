@@ -165,6 +165,10 @@ While the bot is working on your latest message, or after its answer stopped, yo
 
 Only your latest message can be recalled, and only in a bot's chat, not in a room, a conversation between bots, or an earlier Check-ins. Recalling keeps the conversation before that message as it was, so the bot's next answer still uses the provider's prompt cache.
 
+## Delete a bot
+
+Open the bot's settings and choose **Advanced**, then **Delete**. On a phone, choose **Delete bot** in its profile. Type the bot's name exactly as shown, including capital letters and spaces, then choose **Delete permanently**.
+
 A chat can't be deleted on its own, even from an older app; deleting the bot removes its profile, chat, memory, and scheduled jobs. Stop its active work first, then wait for Stop cleanup and any queued results to finish; deletion is refused until they do. Back up the daemon's data directory before removing a bot you may need again. Private conversations between bots can still be deleted. While a bot is being deleted it can't start new work; if deletion fails, it can work again.
 
 An older app or API client can still delete a private conversation between bots and ask to keep its history. That conversation stays closed after a restart, and deleting the bot removes its retained history too. Deletion waits for task list and skill writes already in progress, even when their waiting calls were cancelled. Changing the bot's model leaves retained conversation settings alone. If deletion fails, any conversations deleted earlier stay closed with their saved retention choices. Restarting the daemon or deleting the bot skips history cleanup that already succeeded.

@@ -21,12 +21,7 @@ import { Route } from './b.$bot.settings.$tab'
 import { Route as HomeRoute } from './index'
 
 vi.mock('../app/app-shell', () => ({ AppShell: () => null }))
-vi.mock('../app/bot-settings', () => ({
-  BotSettingsPanel: () => null,
-  isBotSettingsTab: () => true,
-  rememberTab: () => {},
-  TAB_LABELS: { profile: 'Profile' }
-}))
+vi.mock('../app/bot-settings/profile', () => ({ ProfileTab: () => null }))
 
 const section = (id: string) =>
   ({ id, bot: 'owl', title: id, message_count: 2, preview: '' }) as Section
@@ -60,6 +55,7 @@ const reply = (method: string) =>
 beforeEach(() => {
   useBots.setState({
     byName: { owl: { name: 'owl', display_name: 'Owl', sections_recent: [] } as never },
+    order: ['owl'],
     loaded: true
   })
   useUi.setState({ lastSection: null })
@@ -74,7 +70,7 @@ beforeEach(() => {
 })
 afterEach(() => setActiveRpc(null))
 
-async function mount() {
+async function mount(tab = 'profile') {
   const root = createRootRoute({
     component: () => (
       <>
@@ -121,7 +117,7 @@ async function mount() {
   })
 
   const router = createRouter({
-    history: createMemoryHistory({ initialEntries: ['/b/owl/settings/profile'] }),
+    history: createMemoryHistory({ initialEntries: [`/b/owl/settings/${tab}`] }),
     routeTree: root.addChildren([settings, chat, room, home, onboarding, connect])
   })
 
@@ -133,6 +129,60 @@ async function mount() {
 }
 
 const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close bot settings' }))
+
+it('requires the exact display name, then fades directly into the next chat', async () => {
+  const owl = { ...useBots.getState().byName.owl!, display_name: 'Night  Owl' }
+  const fox = { ...owl, name: 'fox', display_name: 'Fox' }
+  useBots.setState({ byName: { owl, fox }, order: ['owl', 'fox'] })
+  useUi.setState({ lastSection: { bot: 'owl', section: 'old' } })
+  const held = deferred()
+  call.mockImplementation((method: string) =>
+    method === 'hexbot.sections.create' ? held.promise : reply(method)
+  )
+  const { router } = await mount('advanced')
+  const navigate = vi.spyOn(router, 'navigate')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  const input = screen.getByLabelText('Confirm bot name')
+  const submit = screen.getByRole('button', { name: 'Delete permanently' })
+  expect(screen.getByText('Night Owl', { selector: 'strong' }).textContent).toBe('Night  Owl')
+  const wrong = ['owl', 'night  owl', 'Night Owl', 'Night  Owl ']
+
+  for (const value of wrong) {
+    fireEvent.change(input, { target: { value } })
+    expect(submit).toBeDisabled()
+  }
+
+  fireEvent.change(input, { target: { value: 'Night  Owl' } })
+  fireEvent.click(submit)
+  await waitFor(() => expect(call).toHaveBeenCalledWith('hexbot.sections.create', { bot: 'fox' }))
+  expect(call).toHaveBeenCalledWith('hexbot.bots.delete', { name: 'owl' })
+  expect(input).toBeVisible()
+  expect(submit).toBeDisabled()
+  close()
+  fireEvent.click(screen.getByRole('button', { name: 'Profile' }))
+  expect(navigate).not.toHaveBeenCalled()
+  await act(async () => held.resolve({ section: { ...healthy, bot: 'fox' } }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/b/fox/s/healthy'))
+  expect(navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ replace: true, viewTransition: true })
+  )
+})
+
+it('keeps a refused deletion open and clears the confirmation on cancel', async () => {
+  call.mockRejectedValueOnce(new Error('Stop the bot first'))
+  const { router } = await mount('advanced')
+  const ask = () => fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  ask()
+  fireEvent.change(screen.getByLabelText('Confirm bot name'), { target: { value: 'Owl' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Stop the bot first')
+  expect(router.state.location.pathname).toBe('/b/owl/settings/advanced')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  ask()
+  expect(screen.getByLabelText('Confirm bot name')).toHaveValue('')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 it.each(['room', 'unmount', 'daemon', 'epoch', 'capability', 'same-url'] as const)(
   'pending close yields to later %s',
   async action => {

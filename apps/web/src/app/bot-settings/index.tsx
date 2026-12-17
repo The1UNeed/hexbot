@@ -1,4 +1,3 @@
-import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { settingsPageClass } from '../../components/ui/settings-shell'
@@ -80,16 +79,16 @@ export function rememberTab(bot: string, tab: BotSettingsTab): void {
 export function BotSettingsPanel({
   bot,
   connector,
+  onDelete,
   tab
 }: {
   bot: Bot
   /** Connector id to open in the set-up sheet (from `?connector=`). */
   connector?: string
+  onDelete: () => Promise<void>
   tab: BotSettingsTab
 }): React.JSX.Element {
   const updateBot = useBots(state => state.update)
-  const removeBot = useBots(state => state.remove)
-  const navigate = useNavigate()
   const [error, setError] = useState<string | null>(null)
 
   const save = async (patch: Parameters<typeof updateBot>[1]) => {
@@ -99,11 +98,6 @@ export function BotSettingsPanel({
     } catch (cause) {
       setError(errorText(cause))
     }
-  }
-
-  const remove = async () => {
-    await removeBot(bot.name)
-    await navigate({ to: '/' })
   }
 
   return (
@@ -119,7 +113,7 @@ export function BotSettingsPanel({
       {tab === 'discord' && <DiscordTab bot={bot} />}
       {tab === 'approvals' && <ApprovalsTab bot={bot} onSave={save} />}
       {tab === 'heartbeat' && <HeartbeatTab bot={bot} />}
-      {tab === 'advanced' && <AdvancedTab bot={bot} onDelete={remove} />}
+      {tab === 'advanced' && <AdvancedTab bot={bot} onDelete={onDelete} />}
       {error ? (
         <p className="mt-6 text-[length:var(--text-secondary)] text-danger" role="alert">
           {error}

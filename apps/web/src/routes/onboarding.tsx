@@ -51,6 +51,7 @@ import { avatarPng, type AvatarStyle, botFace, randomStyle } from '../lib/avatar
 import { type DaemonProgress, getBridge, hasLocalRuntime, isElectron } from '../lib/bridge'
 import { cn } from '../lib/cn'
 import { connectTo, setLocalDaemonPort } from '../lib/connection'
+import { landingBot, landingSection } from '../lib/landing-section'
 import { SERVER_DESCRIPTION, SERVER_PROVIDER } from '../lib/servers'
 import type {
   Bot,
@@ -67,8 +68,8 @@ import { useBots } from '../stores/bots'
 import { useConnection } from '../stores/connection'
 import { unknownMethod, useMe } from '../stores/me'
 import { usePlugins } from '../stores/plugins'
-import { introduceBot, oneChat, sectionsActions } from '../stores/sections'
-import { type LastSection, uiActions } from '../stores/ui'
+import { introduceBot, sectionsActions } from '../stores/sections'
+import { uiActions } from '../stores/ui'
 
 export const Route = createFileRoute('/onboarding')({ component: OnboardingPage })
 
@@ -102,53 +103,6 @@ export function initialOnboardingStep(input: {
   // Connected: what comes next depends on the daemon (About you, bots), so
   // the page reads both before it shows anything.
   return 'deciding'
-}
-
-/**
- * The bot onboarding ends with for someone who already has bots: the one
- * they were with, else one they have talked to, else the first.
- */
-export function landingBot(bots: Bot[]): Bot | undefined {
-  const last = uiActions().lastSection
-
-  return (
-    bots.find(bot => bot.name === last?.bot) ??
-    bots.find(bot => bot.sections_recent.length) ??
-    bots[0]
-  )
-}
-
-/**
- * Where onboarding ends for someone who already has bots: the chat of
- * `landingBot` as the daemon names it, never the section remembered here,
- * which the upgrade may have deleted or recovery set aside. An older daemon
- * names no chat, so there the section they were in stays theirs. Null when
- * there are no bots yet, or when an older daemon asked which section to
- * continue and the user picked none.
- */
-export async function landingSection(
-  bots: Bot[],
-  current: () => boolean = () => true
-): Promise<LastSection | null> {
-  const bot = landingBot(bots)
-
-  if (!bot || !current()) {
-    return null
-  }
-
-  const last = uiActions().lastSection
-
-  if (last?.bot === bot.name && !(await oneChat())) {
-    return current() ? last : null
-  }
-
-  if (!current()) {
-    return null
-  }
-
-  const section = await sectionsActions().chat(bot.name, current)
-
-  return current() && section ? { bot: bot.name, section: section.id } : null
 }
 
 /**

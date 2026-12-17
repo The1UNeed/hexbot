@@ -2425,6 +2425,16 @@ export function useMobile() {
     /** A provider's models, fetched once for every screen showing them. */
     models: listModels,
     refresh,
+    async deleteBot(name: string) {
+      await rpc('hexbot.bots.delete', { name })
+      // Update the list under the card now. Starting a fresh read also
+      // invalidates any older list that could put the bot back.
+      botsRef.current = botsRef.current.filter(bot => bot.name !== name)
+      setBots(botsRef.current)
+      const open = routeRef.current
+      if (open?.kind === 'section' && open.bot.name === name) leave()
+      void refresh().catch(e => setError(errorText(e)))
+    },
     change,
     syncChat,
     accept,

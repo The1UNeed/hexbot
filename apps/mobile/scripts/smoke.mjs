@@ -1344,10 +1344,27 @@ try {
   // Editing the face leaves the bot on the latest default reasoning level.
   await rpc('hexbot.settings.set', { patch: { default_reasoning_effort: 'low' } })
   await page.getByTestId('field-name').fill('robin')
+  await page.getByTestId('field-display_name').fill('Robin Red')
   await page.getByTestId('management-sheet-action').click()
   await expect(page.getByTestId('management-sheet')).not.toBeVisible()
   assert.equal((await rpc('hexbot.bots.get', { name: 'robin' })).bot.reasoning_effort, 'low')
-  await back()
+  // Only the name shown on the card authorizes deleting this bot.
+  await page.getByTestId('chat-settings').click()
+  await page.getByTestId('action-delete-bot').click()
+  const confirmName = page.getByTestId('field-confirm-bot-name')
+  const removeBot = page.getByTestId('confirm-delete-bot')
+  for (const wrong of ['robin', 'robin red', 'RobinRed', 'Robin Red ']) {
+    await confirmName.fill(wrong)
+    await expect(removeBot).toBeDisabled()
+  }
+  await confirmName.fill('Robin Red')
+  await expect(removeBot).toBeEnabled()
+  await shot('bot-delete')
+  await removeBot.click()
+  await expect(page.getByTestId('management-sheet')).not.toBeVisible()
+  await expect(page.getByTestId('bot-row-owl')).toBeVisible()
+  await expect(page.getByTestId('bot-row-robin')).not.toBeVisible()
+  assert.ok(!(await rpc('hexbot.bots.list')).bots.some(bot => bot.name === 'robin'))
   await page.getByTestId('bot-row-owl').click()
   // The chat opens at its newest message, and the list draws only the
   // messages near it: scroll up to the first reply and the visual.
@@ -1442,6 +1459,7 @@ try {
       'chat list, and one chat per bot opened from its row',
       'scrolling up in a long chat loads the earlier page once',
       'a long press pins a chat and renames it from its face',
+      'deleting a bot requires its exact displayed name and returns to the list',
       'model menu lists connected providers from their live lists and shows the level the model runs at',
       'tool card',
       'heartbeat checklist, a run the card follows to its end, and its message in the chat',
