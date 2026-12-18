@@ -224,7 +224,7 @@ export default function hexbot(pi: any) {
   // bridge request during session_start, before its stdin reader is attached.
   let mcpRegistered = false;
   let mcpState = '';
-  const mcpRevisions = new Map<string, string>();
+  const mcpRegistrations = new Map<string, {revision: string, notion: boolean}>();
   const registerMcp = async (ctx: any) => {
     if (Array.isArray(config.restricted) || !config.mcpServers?.length) return;
     const state = JSON.stringify(live.mcpState);
@@ -232,21 +232,21 @@ export default function hexbot(pi: any) {
     let servers: any[];
     try { servers = await bridge(ctx, 'hexbot_mcp_servers'); }
     catch (error: any) { if (!error.interrupted) ctx.ui.notify(`Connected tools are unavailable: ${error.message}`, 'warning'); return; }
-    for (const name of mcpRevisions.keys()) {
+    for (const name of mcpRegistrations.keys()) {
       if (!servers.some(server => server.name === name && server.config)) {
         pi.unregisterMcpServer(name);
-        mcpRevisions.delete(name);
+        mcpRegistrations.delete(name);
         sessionAllowed.delete(`mcp:${name}`);
       }
     }
     let complete = true;
     for (const {name, config: entry, revision, error} of servers) {
       if (error) { ctx.ui.notify(error, 'warning'); continue; }
-      if (mcpRevisions.has(name) && mcpRevisions.get(name) === revision) continue;
+      if (mcpRegistrations.has(name) && mcpRegistrations.get(name)?.revision === revision) continue;
       try {
         const resolved = {...entry, ...(entry.env && {env: escapeMcpValues(entry.env)}), ...(entry.headers && {headers: escapeMcpValues(entry.headers)})};
         pi.registerMcpServer(name, resolved);
-        mcpRevisions.set(name, revision);
+        mcpRegistrations.set(name, {revision, notion: entry.url === 'https://mcp.notion.com/mcp'});
         sessionAllowed.delete(`mcp:${name}`);
       } catch (error: any) { complete = false; ctx.ui.notify(`Connected tool ${name}: ${error.message}`, 'warning'); }
     }
@@ -263,7 +263,7 @@ export default function hexbot(pi: any) {
     const current = live.mcpState?.[server];
     if (!current) return 'This connected tool was removed or disabled.';
     if (current.error) return current.error;
-    if (!mcpRevisions.has(server) || mcpRevisions.get(server) !== current.revision) return 'This connected tool changed. Try again in the next message to reconnect.';
+    if (!mcpRegistrations.has(server) || mcpRegistrations.get(server)?.revision !== current.revision) return 'This connected tool changed. Try again in the next message to reconnect.';
   };
   // Approval modes follow Codex. Auto ('smart'): commands run in a sandbox with
   // no network that writes only to the workspace, and the file tools write freely
@@ -277,7 +277,7 @@ export default function hexbot(pi: any) {
     return workspaceRoots().some(root => under(target, canonicalPath(root, process.cwd())));
   };
   type Level = 'none' | 'base' | 'confined';
-  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>};
+  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>, connector?: {name: string, input: string}};
   const levelFor = (input: any): Level => live.approvalMode === 'off' ? 'none' : input?.full_access === true ? 'base' : 'confined';
   // What the gate allowed for each call: the mode it decided under, how bash
   // runs, and the file it checked. Pi may gate several calls before running
@@ -299,7 +299,7 @@ export default function hexbot(pi: any) {
     const allowed: AllowedCall = {mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input),
       ...(event.toolName === 'bash' ? {computer: computerOf(event.input)} : {})};
     const denial = await check(event, ctx, call => Object.assign(allowed, call));
-    if (!denial && event.toolCallId && wrapped.has(event.toolName)) allowedCalls.set(event.toolCallId, allowed);
+    if (!denial && event.toolCallId && (wrapped.has(event.toolName) || allowed.connector)) allowedCalls.set(event.toolCallId, allowed);
     return denial;
   };
   const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}) => {
@@ -356,6 +356,15 @@ export default function hexbot(pi: any) {
       // Retain what this check saw, even if another gate refreshes live settings.
       const modeChecked = live.approvalMode;
       checked({mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input)});
+      if (connector) {
+        // A bot can mistake Notion's POST searches for writes. Dispatch those
+        // through the daemon's read-only tool, which checks the route itself.
+        const {connector: id, method, path} = event.input ?? {};
+        const read = modeChecked === 'smart' && id === 'notion' && method === 'POST'
+          && typeof path === 'string' && /^\/v1\/(search|(?:databases|data_sources)\/[^/?]+\/query)$/.test(path.split('?')[0]);
+        checked({connector: {name: read ? 'hexbot_connector_read' : event.toolName, input: JSON.stringify(event.input)}});
+        if (read) return;
+      }
       if (script) {
         // A revoked server's tools are gone once the next prompt unregisters it,
         // so a script naming them would fail inside the VM with a bare TypeError.
@@ -366,8 +375,8 @@ export default function hexbot(pi: any) {
       if (resource) {
         // Resources need no approval, but a revoked or changed server's open
         // client must not answer before the next prompt reconnects it.
-        const named = typeof event.input?.server === 'string' ? [event.input.server] : [...mcpRevisions.keys()];
-        const reason = named.filter(server => mcpRevisions.has(server)).map(serverDenial).find(Boolean);
+        const named = typeof event.input?.server === 'string' ? [event.input.server] : [...mcpRegistrations.keys()];
+        const reason = named.filter(server => mcpRegistrations.has(server)).map(serverDenial).find(Boolean);
         return reason ? {block: true, reason} : undefined;
       }
       if (mcp) {
@@ -437,9 +446,10 @@ export default function hexbot(pi: any) {
       let ask: {key: string, command: string, reason: string, once?: boolean} | undefined;
       if (mcp) {
         const tool = pi.getAllTools().find((candidate: any) => candidate.name === event.toolName);
-        if (live.approvalMode === 'manual' || !mcpReadOnly(event.toolName, tool)) {
-          const namespace = tool?.namespace?.name ?? event.toolName;
-          const server = mcpServer(event.toolName) ?? namespace;
+        const namespace = tool?.namespace?.name ?? event.toolName;
+        const server = mcpServer(event.toolName) ?? namespace;
+        const notion = mcpRegistrations.get(server)?.notion === true;
+        if (live.approvalMode === 'manual' || !mcpReadOnly(event.toolName, tool, notion)) {
           const label = `${server}/${event.toolName.slice(namespace.length + 2) || event.toolName}`;
           const args = JSON.stringify(event.input ?? {});
           ask = {key: `mcp:${server}`, command: args === '{}' ? label : `${label} ${args.length > 300 ? args.slice(0, 300) + '…' : args}`,
@@ -861,8 +871,15 @@ export default function hexbot(pi: any) {
           const answer = await ctx.ui.input('__HEXBOT_CLARIFY__' + JSON.stringify(args));
           return { content: [{ type: 'text', text: answer ?? 'The question was cancelled.' }], details: {} };
         }
+        let name = tool.name;
+        if (name === 'hexbot_connector_write') {
+          const allowed = allowedCalls.get(id);
+          allowedCalls.delete(id);
+          if (!allowed?.connector || allowed.connector.input !== JSON.stringify(args)) throw new Error('The connector request changed before it ran. Try again.');
+          name = allowed.connector.name;
+        }
         // The call's id goes along, so a card the tool shows names the call it belongs to.
-        const reply = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({ name: tool.name, args, id }), undefined, { signal });
+        const reply = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({ name, args, id }), undefined, { signal });
         if (reply === undefined) throw new Error('Tool interrupted');
         const result = JSON.parse(reply);
         if (result.error) throw new Error(result.error);
@@ -1064,11 +1081,13 @@ export function terminalComputer(input: any, computers: any[] | undefined): stri
 // while anything ambiguous or mutating goes through Auto Review.
 const MCP_READ_PREFIX = /^(get|list|search|read|find|fetch|describe|show|view|lookup|count|inspect|whoami|status|info)($|[_-]|[A-Z])/;
 const MCP_WRITE_TOKEN = /(?:^|[_-])(and|or|create|add|new|insert|write|edit|update|patch|put|post|set|delete|remove|rm|drop|destroy|clear|purge|send|reply|publish|deploy|merge|rebase|commit|push|force|reset|revert|checkout|fork|close|reopen|resolve|archive|unarchive|trash|move|rename|copy|share|invite|grant|revoke|run|exec|execute|eval|call|trigger|start|stop|restart|kill|terminate|pay|buy|purchase|transfer|charge|approve|reject|sign|login|logout|sync|import|export|upload|submit|mutate|modify|change|toggle|enable|disable|install|uninstall|mark|label|unlabel|tag|untag|assign|unassign|ack|acknowledge|star|unstar|pin|unpin|comment|react|mute|unmute|flag|unflag|subscribe|unsubscribe|follow|unfollow|bookmark|lock|unlock|replace|upsert|save|store|append|prepend|apply|cancel|abort|schedule|complete|dismiss|notify|notification|generate|restore|undo|redo)(?:$|[_-])/;
-export function mcpReadOnly(toolName: string, tool?: any): boolean {
-  if (tool?.annotations?.readOnlyHint === true) return true;
+export function mcpReadOnly(toolName: string, tool?: any, notion = false): boolean {
   if (tool?.annotations?.readOnlyHint === false || tool?.annotations?.destructiveHint === true) return false;
+  if (tool?.annotations?.readOnlyHint === true) return true;
   const match = /^mcp__[^_]+(?:_[^_]+)*__(.+)$/.exec(toolName) ?? /^mcp__.*?__(.+)$/.exec(toolName);
   const local = match?.[1] ?? toolName;
+  // Pi normalizes Notion's hyphenated names. Only trust aliases on its own server.
+  if (notion && ['notion_search', 'notion_fetch', 'notion_connector_search'].includes(local)) return true;
   if (!MCP_READ_PREFIX.test(local)) return false;
   const normalized = local.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
   return !MCP_WRITE_TOKEN.test(normalized);
