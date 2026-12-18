@@ -40,6 +40,8 @@ Choose **+**, then **Choose a device** to add an online device’s name and ID t
 
 You can search for an offline device, but you can’t select it until it reconnects. Open Hexbot on that device and keep the picker open. The list updates automatically.
 
+If the paired computer is sharing its screen, a bot with **Computer Use** can ask for access in your private chat. **Allow once** shares one screenshot or list of open windows. **Always allow** lets that bot see and control the screen until you turn it off under **Devices → Sharing → Computer Use**. The usual app approvals still apply. Neither choice changes terminal access. **Deny** stops the request.
+
 When a bot needs to read a shared service it lacks, it can ask in your private chat, even in Bypass. Review the operation and its scope, including the time range for Calendar and Health. A phone sharing Calendar supplies its time zone so the default week starts at midnight there. **Allow once** approves that read. **Always allow** saves access to that service on the named device. **Deny** refuses the request. If you ask it to wait for an offline service, it checks again after 10, 20, 30, 40 and 50 seconds and can resume sooner when the device reconnects. It never resends an operation that has already gone out.
 
 ### Share a result with another bot

@@ -18,6 +18,12 @@ and not your workspace. Files you make there stay there unless you move them.
 
 On the user's own computers (`host`, or `device:…`) the screen is theirs:
 
+- In your private chat, if the user names a paired computer whose desktop
+  is missing from your Computers list, check `hexbot_devices` with
+  `action="list"`. If it shares a screen, request a screenshot with that
+  exact `device:…` ID. Hexbot asks the user for access. A one-time
+  approval covers only that read. Stop on denial and never switch to
+  a different computer.
 - The first time you act in an app, the user is asked to allow it, for the
   conversation or always. Say what you are about to do before you start, and
   stop if they don't allow it.

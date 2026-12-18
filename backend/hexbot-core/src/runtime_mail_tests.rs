@@ -1102,6 +1102,196 @@ async fn a_teammate_gets_one_approved_read_in_the_parent_chat() {
 }
 
 #[tokio::test]
+async fn a_chat_can_ask_for_its_first_paired_screen_without_granting_a_terminal() {
+    tokio::time::timeout(Duration::from_secs(30), paired_screen_approvals())
+        .await
+        .expect("screen approval or device reply stalled");
+}
+
+async fn paired_screen_approvals() {
+    use crate::machines::{self, COMPUTER_USE, DESKTOP, TERMINAL};
+    let (home, runtime, hub) = setup();
+    let h = home.path();
+    db::open(h)
+        .unwrap()
+        .execute_batch(
+            "UPDATE bots SET approval_mode='off';
+             INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at)
+             VALUES ('mac','Hexbot on darwin','desktop','h1','alice',0);",
+        )
+        .unwrap();
+    machines::set_computer_use(h, "owl", true).unwrap();
+    machines::set(h, "vm", TERMINAL, "owl", false).unwrap();
+    let id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    assert!(s.tools.iter().any(|t| t["name"] == COMPUTER_USE));
+    let frozen = runtime.frozen_computers(&s).unwrap();
+    assert_eq!(frozen, json!([]));
+    let mac = "device:mac";
+    let shot = json!({"computer":mac,"action":"screenshot"});
+    let windows = json!({"computer":mac,"action":"windows"});
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = machines::connection_id();
+    let share = |connection, desktop| {
+        machines::attach(
+            h,
+            "alice",
+            "mac",
+            connection,
+            tx.clone(),
+            &json!({"os":"macOS","desktop":desktop,"screen_grants":true}),
+        )
+        .unwrap();
+    };
+    share(connection, true);
+    assert!(!runtime.tools_stale("alice", "owl", "first").unwrap());
+    let list = runtime
+        .device_tool(&s, &json!({"action":"list"}))
+        .await
+        .unwrap();
+    assert_eq!(list["devices"][1]["id"], mac);
+    assert_eq!(
+        list["devices"][1]["screen"],
+        json!({"allowed":false,"computer_use":true})
+    );
+    let respond = |choice: &str, card: Value| {
+        assert_eq!(card["args"]["computer"], mac);
+        assert!(
+            card["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Hexbot on macOS (mac)")
+        );
+        assert_eq!(card["choices"], json!(["once", "always", "deny"]));
+        let p = json!({"session_id":id,"request_id":card["request_id"],"choice":choice});
+        let rt = runtime.clone();
+        async move {
+            rt.call("alice", "approval.respond", &p)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let reply = |frame: Value, tool: &str| {
+        let p = &frame["params"]["payload"];
+        assert_eq!(p["kind"], "desktop");
+        assert_eq!(p["tool"], tool);
+        let result = json!({"content":[{"type":"text","text":"{}"}]});
+        machines::reply(
+            h,
+            "mac",
+            &json!({"request_id":p["request_id"],"result":result}),
+        )
+        .unwrap();
+    };
+    let step = |args| Box::pin(runtime.tool(&s, COMPUTER_USE, args));
+    // Even in Bypass, no action or data before an owner decision.
+    let click = json!({"computer":mac,"action":"click","coordinate":[10,20]});
+    assert!(step(&click).await.is_err());
+    machines::set_computer_use(h, "owl", false).unwrap();
+    assert!(step(&shot).await.is_err());
+    machines::set_computer_use(h, "owl", true).unwrap();
+    for mode in ["blocked", "custom"] {
+        crate::device_access::set_mode(
+            h,
+            "alice",
+            &json!({"computer":mac,"bot":"owl","mode":mode}),
+        )
+        .await
+        .unwrap();
+        if mode == "blocked" {
+            assert!(step(&shot).await.is_err());
+        }
+    }
+    let card = approval_card(&hub);
+    let (result, ()) = tokio::join!(step(&shot), async {
+        let card = card.await;
+        assert!(rx.try_recv().is_err());
+        respond("once", card).await;
+        reply(rx.recv().await.unwrap(), "computer_screenshot");
+    });
+    result.unwrap();
+    assert!(!machines::has(h, "owl", mac, DESKTOP).unwrap());
+    assert!(s.state.lock().unwrap().read_device_data);
+    assert!(step(&click).await.is_err());
+    let card = approval_card(&hub);
+    let (result, _) = tokio::join!(step(&windows), async { respond("deny", card.await).await });
+    assert_eq!(result.unwrap_err().code, 4302);
+    assert_eq!(step(&shot).await.unwrap_err().code, 4302);
+    assert!(rx.try_recv().is_err());
+    s.state.lock().unwrap().end_turn();
+
+    // A newer connection withdraws sharing while the first is still online.
+    let card = approval_card(&hub);
+    let (result, _) = tokio::join!(step(&shot), async {
+        let card = card.await;
+        share(machines::connection_id(), false);
+        respond("always", card).await
+    });
+    assert!(result.is_err());
+    assert!(!machines::has(h, "owl", mac, DESKTOP).unwrap());
+    assert!(rx.try_recv().is_err());
+    share(connection, true);
+    // The same turn continues on the named screen. The next message
+    // refreshes its prompt once, just like a change in Settings.
+    let card = approval_card(&hub);
+    let (result, ()) = tokio::join!(step(&shot), async {
+        respond("always", card.await).await;
+        for tool in [
+            "computer_get_screen_size",
+            "computer_screenshot",
+            "computer_get_screen_size",
+        ] {
+            reply(rx.recv().await.unwrap(), tool);
+        }
+    });
+    result.unwrap();
+    assert!(machines::has(h, "owl", mac, DESKTOP).unwrap());
+    assert!(!machines::has(h, "owl", mac, TERMINAL).unwrap());
+    assert_eq!(runtime.frozen_computers(&s).unwrap(), frozen);
+    assert!(runtime.tools_stale("alice", "owl", "first").unwrap());
+    // Withdrawing sharing also stops a saved grant until the screen returns.
+    share(machines::connection_id(), false);
+    assert!(!machines::offers_screen(h, "mac"));
+    assert!(step(&windows).await.is_err());
+    assert!(rx.try_recv().is_err());
+    share(connection, true);
+    let (result, ()) = tokio::join!(step(&windows), async {
+        reply(rx.recv().await.unwrap(), "computer_get_screen_size");
+        reply(rx.recv().await.unwrap(), "computer_window_list");
+    });
+    result.unwrap();
+    // Screen sharing does not authorize app input in Manual.
+    db::open(h)
+        .unwrap()
+        .execute("UPDATE bots SET approval_mode='manual'", [])
+        .unwrap();
+    let launch = json!({"computer":mac,"action":"launch","app":"Notes"});
+    let card = approval_card(&hub);
+    let (result, ()) = tokio::join!(step(&launch), async {
+        let prompt = card.await;
+        assert_eq!(prompt["args"]["app"], "Notes");
+        assert_eq!(prompt["choices"], json!(["session", "always", "deny"]));
+        runtime
+            .call(
+                "alice",
+                "approval.respond",
+                &json!({
+                    "session_id":id,"request_id":prompt["request_id"],"choice":"deny"
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    assert!(result.is_err());
+    machines::set(h, mac, "screen", "owl", false).unwrap();
+    assert!(step(&shot).await.is_err());
+    assert!(rx.try_recv().is_err());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn device_denials_cover_dedicated_tools_until_the_turn_ends() {
     let (home, runtime, _) = setup();
     let h = home.path();

@@ -201,6 +201,14 @@ the same on both apps.
   access requires the Computer Use plugin. Ask before enabling it for
   a bot with other assigned screens. Phones
   and tablets never offer a screen or terminal.
+- In a private chat, a bot with Computer Use can ask for a screenshot or
+  window list from a named paired computer already sharing its screen.
+  Ask even in Bypass. Allow once covers just that read. Always allow
+  gives that bot screen access on that computer, with the usual app
+  approvals. The bot can continue on it immediately. Keep the prompt and
+  default computer unchanged until the next message. After reading a
+  paired screen or window list, ask before sending a message to another
+  bot in that turn, even in Bypass.
 - **Activity** shows recent device requests from the running daemon.
   Keep only time, bot, action and outcome. Stop can cancel a pending
   request to a paired device. Do not store arguments or results here.
