@@ -100,7 +100,7 @@ pub(super) fn write_descriptor() -> Value {
     json!({
         "name": WRITE,
         "label": "Change a connector",
-        "description": format!("Create, update or delete in {}: Notion pages, blocks and database rows; GitHub issues, comments and pull requests. Send the API request the connector's skill describes, with the path only: Hexbot adds the host and the key the user saved. The user's approval mode decides whether it runs at once or asks first. Use hexbot_connector_read to read.", api_names()),
+        "description": format!("Create, update or delete in {}: Notion pages, blocks and database rows; GitHub issues, comments and pull requests. Send the API request the connector's skill describes, with the path only: Hexbot adds the host and the key the user saved. The user's approval mode decides whether it runs at once or asks first. Group related edits in one API request when supported, such as multiple Notion blocks in children or several page properties in properties. Use hexbot_connector_read for all reads, including POST searches and queries.", api_names()),
         "parameters": parameters(&["POST", "PATCH", "PUT", "DELETE"])
     })
 }

@@ -397,6 +397,12 @@ the same on both apps.
   user. That review is a judgment, not containment: the text it judges can
   carry injected instructions. Manual asks for every such step. Bypass has
   no sandbox and no prompts.
+- **Connector approvals.** Bots use enabled connectors directly. X search
+  and Notion reads need no card. Auto routes Notion searches and
+  queries through the read tool even when a bot calls the write tool.
+  Auto also recognizes search and fetch on Notion's official MCP server
+  when it omits read hints. Group related edits in one API request where
+  possible. Auto reviews each write request, including the full batch.
 - **Environments:** on the bots' computer commands run without prompts in
   Auto and Bypass. On a user's computer Auto checks every command. Desktop
   actions on this computer and the user's computers ask once per app.

@@ -901,6 +901,7 @@ test('connector reads run in every mode; changes run in Bypass, are reviewed in 
   for (const mode of ['off', 'smart', 'manual']) {
     const f = fixture(t, mode);
     assert.equal(await f.gate('hexbot_connector_read', read), undefined, mode);
+    assert.equal(await f.gate('x_search', {query:'tasks'}), undefined, mode);
     assert.equal(f.choices.length, 0, mode);
   }
   const off = fixture(t, 'off');
@@ -924,6 +925,30 @@ test('connector reads run in every mode; changes run in Bypass, are reviewed in 
   manual.ctx.choice = 'deny';
   assert.equal((await manual.gate('hexbot_connector_write', {...change, connector:'airtable', path:'/v0/app/Tasks'}))?.block, true);
   assert.equal(manual.choices.length, 2);
+});
+
+test('Auto routes a misplaced Notion search through the read tool and checks the exact contents of each write', async t => {
+  const name = 'hexbot_connector_write';
+  const f = fixture(t, 'smart', [], {tools:[{name}, {name:'hexbot_connector_read'}]});
+  const search = {connector:'notion', method:'POST', path:'/v1/search', body:{query:'release'}};
+  for (const path of ['/v1/search', '/v1/data_sources/abc/query', '/v1/databases/abc/query?limit=1']) {
+    await f.run(name, {...search, path});
+    assert.equal(f.requests.at(-1).name, 'hexbot_connector_read');
+    assert.equal(f.requests.at(-1).args.path, path);
+  }
+  assert.equal(f.choices.length, 0);
+  const append = (...texts) => ({connector:'notion', method:'PATCH', path:'/v1/blocks/09bb0cda6577467b99b3f054019a40bc/children',
+    body:{children:texts.map(content => ({type:'paragraph', paragraph:{rich_text:[{text:{content}}]}}))}});
+  const notes = append('Release notes', 'Fixed search');
+  const extra = append('Private fixture text');
+  await assert.rejects(f.swap(name, search, extra), /connector request changed/);
+  f.ctx.choice = 'once';
+  await f.run(name, notes);
+  assert.equal(f.requests.at(-1).name, name);
+  f.ctx.choice = 'deny';
+  assert.equal((await f.run(name, extra))?.block, true);
+  assert.deepEqual(f.choices.map(choice => choice.input), [notes, extra]);
+  assert.deepEqual(f.requests.filter(r => r.name === name).map(r => r.args), [notes]);
 });
 
 test('calendar, task, file and document tools read in every mode, and their changes pass the gate', async t => {
@@ -1378,6 +1403,24 @@ test('tools recover when Stop stops cancelling the settings bridge', async t => 
   for (const [name, args] of calls) assert.equal((await f.gate(name, args))?.block, true, name);
   stopped = false;
   for (const [name, args] of calls) assert.equal(await f.gate(name, args), undefined, name);
+});
+
+test('unannotated Notion reads run directly only on the registered Notion server', async t => {
+  const f = fixture(t, 'smart', [], {mcpServers:['work', 'notion']});
+  f.ctx.servers = [{name:'work', config:{url:'https://mcp.notion.com/mcp'}}, {name:'notion', config:{command:'node'}}];
+  await f.handlers.before_agent_start({}, f.ctx);
+  for (const name of ['notion_search', 'notion_fetch', 'notion_connector_search']) {
+    assert.equal(await f.gate('mcp__work__' + name, {}), undefined);
+    assert.equal((await f.gate('mcp__notion__' + name, {}))?.block, true);
+  }
+  assert.equal((await f.gate('mcp__work__notion_search_and_update', {}))?.block, true);
+  const name = 'mcp__work__notion_search';
+  f.tools[name] = {name, annotations:{readOnlyHint:false}};
+  assert.equal((await f.gate(name, {}))?.block, true);
+  f.settings.mcpState.work.revision = 'local';
+  f.ctx.servers[0] = {name:'work', revision:'local', config:{command:'node'}};
+  await f.handlers.before_agent_start({}, f.ctx);
+  assert.equal((await f.gate('mcp__work__notion_fetch', {}))?.block, true);
 });
 
 test('connected tool approvals follow annotations and allow a whole server only when chosen', async t => {

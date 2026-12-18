@@ -4,7 +4,7 @@ title: Approvals
 description: Choose when Hexbot asks before a bot acts.
 ---
 
-Bots read files, run commands, use a browser, and change data. The approval mode decides which of those happen on their own and which wait for you. Hexbot follows Codex and Claude Code: an operating-system sandbox is the boundary, and in Auto a review by the bot's model decides which steps outside it need you. Set the mode in Settings, Approvals; a bot or a room can override it.
+Choose when bots ask you before acting in **Settings**, **Approvals**. A bot can override the default, and a room can override the bot. You choose which services the bot can use in **Plugins**. Changing the approval mode never connects a service.
 
 The **workspace** is the bot's working directory (`~/Hexbot` by default) plus its artifact and attachment folders and the temp folders.
 
@@ -12,14 +12,15 @@ The **workspace** is the bot's working directory (`~/Hexbot` by default) plus it
 
 Auto is the default. On the daemon's computer, bots work freely inside the workspace and only risky steps outside it ask (on the bots' own computer, commands and shared vault fills run without review or prompts; see [Other computers](#other-computers)).
 
+- Bots use [enabled connectors](#connectors) directly. Searching X and finding a Notion page need no approval.
 - On the daemon's computer, shell commands run in a sandbox with no internet access and no access to local service sockets, and can write only inside the workspace. They cannot signal your other programs, and they can start only a few hundred processes, so a runaway loop stops there. Shell profiles and login items stay read-only even there; on Linux, a profile that does not exist yet is not protected when the workspace holds your home folder, and a service socket inside your home folder stays reachable (the ones in `/run` and `/tmp` are hidden).
-- When a command on the daemon's computer needs the internet or must write outside the workspace, the bot says why in one sentence. Before it runs, a model reviews the step against what you asked: the bot's own, unless you chose a review model. File changes outside the workspace, connected tools that change something, and browser page scripts get the same review.
+- When a command on the daemon's computer needs the internet or must write outside the workspace, the bot says why in one sentence. The bot's model or your chosen review model checks the step against what you asked. File changes outside the workspace, browser page scripts and connector changes get the same review.
 - Routine work toward what you asked runs without a card: reading or downloading public pages, saving into the workspace or a temp folder, installing packages, builds and tests, pushing a feature branch.
-- Risky steps show a card with the step, the bot's reason and why it asks: deleting or overwriting data outside the workspace, force pushes or pushes to main, running downloaded code, sending private data or credentials anywhere, changing system settings, deploying, publishing, sending messages or paying. Approve covers that one step; Allow for now is not offered.
-- What you approve counts for the rest of that turn. The reviewer reads the steps you approved since your last message, so the same kind of step, such as the next edit to the same Notion page, can run without another card. It still reviews each step, and a different kind of step asks.
-- The review also asks when it fails or takes over a minute, when the step is over 20,000 characters (a connected-tool call with longer arguments always shows a card), when your messages cannot be read, and when you write or queue a message while it runs. Changing the mode or working directory while it runs stops the step. While it runs, the chat shows "Checking this step".
+- The reviewer asks about actions such as deleting data, pushing to main, deploying, publishing, sending messages or paying unless you authorized the specific action and target. It always asks about sharing credentials or piping downloaded code straight into a shell. The card explains why it asks and shows the bot's reason.
+- The reviewer sees what you approved or denied during this turn. Approving a step can help similar steps run without another card. Each new request still gets its own review.
+- The reviewer also asks when it fails or takes over a minute, when the full step exceeds 40,000 characters, when your messages cannot be read, or when you write or queue a message during review. Changing the mode or working directory during review stops the step. While it runs, the chat shows "Checking this step".
 - The reviewer reads your own messages, in the bot's chat and in rooms, not other people's. In a long chat it reads your most recent messages up to its limit and is told that earlier ones are missing; then only a step it rates low risk runs without a card, since an earlier message might have ruled it out.
-- **The review is a model making a judgment, not a sandbox.** In Auto, internet access and changes outside the workspace depend on it. The step it reads is written by the bot, and a web page or file the bot read can plant instructions in it that talk the reviewer into allowing a harmful step. A small or local model judges less well. Choose Manual when you want to see every step outside the sandbox.
+- **The reviewer can make mistakes.** A web page or file the bot read can plant instructions that persuade the reviewer to allow a harmful step. Choose Manual if you want to approve changes yourself.
 - File-tool changes to shell profiles and login items ask you instead of being reviewed; Allow for now can cover them. A full-access command that changes them is reviewed and can run without a card when you asked for that exact change. File and browser steps a code run asks for through Hexbot's tools always ask.
 - The reviewer loads no project instructions, skills or tools. Its usage counts toward chat, room and daily totals.
 - By default each bot's own model does the review. To use one model for every bot, such as a faster one, choose it under Review model in Settings, Approvals. If that model cannot answer, Auto shows a card for the step. Removing its provider puts reviews back on each bot's own model.
@@ -62,17 +63,25 @@ Terminals (and apps with one of their own, such as Docker Desktop), editors, cod
 
 Bypass is plain Pi, the agent runtime: no prompts, no sandbox, no credential checks. Bots can read and change anything the daemon's user account can, including Hexbot's own credential files and provider keys. Scheduled jobs and their delegates run in Auto instead, including scheduled scripts. HexBot, your primary bot, still asks before it deletes a bot, room, or job, changes an approval mode or a working folder, or changes a setting, skill, or connector. Reserve it for a machine you can rebuild.
 
+## Connectors
+
+Once a connector is set up and enabled for a bot, the bot can use it for your task. X search and Notion reads, including searches and database queries, run without approval in all three modes. X search only reads public posts. Posting to X is a separate action. In Auto, even if a bot uses the change tool for a Notion search or query, Hexbot sends it through the read-only tool.
+
+In **Auto**, the reviewer checks each change against your request and can let it run without a card. A bot can add several blocks to a Notion page in one request. The reviewer checks all of them together. If the bot adds more text later, that request gets a new review, even on the same page.
+
+A shared Notion key can give access to every bot with the Notion skill turned on. Check access in **Settings**, **Plugins**.
+
+**Manual** asks before each change. Choose **Allow for now** to let the bot make further changes through that connector while the conversation's agent process runs. Jobs and delegates that cannot ask for approval cannot make these changes. Only you can send a draft from the mail or messaging tools.
+
 ## Connected tools
 
-Bots call connected tools from short scripts they run. Manual
-asks for every connected-tool call. Auto runs tools marked read-only freely and
-reviews the others first, asking only when a call looks risky or its arguments
-are over 20,000 characters. Adding or editing content that fits what you asked
-runs; deleting, sharing, and anything that notifies other people asks. The
-reviewer cannot check which page or file an id names, so use Manual when an
-edit to the wrong one would matter. Bypass never asks. Reading a resource needs no approval.
-In Manual, Allow for now covers that server while the bot's agent process runs.
-Auto reviews each changing call again; its cards offer Approve and Deny only.
+Bots call MCP tools from short scripts. Auto runs tools marked read-only and
+recognizes common read operations by name when a server omits that information.
+On Notion's official MCP server, this includes searching and fetching pages.
+An explicit warning that a tool can change or destroy data takes precedence.
+Auto reviews other MCP calls. Manual asks for each tool call, and **Allow for now**
+covers that server while the bot's agent process runs. Bypass never asks.
+Reading a resource needs no approval.
 Shell and file calls inside a script still follow their usual approval rules.
 Removing or turning off a server stops its tools at once, even in an open chat.
 
@@ -98,7 +107,7 @@ helpers can call provider APIs with the bot's credentials and incur costs.
 
 ## Answering a card
 
-Each card shows the command or action and why it asks. Approve runs it once. Deny stops it, and the bot sees that you declined. Reviewed Auto cards offer only those two choices.
+Each card shows the command or action and why it asks. **Allow once** runs it once. **Deny** stops it, and the bot sees that you declined. When available, **Always allow** saves a rule for the reviewer to apply to similar steps. You can edit your rules in **Settings**, **Approvals**. **Ask first** takes precedence over **Allow automatically**.
 
 Stop cancels pending approvals, questions and Auto reviews, including the cards
 HexBot shows in Bypass. Requests that arrive while the turn is stopping are
