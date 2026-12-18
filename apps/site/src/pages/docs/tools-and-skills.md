@@ -65,7 +65,7 @@ In a browser, choose **Attach screen** and pick a tab, window or screen. On a ph
 
 Open **Settings**, then **Devices**. Use Map to see connections or List to compare what each device shares. Search by name, operating system or shared service. Select a computer and open **Sharing** to choose the bots that can run commands on it. Each computer you give a bot becomes one of its **environments**. While a bot runs a command or uses the screen on a personal computer, the activity line in chat names that computer. For access to a single app such as Notes, see [Mac apps and phone services](/docs/devices/). You can leave terminal access off.
 
-On a Mac, open **Settings → Devices → Computer Use permissions**. Drag **Hexbot Computer Use** from the guide into both **Accessibility** (called **Device Control and Data Access** on newer Macs) and **Screen & System Audio Recording**. Turn it on in each list. **Computer Use permissions** shows **Allowed** once both permissions are on. Choose which bots can use the screen separately under **Sharing**.
+On a Mac, open **Settings → Devices → Computer Use permissions**. Drag **Hexbot Computer Use** from the guide into both **Accessibility** (called **Device Control and Data Access** on newer Macs) and **Screen & System Audio Recording**. Turn it on in each list. **Allowed** means macOS has given the helper both permissions. Choose the Mac in **Devices**, turn on **Computer Use here** and choose bots under **Sharing → Computer Use**. On a paired Mac you can also [approve a bot’s request in chat](/docs/devices/#ask-from-chat).
 
 If you previously allowed Hexbot or Hexbot Client Nightly, the new helper needs its own permission. Leave Screen Recording on for the main app if you attach window screenshots yourself.
 

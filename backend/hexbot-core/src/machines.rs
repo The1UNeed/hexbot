@@ -635,7 +635,12 @@ pub(crate) fn device_row(home: &Path, owner: &str, device: &str) -> Result<Optio
             |r| r.get::<_, Option<String>>(0),
         )
         .optional()?
-        .map(|name| name.unwrap_or_else(|| "A computer".into())))
+        .map(|name| match name.as_deref() {
+            Some("Hexbot on darwin") => "Hexbot on macOS".to_owned(),
+            Some("Hexbot on win32") => "Hexbot on Windows".to_owned(),
+            Some("Hexbot on linux") => "Hexbot on Linux".to_owned(),
+            _ => name.unwrap_or_else(|| "A computer".into()),
+        }))
 }
 /// The bot's computers as a section freezes them: ids, names, what each
 /// offers this bot. Nothing here changes when a computer comes or goes.
@@ -1304,6 +1309,13 @@ pub fn attach(
     {
         let _crit = crate::computers::dispatch_critical(home);
         let mut registry = lock();
+        // Screen sharing belongs to the device. A withdrawal can arrive on
+        // another connection while the old one still has work in flight.
+        if !desktop {
+            registry.cancel_matching(|req| {
+                req.home == home && req.device == device && req.kind == DESKTOP
+            });
+        }
         registry.cancel_matching(|req| {
             req.home == home
                 && req.device == device
@@ -1328,6 +1340,8 @@ pub fn attach(
             {
                 registry.endpoints.remove(&key);
                 registry.fail_connection(home, device, connection, offline_error);
+            } else if let Some(endpoint) = registry.endpoints.get_mut(&key) {
+                endpoint.desktop = false;
             }
         } else {
             // A newer connection replaces an older one, which may be dead
@@ -1709,6 +1723,70 @@ fn online(home: &Path, device: &str) -> Option<(bool, bool, String, String)> {
         .endpoints
         .get(&(home.to_owned(), device.to_owned()))
         .map(|e| (e.terminal, e.desktop, e.name.clone(), e.os.clone()))
+}
+
+pub(crate) fn offers_screen(home: &Path, device: &str) -> bool {
+    online(home, device).is_some_and(|(_, desktop, ..)| desktop)
+}
+
+/// Only ask for a bot grant on a paired desktop that already offers its
+/// screen independently. Recheck when the owner answers.
+pub(crate) fn shared_screen(home: &Path, owner: &str, bot: &str, computer: &str) -> Result<String> {
+    let device = device_id(computer).ok_or_else(|| not_granted(computer, DESKTOP))?;
+    let name = device_row(home, owner, device)?
+        .ok_or_else(|| Error::new(4204, "This computer is no longer paired."))?;
+    common::bot_owner(home, owner, bot)?;
+    crate::device_access::require_custom(home, bot, computer)?;
+    if !computer_use_on(home, bot)? {
+        return Err(Error::new(
+            4302,
+            "Computer Use is off for this bot in Settings, Plugins.",
+        ));
+    }
+    // A second connection can withdraw sharing while the first stays open.
+    let config = configured(home)?.unwrap_or_default();
+    if config[computer]["shares_desktop"] != true
+        || !offers_screen(home, device)
+        || mobile_device(home, owner, device)?
+    {
+        return Err(Error::new(
+            4302,
+            format!(
+                "{name} is offline or isn't sharing its screen. Open Hexbot there and check Computer Use under Settings, Devices, Sharing."
+            ),
+        ));
+    }
+    if !config[computer][SCREEN].is_array() {
+        return Err(Error::new(
+            4302,
+            format!("Update Hexbot on {name} to share its screen separately from terminal access."),
+        ));
+    }
+    Ok(name)
+}
+
+/// Caller holds the dispatch gate. As in Settings, take the config writer
+/// before the Stop lock. Never wait for the writer while blocking Stop.
+pub(crate) fn grant_shared_screen(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    computer: &str,
+    epoch: u64,
+    still_stop: crate::computers::Check,
+) -> Result<()> {
+    let writer = common::config_writer()?;
+    let mut config = common::read_config(home)?;
+    shared_screen(home, owner, bot, computer)?;
+    let _crit = crate::computers::dispatch_critical(home);
+    still_stop()?;
+    if crate::computers::bot_delete_epoch(home, bot) != epoch
+        || !device_id(computer).is_some_and(|id| offers_screen(home, id))
+    {
+        return Err(not_granted(computer, DESKTOP));
+    }
+    assign(&mut config["computers"][computer][SCREEN], bot, true);
+    writer.write(home, &config)
 }
 /// Only the current connection knows the phone's calendar time zone.
 pub(crate) fn calendar_zone(home: &Path, computer: &str) -> Option<chrono_tz::Tz> {
@@ -3781,6 +3859,53 @@ pub async fn act(
     args: &Value,
 ) -> Result<Value> {
     act_checked(home, owner, bot, section, computer, mode, args, None).await
+}
+
+/// A one-time read never installs a grant, even temporarily. Send exactly
+/// the approved read with no input, follow-up capture or other app actions.
+pub(crate) async fn read_screen_once(
+    home: &Path,
+    owner: &str,
+    bot: &str,
+    computer: &str,
+    action: &str,
+    still_stop: crate::computers::Check,
+) -> Result<Value> {
+    let tool = match action {
+        "screenshot" => "computer_screenshot",
+        "windows" => "computer_window_list",
+        _ => return Err(not_granted(computer, DESKTOP)),
+    };
+    let lock = desktop_lock(home, computer);
+    let _turn = tokio::time::timeout(Duration::from_secs(120), lock.lock())
+        .await
+        .map_err(|_| Error::new(4209, "Another bot kept that computer busy. Try again."))?;
+    let policy: crate::computers::Check = {
+        let (home, owner, bot, computer) = (
+            home.to_owned(),
+            owner.to_owned(),
+            bot.to_owned(),
+            computer.to_owned(),
+        );
+        std::sync::Arc::new(move || shared_screen(&home, &owner, &bot, &computer).map(drop))
+    };
+    let result = desktop_send_checked(
+        home,
+        owner,
+        bot,
+        None,
+        computer,
+        None,
+        tool,
+        json!({}),
+        None,
+        Some(policy),
+        Some(still_stop),
+        false,
+        false,
+    )
+    .await?;
+    crate::native_tools::save_capture(home, bot, result)
 }
 
 /// Runs a desktop action on `computer`, revalidating approval mode, per-app

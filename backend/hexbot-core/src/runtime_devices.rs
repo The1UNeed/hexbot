@@ -146,6 +146,86 @@ pub(super) fn check_service(s: &Live, service: &str) -> Result<()> {
 }
 
 impl Runtime {
+    /// Return a single approved read, or continue through the normal desktop
+    /// checks when the owner gave the bot ongoing access.
+    pub(super) async fn request_screen(
+        &self,
+        s: &Live,
+        computer: &str,
+        args: &Value,
+        still_stop: crate::computers::Check,
+    ) -> Result<Option<Value>> {
+        // A concurrent request waits for the owner's first decision.
+        let _approval = s.screen_approval.lock().await;
+        still_stop()?;
+        check_service(s, machines::COMPUTER_USE)?;
+        if s.state
+            .lock()
+            .unwrap()
+            .approved_screens
+            .iter()
+            .any(|id| id == computer)
+        {
+            return Ok(None);
+        }
+        let epoch = crate::computers::bot_delete_epoch(&self.home, &s.bot);
+        let name = machines::shared_screen(&self.home, &s.owner, &s.bot, computer)?;
+        let device = machines::device_id(computer).unwrap_or_default();
+        let bot = self.bot_label(&s.bot);
+        let (action, ..) = crate::computers::translate(args)?;
+        let read = match action {
+            "screenshot" => "take a screenshot",
+            "windows" if args["capture_after"] != true => "list open windows",
+            _ => {
+                return Err(Error::new(
+                    4302,
+                    "Start with a screenshot of this computer to ask the user for screen access.",
+                ));
+            }
+        };
+        let card = json!({
+            "tool": machines::COMPUTER_USE, "computer": computer,
+            "title": "Screen access",
+            "reason": format!("Allow {bot} to {read} on {name} ({device:.8})? Allow once shares only this result. Always allow lets this bot see and control that screen until you revoke access in Devices. App approvals still apply except in Bypass. Terminal access stays unchanged."),
+            "choices": ["once", "always", "deny"]
+        });
+        let answer = self.ask_native(s, card, true).await?;
+        still_stop()?;
+        match answer.as_deref() {
+            Some("once") => machines::read_screen_once(
+                &self.home, &s.owner, &s.bot, computer, action, still_stop,
+            )
+            .await
+            .map(Some),
+            Some("always") => {
+                {
+                    let _gate = crate::computers::dispatch_gate(&self.home)
+                        .lock_owned()
+                        .await;
+                    machines::grant_shared_screen(
+                        &self.home, &s.owner, &s.bot, computer, epoch, still_stop,
+                    )?;
+                }
+                s.state
+                    .lock()
+                    .unwrap()
+                    .approved_screens
+                    .push(computer.to_owned());
+                machines::changed(&self.home, &s.owner);
+                machines::bots_changed(&self.home, &s.owner, &s.bot);
+                Ok(None)
+            }
+            _ => {
+                s.state
+                    .lock()
+                    .unwrap()
+                    .denied_services
+                    .push(machines::COMPUTER_USE.into());
+                Err(denied())
+            }
+        }
+    }
+
     /// The parent asks in its private chat. Only the sender may initiate a read.
     pub(super) async fn share_device_read(
         &self,
@@ -224,7 +304,20 @@ impl Runtime {
                     "preferred": item["preferred"] == true
                 }));
             }
-            result.push(json!({"id":id,"name":name,"online":online,"services":shares}));
+            let mut entry = json!({"id":id,"name":name,"online":online,"services":shares});
+            if s.own_chat
+                && let Some(device) = machines::device_id(&id)
+                && machines::offers_screen(&self.home, device)
+            {
+                let allowed = machines::has(&self.home, &s.bot, &id, machines::DESKTOP)?;
+                if allowed || machines::shared_screen(&self.home, &s.owner, &s.bot, &id).is_ok() {
+                    entry["screen"] = json!({
+                        "allowed": allowed,
+                        "computer_use": machines::computer_use_on(&self.home, &s.bot)?,
+                    });
+                }
+            }
+            result.push(entry);
         }
         #[cfg(unix)]
         let folders = super::folders::visible(&self.home, &s.bot)?;

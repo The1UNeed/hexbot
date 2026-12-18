@@ -161,6 +161,9 @@ struct State {
     /// are not silently auto-allowed.
     denied: Vec<Value>,
     denied_services: Vec<String>,
+    /// Paired screens the owner added from an approval during this turn.
+    /// The prompt and the default computer stay frozen until the next message.
+    approved_screens: Vec<String>,
     // Per sender and turn, keyed by recipient, device and service.
     denied_transfers: Vec<(String, String, String)>,
     read_device_data: bool,
@@ -359,6 +362,7 @@ impl State {
         self.approved.clear();
         self.denied.clear();
         self.denied_services.clear();
+        self.approved_screens.clear();
         self.denied_transfers.clear();
         self.read_device_data = false;
         std::mem::take(&mut self.reread)
@@ -657,6 +661,7 @@ struct Live {
     requests: Mutex<tokio::task::JoinSet<()>>,
     event_gate: Mutex<()>,
     attachment_gate: AsyncMutex<()>,
+    screen_approval: AsyncMutex<()>,
     recovery_gate: AsyncMutex<()>,
     /// Handles into input_queue, shared by every configuration replacement.
     /// Keeping these handles also lets per-process operations subscribe directly.
@@ -2005,6 +2010,7 @@ impl Runtime {
                 approved: Vec::new(),
                 denied: Vec::new(),
                 denied_services: Vec::new(),
+                approved_screens: Vec::new(),
                 denied_transfers: Vec::new(),
                 read_device_data: false,
                 display: VecDeque::new(),
@@ -2030,6 +2036,7 @@ impl Runtime {
             requests: Mutex::new(tokio::task::JoinSet::new()),
             event_gate: Mutex::new(()),
             attachment_gate: AsyncMutex::new(()),
+            screen_approval: AsyncMutex::new(()),
             recovery_gate: AsyncMutex::new(()),
             input_gate: input_queue.gate.clone(),
             input_waiters: input_queue.waiters.clone(),
@@ -2181,6 +2188,16 @@ impl Runtime {
         tools.extend(crate::native_tools::descriptors(&self.home, bot)?);
         if vault_tool::offered(&tools, &enabled, own && restricted.is_none(), overrides) {
             tools.push(vault_tool::descriptor());
+        }
+        // A private chat can ask for its first paired screen. Keep this
+        // independent of device availability and of eligibility for Vault.
+        if own
+            && restricted.is_none()
+            && overrides.is_none()
+            && !tools.iter().any(|t| t["name"] == "computer_use")
+            && crate::machines::computer_use_on(&self.home, bot)?
+        {
+            tools.push(crate::computers::descriptor());
         }
         // The primary bot looks after the others from its own sections only.
         if manages {
@@ -5397,7 +5414,17 @@ impl Runtime {
             return (false, None);
         };
         let Some(target) = step_computer(&list, capability, args) else {
-            return (false, None);
+            // Screen requests can name a paired device outside the prompt.
+            let device = args["computer"]
+                .as_str()
+                .filter(|_| capability == DESKTOP && s.own_chat)
+                .and_then(crate::machines::device_id)
+                .and_then(|id| {
+                    crate::machines::device_row(&self.home, &s.owner, id)
+                        .ok()
+                        .flatten()
+                });
+            return (false, device);
         };
         if target["id"] == VM {
             return (
@@ -5445,18 +5472,6 @@ impl Runtime {
             None => crate::machines::default_for(&frozen, crate::machines::DESKTOP)
                 .ok_or_else(|| Error::new(4302, "You have no computer with a desktop."))?,
         };
-        // One this section started with, and (checked next) one the bot has now.
-        if !frozen.as_array().is_some_and(|list| {
-            list.iter()
-                .any(|c| c["id"] == computer.as_str() && c[crate::machines::DESKTOP] == true)
-        }) {
-            return Err(Error::new(
-                4302,
-                format!(
-                    "You can't use the desktop of {computer} in this conversation. Your Computers list says what you may use."
-                ),
-            ));
-        }
         let mode = settings["approvalMode"]
             .as_str()
             .unwrap_or("manual")
@@ -5479,6 +5494,29 @@ impl Runtime {
                 Ok(())
             })
         };
+        device_tool::check_service(s, crate::machines::COMPUTER_USE)?;
+        // An explicitly named paired screen can be added by the owner in
+        // this chat. A revoked grant on a known screen still fails below.
+        if crate::machines::step_computer(&frozen, crate::machines::DESKTOP, args).is_none() {
+            if !s.own_chat
+                || crate::machines::device_id(&computer).is_none()
+                || !s.tools.iter().any(|t| t["name"] == "computer_use")
+            {
+                return Err(Error::new(
+                    4302,
+                    format!(
+                        "You can't use the desktop of {computer} in this conversation. Your Computers list says what you may use."
+                    ),
+                ));
+            }
+            if let Some(result) = self
+                .request_screen(s, &computer, args, still_stop.clone())
+                .await?
+            {
+                s.state.lock().unwrap().read_device_data = true;
+                return Ok(result);
+            }
+        }
         let mut needs = check().await?;
         if computer == crate::machines::VM {
             return crate::native_tools::computer_act(
@@ -5544,7 +5582,7 @@ impl Runtime {
             let (home, owner, stored) = (self.home.clone(), s.owner.clone(), s.stored.clone());
             move || approval_mode_at(&home, &owner, &stored)
         };
-        crate::machines::act_checked(
+        let result = crate::machines::act_checked(
             &self.home,
             &s.owner,
             &s.bot,
@@ -5554,7 +5592,18 @@ impl Runtime {
             args,
             Some(still_stop),
         )
-        .await
+        .await?;
+        if s.own_chat
+            && crate::machines::device_id(&computer).is_some()
+            && (result.get("screenshot_path").is_some()
+                || matches!(
+                    args["action"].as_str(),
+                    Some("screenshot" | "capture" | "windows" | "list_apps" | "list_windows")
+                ))
+        {
+            s.state.lock().unwrap().read_device_data = true;
+        }
+        Ok(result)
     }
     /// Ask the section owner about a daemon tool action, unless the mode is Bypass.
     async fn native_approval(&self, s: &Live, params: Value) -> Result<bool> {
@@ -5581,7 +5630,14 @@ impl Runtime {
         }
         let id = common::id();
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let mut payload = json!({"tool":params["tool"].as_str().unwrap_or("tool"),"command":params["toolCall"]["title"],"args":params});
+        let mut payload = json!({
+            "tool": params["tool"].as_str().unwrap_or("tool"),
+            "command": params["toolCall"]["title"].as_str().unwrap_or_default(),
+            "args": params
+        });
+        if let Some(title) = params["title"].as_str() {
+            payload["title"] = json!(title);
+        }
         if let Some(reason) = params["reason"].as_str() {
             payload["reason"] = json!(reason);
         }
