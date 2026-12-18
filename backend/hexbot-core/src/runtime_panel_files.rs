@@ -112,7 +112,7 @@ impl Runtime {
             .map_err(|e| Error::new(5200, e.to_string()))?
     }
 
-    /// `hexbot_share_file`: the bot hands the user one file it chose. Like a
+    /// `hexbot_share_file`: the bot hands the user the files it chose. Like a
     /// visual, the card lives in the call's own arguments; this checks that
     /// the file is one the chat can open, so a card never leads nowhere.
     pub(super) fn share_file(&self, s: &Live, args: &Value) -> Result<Value> {
@@ -122,7 +122,31 @@ impl Runtime {
                 "Files are shared only in your chat with the user. Name the file in your reply here.",
             ));
         }
-        let path = self.file_path(s, required(args, "path")?)?;
+        if args.get("paths").is_some() {
+            let paths = common::string_list(args, "paths")?;
+            if !args["path"].is_null() || paths.len() > 20 {
+                return Err(Error::new(
+                    4202,
+                    "Use path for one file or paths for up to 20.",
+                ));
+            }
+            // Cards appear only on success, after every file passed the same checks.
+            let files = paths
+                .iter()
+                .map(|path| self.shared_file(s, path))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(json!({"shared":true, "files":files}));
+        }
+        let mut file = self.shared_file(s, required(args, "path")?)?;
+        file["shared"] = json!(true);
+        file["note"] = json!(
+            "The user sees the file under your reply and can open or play it. Don't repeat its path or contents."
+        );
+        Ok(file)
+    }
+
+    fn shared_file(&self, s: &Live, value: &str) -> Result<Value> {
+        let path = self.file_path(s, value)?;
         let size = fs::metadata(&path)?.len();
         // The card opens through `read_payload`, which refuses larger files.
         if size > READ_LIMIT {
@@ -135,10 +159,8 @@ impl Runtime {
             ));
         }
         Ok(json!({
-            "shared": true,
             "name": path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
             "size": size,
-            "note": "The user sees the file under your reply and can open or play it. Don't repeat its path or contents.",
         }))
     }
 

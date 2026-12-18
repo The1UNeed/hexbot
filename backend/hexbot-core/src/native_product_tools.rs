@@ -73,9 +73,9 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
     ));
     tools.push(descriptor(
         "skill_view",
-        "Read a skill or a file inside it. Omit file_path to read SKILL.md and list supporting files.",
-        json!({ "name": { "type": "string" }, "file_path": { "type": "string" } }),
-        &["name"],
+        "Read SKILL.md and list supporting files. Pass name for one skill or names for up to five in one call. To read one supporting file, use name and file_path.",
+        json!({ "name": { "type": "string" }, "names": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5}, "file_path": { "type": "string" } }),
+        &[],
     ));
     if enabled.iter().any(|s| s == "skills") {
         tools.push(descriptor(
@@ -325,11 +325,6 @@ pub fn todo_context(home: &Path, session: &str) -> Result<Option<String>> {
 fn skill_rows(home: &Path, bot: &str) -> Result<Vec<Value>> {
     catalog::enabled_skills(home, bot)
 }
-fn find_skill(home: &Path, bot: &str, name: &str) -> Result<Value> {
-    Ok(json!(crate::skills::find_enabled_unlocked(
-        home, bot, name
-    )?))
-}
 fn list_skills(home: &Path, bot: &str, p: &Value) -> Result<Value> {
     let category = text(p, "category");
     let mut skills = skill_rows(home, bot)?
@@ -352,12 +347,42 @@ fn list_skills(home: &Path, bot: &str, p: &Value) -> Result<Value> {
 }
 fn view_skill(home: &Path, bot: &str, p: &Value) -> Result<Value> {
     let _guard = crate::skills::read_lock()?;
-    let row = find_skill(home, bot, common::required(p, "name")?)?;
-    let main = PathBuf::from(text(&row, "path"));
+    if p.get("names").is_some() {
+        let names = common::string_list(p, "names")?;
+        if names.len() > 5 || !p["name"].is_null() || !p["file_path"].is_null() {
+            return Err(Error::new(
+                4202,
+                "Use names alone for up to five skills, or name with an optional file_path.",
+            ));
+        }
+        let available = crate::skills::resolve_unlocked(home, Some(bot))?;
+        let mut skills = vec![];
+        let mut bytes = 0;
+        for name in names {
+            let row = available
+                .iter()
+                .find(|s| s.name == name && s.enabled)
+                .ok_or_else(|| Error::new(4302, format!("skill unavailable: {name}")))?;
+            let skill = read_skill(home, bot, &json!(row), "")?;
+            bytes += text(&skill, "content").len();
+            if bytes > 2 * 1024 * 1024 {
+                return Err(Error::new(
+                    4202,
+                    "Skills exceed 2 MiB together. Read fewer at once.",
+                ));
+            }
+            skills.push(skill);
+        }
+        return Ok(json!({"success":true,"skills":skills}));
+    }
+    let row = crate::skills::find_enabled_unlocked(home, bot, common::required(p, "name")?)?;
+    read_skill(home, bot, &json!(row), text(p, "file_path"))
+}
+fn read_skill(home: &Path, bot: &str, row: &Value, requested: &str) -> Result<Value> {
+    let main = PathBuf::from(text(row, "path"));
     let dir = main
         .parent()
         .ok_or_else(|| Error::new(4202, "invalid skill directory"))?;
-    let requested = text(p, "file_path");
     let path = if requested.is_empty() {
         main.clone()
     } else {

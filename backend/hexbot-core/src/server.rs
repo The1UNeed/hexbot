@@ -251,7 +251,8 @@ impl App {
                 | "hexbot.sections.delete"
                 | "hexbot.rooms.delete"
                 | "hexbot.rooms.remove_member"
-        ) {
+        ) || (method == "hexbot.rooms.update" && p.get("members").is_some())
+        {
             // A disconnected/cancelled RPC must not abandon retirement halfway
             // through Pi shutdown. This task owns closure, decision and rollback.
             let app = self.clone();
@@ -351,6 +352,32 @@ impl App {
                     .await
                     .map_err(|e| Error::new(5200, e.to_string()))??;
                 return Err(error);
+            }
+        }
+        if method == "hexbot.rooms.update" && p.get("members").is_some() {
+            let room = common::required(p, "id")?;
+            admission.push(
+                self.runtime
+                    .admission
+                    .pause(crate::admission::Scope::Room(room.into()))
+                    .await,
+            );
+            let current = rooms::get(&self.home, owner, room)?;
+            let wanted =
+                rooms::validate_update(&db::open(&self.home)?, owner, &current, p)?.unwrap();
+            let active = rooms::active_bots(&current);
+            let sessions = common::rows(
+                &db::open(&self.home)?,
+                "SELECT bot,stored_session_id FROM room_sessions WHERE room_id=?",
+                &[&room],
+            )?;
+            for session in sessions {
+                let bot = common::required(&session, "bot")?;
+                if active.iter().any(|b| b == bot) && !wanted.iter().any(|b| b == bot) {
+                    self.runtime
+                        .close_stored(owner, common::required(&session, "stored_session_id")?)
+                        .await?;
+                }
             }
         }
         let mut removed_sessions = Vec::new();
@@ -891,6 +918,20 @@ impl App {
             );
             self.rooms
                 .notify_admitted(owner, id, room_post.as_ref().unwrap())?;
+        }
+        if method == "hexbot.rooms.update"
+            && let Some(events) = result.as_object_mut().unwrap().remove("events")
+        {
+            for event in events.as_array().into_iter().flatten() {
+                self.events.emit(
+                    owner,
+                    None,
+                    "hexbot.rooms.event",
+                    json!({"room_id":p["id"],"event":event}),
+                );
+            }
+            self.events
+                .emit(owner, None, "hexbot.bots.changed", json!({}));
         }
         if matches!(
             method,

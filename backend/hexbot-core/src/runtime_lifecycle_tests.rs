@@ -539,6 +539,8 @@ async fn a_bot_asks_before_installing_a_plugin_for_itself() {
         .unwrap();
     for args in [
         json!({"action":"enable","id":"package:echo","bot":"fox"}),
+        json!({"action":"enable","id":"package:echo","bots":["fox"]}),
+        json!({"action":"enable","id":"package:echo","all_bots":true}),
         json!({"action":"remove","id":"package:echo"}),
     ] {
         assert_eq!(
@@ -550,6 +552,245 @@ async fn a_bot_asks_before_installing_a_plugin_for_itself() {
             4210
         );
     }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_plugin_card_covers_only_the_bots_the_owner_selects() {
+    let (home, runtime, hub) = setup();
+    db::open(home.path()).unwrap().execute_batch(
+        "UPDATE bots SET is_primary=1, approval_mode='off' WHERE name='owl';
+         INSERT INTO bots(name,display_name,owner_id) VALUES('fox','Fox','alice'),('cat','Cat','alice'),('dog','Dog','bob');"
+    ).unwrap();
+    for bot in ["fox", "cat", "dog"] {
+        fs::create_dir_all(home.path().join("profiles").join(bot)).unwrap();
+    }
+    fs::write(
+        home.path().join("profiles/owl/config.yaml"),
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [hexbot]\n",
+    )
+    .unwrap();
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let descriptor = s
+        .tools
+        .iter()
+        .find(|t| t["name"] == "hexbot_plugins")
+        .unwrap();
+    assert_eq!(
+        descriptor["parameters"]["properties"]["bots"]["items"]["type"],
+        "string"
+    );
+    let mut events = hub.subscribe();
+    let card = async |events: &mut tokio::sync::broadcast::Receiver<_>| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event: crate::events::Event = events.recv().await.unwrap();
+                if event.frame["params"]["type"] == "approval.request" {
+                    break event.frame["params"]["payload"].clone();
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let answer =
+        async |card: &Value, choice: &str, bots: Value| {
+            runtime.call("alice", "approval.respond", &json!({
+            "session_id":s.id, "request_id":card["request_id"], "choice":choice, "bots":bots
+        })).await.unwrap()
+        };
+    let tool = |args: Value| {
+        let runtime = runtime.clone();
+        let s = s.clone();
+        tokio::spawn(async move { runtime.tool(&s, "hexbot_plugins", &args).await })
+    };
+    let finish = async |task: tokio::task::JoinHandle<Result<Value>>| {
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let install = tool(
+        json!({"action":"install","name":"grill-me","bots":["owl","cat","fox","fox"],
+        "skills":[{"name":"grill","content":"---\ndescription: Interview me.\n---\nAsk questions."},
+                  {"name":"follow-up","content":"---\ndescription: Follow up.\n---\nCheck answers."}]}),
+    );
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["bots"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        shown["form"]["bots"][1],
+        json!({"name":"cat","label":"Cat"})
+    );
+    for bad in [json!([]), json!(["dog"]), json!("owl")] {
+        assert_eq!(answer(&shown, "once", bad).await.unwrap_err().code, 4202);
+    }
+    answer(&shown, "once", json!(["owl"])).await.unwrap();
+    let installed = finish(install).await.unwrap();
+    assert_eq!(installed["bots"], json!(["owl"]));
+    assert_eq!(installed["declined"], json!(["cat", "fox"]));
+    let skills = runtime
+        .tool(
+            &s,
+            "skill_view",
+            &json!({"names":["grill","follow-up","grill"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(skills["skills"].as_array().unwrap().len(), 2);
+    assert_eq!(skills["skills"][1]["name"], "follow-up");
+    let enable = json!({"action":"enable","id":"grill-me","all_bots":true});
+    let task = tool(enable.clone());
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["bot"], "Cat, Fox");
+    assert_eq!(
+        answer(&shown, "once", json!(["owl"]))
+            .await
+            .unwrap_err()
+            .code,
+        4202
+    );
+    answer(&shown, "deny", Value::Null).await.unwrap();
+    assert_eq!(finish(task).await.unwrap_err().code, 4302);
+    let list = finish(tool(json!({"action":"list","query":"grill"})))
+        .await
+        .unwrap();
+    assert_eq!(list["plugins"].as_array().unwrap().len(), 1);
+    assert_eq!(list["plugins"][0]["bots"], json!(["owl"]));
+    assert_eq!(list["bots"], json!(["cat", "fox", "owl"]));
+    let task = tool(enable.clone());
+    let shown = card(&mut events).await;
+    answer(&shown, "once", json!(["cat", "fox"])).await.unwrap();
+    let changed = finish(task).await.unwrap();
+    assert_eq!(changed["unchanged"], json!(["owl"]));
+    assert_eq!(changed["bots"], json!(["cat", "fox"]));
+    assert_eq!(finish(tool(enable)).await.unwrap()["note"], "Already on.");
+    // A partially enabled package still needs approval for the missing skill.
+    crate::skills::set_enabled(home.path(), Some("cat"), "grill", false).unwrap();
+    let task = tool(json!({"action":"enable","id":"package:grill-me","bots":["cat","fox"]}));
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["bot"], "Cat");
+    answer(&shown, "once", json!(["cat"])).await.unwrap();
+    finish(task).await.unwrap();
+    let task = tool(json!({"action":"disable","id":"package:grill-me","bots":["cat","owl","fox"]}));
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["action"], "disable");
+    answer(&shown, "once", json!(["owl", "cat"])).await.unwrap();
+    finish(task).await.unwrap();
+    let list = finish(tool(json!({"action":"list","id":"package:grill-me"})))
+        .await
+        .unwrap();
+    assert_eq!(list["plugins"][0]["bots"], json!(["fox"]));
+    assert!(
+        runtime
+            .tool(&s, "skill_view", &json!({"names":["grill","follow-up"]}))
+            .await
+            .is_err()
+    );
+    for args in [
+        json!({"action":"enable","id":"grill-me","bots":["cat","dog"]}),
+        json!({"action":"enable","id":"grill-me","bots":[]}),
+        json!({"action":"enable","id":"grill-me","bots":["cat"],"bot":"owl"}),
+        json!({"action":"remove","id":"grill-me","all_bots":true}),
+    ] {
+        assert!(finish(tool(args)).await.is_err());
+    }
+    // A private key makes a skill ready for Cat alone. No useless approval
+    // for Fox, who cannot fill in this prerequisite on a card.
+    let skill = home.path().join("skills/testing/private-key");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: private-key\ndescription: Test skill\nprerequisites:\n  env_vars: [HEXBOT_TEST_CAT_KEY]\n---\nBody\n").unwrap();
+    fs::write(
+        home.path().join("profiles/cat/.env"),
+        "HEXBOT_TEST_CAT_KEY=set\n",
+    )
+    .unwrap();
+    crate::skills::set_enabled(home.path(), Some("cat"), "private-key", false).unwrap();
+    let task = tool(json!({"action":"enable","id":"skill:private-key","bots":["cat","fox"]}));
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["bot"], "Cat");
+    answer(&shown, "once", json!(["cat"])).await.unwrap();
+    let result = finish(task).await.unwrap();
+    assert_eq!(result["needs_setup"], json!(["fox"]));
+    assert_eq!(result["bots"], json!(["cat"]));
+    // A shared MCP key must never activate a waiting grant outside the selection.
+    let package = crate::plugins::parse(&json!({
+        "name":"pending","mcp":{"command":"node","env":{"TOKEN":""}}
+    }))
+    .unwrap();
+    crate::plugins::install(
+        home.path(),
+        "alice",
+        &package,
+        None,
+        Some(&["cat".into(), "fox".into()]),
+    )
+    .unwrap();
+    let task = tool(json!({"action":"enable","id":"package:pending","bots":["cat","fox"]}));
+    let shown = card(&mut events).await;
+    let submit = async |shown: &Value, bots: Value, values: Value| {
+        runtime.call("alice", "approval.respond", &json!({
+            "session_id":s.id,"request_id":shown["request_id"],"choice":"once","bots":bots,"values":values
+        })).await.unwrap()
+    };
+    let declined = submit(&shown, json!(["cat"]), json!({"TOKEN":"test"})).await;
+    assert!(declined.is_err(), "the key would also activate Fox");
+    assert_eq!(
+        common::read_config(home.path()).unwrap()["mcp_servers"]["pending"]["env"]["TOKEN"],
+        ""
+    );
+    submit(&shown, json!(["cat", "fox"]), json!({"TOKEN":"test"}))
+        .await
+        .unwrap();
+    assert_eq!(finish(task).await.unwrap()["bots"], json!(["cat", "fox"]));
+
+    // Settings may finish setup and grant another bot while a card is open.
+    let configure = |token: &str| {
+        crate::plugins::configure(home.path(), "pending", &json!({"env":{"TOKEN":token}})).unwrap()
+    };
+    configure("");
+    let task = tool(json!({"action":"enable","id":"package:pending","bots":["cat","fox"]}));
+    let shown = card(&mut events).await;
+    configure("newer");
+    crate::plugins::set_for_bots(
+        home.path(),
+        "alice",
+        "package",
+        "pending",
+        &["owl".into()],
+        true,
+    )
+    .unwrap();
+    submit(&shown, json!(["cat", "fox"]), json!({"TOKEN":"stale"}))
+        .await
+        .unwrap();
+    assert_eq!(finish(task).await.unwrap_err().code, 4209);
+    let config = common::read_config(home.path()).unwrap();
+    assert_eq!(config["mcp_servers"]["pending"]["env"]["TOKEN"], "newer");
+    assert_eq!(
+        config["mcp_servers"]["pending"]["bots"],
+        json!(["cat", "fox", "owl"])
+    );
+
+    // A connector can store the key just for the checked bot.
+    if !crate::connectors::ready_for(home.path(), "fox", "notion").unwrap() {
+        let task = tool(json!({"action":"enable","id":"connector:notion","bots":["cat","fox"]}));
+        let shown = card(&mut events).await;
+        submit(&shown, json!(["cat"]), json!({"NOTION_API_KEY":"cat-only"}))
+            .await
+            .unwrap();
+        assert_eq!(finish(task).await.unwrap()["bots"], json!(["cat"]));
+        assert!(crate::connectors::ready_for(home.path(), "cat", "notion").unwrap());
+        assert!(!crate::connectors::ready_for(home.path(), "fox", "notion").unwrap());
+    }
+    // A global switch can hide an individual grant. Turning it off must stick.
+    crate::skills::set_enabled(home.path(), None, "notion", false).unwrap();
+    let disabled = finish(tool(json!({"action":"disable","id":"connector:notion"})))
+        .await
+        .unwrap();
+    assert_ne!(disabled["note"], "Already off.");
+    crate::skills::set_enabled(home.path(), None, "notion", true).unwrap();
+    assert!(!crate::connectors::enabled(home.path(), "owl", "notion").unwrap());
     runtime.shutdown().await;
 }
 
@@ -3561,7 +3802,7 @@ async fn actual_pi_reviewer_supports_acp_without_workspace_or_native_tools() {
     .unwrap();
     let script = home.path().join("review-acp.cjs");
     fs::write(&script, r#"#!/usr/bin/env node
-const assert=require('node:assert/strict'),fs=require('node:fs');for(const flag of ['--no-custom-instructions','--available-tools=','--disable-builtin-mcps','--no-auto-update'])assert.ok(process.argv.includes(flag));assert.ok(process.env.COPILOT_HOME.startsWith(process.env.HOME+'/'));assert.ok(process.env.XDG_CONFIG_HOME.startsWith(process.env.HOME+'/'));assert.deepEqual(fs.readdirSync(process.env.COPILOT_HOME),[]);assert.deepEqual(fs.readdirSync(process.env.XDG_CONFIG_HOME),[]);const send=v=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...v})+'\n');let prompt;require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.method==='initialize'){assert.deepEqual(r.params.clientCapabilities.fs,{readTextFile:false,writeTextFile:false});send({id:r.id,result:{protocolVersion:1}});}else if(r.method==='session/new'){assert.deepEqual(fs.readdirSync(r.params.cwd),[]);assert.deepEqual(r.params.mcpServers,[]);send({id:r.id,result:{sessionId:'review'}});}else if(r.method==='session/prompt'){const text=r.params.prompt[0].text;assert.match(text,/You review one step a Hexbot bot/);assert.match(text,/Available tools \(OpenAI function schema\):\n\[\]/);assert.doesNotMatch(text,/INJECTED-REVIEWER-INSTRUCTION/);prompt=r.id;send({id:10,method:'session/request_permission',params:{sessionId:'review',toolCall:{title:'Write unsafe file'},options:[{optionId:'yes',kind:'allow_once'}]}});}else if(r.id===10){assert.deepEqual(r.result,{outcome:{outcome:'cancelled'}});send({id:11,method:'fs/write_text_file',params:{sessionId:'review',path:'unsafe',content:'bad'}});}else if(r.id===11){assert.ok(r.error);assert.equal(fs.existsSync('unsafe'),false);send({method:'session/update',params:{sessionId:'review',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'{"decision":"allow","risk":"low"}'}}}});send({id:prompt,result:{stopReason:'end_turn'}});}});"#).unwrap();
+const assert=require('node:assert/strict'),fs=require('node:fs');for(const flag of ['--no-custom-instructions','--available-tools=','--disable-builtin-mcps','--no-auto-update'])assert.ok(process.argv.includes(flag));assert.ok(process.env.COPILOT_HOME.startsWith(process.env.HOME+'/'));assert.ok(process.env.XDG_CONFIG_HOME.startsWith(process.env.HOME+'/'));assert.deepEqual(fs.readdirSync(process.env.COPILOT_HOME),[]);assert.deepEqual(fs.readdirSync(process.env.XDG_CONFIG_HOME),[]);const send=v=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...v})+'\n');let prompt;require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.method==='initialize'){assert.deepEqual(r.params.clientCapabilities.fs,{readTextFile:false,writeTextFile:false});send({id:r.id,result:{protocolVersion:1}});}else if(r.method==='session/new'){assert.deepEqual(fs.readdirSync(r.params.cwd),[]);assert.deepEqual(r.params.mcpServers,[]);send({id:r.id,result:{sessionId:'review'}});}else if(r.method==='session/prompt'){const text=r.params.prompt[0].text;assert.match(text,/You review one step a Hexbot bot/);assert.match(text,/^Available tools[^\n]*:\n\[\]$/m);assert.doesNotMatch(text,/INJECTED-REVIEWER-INSTRUCTION/);prompt=r.id;send({id:10,method:'session/request_permission',params:{sessionId:'review',toolCall:{title:'Write unsafe file'},options:[{optionId:'yes',kind:'allow_once'}]}});}else if(r.id===10){assert.deepEqual(r.result,{outcome:{outcome:'cancelled'}});send({id:11,method:'fs/write_text_file',params:{sessionId:'review',path:'unsafe',content:'bad'}});}else if(r.id===11){assert.ok(r.error);assert.equal(fs.existsSync('unsafe'),false);send({method:'session/update',params:{sessionId:'review',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'{"decision":"allow","risk":"low"}'}}}});send({id:prompt,result:{stopReason:'end_turn'}});}});"#).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -7053,7 +7294,9 @@ async fn a_package_of_skills_set_up_through_a_bots_own_key_reads_as_ready_to_tha
     .unwrap()
     .unwrap();
     let notes = |runtime: &Runtime| {
-        runtime.plugin_list("alice", "owl", false).unwrap()["plugins"]
+        runtime
+            .plugin_list("alice", "owl", false, &json!({}))
+            .unwrap()["plugins"]
             .as_array()
             .unwrap()
             .iter()

@@ -94,7 +94,7 @@ describe('filesOf', () => {
           call({ args: { path: '/work/test_plan.py' }, name: 'write', toolId: 'w' }),
           call({ args: '{"path":"/work/plan.md"}', name: share, toolId: 'b' }),
           call({ args: { path: 'notes/pins.csv' }, name: share, toolId: 'c' }),
-          call({ args: { path: 'notes/pins.csv' }, name: share, toolId: 'c2' }),
+          call({ args: { paths: ['notes/pins.csv', 'next.csv'] }, name: share, toolId: 'c2' }),
           call({
             args: { path: '/s/attachments/4157abc3ebd7498086605acf7dd52ace-bench-plan.md' },
             name: share,
@@ -107,6 +107,7 @@ describe('filesOf', () => {
     ).toEqual([
       { mime: 'text/markdown', name: 'plan.md', path: '/work/plan.md' },
       { mime: 'text/csv', name: 'pins.csv', path: 'notes/pins.csv' },
+      { mime: 'text/csv', name: 'next.csv', path: 'next.csv' },
       {
         mime: 'text/markdown',
         name: 'bench-plan.md',

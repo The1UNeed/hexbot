@@ -329,14 +329,26 @@ function signInCard(
 function pluginCard(tool: CardTool, args: Fields): SettledCard | null {
   const action = args.action
 
-  if (action !== 'install' && action !== 'enable' && action !== 'setup') {
+  const group = Array.isArray(args.bots) || args.all_bots === true
+
+  if (
+    action !== 'install' &&
+    action !== 'enable' &&
+    action !== 'setup' &&
+    !(group && action === 'disable')
+  ) {
     return null
   }
 
   const result = tool.status === 'ok' ? output(tool.result) : null
 
   // Turning on a plugin that already was shows no card.
-  const done = Boolean(result && typeof result.plugin === 'string' && result.note !== 'Already on.')
+  const done = Boolean(
+    result &&
+    typeof result.plugin === 'string' &&
+    result.note !== 'Already on.' &&
+    result.note !== 'Already off.'
+  )
 
   const failed = agreedThenFailed(tool)
 
@@ -356,7 +368,7 @@ function pluginCard(tool: CardTool, args: Fields): SettledCard | null {
     ...(failed && { failed: true as const }),
     form: {
       action,
-      bot: text(args.bot),
+      bot: group ? strings(result?.bots ?? args.bots).join(', ') : text(args.bot),
       ...(action === 'install' &&
         text(args.description) && { description: text(args.description) }),
       fields: [],

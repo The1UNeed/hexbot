@@ -59,6 +59,36 @@ describe('plugin card', () => {
     expect(useTranscripts.getState().bySession['s-1']!.approvals[0]!.form).toEqual(notion)
   })
 
+  it('asks once to turn a plugin off for the selected bots', async () => {
+    const form: PluginForm = {
+      ...notion,
+      action: 'disable',
+      fields: [],
+      other: true,
+      bot: 'Math, English',
+      bots: [
+        { name: 'math', label: 'Math' },
+        { name: 'en', label: 'English' }
+      ]
+    }
+
+    render(<ApprovalCard approval={cardFor(form)} />)
+    expect(screen.getByRole('button', { name: 'Turn off for 2 bots' })).toBeEnabled()
+    const english = screen.getByRole('checkbox', { name: 'English' })
+    expect(english).toBeChecked()
+    fireEvent.click(english)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Math' }))
+    expect(screen.getByRole('button', { name: 'Turn off for 0 bots' })).toBeDisabled()
+    fireEvent.click(english)
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off for 1 bot' }))
+    await waitFor(() => expect(approvalRespond).toHaveBeenCalledTimes(1))
+    expect(approvalRespond).toHaveBeenCalledWith('s-1', 'ap-1', 'once', {
+      bots: ['en'],
+      provider: null,
+      values: {}
+    })
+  })
+
   it('sets a plugin up behind Connect and sends the key with the answer only', async () => {
     const { rerender } = render(<ApprovalCard approval={cardFor(notion)} />)
 

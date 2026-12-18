@@ -360,6 +360,10 @@ export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
     }
 
     case 'hexbot_share_file': {
+      if (Array.isArray(args.paths) && args.paths.length > 1) {
+        return { object: `${args.paths.length} files`, verb: 'Sharing' }
+      }
+
       const path = text(args.path) || context
 
       return { object: path ? short(baseName(path)) : 'a file', verb: 'Sharing' }
@@ -372,6 +376,10 @@ export function stepLabel(step: WorkStep, service?: null | string): WorkLabel {
     }
 
     case 'skill_view': {
+      if (Array.isArray(args.names) && args.names.length > 1) {
+        return { object: `${args.names.length} skills`, verb: 'Reading' }
+      }
+
       const name = text(args.name) || context
 
       return { object: name ? `the ${short(name)} skill` : 'a skill', verb: 'Reading' }

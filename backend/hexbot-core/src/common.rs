@@ -36,6 +36,33 @@ pub fn required<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::new(4200, format!("missing parameter: {key}")))
 }
+/// A tool's explicit list, in request order. A malformed or empty list
+/// must never silently fall back to a single target or to every target.
+pub(crate) fn string_list(p: &Value, key: &str) -> Result<Vec<String>> {
+    let invalid = || {
+        Error::new(
+            4202,
+            format!("{key} must be a non-empty array of non-empty strings"),
+        )
+    };
+    let items = p[key]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(invalid)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for item in items {
+        let name = item
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(invalid)?;
+        if seen.insert(name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 pub fn identifier(value: &str) -> Result<()> {
     if value.is_empty()
         || matches!(value, "." | "..")
@@ -88,6 +115,24 @@ pub fn owner(home: &Path, caller: &str, owner: &str) -> Result<()> {
     user(home, caller)?;
     if caller != owner {
         return Err(Error::new(4302, "not the owner"));
+    }
+    Ok(())
+}
+/// Check a whole selection against one roster on the caller's connection.
+pub(crate) fn owned_bots(conn: &rusqlite::Connection, caller: &str) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare("SELECT name FROM bots WHERE owner_id=? ORDER BY name")?
+        .query_map([caller], |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?)
+}
+pub(crate) fn check_bot_targets(
+    conn: &rusqlite::Connection,
+    caller: &str,
+    targets: &[String],
+) -> Result<()> {
+    let own = owned_bots(conn, caller)?;
+    if let Some(bot) = targets.iter().find(|bot| own.binary_search(bot).is_err()) {
+        return Err(Error::new(4205, format!("bot not found: {bot}")));
     }
     Ok(())
 }

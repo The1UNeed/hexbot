@@ -285,6 +285,26 @@ it('divides the chat between days and after quiet spells, not between quick mess
   for (const minutes of [2, 12, 30]) expect(screen.queryByText(formatDayDivider(at(minutes)))).toBeNull()
 })
 
+it('turns a plugin off for the checked bots in one answer', async () => {
+  const onApprove = vi.fn()
+  const items: ChatItem[] = [{
+    kind: 'approval', id: 'batch', request: {
+      requestId: 'batch', choices: ['once', 'deny'],
+      form: {
+        kind: 'plugin', action: 'disable', id: 'skill:pdf', name: 'pdf', bot: 'Math, English',
+        bots: [{ name: 'math', label: 'Math' }, { name: 'en', label: 'English' }], fields: []
+      }
+    }
+  }]
+  render(createElement(ChatScreen, { title: 'HexBot', items, onSend: vi.fn(), onApprove }))
+  fireEvent.click(screen.getByText('Math'))
+  const buttons = screen.getByTestId('plugin-batch').querySelectorAll('button')
+  expect(buttons).toHaveLength(2)
+  await act(async () => { fireEvent.click(buttons[0]!) })
+  expect(onApprove).toHaveBeenCalledTimes(1)
+  expect(onApprove.mock.calls[0]).toContainEqual({ bots: ['en'], provider: null, values: {} })
+})
+
 it('shows a plugin card and a sign-in card in the chat, folded until opened', () => {
   const approval = (id: string, form: NonNullable<Extract<ChatItem, { kind: 'approval' }>['request']['form']>): ChatItem => ({
     kind: 'approval', id, request: { requestId: id, choices: ['once', 'deny'], form }

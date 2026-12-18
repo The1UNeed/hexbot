@@ -153,6 +153,8 @@ Notices such as "Waiting on you", a stopped turn, tools that did not connect or 
 
 ## Files beside the chat
 
+A bot can share several files together in one reply. Each file opens separately.
+
 In the web and desktop apps, choose the panel button at the top right of a bot's chat to open its files beside it. With none open yet, it shows **Recent**: the files you attached, the ones the bot shared or edited, and the ones you opened beside this chat before on this device, newest first. Choose one to open it in that tab. Choose **+** beside the tabs to see Recent again; a file already open says **Open**. Choose the bot's name above the chat to see its details instead; your open files stay open, and the panel button brings them back. A Markdown file with a table or picture reads formatted, as the chat shows it; choose **Markdown** to edit it. On the phone, the files button at the top of a bot's chat shows the same list, and a file opens on its own card.
 
 ## Search a chat

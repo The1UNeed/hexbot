@@ -158,6 +158,8 @@ A bot that needs a service it can't reach yet can find an MCP server for it and 
 
 A bot can also ask to turn on a plugin that is off for it, which shows the same card with **Turn on**, and turn one off for itself without asking. Your primary bot can do all of this for any of your bots from its own chat, and remove packages, always asking first.
 
+Try asking your primary bot to “Turn on grill-me for Math, English and Biology” or “Turn off grill-me for all my bots”. One card lists the bots whose access would change. Deselect any you want to leave alone, then approve once. **Not now** leaves everyone’s access unchanged. Bots you add later keep their own settings. A connector key entered here is saved only for the selected bots. An MCP server shares one key. If saving it would activate access for other bots, review the server in **Settings**, then **Plugins** first.
+
 When a plugin needs a key, such as a Notion API key or an MCP server's token, the bot shows a **Connect** card instead of sending you to Settings. Choose **Connect** and paste the key. The card shows **Saved**: Hexbot keeps the key as Settings, Plugins would, tests the plugin, and the bot tells you whether it works. Where a connector has several providers, such as web search, the card lets you pick one. What you type goes from your app to the daemon; it never appears in the conversation, in the bot's history, or in what is sent to the model provider. **Get one** opens the page where the service hands out keys.
 
 ## Choose skills

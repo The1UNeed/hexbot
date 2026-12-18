@@ -109,7 +109,7 @@ test('a bot thread frozen before clarify took to is told once where its question
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
-  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion'}]]) {
+  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion', bots:['owl','fox']}], ['hexbot_plugins', {action: 'disable', id: 'skill:pdf', all_bots:true}]]) {
     const denial = await nested(tool, input);
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
@@ -121,6 +121,7 @@ test('a card comes only from the bot\'s own call, never from code', async t => {
   // Reading stays open to code, and the bot's own call shows its card.
   assert.equal(await nested('hexbot_mail', {action: 'search'}), undefined);
   assert.equal(await nested('hexbot_plugins', {action: 'list'}), undefined);
+  assert.equal(await nested('hexbot_plugins', {action: 'disable', id: 'skill:pdf'}), undefined);
   assert.equal(await f.handlers.tool_call({toolName: 'hexbot_mail', input: {action: 'draft'}, toolCallId: 'own'}, f.ctx), undefined);
 });
 test('case cannot disguise credential or host configuration paths on case-insensitive file systems', {skip: process.platform !== 'darwin'}, async t => {

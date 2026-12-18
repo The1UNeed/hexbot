@@ -132,7 +132,8 @@ function showsCard(tool: string, input: any): boolean {
   return tool === 'clarify'
     || ((tool === 'hexbot_mail' || tool === 'hexbot_messages') && action === 'draft')
     || ((tool === 'hexbot_vault' || tool === 'hexbot_passwords') && action === 'ask')
-    || (tool === 'hexbot_plugins' && ['install', 'enable', 'setup'].includes(action));
+    || (tool === 'hexbot_plugins' && (['install', 'enable', 'setup', 'remove'].includes(action)
+      || (action === 'disable' && Boolean(input.bot || input.bots || input.all_bots))));
 }
 
 export default function hexbot(pi: any) {

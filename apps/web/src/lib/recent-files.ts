@@ -11,7 +11,7 @@ import { baseName, mimeOf } from './media'
 /** The bot's tools that change a file; the file they name is one of the chat's. */
 export const FILE_TOOLS = new Set(['edit', 'patch', 'write', 'write_file'])
 
-/** The tool a bot calls to hand the user a file; its `path` argument names it. */
+/** The tool a bot calls to hand the user a file; it accepts path or paths. */
 export const SHARE_FILE_TOOL = 'hexbot_share_file'
 
 /** How a file came up: you attached it, the bot shared or changed it, or you opened it. */
@@ -82,23 +82,30 @@ export function toolFiles(
       return []
     }
 
-    const args = parse(tool.args) as { file_path?: unknown; path?: unknown } | null
-    const path = typeof args?.path === 'string' ? args.path : args?.file_path
+    const args = parse(tool.args) as { file_path?: unknown; path?: unknown; paths?: unknown } | null
+    const one = typeof args?.path === 'string' ? args.path : args?.file_path
+    const paths: unknown[] = shared && Array.isArray(args?.paths) ? args.paths : [one]
 
-    if (
-      typeof path !== 'string' ||
-      !path.trim() ||
-      (!shared && !ABSOLUTE.test(path)) ||
-      seen.has(path)
-    ) {
-      return []
-    }
+    return paths.flatMap(path => {
+      if (
+        typeof path !== 'string' ||
+        !path.trim() ||
+        (!shared && !ABSOLUTE.test(path)) ||
+        seen.has(path)
+      ) {
+        return []
+      }
 
-    seen.add(path)
+      seen.add(path)
 
-    return [{ path, source: shared ? ('shared' as const) : ('written' as const) }]
+      return [{ path, source: shared ? ('shared' as const) : ('written' as const) }]
+    })
   })
 }
+
+/** Only explicit shares belong in the chat, even when a write came first. */
+export const sharedPaths = (tools: readonly ToolLike[] = []) =>
+  toolFiles(tools.filter(tool => tool.name === SHARE_FILE_TOOL)).map(file => file.path)
 
 const keyOf = (file: Pick<ChatFile, 'name' | 'path' | 'url'>) => file.path ?? file.url ?? file.name
 

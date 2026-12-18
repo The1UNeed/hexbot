@@ -1491,12 +1491,13 @@ describe('sharedFiles', () => {
       sharedFiles([
         tool('a', 'write', '/work/make_audiobook.py'),
         tool('b', 'hexbot_share_file', '/work/chapter-1.mp3'),
-        tool('c', 'hexbot_share_file', '/work/chapter-1.mp3'),
+        { ...tool('c', 'hexbot_share_file', ''), args: { paths: ['/work/chapter-1.mp3', '/work/chapter-2.mp3'] } },
         tool('d', 'hexbot_share_file', '/s/attachments/4157abc3ebd7498086605acf7dd52ace-notes.md'),
         tool('e', 'hexbot_share_file', '/work/missing.md', 'error')
       ])
     ).toEqual([
       { name: 'chapter-1.mp3', path: '/work/chapter-1.mp3' },
+      { name: 'chapter-2.mp3', path: '/work/chapter-2.mp3' },
       { name: 'notes.md', path: '/s/attachments/4157abc3ebd7498086605acf7dd52ace-notes.md' }
     ])
   })

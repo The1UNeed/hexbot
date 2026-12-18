@@ -18,12 +18,12 @@ pub(super) const GUIDANCE: &str = r###"
 
 # Primary bot
 You also look after the user's Hexbot, from your own chat only:
-- hexbot_bots: list, create, change and delete bots. Check the list first; it also shows the providers the user has connected and the default model from Settings. Give a new bot a clear purpose, a soul for it, and only the tools it needs. A bot runs only on a connected provider, never one you assume. A new bot without a model takes the default from Settings when it is on the bot's provider; when it is not, there is none, or the user wants another, ask which provider and model to use before creating. Tell the user what changed when you edit another bot's soul.
+- hexbot_bots: list, create, change and delete bots. Use list when you need handles or model choices. It shows the providers the user has connected and the default model from Settings. Give a new bot a clear purpose, a soul for it, and only the tools it needs. A bot runs only on a connected provider, never one you assume. A new bot without a model takes the default from Settings when it is on the bot's provider; when it is not, there is none, or the user wants another, ask which provider and model to use before creating. Tell the user what changed when you edit another bot's soul.
 - hexbot_rooms: rooms and their members.
-- hexbot_jobs: scheduled work for any bot.
-- hexbot_settings: settings, skills and connectors.
-- hexbot_plugins with bot: install plugins for any bot, turn them on or off, remove packages.
-Always ask first before deleting a bot, room or job, changing an approval mode or working folder, or changing settings. Do the rest when the user asks. You never see keys: when a plugin needs one, call hexbot_plugins setup to show the user a card."###;
+- hexbot_jobs: omit bot on list to see scheduled work for every bot in one call.
+- hexbot_settings: settings and global skill switches.
+- hexbot_plugins: list includes all bot handles and access. For a group, install, enable or disable once with bots (e.g. ["owl","fox"]) or all_bots:true. One card lets the user choose. Never ask again for bots they excluded. Remove uninstalls a package for everyone.
+The tools ask for approval before deleting a bot, room or job, changing an approval mode or working folder, or changing settings. Do not ask for the same confirmation in chat. You never see keys: when a plugin needs one, call hexbot_plugins setup to show the user a card."###;
 
 const BOT_FIELDS: &[&str] = &[
     "name",
@@ -84,12 +84,13 @@ pub(super) fn descriptors() -> Vec<Value> {
         json!({
             "name": "hexbot_bots",
             "label": "Bots",
-            "description": "List, read, create, change and delete the user's bots. list also returns providers, the ones the user has connected, and default_model from Settings. get returns a bot's soul. create needs name (lowercase letters, digits, - or _) and display_name; without a model it takes the default model from Settings when that is on its provider, or no provider is given, and is refused otherwise, so ask the user. update changes only the fields given; tools and skills replace the whole list. Deleting a bot, or setting approval_mode or workdir, asks the user first.",
+            "description": "List, read, create, change and delete the user's bots. list with include_persona returns all souls in one call. list also returns providers, the ones the user has connected, and default_model from Settings. get returns a bot's soul. create needs name (lowercase letters, digits, - or _) and display_name; without a model it takes the default model from Settings when that is on its provider, or no provider is given, and is refused otherwise, so ask the user. update changes only the fields given; tools and skills replace the whole list. Deleting a bot, or setting approval_mode or workdir, asks the user first.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "create", "update", "delete"] },
                     "name": { "type": "string", "description": "The bot's handle" },
+                    "include_persona": { "type": "boolean", "description": "Include souls in list only when needed." },
                     "display_name": { "type": "string" },
                     "title": { "type": "string", "description": "A few words on what the bot is for" },
                     "description": { "type": "string", "description": "One line other bots read: what the bot looks after for the user and so would know. While it is blank, Hexbot writes one" },
@@ -113,14 +114,14 @@ pub(super) fn descriptors() -> Vec<Value> {
         json!({
             "name": "hexbot_rooms",
             "label": "Rooms",
-            "description": "List, read, create and change the user's rooms. create needs name and members (bot handles). Removing a room's last bot deletes the room. Deleting a room, or setting its approval_mode, asks the user first.",
+            "description": "List, read, create and change the user's rooms. create needs name and members (bot handles). On update, members replaces all bot members at once. Use add_member or remove_member for one change. Removing the last bot deletes the room. Deleting a room, or setting its approval_mode, asks the user first.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "create", "update", "add_member", "remove_member", "archive", "unarchive", "delete"] },
                     "id": { "type": "string", "description": "The room's id" },
                     "name": { "type": "string" },
-                    "members": strings,
+                    "members": {"type":"array", "items":{"type":"string"}, "minItems":1, "description":"Complete set of bot handles for create or update. Omit to keep current members."},
                     "main_bot": { "type": "string", "description": "The bot that answers when nobody is mentioned; an empty string removes it" },
                     "bot": { "type": "string", "description": "With add_member and remove_member" },
                     "approval_mode": { "type": "string", "enum": ["inherit", "manual", "smart", "off"], "description": "inherit follows each bot and Settings; smart is Auto; off is Bypass" },
@@ -132,11 +133,11 @@ pub(super) fn descriptors() -> Vec<Value> {
         json!({
             "name": "hexbot_jobs",
             "label": "Scheduled jobs",
-            "description": "Create and manage scheduled jobs for any of the user's bots. Actions: create, list, update, pause, resume, remove, run. Each job runs as that bot in a fresh session and saves its output locally. When you create one, tell the user what you scheduled, for which bot, and when it first runs. With notify on, the default, each run's result is posted in that bot's chat and notifies the user; set notify to false when the user asks for no notifications, and say nothing about the job unless they ask. Removing a job, or setting its workdir, asks the user first.",
+            "description": "List scheduled jobs across all bots in one call, or pass bot to filter. Changes require bot. create needs schedule and prompt. For update, pause, resume, remove or run supply job_id. Each job runs as that bot in a fresh session and saves its output locally. When you create one, tell the user what you scheduled, for which bot, and when it first runs. With notify on, the default, each run's result is posted in that bot's chat and notifies the user; set notify to false when the user asks for no notifications, and say nothing about the job unless they ask. Removing a job, or setting its workdir, asks the user first.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "The bot whose jobs these are" },
+                    "bot": { "type": "string", "description": "Bot handle. Omit for list across all bots." },
                     "action": { "type": "string", "enum": ["create", "list", "update", "pause", "resume", "remove", "run"] },
                     "job_id": { "type": "string" },
                     "prompt": { "type": "string" },
@@ -150,13 +151,13 @@ pub(super) fn descriptors() -> Vec<Value> {
                     "reasoning_effort": { "type": "string" },
                     "notify": { "type": "boolean", "description": "Post each run's result in the bot's chat and notify the user. Defaults to true when you create a job." }
                 },
-                "required": ["bot", "action"]
+                "required": ["action"]
             }
         }),
         json!({
             "name": "hexbot_settings",
             "label": "Settings",
-            "description": "Read and change Hexbot's settings. get returns them. set changes settings given in patch. skill turns an installed skill on or off in Settings, Skills; a bot that turned it off in its own settings keeps it off, so use hexbot_bots update skills for one bot. connector turns a connector that is already set up on or off for one bot. Every change asks the user first.",
+            "description": "Read and change Hexbot's settings. get returns them. set changes settings given in patch. skill changes the global switch for an installed skill. connector changes one configured connector for one bot. Prefer hexbot_plugins for access to skills and connectors, with bots for a group. Every change asks the user first.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -418,7 +419,7 @@ impl Runtime {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|b| compact_bot(b, false))
+                    .map(|b| compact_bot(b, args["include_persona"] == true))
                     .collect::<Vec<_>>();
                 let providers = self.connected_providers(owner).await?;
                 let settings = self
@@ -449,7 +450,12 @@ impl Runtime {
                         patch[key] = Value::Null;
                     }
                 }
-                self.choose_model(owner, action, &mut patch).await?;
+                if action == "create"
+                    || patch.get("provider").is_some()
+                    || patch.get("model").is_some()
+                {
+                    self.choose_model(owner, action, &mut patch).await?;
+                }
                 if ["approval_mode", "workdir"]
                     .iter()
                     .any(|k| patch.get(*k).is_some())
@@ -526,7 +532,6 @@ impl Runtime {
                     patch.as_object_mut().unwrap().remove("id");
                 } else {
                     required(&patch, "id")?;
-                    patch.as_object_mut().unwrap().remove("members");
                 }
                 // A room's mode governs every bot's sandbox in it, so it asks like a bot's.
                 if let Some(mode) = patch["approval_mode"].as_str() {
@@ -610,6 +615,14 @@ impl Runtime {
                 self.dispatch(owner, "hexbot.rooms.delete", json!({"id":room}))
                     .await
             }
+            ("hexbot_jobs", "list") => {
+                self.dispatch(
+                    owner,
+                    "hexbot.jobs.list",
+                    pick(args, &["bot", "include_disabled"]),
+                )
+                .await
+            }
             ("hexbot_jobs", _) => {
                 let bot = required(args, "bot")?;
                 common::bot_owner(&self.home, owner, bot)?;
@@ -618,11 +631,7 @@ impl Runtime {
                     self.confirm(s, name, format!("Remove {bot}'s scheduled job {job}"), args)
                         .await?;
                 }
-                if ![
-                    "create", "list", "update", "pause", "resume", "remove", "run",
-                ]
-                .contains(&action)
-                {
+                if !["create", "update", "pause", "resume", "remove", "run"].contains(&action) {
                     return Err(Error::new(
                         4202,
                         format!("unknown action for {name}: {action}"),
@@ -672,12 +681,15 @@ impl Runtime {
                 }
                 // A model choice lands with its provider's id, whatever name the bot used.
                 let mut patch = patch.clone();
+                let mut providers = None;
                 for key in ["default_model", "fallback_model", "review_model"] {
                     if let Some(choice) = patch.get(key).and_then(Value::as_str).map(str::to_owned)
                     {
                         let (provider, model) = choice.split_once('/').unwrap_or((&choice, ""));
-                        let id =
-                            check_connected(&self.connected_providers(owner).await?, provider)?;
+                        if providers.is_none() {
+                            providers = Some(self.connected_providers(owner).await?);
+                        }
+                        let id = check_connected(providers.as_deref().unwrap(), provider)?;
                         if !model.is_empty() {
                             patch.insert(key.into(), json!(format!("{id}/{model}")));
                         }

@@ -1,13 +1,13 @@
 //! `hexbot_plugins`: a bot sees the plugins and asks for one it lacks.
 //! Installing a plugin or turning one on always asks the user, even in
 //! Bypass, and a scheduled job or a check-in, which nobody watches, cannot.
-//! A package a bot installs is on for that bot only. The primary bot, in its
-//! own chat, does the same for any bot and removes packages.
+//! In its own chat the primary bot can ask once for several bots and remove packages.
 //!
 //! Each of these asks with a plugin card in the chat, which also takes the
 //! keys a plugin still needs: what the user types there goes to the waiting
 //! tool only and is saved as Settings, Plugins saves it. The bot never sees it.
 use super::*;
+use crate::plugins::{self, includes, ready_for_bot};
 
 pub(super) const NAME: &str = "hexbot_plugins";
 
@@ -18,18 +18,18 @@ const SECTIONS: &[(&str, &str)] = &[
     ("packages", "package"),
 ];
 
-pub(super) fn descriptor() -> Value {
+pub(super) fn descriptor(primary: bool) -> Value {
     let strings = json!({"type":"array","items":{"type":"string"}});
-    json!({
+    let mut tool = json!({
         "name": NAME,
         "label": "Plugins",
-        "description": "See and add plugins: connectors (services Hexbot supports), MCP servers, skills, and packages. list shows every plugin and whether it is on for you; ids look like skill:pdf or package:github. install adds a package, an MCP server and the skills that explain it, or skills alone, and turns it on for you once its keys are filled in. enable turns a plugin on for you; disable turns it off. Installing and enabling always show the user a card to approve first, where they can also enter the keys the plugin needs. setup shows the user a card to enter a plugin's keys, such as an API key or token: when a plugin is not ready, call setup straight away, without asking first. What the user types is saved for their bots and never reaches you. Never ask the user to paste a key in the chat. Read the mcp skill before installing an MCP server, skill-creator before writing skills, and skill-installer before installing someone else's. A connector brings its own skills: enabling it gives you them. The primary bot, in its own chat, can pass bot to act for another bot, and remove a package for every bot.",
+        "description": "Manage your connectors, MCP servers, skills and packages. list shows availability. install adds a package (MCP server and/or skills). enable or disable changes access. install and enable ask the user on a card that also takes missing keys. Use setup to fix keys directly. Never ask for keys in chat. Read mcp before installing a server, skill-creator before writing skills, skill-installer before installing others' skills.",
         "parameters": {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list", "install", "enable", "setup", "disable", "remove"] },
-                "id": { "type": "string", "description": "With enable, setup, disable or remove: the plugin's id from list" },
-                "bot": { "type": "string", "description": "Primary bot only: the bot to act for. Defaults to you." },
+                "action": { "type": "string", "enum": ["list", "install", "enable", "setup", "disable"] },
+                "id": { "type": "string", "description": "Plugin id (skill:pdf, package:github, connector:notion) or a unique name. Required for enable, disable, setup and remove. Optional filter for list." },
+                "query": { "type": "string", "description": "Filter list by name, id or included skill." },
                 "name": { "type": "string", "description": "With install: the package's name, lowercase letters, digits, - or _" },
                 "description": { "type": "string", "description": "With install: what the package is for, in one line" },
                 "mcp": {
@@ -58,7 +58,22 @@ pub(super) fn descriptor() -> Value {
             },
             "required": ["action"]
         }
-    })
+    });
+    if primary {
+        let fields = &mut tool["parameters"]["properties"];
+        fields["action"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("remove"));
+        fields["bot"] = json!({"type":"string","description":"One bot handle. Defaults to you."});
+        fields["bots"] = json!({"type":"array","items":{"type":"string"},"minItems":1,"description":"For install, enable or disable, send all target handles together for one approval. Other bots keep their access."});
+        fields["all_bots"] = json!({"type":"boolean","description":"Instead of bot or bots, target every current bot in one request."});
+        tool["description"] = json!(format!(
+            "{} list includes all bot handles and each plugin's grants. Use bots or all_bots for a group, never one call per bot. remove uninstalls a package for everyone.",
+            tool["description"].as_str().unwrap()
+        ));
+    }
+    tool
 }
 
 /// `kind:id` as the bot sees it, split back.
@@ -73,13 +88,64 @@ fn split(id: &str) -> Result<(&str, &str)> {
         })
 }
 
-fn bots_of(row: &Value) -> Vec<String> {
-    row["bots"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.as_str().map(str::to_owned))
+/// The only bot handles the user can approve are those on this card.
+/// Older clients show the full list in the single-bot field.
+fn card_targets(home: &Path, owner: &str, targets: &[String], form: &mut Value) -> Result<String> {
+    let labels = db::open(home)?
+        .prepare("SELECT name,COALESCE(NULLIF(display_name,''),name) FROM bots WHERE owner_id=?")?
+        .query_map([owner], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<HashMap<_, _>, _>>()?;
+    let mut names = Vec::new();
+    let mut bots = Vec::new();
+    for name in targets {
+        let label = labels
+            .get(name)
+            .ok_or_else(|| Error::new(4205, format!("bot not found: {name}")))?;
+        let label = if labels.values().filter(|other| *other == label).count() > 1 {
+            format!("{label} (@{name})")
+        } else {
+            label.clone()
+        };
+        bots.push(json!({"name":name, "label":label}));
+        names.push(label);
+    }
+    let whom = names.join(", ");
+    form["bot"] = json!(whom);
+    form["other"] = json!(true);
+    form["bots"] = json!(bots);
+    Ok(whom)
+}
+
+fn approved(targets: &[String], answer: &Value) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|b| !answer["bots"].is_array() || includes(answer, "bots", b))
+        .cloned()
         .collect()
+}
+
+fn batch_result(
+    mut result: Value,
+    targets: &[String],
+    selected: &[String],
+    unchanged: &[String],
+) -> Value {
+    result["bots"] = json!(selected);
+    result["unchanged"] = json!(unchanged);
+    let skipped = targets
+        .iter()
+        .filter(|bot| !selected.contains(bot))
+        .collect::<Vec<_>>();
+    if !skipped.is_empty() {
+        result["declined"] = json!(skipped);
+        result["note"] = json!(format!(
+            "{} Leave declined bots unchanged. Do not ask again.",
+            result["note"].as_str().unwrap_or("")
+        ));
+    }
+    result
 }
 
 impl Runtime {
@@ -111,25 +177,57 @@ impl Runtime {
             == Some(s.bot.as_str())
             && !self.session_settings(s)?["job"].is_string()
             && shows_visuals(&self.home, &s.stored)?;
-        let target = match args["bot"].as_str().filter(|b| !b.is_empty()) {
-            Some(bot) if bot != s.bot => {
-                if !primary {
-                    return Err(Error::new(
-                        4210,
-                        "Only the primary bot manages plugins for other bots, from its own chat. Tell the user to ask it there, or to use Settings, Plugins.",
-                    ));
-                }
-                common::bot_owner(&self.home, &s.owner, bot)?;
-                bot.to_owned()
-            }
-            _ => s.bot.clone(),
-        };
-        let own = target == s.bot;
-        let whom = self.bot_label(&target);
         let owner = s.owner.as_str();
         let action = required(args, "action")?;
+        if !args["all_bots"].is_null() && !args["all_bots"].is_boolean() {
+            return Err(Error::new(4202, "all_bots must be a boolean."));
+        }
+        let batch = args.get("bots").is_some() || args["all_bots"] == true;
+        let target = match args.get("bot") {
+            None | Some(Value::Null) => s.bot.as_str(),
+            Some(_) => required(args, "bot")?,
+        };
+        if !primary && (batch || target != s.bot) {
+            return Err(Error::new(
+                4210,
+                "Only the primary bot manages plugins for other bots, from its own chat. Tell the user to ask it there, or to use Settings, Plugins.",
+            ));
+        }
+        if batch
+            && (!matches!(action, "install" | "enable" | "disable")
+                || !args["bot"].is_null()
+                || (args["all_bots"] == true && args.get("bots").is_some()))
+        {
+            return Err(Error::new(
+                4202,
+                "Use only one of bot, bots or all_bots. Groups are for install, enable and disable.",
+            ));
+        }
+        let targets = if args["all_bots"] == true {
+            plugins::own_bots(&self.home, owner)?
+        } else if batch {
+            common::string_list(args, "bots")?
+        } else {
+            vec![target.to_owned()]
+        };
+        if targets.is_empty() {
+            return Err(Error::new(4202, "Choose at least one bot."));
+        }
+        if args["all_bots"] != true && (batch || target != s.bot) {
+            plugins::check_targets(&self.home, owner, &targets)?;
+        }
+        if action == "list" {
+            return self.plugin_list(owner, target, primary, args);
+        }
+        let own = target == s.bot;
+        let whom = if batch {
+            String::new()
+        } else {
+            self.bot_label(target)
+        };
+        let lookup =
+            || self.lookup_plugin(owner, (!batch).then_some(target), required(args, "id")?);
         match action {
-            "list" => self.plugin_list(owner, &target, primary),
             "install" => {
                 let package = crate::plugins::parse(args)?;
                 // The daemon fills `${NAME}` from stored keys when a server
@@ -145,7 +243,7 @@ impl Runtime {
                     ));
                 }
                 let full = format!("package:{}", package.name);
-                let form = json!({
+                let mut form = json!({
                     "kind": "plugin",
                     "action": "install",
                     "id": full,
@@ -157,6 +255,11 @@ impl Runtime {
                     "run": package.server.as_ref().map(runs).unwrap_or_default(),
                     "fields": package.server.as_ref().map(|server| server_fields(server, false)).unwrap_or_default(),
                 });
+                let whom = if batch {
+                    card_targets(&self.home, owner, &targets, &mut form)?
+                } else {
+                    whom
+                };
                 let answer = self
                     .ask_card(
                         s,
@@ -169,76 +272,141 @@ impl Runtime {
                         form.clone(),
                     )
                     .await?;
-                crate::plugins::install(
-                    &self.home,
-                    owner,
-                    &package,
-                    Some(&s.bot),
-                    Some(std::slice::from_ref(&target)),
-                )?;
-                self.save_keys(owner, &target, &form, &answer).await?;
+                let selected = approved(&targets, &answer);
+                plugins::check_targets(&self.home, owner, &selected)?;
+                plugins::install(&self.home, owner, &package, Some(&s.bot), Some(&selected))?;
+                self.save_keys(owner, &selected, &form, &answer).await?;
                 self.plugins_changed(owner);
-                let plugin = crate::plugins::find_for(
+                let plugin = plugins::find_for(
                     &self.home,
                     owner,
                     "package",
                     &package.name,
-                    Some(&target),
+                    Some(&selected[0]),
                 )?;
-                Ok(json!({
+                let mut result = json!({
                     "plugin": full,
                     "name": package.name,
                     "on": plugin["enabled_for_bot"],
                     "note": after_change(&plugin, &full, own, &package.skills.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()),
-                }))
+                });
+                if batch {
+                    let waiting = selected
+                        .iter()
+                        .filter(|b| !includes(&plugin, "bots", b))
+                        .collect::<Vec<_>>();
+                    result["on"] = json!(waiting.is_empty());
+                    result["waiting"] = json!(waiting);
+                    result["note"] = json!(if waiting.is_empty() {
+                        "Installed. Available from each selected bot's next message."
+                    } else {
+                        "Installed. Bots in waiting still need setup."
+                    });
+                    result = batch_result(result, &targets, &selected, &[]);
+                }
+                Ok(result)
             }
             "enable" | "disable" => {
-                let full = required(args, "id")?;
+                let (full, plugin) = lookup()?;
+                let full = full.as_str();
                 let (kind, id) = split(full)?;
                 let on = action == "enable";
-                let plugin = crate::plugins::find(&self.home, owner, kind, id)?;
-                let was = bots_of(&plugin).contains(&target);
-                // A package counts as on when any part is, so only other kinds
-                // can be fully on already; a disable always runs.
-                if on && was && kind != "package" {
-                    return Ok(json!({"plugin": full, "on": true, "note": "Already on."}));
+                let (targets, unchanged): (Vec<_>, Vec<_>) = targets.into_iter().partition(|b| {
+                    let given = includes(&plugin, "bots", b);
+                    if on {
+                        !given || includes(&plugin, "partial_bots", b)
+                    } else {
+                        given || includes(&plugin, "waiting_bots", b)
+                    }
+                });
+                if targets.is_empty() {
+                    let result = json!({"plugin":full, "on":on, "note":if on {"Already on."} else {"Already off."}});
+                    return Ok(if batch {
+                        batch_result(result, &[], &[], &unchanged)
+                    } else {
+                        result
+                    });
                 }
                 if on {
                     needs_sign_in(&plugin)?;
                 }
-                let title = format!(
-                    "{} the plugin {} for {whom}",
-                    if on { "Turn on" } else { "Turn off" },
-                    plugin["name"].as_str().unwrap_or(id)
-                );
-                // Turning one on asks with its card, which takes the keys it
-                // still needs. Turning one off for yourself takes nothing new.
-                if on {
-                    let mut form = self.plugin_form(owner, &target, &whom, full, "enable")?;
-                    form["other"] = json!(!own);
-                    let answer = self.ask_card(s, agreed, title, form.clone()).await?;
-                    self.save_keys(owner, &target, &form, &answer).await?;
-                } else if !own {
-                    self.ask_plugin(s, title, args).await?;
+                let name = plugin["name"].as_str().unwrap_or(id);
+                let mut form = self.plugin_form(&plugin, &whom, full, action)?;
+                // The card can collect a missing key once. If setup requires
+                // Settings, offer only the bots that can actually use it.
+                let can_configure = form["fields"].as_array().is_some_and(|v| !v.is_empty());
+                if on && can_configure && server(kind, id).is_some() {
+                    // A server has one shared key. A grant outside the card
+                    // cannot be approved here, even by an older client.
+                    if plugin["waiting_bots"].as_array().is_some_and(|waiting| {
+                        waiting.iter().any(|b| !targets.iter().any(|t| b == t))
+                    }) {
+                        return Err(Error::new(
+                            4209,
+                            "This key would also turn on the server for other bots. Review its access in Settings, Plugins first.",
+                        ));
+                    }
+                    form["waiting_bots"] = plugin["waiting_bots"].clone();
                 }
-                // Read again after the user answered: only this bot changes.
-                // A plugin still missing its keys reaches no bot yet.
+                let (targets, needs_setup): (Vec<_>, Vec<_>) = targets
+                    .into_iter()
+                    .partition(|b| !on || can_configure || ready_for_bot(&plugin, b));
+                if targets.is_empty() {
+                    return Err(Error::new(
+                        4209,
+                        format!(
+                            "Finish setting up {name} in Settings, Plugins for {}.",
+                            needs_setup.join(", ")
+                        ),
+                    ));
+                }
+                form["other"] = json!(!own);
+                let whom = if batch {
+                    card_targets(&self.home, owner, &targets, &mut form)?
+                } else {
+                    whom
+                };
+                let verb = if on { "Turn on" } else { "Turn off" };
+                let title = format!("{verb} the plugin {name} for {whom}");
+                let selected = if on || batch {
+                    let answer = self.ask_card(s, agreed, title, form.clone()).await?;
+                    let selected = approved(&targets, &answer);
+                    if on {
+                        self.save_keys(owner, &selected, &form, &answer).await?;
+                    }
+                    selected
+                } else {
+                    if !own {
+                        self.ask_plugin(s, title, args).await?;
+                    }
+                    targets.clone()
+                };
                 {
                     let _gate = crate::computers::dispatch_gate(&self.home)
                         .lock_owned()
                         .await;
-                    crate::plugins::set_for_bot(&self.home, owner, kind, id, &target, on).map_err(
+                    plugins::set_for_bots(&self.home, owner, kind, id, &selected, on).map_err(
                         |e| match e.code {
-                            4209 => Error::new(
-                                4209,
-                                format!("{} Call setup with id {full}, so the user can finish it on a card.", e.message),
-                            ),
+                            4209 => Error::new(4209, format!("{} Call setup with id {full}, so the user can finish it on a card.", e.message)),
                             _ => e,
                         },
                     )?;
                 }
                 self.plugins_changed(owner);
-                let plugin = crate::plugins::find_for(&self.home, owner, kind, id, Some(&target))?;
+                if batch {
+                    let mut result = json!({
+                        "plugin": full, "name": name, "on": on,
+                        "note": "Applies from each selected bot's next message."
+                    });
+                    if !needs_setup.is_empty() {
+                        result["needs_setup"] = json!(needs_setup);
+                        result["note"] = json!(
+                            "Changed access only for the selected bots. Bots in needs_setup need Settings, Plugins first."
+                        );
+                    }
+                    return Ok(batch_result(result, &targets, &selected, &unchanged));
+                }
+                let plugin = plugins::find_for(&self.home, owner, kind, id, Some(target))?;
                 let skills = plugin["skills"]
                     .as_array()
                     .into_iter()
@@ -247,18 +415,17 @@ impl Runtime {
                     .chain((kind == "skill").then(|| id.to_owned()))
                     .collect::<Vec<_>>();
                 Ok(json!({
-                    "plugin": full,
-                    "name": plugin["name"].as_str().unwrap_or(id),
-                    "on": on,
+                    "plugin": full, "name": name, "on": on,
                     "note": if on { after_change(&plugin, full, own, &skills) } else { "Off from the next message.".into() },
                 }))
             }
             "setup" => {
-                let full = required(args, "id")?;
+                let (full, plugin) = lookup()?;
+                let full = full.as_str();
                 let (kind, id) = split(full)?;
                 let settings = self.session_settings(s)?;
-                needs_sign_in(&crate::plugins::find(&self.home, owner, kind, id)?)?;
-                let mut form = self.plugin_form(owner, &target, &whom, full, "setup")?;
+                needs_sign_in(&plugin)?;
+                let mut form = self.plugin_form(&plugin, &whom, full, "setup")?;
                 form["other"] = json!(!own);
                 let name = form["name"].as_str().unwrap_or(id).to_owned();
                 if form["fields"].as_array().is_none_or(Vec::is_empty) {
@@ -280,9 +447,9 @@ impl Runtime {
                 let answer = self
                     .ask_card(s, agreed, format!("Set up {name}"), form.clone())
                     .await?;
-                let test = self.save_keys(owner, &target, &form, &answer).await?;
+                let test = self.save_keys(owner, &targets, &form, &answer).await?;
                 self.plugins_changed(owner);
-                let plugin = crate::plugins::find_for(&self.home, owner, kind, id, Some(&target))?;
+                let plugin = crate::plugins::find_for(&self.home, owner, kind, id, Some(target))?;
                 let note = match test.as_ref().filter(|t| t["ok"] != true) {
                     Some(test) => format!(
                         "Saved, but the test failed: {}. Tell the user, and call setup again if they want to fix it.",
@@ -307,15 +474,14 @@ impl Runtime {
                         "Only the primary bot removes plugins, from its own chat. Use disable to turn one off for you.",
                     ));
                 }
-                let full = required(args, "id")?;
-                let (kind, id) = split(full)?;
+                let (full, plugin) = lookup()?;
+                let (kind, id) = split(&full)?;
                 if kind != "package" {
                     return Err(Error::new(
                         4202,
                         "Only packages are removed here. Ask the user to remove other plugins in Settings, Plugins.",
                     ));
                 }
-                let plugin = crate::plugins::find(&self.home, owner, kind, id)?;
                 self.ask_plugin(
                     s,
                     format!(
@@ -337,10 +503,65 @@ impl Runtime {
         }
     }
 
+    /// A short name works when it identifies exactly one installed plugin.
+    fn lookup_plugin(&self, owner: &str, bot: Option<&str>, id: &str) -> Result<(String, Value)> {
+        if let Ok((kind, key)) = split(id) {
+            let row = plugins::find_for(&self.home, owner, kind, key, bot)?;
+            if row["source"] != "bot" {
+                return Ok((id.to_owned(), row));
+            }
+            return Err(Error::new(4213, "Use skill_manage for private skills."));
+        }
+        let listed = plugins::list(&self.home, owner, bot)?;
+        let mut matches = Vec::new();
+        for (section, kind) in SECTIONS {
+            for row in listed[*section].as_array().into_iter().flatten() {
+                let key = row["id"].as_str().unwrap_or("");
+                if row["source"] != "bot"
+                    && (key.eq_ignore_ascii_case(id)
+                        || row["name"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(id)))
+                {
+                    matches.push((format!("{kind}:{key}"), row));
+                }
+            }
+        }
+        match matches.as_slice() {
+            [(full, row)] => Ok((full.clone(), (*row).clone())),
+            [] => Err(Error::new(
+                4213,
+                format!("Unknown plugin {id}. Use list with query to find its id."),
+            )),
+            _ => {
+                let ids = matches
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(Error::new(4202, format!("Choose a plugin id: {ids}")))
+            }
+        }
+    }
+
     /// Every plugin as a bot reads it: no keys, values, addresses or other
     /// bots' state unless it looks after them.
-    pub(super) fn plugin_list(&self, owner: &str, bot: &str, every_bot: bool) -> Result<Value> {
-        let listed = crate::plugins::list(&self.home, owner, Some(bot))?;
+    pub(super) fn plugin_list(
+        &self,
+        owner: &str,
+        bot: &str,
+        every_bot: bool,
+        args: &Value,
+    ) -> Result<Value> {
+        let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let listed = if let Some(id) = args["id"].as_str() {
+            let (full, row) = self.lookup_plugin(owner, Some(bot), id)?;
+            let (kind, _) = split(&full)?;
+            let section = SECTIONS.iter().find(|(_, k)| *k == kind).unwrap().0;
+            json!({(section): [row]})
+        } else {
+            plugins::list(&self.home, owner, Some(bot))?
+        };
         let config = common::read_config(&self.home)?;
         let mut plugins = vec![];
         for (section, kind) in SECTIONS {
@@ -358,16 +579,12 @@ impl Runtime {
                     Some(server) => config["mcp_servers"][server]["description"].clone(),
                     None => p["description"].clone(),
                 };
-                // Ready for this bot: a package of skills can be, through its own `.env`.
-                let ready = p["ready"] != false
-                    || p["ready_bots"]
-                        .as_array()
-                        .is_some_and(|bots| bots.iter().any(|b| b == bot));
+                let ready = ready_for_bot(p, bot);
                 let mut row = json!({
                     "id": format!("{kind}:{id}"),
                     "name": p["name"],
                     "description": description.as_str().unwrap_or(""),
-                    "on": bots_of(p).iter().any(|b| b == bot),
+                    "on": includes(p, "bots", bot),
                     "ready": ready,
                 });
                 if let Some(text) = p["state_text"]
@@ -381,37 +598,36 @@ impl Runtime {
                     row["skills"] =
                         json!(skills.iter().map(|s| s["name"].clone()).collect::<Vec<_>>());
                 }
+                if !query.is_empty()
+                    && !["id", "name", "skills"]
+                        .iter()
+                        .any(|key| row[*key].to_string().to_lowercase().contains(&query))
+                {
+                    continue;
+                }
                 if every_bot {
                     row["bots"] = p["bots"].clone();
+                    for key in ["partial_bots", "waiting_bots"] {
+                        if p[key].as_array().is_some_and(|v| !v.is_empty()) {
+                            row[key] = p[key].clone();
+                        }
+                    }
                 }
                 plugins.push(row);
             }
         }
         let mut out = json!({"plugins": plugins});
         if every_bot {
-            out["bots"] = json!(
-                db::open(&self.home)?
-                    .prepare("SELECT name FROM bots WHERE owner_id=? ORDER BY name")?
-                    .query_map([owner], |r| r.get::<_, String>(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?
-            );
+            out["bots"] = json!(plugins::own_bots(&self.home, owner)?);
         }
         Ok(out)
     }
 
     /// The card for a plugin that exists: what it is, and with setup, or
     /// when it is not ready, the keys the user can enter on it.
-    fn plugin_form(
-        &self,
-        owner: &str,
-        bot: &str,
-        whom: &str,
-        full: &str,
-        action: &str,
-    ) -> Result<Value> {
+    fn plugin_form(&self, plugin: &Value, whom: &str, full: &str, action: &str) -> Result<Value> {
         let (kind, id) = split(full)?;
         let setup = action == "setup";
-        let plugin = crate::plugins::find_for(&self.home, owner, kind, id, Some(bot))?;
         let config = common::read_config(&self.home)?;
         let mut form = json!({
             "kind": "plugin",
@@ -423,6 +639,12 @@ impl Runtime {
             "bot": whom,
             "fields": [],
         });
+        if action == "disable" {
+            if let Some(name) = server(kind, id) {
+                form["description"] = config["mcp_servers"][name]["description"].clone();
+            }
+            return Ok(form);
+        }
         if let Some(name) = server(kind, id) {
             let entry = &config["mcp_servers"][name];
             // As list shows it: a server's own description only, never its address.
@@ -484,7 +706,7 @@ impl Runtime {
         let Some(answer) = self.ask_native(s, request, true).await? else {
             return Err(Error::new(
                 4302,
-                "The user said no. Leave it, and ask what they would like instead.",
+                "The user said no. Leave access unchanged and do not ask again.",
             ));
         };
         agreed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -496,10 +718,11 @@ impl Runtime {
     async fn save_keys(
         &self,
         owner: &str,
-        bot: &str,
+        bots: &[String],
         form: &Value,
         answer: &Value,
     ) -> Result<Option<Value>> {
+        let bot = &bots[0];
         let (kind, id) = split(form["id"].as_str().unwrap_or(""))?;
         let setup = form["action"] == "setup";
         let values = answer["values"].as_object().cloned().unwrap_or_default();
@@ -509,7 +732,12 @@ impl Runtime {
         if fields.is_empty() || (values.is_empty() && !setup && !chosen) {
             return Ok(None);
         }
+        plugins::check_targets(&self.home, owner, bots)?;
         let Some(name) = server(kind, id) else {
+            if !setup {
+                crate::connectors::save_card_values(&self.home, id, bots, answer)?;
+                return Ok(None);
+            }
             let result = crate::connectors::call(
                 &self.home,
                 owner,
@@ -534,7 +762,12 @@ impl Runtime {
                     change[field["place"].as_str().unwrap_or("env")][key] = value.clone();
                 }
             }
-            crate::plugins::configure(&self.home, name, &change)?;
+            {
+                let _gate = crate::computers::dispatch_gate(&self.home)
+                    .lock_owned()
+                    .await;
+                plugins::configure_for(&self.home, name, &change, (!setup).then_some(bots))?;
+            }
             crate::connectors::drop_sessions(&self.home, name).await;
         }
         if !setup {
@@ -556,7 +789,7 @@ impl Runtime {
         if !self.ask_approval(s, request, true).await? {
             return Err(Error::new(
                 4302,
-                "The user said no. Leave it, and ask what they would like instead.",
+                "The user said no. Leave access unchanged and do not ask again.",
             ));
         }
         Ok(())
@@ -679,7 +912,34 @@ pub(super) fn answer(form: &Value, p: &Value) -> Result<Value> {
             ));
         }
     }
-    Ok(json!({"values": values, "provider": provider}))
+    let mut answer = json!({"values": values, "provider": provider});
+    if let Some(offered) = form["bots"].as_array() {
+        // A client without the picker shows every name and approves the whole list.
+        let all = json!(offered.iter().map(|b| &b["name"]).collect::<Vec<_>>());
+        let selected = p.get("bots").unwrap_or(&all);
+        if selected.as_array().is_none_or(|bots| {
+            bots.is_empty()
+                || bots
+                    .iter()
+                    .any(|name| !offered.iter().any(|b| b["name"] == *name))
+        }) {
+            return Err(Error::new(4202, "Choose one or more bots from this card."));
+        }
+        if form["waiting_bots"].as_array().is_some_and(|waiting| {
+            waiting
+                .iter()
+                .any(|b| !selected.as_array().unwrap().contains(b))
+        }) {
+            return Err(Error::new(
+                4202,
+                "This server shares one key. Select all bots waiting for it or change access in Settings, Plugins.",
+            ));
+        }
+        answer["bots"] = selected.clone();
+    } else if p.get("bots").is_some() {
+        return Err(Error::new(4202, "This card is for one bot."));
+    }
+    Ok(answer)
 }
 
 /// A Google or Microsoft connector is connected by signing in, which only
@@ -740,6 +1000,9 @@ fn after_change(plugin: &Value, id: &str, own: bool, skills: &[String]) -> Strin
     };
     if own && !skills.is_empty() {
         note.push_str(&format!(" Read {} with skill_view now.", skills.join(", ")));
+        if skills.len() > 1 {
+            note.push_str(" Use names to read up to five at once.");
+        }
     }
     if plugin["state"] == "error" {
         note.push_str(&format!(

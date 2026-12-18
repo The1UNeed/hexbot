@@ -154,9 +154,12 @@ the same on both apps.
 - **Plugins** are what bots can use: connectors (a service such as Gmail,
   Notion or web search), MCP servers, and skills. The user chooses which
   bots get each installation on the daemon. Installing
-  or turning one on always asks the user, even in Bypass. Setting up a
-  connector saves and tests it in one step, and needs only the fields it
-  cannot work without: SearXNG with no URL runs on the daemon's computer.
+  or turning one on always asks the user, even in Bypass. When the primary
+  bot changes access for several bots, show one card per plugin. List only
+  the bots whose access would change. The user can deselect any of them
+  before approving. Freeze that list when asking, even for “all bots”.
+  Setting up a connector saves and tests it in one step. Ask only for
+  the fields it needs. SearXNG with no URL runs on the daemon's computer.
   What the test found stays on screen until the user clicks Done; an edit
   returns to the test.
 - **Devices** shows the daemon computer, the bots’ shared Linux desktop
@@ -292,6 +295,9 @@ the same on both apps.
   own chat only it can manage bots, rooms, jobs and settings; deleting
   anything and changing settings, approval modes or working folders always
   ask, even in Bypass. Credentials and network settings stay with the user.
+  HexBot can read every bot's schedule in one request and change a room's
+  whole group in one step. Replacing the group keeps the room and its
+  history. An empty group cannot stand in for deleting a room.
 - **Bots talking to bots:** bots are not each other's subagents. A bot asks
   another only for context the other likely has, in a private one-to-one
   thread the user can open. It passes on work only when the user asks.
@@ -331,6 +337,10 @@ the same on both apps.
   web UI. **Pi** (`backend/pi-runtime/`, pinned) runs the agent loop; the
   private extension adapts tools and events. Complexity belongs at these
   boundaries; handlers and components stay plain.
+- **Tool calls.** Let bots ask for related items together, such as reading
+  several skills or sharing several files. Return enough context for the
+  next decision. A browser click can return the updated page, and a bot
+  that knows its next step can skip that snapshot.
 - **Clients:** the React bundle in `apps/web/` runs in Electron
   (`apps/desktop/`) and in browsers served by the daemon. The Expo app in
   `apps/mobile/` reuses `apps/web/src/lib/types.ts` and talks through

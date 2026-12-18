@@ -2110,7 +2110,7 @@ pub fn descriptor() -> Value {
                 "app": { "type": "string", "description": "Application for launch, such as firefox" },
                 "command": { "type": "string", "description": "Shell command for shell; runs on that computer, 30 s limit; start longer jobs in the background" },
                 "seconds": { "type": "number", "minimum": 0, "maximum": 30 },
-                "capture_after": { "type": "boolean" }
+                "capture_after": { "type": "boolean", "description": "Return a screenshot after the action in this call. Use when you need to see the result." }
             },
             "required": ["action"]
         }

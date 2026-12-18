@@ -7,6 +7,7 @@ import {
   askTarget
 } from '../../../web/src/lib/asks'
 import { splitAttached } from '../../../web/src/lib/media'
+import { sharedPaths } from '../../../web/src/lib/recent-files'
 import { agreedThenFailed } from '../../../web/src/lib/settled-cards'
 import type { EmailDraft, EmailDraftAnswer, PluginForm } from '../../../web/src/lib/types'
 
@@ -94,14 +95,7 @@ const fileName = (path: string) =>
  * order it shared them. Files it only wrote or edited along the way stay out.
  */
 export function sharedFiles(tools: ChatTool[] = []): { name: string; path: string }[] {
-  const seen = new Set<string>()
-  return tools.flatMap(tool => {
-    if (tool.name !== 'hexbot_share_file' || tool.status !== 'ok') return []
-    const path = (parseArgs(tool.args) as { path?: unknown } | null)?.path
-    if (typeof path !== 'string' || !path.trim() || seen.has(path)) return []
-    seen.add(path)
-    return [{ name: fileName(path), path }]
-  })
+  return sharedPaths(tools).map(path => ({ name: fileName(path), path }))
 }
 /** A sign-in card's fields, from an `approval.request`. */
 const isSignIn = (value: unknown): value is SignInForm =>
@@ -124,7 +118,7 @@ const isPlugin = (value: unknown): value is PluginForm =>
   typeof value === 'object' &&
   value !== null &&
   (value as PluginForm).kind === 'plugin' &&
-  ['enable', 'install', 'setup'].includes((value as PluginForm).action) &&
+  ['disable', 'enable', 'install', 'setup'].includes((value as PluginForm).action) &&
   typeof (value as PluginForm).id === 'string' &&
   typeof (value as PluginForm).name === 'string' &&
   Array.isArray((value as PluginForm).fields)

@@ -30,7 +30,9 @@ export function registerAcp(pi: any, config: any, bridge: (name: string, args: a
           const transcript = collapseSystemMessages(context);
           let payload: any = {model: model.id, context: {
             systemPrompt: getCurrentSystemPrompt(transcript.messages),
-            tools: getCurrentTools(transcript.messages), messages: transcript.messages,
+            tools: getCurrentTools(transcript.messages),
+            // The collapsed system message carries both of the above. Send them once.
+            messages: transcript.messages.filter(message => message.role !== 'system'),
           }};
           payload = await options.onPayload?.(payload, model) ?? payload;
           const reply = await bridge('hexbot_acp_complete', payload);

@@ -153,6 +153,33 @@ fn write_values(
     };
     write_env(&paths, values, clear)
 }
+/// Fields already checked against an enable card belong only to the bots
+/// selected there. Never change the shared provider or write a daemon key.
+pub(crate) fn save_card_values(
+    home: &Path,
+    id: &str,
+    bots: &[String],
+    answer: &Value,
+) -> Result<()> {
+    let spec = spec(id)?;
+    let mut paths = Vec::new();
+    for bot in bots {
+        if let Some(provider) = answer["provider"].as_str()
+            && let Some(current) = selected_for(home, Some(bot), &spec)?
+            && current["id"] != provider
+        {
+            return Err(Error::new(
+                4202,
+                "Change the shared provider in Settings, Plugins first.",
+            ));
+        }
+        paths.push(profile(home, bot)?);
+    }
+    let values = serde_json::from_value(answer["values"].clone())
+        .map_err(|_| Error::new(4202, "Invalid connector fields."))?;
+    write_env(&paths, &values, &[])
+}
+
 /// Saves and removes values in the `.env` of each folder.
 pub(crate) fn write_env(
     paths: &[PathBuf],
@@ -1025,10 +1052,19 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
                 _ if id == crate::machines::COMPUTER_USE => {
                     crate::machines::computer_use_on(home, n)?
                 }
-                (Some(skill), Some(skills)) => skills[at]
-                    .iter()
-                    // Readiness only hides the skill; the bot's grant is its own.
-                    .any(|s| s.name == skill && s.enabled_for_bot && !s.disabled_globally),
+                (Some(skill), Some(skills)) => {
+                    // The global switch hides access but keeps the bot's grant.
+                    // Include it among waiting grants so it can still be revoked.
+                    let granted = skills[at]
+                        .iter()
+                        .find(|s| s.name == skill && s.enabled_for_bot);
+                    if granted.is_some_and(|s| s.disabled_globally) {
+                        waiting_bots.push(n.clone());
+                        false
+                    } else {
+                        granted.is_some()
+                    }
+                }
                 _ => {
                     toolsets_on(&s, &tools[at])
                         || (s["group"] == "devices"
