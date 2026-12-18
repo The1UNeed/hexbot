@@ -25,6 +25,9 @@ const config: ExpoConfig = {
     infoPlist: {
       NSHealthShareUsageDescription:
         'Hexbot reads the Health categories you select to answer questions through bots you authorize. Results go to your Hexbot daemon and the bot’s model provider.',
+      // App Store Connect checks both descriptions even when HealthKit requests only reads.
+      NSHealthUpdateUsageDescription:
+        'Hexbot only reads the Health data you choose so your bots can answer questions. It never writes to Apple Health.',
       NSLocalNetworkUsageDescription: 'Hexbot connects to your daemons on your local network.',
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true, NSAllowsArbitraryLoads: true },
       ITSAppUsesNonExemptEncryption: false

@@ -93,6 +93,14 @@ test('the iOS build installs fastlane and CocoaPods only when the runner lacks t
   assert.deepEqual(await installed(), [])
 })
 
+test('TestFlight has both HealthKit purpose strings even for read-only access', async () => {
+  const { default: config } = await import('../../apps/mobile/app.config.ts')
+  assert.equal(config.ios.entitlements['com.apple.developer.healthkit'], true)
+  for (const key of ['NSHealthShareUsageDescription', 'NSHealthUpdateUsageDescription']) {
+    assert.ok(config.ios.infoPlist[key]?.trim(), `Missing ${key}`)
+  }
+})
+
 test('Expo does not also build on every push to main', async () => {
   const workflow = await readFile(new URL('../../apps/mobile/.eas/workflows/testflight.yml', import.meta.url), 'utf8')
   assert.doesNotMatch(workflow, /^\s+push:/m)
