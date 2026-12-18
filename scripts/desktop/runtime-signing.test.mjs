@@ -3,7 +3,8 @@ import { FuseV1Options as Fuse, getCurrentFuseWire } from '@electron/fuses'
 import { FuseState } from '@electron/fuses/dist/constants.js'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, watch } from 'node:fs/promises'
+import { watch } from 'node:fs'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -18,17 +19,24 @@ async function verifyAppLaunch(app, root) {
   const profile = join(home, 'desktop-data')
   await mkdir(profile)
   const executable = await run('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Contents/Info.plist')])
-  const files = watch(profile, { signal: AbortSignal.timeout(20_000) })
-  const child = spawn(join(app, 'Contents/MacOS', executable.stdout.trim()), ['-e', 'process.exit(42)'], {
-    env: { ...process.env, HEXBOT_HOME: home, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore'
-  })
-  const stopped = once(child, 'exit')
-  try {
-    for await (const { filename } of files) if (filename === 'SingletonLock') return
-    assert.fail('Hexbot did not open its profile')
-  } finally {
+  let launched = false
+  const files = watch(profile, (_, filename) => {
+    if (filename !== 'SingletonLock') return
+    launched = true
     child.kill()
-    await stopped
+  })
+  const child = spawn(join(app, 'Contents/MacOS', executable.stdout.trim()), ['-e', 'process.exit(42)'], {
+    env: { ...process.env, HEXBOT_HOME: home, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: ['ignore', 'ignore', 'inherit'],
+    // Rosetta can spend over 20s translating Electron on the first Intel launch.
+    timeout: 120_000,
+    killSignal: 'SIGKILL'
+  })
+  try {
+    const [code, signal] = await once(child, 'exit')
+    assert.ok(launched, `Hexbot exited before opening its profile (${signal ?? code})`)
+  } finally {
+    files.close()
   }
 }
 
