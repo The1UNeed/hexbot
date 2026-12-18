@@ -417,7 +417,7 @@ pub(crate) fn still_connected(bot: &str) -> Error {
 }
 /// Turns Discord on and off for several bots as one change: a bot that is
 /// connected refuses to lose it, and then no bot changes. One transaction
-/// with the check, like `set_enabled`, so a bot that connects meanwhile is
+/// with the check, so a bot that connects meanwhile is
 /// either seen here or refused there.
 pub(crate) fn set_enabled_for(home: &Path, owner: &str, changes: &[(&str, bool)]) -> Result<()> {
     let mut conn = db::open(home)?;
@@ -441,27 +441,6 @@ pub(crate) fn set_enabled_for(home: &Path, owner: &str, changes: &[(&str, bool)]
     tx.commit()?;
     Ok(())
 }
-pub(crate) fn set_enabled(home: &Path, owner: &str, bot: &str, on: bool) -> Result<()> {
-    let mut conn = db::open(home)?;
-    if on {
-        conn.execute(
-            "INSERT OR IGNORE INTO discord_plugin(bot,owner_id,mode,enabled_at) VALUES (?,?,?,?)",
-            params![bot, owner, DEFAULT_MODE, now()],
-        )?;
-        return Ok(());
-    }
-    // One transaction with the check, so a connection being saved
-    // (`Discord::connect`) is either seen here or refused there.
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if connected(&tx, bot)? {
-        return Err(still_connected(bot));
-    }
-    tx.execute("DELETE FROM discord_plugin WHERE bot=?", [bot])?;
-    tx.execute("DELETE FROM discord_guilds WHERE bot=?", [bot])?;
-    tx.commit()?;
-    Ok(())
-}
-
 /// A deleted bot leaves no Discord settings for a new bot of its name.
 pub(crate) fn forget_bot(home: &Path, bot: &str) -> Result<()> {
     let conn = db::open(home)?;

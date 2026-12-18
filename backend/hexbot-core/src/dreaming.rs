@@ -1341,18 +1341,25 @@ impl Dreaming {
         )?;
         Ok(())
     }
-    fn jobs(&self, owner: &str, bot: &str) -> Result<Vec<Value>> {
-        common::rows(
+    /// Only the owner API and the primary bot can omit bot. A bot's own
+    /// cronjob_manage always supplies its handle, regardless of the arguments.
+    fn jobs(&self, owner: &str, bot: Option<&str>, include_disabled: bool) -> Result<Value> {
+        let mut jobs = vec![];
+        for row in common::rows(
             &runtime_store::open(&self.home)?,
-            "SELECT job_json FROM native_jobs WHERE owner=? AND bot=? ORDER BY id",
+            "SELECT bot,job_json FROM native_jobs WHERE owner=?1 AND (?2 IS NULL OR bot=?2) ORDER BY bot,id",
             &[&owner, &bot],
-        )?
-        .into_iter()
-        .map(|r| {
-            serde_json::from_str(r["job_json"].as_str().unwrap_or(""))
-                .map_err(|e| Error::new(5200, e.to_string()))
-        })
-        .collect()
+        )? {
+            let mut job: Value = serde_json::from_str(common::required(&row, "job_json")?)
+                .map_err(|e| Error::new(5200, e.to_string()))?;
+            if include_disabled || job["enabled"] != false {
+                if bot.is_none() {
+                    job["bot"] = row["bot"].clone();
+                }
+                jobs.push(job);
+            }
+        }
+        Ok(json!({"success":true,"jobs":jobs}))
     }
     fn import_jobs(&self) -> Result<()> {
         for bot in common::rows(
@@ -1708,6 +1715,10 @@ impl Dreaming {
     }
     async fn call_inner(self: &Arc<Self>, owner: &str, method: &str, p: &Value) -> Result<Value> {
         if let Some(action) = method.strip_prefix("hexbot.jobs.") {
+            if action == "list" && p.get("bot").is_none() {
+                common::user(&self.home, owner)?;
+                return self.jobs(owner, None, p["include_disabled"] == true);
+            }
             let bot = common::required(p, "bot")?;
             let mut params = p.clone();
             params["action"] = json!(action);
@@ -2328,14 +2339,7 @@ impl Dreaming {
         self.bot(owner, bot)?;
         require_supported_job_request(&self.home, owner, bot, p)?;
         match common::required(p, "action")? {
-            "list" => {
-                let jobs = self
-                    .jobs(owner, bot)?
-                    .into_iter()
-                    .filter(|j| p["include_disabled"] == true || j["enabled"] != false)
-                    .collect::<Vec<_>>();
-                Ok(json!({"success":true,"jobs":jobs}))
-            }
+            "list" => self.jobs(owner, Some(bot), p["include_disabled"] == true),
             "create" => {
                 let schedule = parse_schedule(common::required(p, "schedule")?, common::now())?;
                 let next = next_run(&schedule, common::now())?
@@ -2602,7 +2606,7 @@ pub fn tool_descriptor() -> Value {
         "parameters": {
             "type": "object",
             "properties": {
-                "action": { "type": "string" },
+                "action": { "type": "string", "enum": ["create", "list", "update", "pause", "resume", "remove", "run"] },
                 "job_id": { "type": "string" },
                 "prompt": { "type": "string" },
                 "schedule": { "type": "string" },

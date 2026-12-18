@@ -2160,20 +2160,19 @@ impl Runtime {
         let enabled = crate::connectors::toolsets(&self.home, bot)?;
         let mut tools = base_tools();
         tools.retain(|t| t["name"] != "message_bot" || enabled.iter().any(|v| v == "hexbot"));
-        if enabled.iter().any(|v| v == "hexbot") {
-            tools.push(plugin_tool::descriptor());
-        }
         let own = shows_visuals(&self.home, stored)?;
+        let primary = crate::catalog::primary_bot(&self.home, owner)?.as_deref() == Some(bot);
+        let manages = own && restricted.is_none() && overrides.is_none() && primary;
+        if enabled.iter().any(|v| v == "hexbot") {
+            tools.push(plugin_tool::descriptor(manages));
+        }
         if !own {
             tools.retain(|t| {
                 !["hexbot_show_html", "hexbot_share_file", "hexbot_react"]
                     .contains(&t["name"].as_str().unwrap_or(""))
             });
         }
-        if crate::connectors::toolsets(&self.home, bot)?
-            .iter()
-            .any(|t| t == "delegation")
-        {
+        if enabled.iter().any(|t| t == "delegation") {
             tools.push(delegation::descriptor());
         }
         if enabled.iter().any(|v| v == "cronjob") {
@@ -2183,9 +2182,8 @@ impl Runtime {
         if vault_tool::offered(&tools, &enabled, own && restricted.is_none(), overrides) {
             tools.push(vault_tool::descriptor());
         }
-        let primary = crate::catalog::primary_bot(&self.home, owner)?.as_deref() == Some(bot);
         // The primary bot looks after the others from its own sections only.
-        if own && restricted.is_none() && overrides.is_none() && primary {
+        if manages {
             tools.extend(primary::descriptors());
         }
         // Every bot keeps its heartbeat checklist from its own chat.
@@ -6255,7 +6253,7 @@ impl Runtime {
         }
         common::bot_owner(&self.home, &s.owner, &s.bot)?;
         store::check_deleted(&store::open(&self.home)?, &s.stored)?;
-        if matches!(name, "cronjob_manage" | "hexbot_jobs") {
+        if matches!(name, "cronjob_manage" | "hexbot_jobs") && args["action"] != "list" {
             let bot = if name == "hexbot_jobs" {
                 required(args, "bot")?
             } else {
@@ -9101,9 +9099,9 @@ fn base_tools() -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "The file, absolute or relative to your working directory" }
-                },
-                "required": ["path"]
+                    "path": { "type": "string", "description": "One file, absolute or relative to your working directory" },
+                    "paths": { "type":"array", "items":{"type":"string"}, "minItems":1, "maxItems":20, "description":"Several files in display order" }
+                }
             }
         }),
         json!({
@@ -9156,7 +9154,7 @@ Write one self-contained page with inline <style> and <script>, up to 512 KB. Pu
 Hexbot shows the title above the page. Start with the content, without repeating the title or adding an outer card, border or padding. Use fluid widths (about 720px in chat, down to 320px on a phone). Stack columns on narrow screens instead of shrinking labels. Height follows content up to 2000px. Give charts fixed pixel heights, never size html or body to the viewport (100vh, height:100%), and let lists and tables grow without max-height or inner scroll areas.\n\
 The page appears directly in chat on a neutral light or dark background. The bot colour stays in the header. Inherit the page background and body type (15px, 16px on phones). Give sections breathing room. Prefer short rows and headings over a grid of boxes with tiny captions. Use the live CSS variables on :root instead of fixed colours or opacity. Keep labels and values in var(--foreground) (SVG fill:currentColor), reserve var(--muted) for secondary text, and use var(--surface), var(--surface-2) and var(--border) for grouping. Pair --accent with --accent-foreground. Use --chart-1 to --chart-6 for series and --success, --warning, --danger, --info for status. Put labels beside coloured marks and include words or symbols so colour alone never carries meaning. Also available are --background, --radius, --font-sans and --font-mono.";
 
-const SHARE_FILE_DESCRIPTION: &str = "Share one file with the user in this conversation: it shows under your reply, where a picture, video or audio file shows or plays and any other file is a card the user opens beside the chat to read or edit. For HTML meant to be read or used in chat, show it with hexbot_show_html. Share the .html file here only if the user also needs a file. Share only what the user asked for or needs from you, such as a document, export, recording or finished result; files you only read, write or edit along the way stay out of the chat, and so do scripts and tests you wrote to get there. Call it once per file, before your final reply, which then doesn't repeat the file's path or contents. The file must be in your working directory, your artifacts folder or this chat's attachments. Not available in rooms.";
+const SHARE_FILE_DESCRIPTION: &str = "Share finished files in your chat before your final reply. Use path for one or paths for up to 20 in one call. Only share what the user needs, from your working directory, artifacts or this chat's attachments. Each file appears under the reply to open or play. Do not repeat its path or contents. For interactive HTML use hexbot_show_html unless the user also needs the file.";
 
 const REACT_DESCRIPTION: &str = "React to the user's latest message in this chat with one emoji, as people do in a messaging app: it shows on their message. Use it when a message calls for a feeling, such as thanks, good news or a joke. It never replaces an answer: when the message asks for something, do it and reply as usual. One reaction per message; a new one replaces it. Not available in rooms.";
 
@@ -11421,6 +11419,29 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         assert_eq!(shared["shared"], true);
         assert_eq!(shared["name"], "chapter.mp3");
         assert_eq!(shared["size"], 8);
+        fs::write(work.join("transcript.md"), "Text").unwrap();
+        let files = runtime
+            .tool(
+                &s,
+                "hexbot_share_file",
+                &json!({"paths":["chapter.mp3","transcript.md","chapter.mp3"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            files["files"],
+            json!([{"name":"chapter.mp3","size":8},{"name":"transcript.md","size":4}])
+        );
+        assert!(
+            runtime
+                .tool(
+                    &s,
+                    "hexbot_share_file",
+                    &json!({"paths":["chapter.mp3","missing.md"]})
+                )
+                .await
+                .is_err()
+        );
         let outside = home.path().join("secret.txt");
         fs::write(&outside, "no").unwrap();
         // Larger than the chat can open: refused, so the card never shows an error.

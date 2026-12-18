@@ -1,5 +1,5 @@
 import { baseName, mimeOf } from '../../lib/media'
-import { SHARE_FILE_TOOL } from '../../lib/recent-files'
+import { sharedPaths } from '../../lib/recent-files'
 import type { Message } from '../../lib/types'
 
 /** A file to open beside the chat: the daemon's path for it, or an object URL this page holds. */
@@ -19,31 +19,9 @@ export { SHARE_FILE_TOOL } from '../../lib/recent-files'
  * them. Files it only wrote or edited along the way stay out of the chat.
  */
 export function filesOf(message: Pick<Message, 'toolCalls'>): FileTarget[] {
-  const seen = new Set<string>()
-
-  return message.toolCalls.flatMap(call => {
-    if (call.name !== SHARE_FILE_TOOL || call.status !== 'ok') {
-      return []
-    }
-
-    const args = typeof call.args === 'string' ? parse(call.args) : call.args
-    const path = (args as { path?: unknown } | null)?.path
-
-    if (typeof path !== 'string' || !path || seen.has(path)) {
-      return []
-    }
-
-    seen.add(path)
+  return sharedPaths(message.toolCalls).map(path => {
     const name = baseName(path)
 
-    return [{ mime: mimeOf(name), name, path }]
+    return { mime: mimeOf(name), name, path }
   })
-}
-
-function parse(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return null
-  }
 }

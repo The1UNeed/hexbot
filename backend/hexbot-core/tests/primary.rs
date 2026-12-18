@@ -323,8 +323,24 @@ async fn primary_bot_manages_other_bots_and_always_asks_before_deleting() {
         call_tool(&app, &live, "hexbot_bots", json!({"action":"list"}), "deny").await;
     assert!(!asked);
     assert!(
-        reply.contains("\"owl\"") && !reply.contains("avatar"),
+        reply.contains("\"owl\"") && !reply.contains("avatar") && !reply.contains("\"persona\""),
         "{reply}"
+    );
+    let (_, with_souls) = call_tool(
+        &app,
+        &live,
+        "hexbot_bots",
+        json!({"action":"list","include_persona":true}),
+        "deny",
+    )
+    .await;
+    let with_souls: Value = serde_json::from_str(&with_souls).unwrap();
+    assert!(
+        with_souls["result"]["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|bot| bot["persona"].is_string())
     );
 
     let (asked, reply) = call_tool(
@@ -403,6 +419,47 @@ async fn primary_bot_manages_other_bots_and_always_asks_before_deleting() {
         .unwrap();
     assert_eq!(rooms["rooms"][0]["name"], "Lab", "{reply}");
     let room = rooms["rooms"][0]["id"].as_str().unwrap().to_owned();
+
+    // Change the whole roster and main bot in one call. An invalid
+    // replacement must leave the room intact, even in Bypass.
+    for (members, main) in [
+        (json!(["hexbot"]), "hexbot"),
+        (json!(["owl", "hexbot"]), "hexbot"),
+        (json!(["owl"]), "owl"),
+    ] {
+        let (asked, reply) = call_tool(
+            &app,
+            &live,
+            "hexbot_rooms",
+            json!({"action":"update","id":room,"members":members,"main_bot":main}),
+            "deny",
+        )
+        .await;
+        assert!(!asked);
+        let changed: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(changed["result"]["room"]["main_bot"], main, "{reply}");
+        let active = changed["result"]["room"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["member_kind"] == "bot" && m["left_at"].is_null())
+            .map(|m| &m["member_id"])
+            .collect::<Vec<_>>();
+        let wanted = members.as_array().unwrap();
+        assert_eq!(active.len(), wanted.len());
+        assert!(active.iter().all(|bot| wanted.contains(bot)));
+    }
+    for members in [json!([]), json!(["missing"]), json!(["hexbot"])] {
+        assert!(
+            app.call(
+                "local",
+                "hexbot.rooms.update",
+                &json!({"id":room,"members":members,"main_bot":"owl","name":"Bad"})
+            )
+            .await
+            .is_err()
+        );
+    }
 
     // A room's approval mode asks like a bot's, even in Bypass.
     let (asked, reply) = call_tool(
@@ -576,6 +633,25 @@ async fn primary_bot_manages_other_bots_and_always_asks_before_deleting() {
     )
     .await;
     let reply: Value = serde_json::from_str(&reply).unwrap();
+    let (_, listed) = call_tool(&app, &live, "hexbot_jobs", json!({"action":"list"}), "deny").await;
+    let all: Value = serde_json::from_str(&listed).unwrap();
+    let bots = all["result"]["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["bot"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(bots, ["hexbot", "owl"]);
+    let (_, own) = call_tool(
+        &app,
+        &live,
+        "cronjob_manage",
+        json!({"action":"list"}),
+        "deny",
+    )
+    .await;
+    assert!(!own.contains("Digest"));
+    assert!(own.contains("Mine"));
     let job = reply["result"]["job"]["id"].as_str().unwrap().to_owned();
     assert!(
         config["tools"]

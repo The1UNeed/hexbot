@@ -173,8 +173,10 @@ export interface PluginFormField {
  * the answer and are saved as Settings, Plugins saves them.
  */
 export interface PluginForm {
-  action: 'enable' | 'install' | 'setup'
-  /** The bot it is for, by name. */
+  action: 'disable' | 'enable' | 'install' | 'setup'
+  /** The proposed bots, with stable handles for the answer. */
+  bots?: { label: string; name: string }[]
+  /** The bot name, or the whole list for older clients. */
   bot: string
   description?: string
   /** What an install runs, in words. */
@@ -206,6 +208,7 @@ export interface PluginForm {
 
 /** What a plugin card answers with. */
 export interface PluginAnswer {
+  bots?: string[]
   provider?: null | string
   values: Record<string, string>
 }

@@ -1279,26 +1279,20 @@ export function Management({
         fields = { version: '' }
         break
       case 'jobs': {
-        if (bot)
-          data = (
-            await rpc<{ jobs: RowData[] }>('hexbot.jobs.list', {
-              bot: bot.name,
-              include_disabled: true
-            })
-          ).jobs.map(j => ({ ...j, bot: bot.name }))
-        else
-          data = (
-            await Promise.all(
-              mobile.bots.map(async b =>
-                (
-                  await rpc<{ jobs: RowData[] }>('hexbot.jobs.list', {
-                    bot: b.name,
-                    include_disabled: true
-                  })
-                ).jobs.map(j => ({ ...j, bot: b.name }))
-              )
-            )
-          ).flat()
+        const jobs = async (name?: string) => {
+          const result = await rpc<{ jobs: RowData[] }>('hexbot.jobs.list', {
+            ...(name && { bot: name }),
+            include_disabled: true
+          })
+          return name ? result.jobs.map(job => ({ ...job, bot: name })) : result.jobs
+        }
+        try {
+          data = await jobs(bot?.name)
+        } catch (error) {
+          // Daemons before the combined list require a bot handle.
+          if (bot || !(error instanceof Error && /missing parameter: bot/i.test(error.message))) throw error
+          data = (await Promise.all(mobile.bots.map(b => jobs(b.name)))).flat()
+        }
         break
       }
       case 'job':

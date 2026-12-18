@@ -1,6 +1,8 @@
+import { Ionicons } from '@expo/vector-icons'
 import { useCallback, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 
+import { DONE, pluginSelection, toggleBot, VERBS } from '../../../web/src/lib/plugin-card'
 import { pluginFormIcon } from '../../../web/src/lib/plugin-icons'
 import type { PluginForm } from '../../../web/src/lib/types'
 import type { Rpc } from '../core/types'
@@ -10,18 +12,6 @@ import { PluginIcon } from '../ui/PluginIcon'
 import { CardField, CardStatus, ConnectCard, cardStyles } from './ConnectCard'
 import { SubscriptionSignIn } from './SubscriptionSignIn'
 import type { ApprovalChoice, ApprovalRequestView, CardAnswer } from './types'
-
-const VERBS: Record<PluginForm['action'], string> = {
-  enable: 'Turn on',
-  install: 'Install',
-  setup: 'Connect'
-}
-
-const DONE: Record<PluginForm['action'], string> = {
-  enable: 'On',
-  install: 'Installed',
-  setup: 'Saved'
-}
 
 /**
  * The card a bot shows with `hexbot_plugins` to install a plugin, turn one
@@ -49,6 +39,8 @@ export function PluginCard({
 }) {
   const theme = useTheme()
   const [open, setOpen] = useState(form.action !== 'setup')
+  const [excluded, setExcluded] = useState<string[]>([])
+  const selection = pluginSelection(form, excluded)
   const [values, setValues] = useState<Record<string, string>>({})
   const [provider, setProvider] = useState(form.provider ?? form.providers?.[0]?.id ?? null)
   const [sent, setSent] = useState<ApprovalChoice | null>(null)
@@ -67,6 +59,7 @@ export function PluginCard({
     rpc && chosen?.sign_in && (renewing || (!chosen.configured && !signedIn))
   )
   const missing =
+    selection.empty ||
     needsSignIn ||
     (setup && fields.some(field => !field.optional && !field.set && !values[field.key]?.trim()))
   const about = chosen?.description
@@ -81,7 +74,11 @@ export function PluginCard({
           return value ? [[field.key, value]] : []
         })
       )
-      await onAnswer(id, choice, choice === 'deny' ? undefined : { provider, values: typed })
+      await onAnswer(
+        id,
+        choice,
+        choice === 'deny' ? undefined : { ...selection.answer, provider, values: typed }
+      )
       setSent(choice)
       setValues({})
     } catch {
@@ -125,7 +122,40 @@ export function PluginCard({
     >
       {decided || !open ? null : (
         <>
-          {form.other ? (
+          {form.bots ? (
+            <View style={styles.providers}>
+              {form.bots.map(({ name, label }) => {
+                const checked = !excluded.includes(name)
+                return (
+                  <Pressable
+                    accessibilityLabel={label}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked, disabled: busy }}
+                    disabled={busy}
+                    key={name}
+                    onPress={() => setExcluded(current => toggleBot(current, name))}
+                    style={[
+                      styles.bot,
+                      {
+                        backgroundColor: checked ? theme.fill : theme.background,
+                        borderColor: checked ? theme.fill : theme.hairline
+                      }
+                    ]}
+                    testID={`plugin-${id}-bot-${name}`}
+                  >
+                    <Ionicons
+                      color={checked ? theme.ink : theme.muted}
+                      name={checked ? 'checkmark-circle' : 'ellipse-outline'}
+                      size={17}
+                    />
+                    <Text style={{ flexShrink: 1 }} variant="footnote">
+                      {label}
+                    </Text>
+                  </Pressable>
+                )
+              })}
+            </View>
+          ) : form.other ? (
             <Text tone="muted" variant="footnote">
               For {form.bot}
             </Text>
@@ -196,7 +226,7 @@ export function PluginCard({
               <Button
                 busy={busy}
                 disabled={missing}
-                label={VERBS[form.action]}
+                label={selection.submit}
                 onPress={() => void answer('once')}
                 style={cardStyles.button}
                 testID={`plugin-${id}-submit`}
@@ -218,6 +248,17 @@ export function PluginCard({
 }
 
 const styles = StyleSheet.create({
+  bot: {
+    alignItems: 'center',
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 5,
+    minHeight: 40,
+    maxWidth: '100%',
+    paddingLeft: 9,
+    paddingRight: 12
+  },
   provider: { borderRadius: radius.pill, minHeight: 32, justifyContent: 'center', paddingHorizontal: 12 },
   providers: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   run: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 }

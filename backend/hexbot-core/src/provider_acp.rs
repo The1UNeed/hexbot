@@ -444,7 +444,7 @@ fn content(value: &Value) -> String {
                         "type": "function",
                         "function": {
                             "name": v["name"],
-                            "arguments": v["arguments"].to_string()
+                            "arguments": v["arguments"]
                         }
                     })
                 ),
@@ -458,7 +458,7 @@ fn content(value: &Value) -> String {
 fn prompt(args: &Value) -> String {
     let context = &args["context"];
     let mut sections = vec![
-        "You are the active ACP agent backend for Hexbot. Use the provided tools to take actions. When using a tool, emit ONLY <tool_call>{...}</tool_call> with one JSON object containing id/type/function{name,arguments}. arguments must be a JSON string. Otherwise answer normally."
+        "You are the active ACP agent backend for Hexbot. Use the provided tools to take actions. Prefer a single batch when a tool supports it. For independent calls, emit one or more <tool_call> blocks in one reply, each with a unique id, e.g. <tool_call>{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_name\",\"arguments\":{}}}</tool_call>. Wait for results before dependent calls. Otherwise answer normally."
             .to_owned(),
     ];
     if let Some(model) = args["model"].as_str() {
@@ -469,17 +469,22 @@ fn prompt(args: &Value) -> String {
     }
     if let Some(tools) = context["tools"].as_array() {
         sections.push(format!(
-            "Available tools (OpenAI function schema):\n{}",
+            "Available tools (name, description, parameters):\n{}",
             Value::Array(tools.clone())
         ));
     }
     if let Some(messages) = context["messages"].as_array() {
         for message in messages {
-            sections.push(format!(
-                "{}:\n{}",
-                message["role"].as_str().unwrap_or("context"),
-                content(&message["content"])
-            ));
+            let role = message["role"].as_str().unwrap_or("context");
+            // Pi already supplied the current system prompt and tools above.
+            if role == "system" && context["systemPrompt"].is_string() {
+                continue;
+            }
+            let label = match message["toolCallId"].as_str() {
+                Some(id) if role == "toolResult" => format!("toolResult {id}"),
+                _ => role.to_owned(),
+            };
+            sections.push(format!("{label}:\n{}", content(&message["content"])));
         }
     }
     sections.push("Continue the conversation from the latest user request.".into());
@@ -525,4 +530,25 @@ fn extract_calls(response: &str) -> Result<(String, Vec<Value>)> {
         return extract_calls(&format!("<tool_call>{raw}</tool_call>"));
     }
     Ok((text.trim().into(), calls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_calls_keep_their_ids_and_need_one_system_prefix() {
+        let (reply, calls) = extract_calls(r#"<tool_call>{"id":"a","function":{"name":"skill_view","arguments":{"names":["pdf","xlsx"]}}}</tool_call>
+<tool_call>{"id":"b","function":{"name":"memory","arguments":"{\"action\":\"read\"}"}}</tool_call>"#).unwrap();
+        assert_eq!(reply, "");
+        assert_eq!(calls[0]["arguments"]["names"], json!(["pdf", "xlsx"]));
+        assert_eq!(calls[1]["arguments"]["action"], "read");
+        let text = prompt(&json!({"context":{"systemPrompt":"Persona","messages":[
+            {"role":"system","content":"Persona"},
+            {"role":"toolResult","toolCallId":"b","content":"tea"},
+            {"role":"toolResult","toolCallId":"a","content":"skills"}
+        ]}}));
+        assert_eq!(text.matches("Persona").count(), 1);
+        assert!(text.contains("toolResult b:\ntea"));
+    }
 }

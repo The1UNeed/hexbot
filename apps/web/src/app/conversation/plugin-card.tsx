@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react'
 import { type FormEvent, useCallback, useId, useState } from 'react'
 
 import {
@@ -9,23 +10,12 @@ import { Button } from '../../components/ui/button'
 import { ConnectorIcon } from '../../components/ui/connector-icon'
 import { approvalRespond } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { DONE, pluginSelection, toggleBot, VERBS } from '../../lib/plugin-card'
 import { pluginFormIcon } from '../../lib/plugin-icons'
 import type { ApprovalRequest, PluginForm } from '../../lib/types'
 import { transcriptActions } from '../../stores/transcripts'
 
 import { CardField, CardStatus, ConnectCard } from './connect-card'
-
-const VERBS: Record<PluginForm['action'], string> = {
-  enable: 'Turn on',
-  install: 'Install',
-  setup: 'Connect'
-}
-
-const DONE: Record<PluginForm['action'], string> = {
-  enable: 'On',
-  install: 'Installed',
-  setup: 'Saved'
-}
 
 /**
  * The card a bot shows with `hexbot_plugins` to install a plugin, turn one
@@ -35,6 +25,8 @@ const DONE: Record<PluginForm['action'], string> = {
  */
 export function PluginCard({ approval, form }: { approval: ApprovalRequest; form: PluginForm }) {
   const [open, setOpen] = useState(form.action !== 'setup')
+  const [excluded, setExcluded] = useState<string[]>([])
+  const selection = pluginSelection(form, excluded)
   const [values, setValues] = useState<Record<string, string>>({})
   const [provider, setProvider] = useState(form.provider ?? form.providers?.[0]?.id ?? null)
   const [busy, setBusy] = useState<'cancel' | 'submit' | null>(null)
@@ -51,7 +43,9 @@ export function PluginCard({ approval, form }: { approval: ApprovalRequest; form
   const needsSignIn = connectorSignInMissing(chosen, signedIn, renewing)
 
   const missing =
-    (setup && fields.some(field => connectorFieldMissing(field, values))) || needsSignIn
+    selection.empty ||
+    (setup && fields.some(field => connectorFieldMissing(field, values))) ||
+    needsSignIn
 
   const about = chosen?.description
 
@@ -72,7 +66,7 @@ export function PluginCard({ approval, form }: { approval: ApprovalRequest; form
         approval.sessionId,
         approval.requestId,
         choice,
-        choice === 'once' ? { provider, values: typed } : undefined
+        choice === 'once' ? { ...selection.answer, provider, values: typed } : undefined
       )
       setValues({})
       transcriptActions().resolveApproval(approval.sessionId, approval.requestId, choice)
@@ -121,7 +115,39 @@ export function PluginCard({ approval, form }: { approval: ApprovalRequest; form
     >
       {approval.decision || !open ? null : (
         <form className="mt-2.5 grid gap-2" onSubmit={submit}>
-          {form.other ? (
+          {form.bots ? (
+            <div aria-label="Bots" className="flex flex-wrap gap-1.5" role="group">
+              {form.bots.map(({ name, label }) => {
+                const checked = !excluded.includes(name)
+
+                return (
+                  <button
+                    aria-checked={checked}
+                    className={cn(
+                      'hex-focus flex min-h-8 max-w-full items-center gap-1.5 rounded-full border py-1 pr-3 pl-2 text-[length:var(--text-secondary)] hover:bg-foreground/[0.1]',
+                      checked ? 'border-transparent bg-foreground/[0.06]' : 'border-border'
+                    )}
+                    disabled={busy !== null}
+                    key={name}
+                    onClick={() => setExcluded(current => toggleBot(current, name))}
+                    role="checkbox"
+                    type="button"
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'grid size-4 shrink-0 place-items-center rounded-full',
+                        checked ? 'bg-foreground text-background' : 'border border-muted'
+                      )}
+                    >
+                      {checked ? <Check className="size-3" strokeWidth={3} /> : null}
+                    </span>
+                    <span className="text-left [overflow-wrap:anywhere]">{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : form.other ? (
             <p className="text-[length:var(--text-secondary)] text-muted">For {form.bot}</p>
           ) : null}
           {run.length ? (
@@ -191,7 +217,7 @@ export function PluginCard({ approval, form }: { approval: ApprovalRequest; form
                 type="submit"
                 variant="primary"
               >
-                {VERBS[form.action]}
+                {selection.submit}
               </Button>
             )}
             <Button

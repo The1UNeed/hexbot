@@ -26,6 +26,8 @@ Every result is also saved under `profiles/<bot>/cron/output/` in the daemon's d
 
 ## Manage jobs
 
+Ask your primary bot to “Show me all my bots’ scheduled jobs” to see the whole schedule at once.
+
 In the mobile app, open Daemon, Jobs to create, edit, pause, resume, run or remove jobs. Bot settings also shows that bot's jobs. The desktop and browser clients can manage jobs through chat. Ask the bot to:
 
 - List its jobs, including paused jobs, and their next run times.

@@ -181,7 +181,95 @@ fn strings(p: &Value, key: &str) -> Result<Vec<String>> {
         _ => Err(Error::new(4202, format!("{key} must be an array"))),
     }
 }
-fn active_bots(room: &Value) -> Vec<String> {
+fn join_bot(tx: &rusqlite::Transaction<'_>, room: &str, caller: &str, bot: &str) -> Result<Value> {
+    tx.execute(
+        "INSERT INTO room_members VALUES (?,'bot',?,?,?,NULL,0)
+         ON CONFLICT(room_id,member_kind,member_id) DO UPDATE SET
+         left_at=NULL,added_by=excluded.added_by,added_at=excluded.added_at,last_read_seq=0",
+        params![room, bot, caller, now()],
+    )?;
+    append_with_conn(
+        tx,
+        room,
+        "member.added",
+        "human",
+        Some(caller),
+        json!({"bot":bot}),
+    )
+}
+
+/// Validate before closing departing bots' chats and again under the writer.
+pub(crate) fn validate_update(
+    conn: &rusqlite::Connection,
+    caller: &str,
+    current: &Value,
+    p: &Value,
+) -> Result<Option<Vec<String>>> {
+    validate_approval_mode(p)?;
+    validate_limits(p)?;
+    let members = if p.get("members").is_some() {
+        if current["discord"].is_object() {
+            return Err(Error::new(
+                crate::discord::NOT_IN_DISCORD,
+                "Change membership in Discord.",
+            ));
+        }
+        let names = string_list(p, "members")?;
+        check_bot_targets(conn, caller, &names)?;
+        Some(names)
+    } else {
+        None
+    };
+    // People in a Discord channel are not the owner, and a main bot
+    // there would answer everyone in it.
+    if current["discord"].is_object() {
+        if p.get("approval_mode").is_some_and(|m| m != "manual") {
+            return Err(Error::new(
+                crate::discord::NOT_IN_DISCORD,
+                "A Discord room stays on Manual.",
+            ));
+        }
+        if p["main_bot"].as_str().is_some_and(|m| !m.is_empty()) {
+            return Err(Error::new(
+                crate::discord::NOT_IN_DISCORD,
+                "A Discord room has no main bot. People there mention the bot they want.",
+            ));
+        }
+    }
+    if let Some(o) = p.as_object() {
+        for k in o.keys() {
+            if ![
+                "id",
+                "name",
+                "main_bot",
+                "approval_mode",
+                "limits",
+                "members",
+            ]
+            .contains(&k.as_str())
+            {
+                return Err(Error::new(4201, format!("unknown room field: {k}")));
+            }
+        }
+    }
+    if let Some(main) = p["main_bot"].as_str().filter(|s| !s.is_empty())
+        && !members
+            .as_ref()
+            .unwrap_or(&active_bots(current))
+            .iter()
+            .any(|b| b == main)
+    {
+        return Err(Error::new(4231, "main_bot must be an active room member"));
+    }
+    if let Some(v) = p.get("name")
+        && v.as_str().is_none_or(|n| n.trim().is_empty())
+    {
+        return Err(Error::new(4200, "missing parameter: name"));
+    }
+    Ok(members)
+}
+
+pub(crate) fn active_bots(room: &Value) -> Vec<String> {
     members_of_kind(room, "bot")
 }
 fn members_of_kind(room: &Value, kind: &str) -> Vec<String> {
@@ -262,7 +350,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 )?;
                 let rooms = ids
                     .iter()
-                    .map(|r| get(home, caller, r["id"].as_str().unwrap()))
+                    .map(|r| get_with_conn(&conn, caller, r["id"].as_str().unwrap()))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(json!({"rooms":rooms}))
             }
@@ -328,48 +416,34 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                 Ok(json!({"room":get(home,caller,&room)?}))
             }
             "hexbot.rooms.update" => {
-                validate_approval_mode(p)?;
-                validate_limits(p)?;
                 let room = required(p, "id")?;
-                let current = get(home, caller, room)?;
-                // People in a Discord channel are not the owner, and a main bot
-                // there would answer everyone in it.
-                if current["discord"].is_object() {
-                    if p.get("approval_mode").is_some_and(|m| m != "manual") {
-                        return Err(Error::new(
-                            crate::discord::NOT_IN_DISCORD,
-                            "A Discord room stays on Manual.",
-                        ));
-                    }
-                    if p["main_bot"].as_str().is_some_and(|m| !m.is_empty()) {
-                        return Err(Error::new(
-                            crate::discord::NOT_IN_DISCORD,
-                            "A Discord room has no main bot. People there mention the bot they want.",
-                        ));
-                    }
-                }
-                if let Some(o) = p.as_object() {
-                    for k in o.keys() {
-                        if !["id", "name", "main_bot", "approval_mode", "limits"]
-                            .contains(&k.as_str())
-                        {
-                            return Err(Error::new(4201, format!("unknown room field: {k}")));
-                        }
-                    }
-                }
-                if let Some(main) = p["main_bot"].as_str().filter(|s| !s.is_empty())
-                    && !active_bots(&current).iter().any(|b| b == main)
-                {
-                    return Err(Error::new(4231, "main_bot must be an active room member"));
-                }
-                if let Some(v) = p.get("name")
-                    && v.as_str().is_none_or(|n| n.trim().is_empty())
-                {
-                    return Err(Error::new(4200, "missing parameter: name"));
-                }
                 let mut conn = conn;
                 let tx =
                     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let current = get_with_conn(&tx, caller, room)?;
+                let mut events = vec![];
+                if let Some(members) = validate_update(&tx, caller, &current, p)? {
+                    let active = active_bots(&current);
+                    for bot in members.iter().filter(|b| !active.contains(b)) {
+                        events.push(join_bot(&tx, room, caller, bot)?);
+                    }
+                    for bot in active.iter().filter(|b| !members.contains(b)) {
+                        tx.execute("UPDATE room_members SET left_at=? WHERE room_id=? AND member_kind='bot' AND member_id=?", params![now(),room,bot])?;
+                        tx.execute("UPDATE room_sessions SET live_session_id=NULL WHERE room_id=? AND bot=?", params![room,bot])?;
+                        tx.execute(
+                            "UPDATE rooms SET main_bot=NULL WHERE id=? AND main_bot=?",
+                            params![room, bot],
+                        )?;
+                        events.push(append_with_conn(
+                            &tx,
+                            room,
+                            "member.left",
+                            "human",
+                            Some(caller),
+                            json!({"bot":bot}),
+                        )?);
+                    }
+                }
                 // Fence queued/in-flight paired-device frames for this room
                 // BEFORE committing only when the effective approval mode
                 // actually changes (so renaming a room on mobile, which
@@ -401,8 +475,13 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                         )?;
                     }
                 }
+                let result = get_with_conn(&tx, caller, room)?;
                 tx.commit()?;
-                Ok(json!({"room":get(home,caller,room)?}))
+                let mut out = json!({"room":result});
+                if !events.is_empty() {
+                    out["events"] = json!(events);
+                }
+                Ok(out)
             }
             "hexbot.rooms.add_member" => {
                 let room = required(p, "id")?;
@@ -420,18 +499,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
                         "Add the bot to the Discord server and mention it there.",
                     ));
                 }
-                tx.execute(
-                    "INSERT INTO room_members VALUES (?,'bot',?,?,?,NULL,0) ON CONFLICT(room_id,member_kind,member_id) DO UPDATE SET left_at=NULL,added_by=excluded.added_by,added_at=excluded.added_at,last_read_seq=0",
-                    params![room, bot, caller, now()],
-                )?;
-                let event = append_with_conn(
-                    &tx,
-                    room,
-                    "member.added",
-                    "human",
-                    Some(caller),
-                    json!({"bot":bot}),
-                )?;
+                let event = join_bot(&tx, room, caller, bot)?;
                 let result = get_with_conn(&tx, caller, room)?;
                 tx.commit()?;
                 Ok(json!({"room":result,"event":event}))

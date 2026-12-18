@@ -443,7 +443,7 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
     }
     add("computer_use", crate::computers::descriptor());
     if !matches!(text(&cfg["browser"], "backend", ""), "browser-use" | "off") {
-        for (name, description, properties, required) in [
+        for (name, description, mut properties, required) in [
             (
                 "browser_navigate",
                 "Open a URL and return an accessibility snapshot.",
@@ -458,7 +458,7 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
             ),
             (
                 "browser_click",
-                "Click an element reference from the page snapshot.",
+                "Click a reference and return the updated page snapshot.",
                 json!({"ref":{"type":"string"}}),
                 vec!["ref"],
             ),
@@ -476,13 +476,13 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
             ),
             (
                 "browser_back",
-                "Return to the previous page.",
+                "Return to the previous page and show its snapshot.",
                 json!({}),
                 vec![],
             ),
             (
                 "browser_press",
-                "Press a keyboard key or shortcut in the page.",
+                "Press a key or shortcut and return the updated page snapshot.",
                 json!({"key":{"type":"string"}}),
                 vec!["key"],
             ),
@@ -505,6 +505,12 @@ pub fn descriptors(home: &Path, bot: &str) -> Result<Vec<Value>> {
                 vec![],
             ),
         ] {
+            if matches!(
+                name,
+                "browser_navigate" | "browser_click" | "browser_back" | "browser_press"
+            ) {
+                properties["snapshot"] = json!({"type":"boolean", "description":"Set false to skip the automatic snapshot when you already know the next step."});
+            }
             add(
                 "browser",
                 descriptor(name, description, properties, &required),
@@ -2573,8 +2579,15 @@ async fn browser_tool(
         }
         other => other?,
     };
-    if name == "browser_navigate" {
-        return agent_browser(browser, "snapshot", &["-c".into()]).await;
+    if matches!(
+        name,
+        "browser_navigate" | "browser_click" | "browser_back" | "browser_press"
+    ) && args["snapshot"] != false
+    {
+        // A failed read after a successful click must never invite a second click.
+        return Ok(agent_browser(browser, "snapshot", &["-c".into()]).await.unwrap_or_else(|_| {
+            json!({"success":true,"result":result,"note":"Action succeeded. Use browser_snapshot to refresh the page references."})
+        }));
     }
     Ok(result)
 }
@@ -2900,6 +2913,67 @@ async fn close_browsers(home: &Path, stored: &str) {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_click_returns_fresh_refs_without_repeating_a_successful_click() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = fixture();
+        let command = home.path().join("fake-browser");
+        fs::write(
+            &command,
+            r#"#!/bin/sh
+case " $* " in
+  *" snapshot -c "*) [ ! -f "$0.fail" ] || exit 1
+    echo '{"success":true,"data":{"snapshot":"button [ref=e2]"}}' ;;
+  *" click @e1 "*) echo click >> "$0.log"
+    echo '{"success":true,"data":{"clicked":true}}' ;;
+  *) echo '{"success":true}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = json!({"browser":{"command":command}});
+        let click = async |args: Value| {
+            browser_tool(
+                home.path(),
+                "owl",
+                "test",
+                &cfg,
+                &Default::default(),
+                "browser_click",
+                &args,
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            click(json!({"ref":"e1"})).await["data"]["snapshot"],
+            "button [ref=e2]"
+        );
+        assert_eq!(
+            click(json!({"ref":"e1","snapshot":false})).await["data"]["clicked"],
+            true
+        );
+        fs::write(command.with_extension("fail"), "").unwrap();
+        let result = click(json!({"ref":"e1"})).await;
+        assert_eq!(result["success"], true);
+        assert!(
+            result["note"]
+                .as_str()
+                .unwrap()
+                .contains("browser_snapshot")
+        );
+        assert_eq!(
+            fs::read_to_string(command.with_extension("log"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        close_browsers(home.path(), "test").await;
+    }
+
     #[tokio::test]
     async fn managed_browser_sends_loopback_through_the_proxy() {
         let home = fixture();

@@ -24,15 +24,8 @@ use std::{
 };
 
 /// The caller's bots, by name.
-fn own_bots(home: &Path, caller: &str) -> Result<Vec<String>> {
-    Ok(rows(
-        &db::open(home)?,
-        "SELECT name FROM bots WHERE owner_id=? ORDER BY name",
-        &[&caller],
-    )?
-    .iter()
-    .filter_map(|r| r["name"].as_str().map(str::to_owned))
-    .collect())
+pub(crate) fn own_bots(home: &Path, caller: &str) -> Result<Vec<String>> {
+    owned_bots(&db::open(home)?, caller)
 }
 
 fn only(bots: &Value, own: &[String]) -> Value {
@@ -238,13 +231,10 @@ pub(crate) fn set_bots(home: &Path, caller: &str, p: &Value) -> Result<Value> {
         // given before setup is not giving it.
         let given = stored_package_bots(home, &own_bots(home, caller)?, id)?;
         let chosen = connectors::chosen_bots(home, caller, &[], &p["bots"])?;
-        let ready_for = |bot: &String| {
-            current["ready"] == true
-                || current["ready_bots"]
-                    .as_array()
-                    .is_some_and(|bots| bots.iter().any(|b| b == bot))
-        };
-        if chosen.iter().any(|b| !given.contains(b) && !ready_for(b)) {
+        if chosen
+            .iter()
+            .any(|b| !given.contains(b) && !ready_for_bot(&current, b))
+        {
             return Err(connectors::not_set_up(id));
         }
         assign_package(home, caller, id, &chosen)?;
@@ -751,10 +741,98 @@ fn assign_package(home: &Path, caller: &str, name: &str, chosen: &[String]) -> R
     Ok(())
 }
 
-/// Give a plugin to one bot or take it away, leaving every other bot as it
-/// is, as a bot asking for itself does. A server's list changes under the
-/// config lock; a package's scope gains or loses only this bot, so a bot's
-/// request never reaches bots created later.
+/// Apply just the approved changes. Unlike set_bots, this never replaces
+/// unrelated grants or opts future bots into a package.
+pub(crate) fn set_for_bots(
+    home: &Path,
+    caller: &str,
+    kind: &str,
+    id: &str,
+    targets: &[String],
+    on: bool,
+) -> Result<()> {
+    check_targets(home, caller, targets)?;
+    let current = find(home, caller, kind, id)?;
+    if kind == "connector" && id == "discord" {
+        let changes = targets.iter().map(|b| (b.as_str(), on)).collect::<Vec<_>>();
+        return crate::discord::set_enabled_for(home, caller, &changes);
+    }
+    // Recheck the whole selection after the user has answered and before writing.
+    if on && targets.iter().any(|bot| !ready_for_bot(&current, bot)) {
+        return Err(connectors::not_set_up(
+            current["name"].as_str().unwrap_or(id),
+        ));
+    }
+    let server = match (kind, id.strip_prefix("mcp:")) {
+        ("connector", Some(server)) => Some(server),
+        ("package", _) if has_server(home, id)? => Some(id),
+        _ => None,
+    };
+    if let Some(server) = server {
+        connectors::change_mcp_bots(home, server, |bots| {
+            bots.retain(|b| !targets.contains(b));
+            if on {
+                bots.extend_from_slice(targets);
+            }
+            Ok(())
+        })?;
+    }
+    match kind {
+        "package" => {
+            let parts = package_skills(home, id)?;
+            let _guard = skills::LOCK
+                .write()
+                .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
+            for bot in targets {
+                skills::set_many(home, Some(bot), &parts, on)?;
+            }
+            let mut manifest = manifest(home, id)?;
+            if let Some(scope) = manifest["bots"].as_array_mut() {
+                scope.retain(|b| !targets.iter().any(|t| b == t));
+                if on {
+                    scope.extend(targets.iter().map(|b| json!(b)));
+                }
+                write_manifest(home, id, &manifest)?;
+            }
+        }
+        "connector" if server.is_some() => {}
+        "connector" => {
+            for bot in targets {
+                connectors::set_enabled(home, bot, id, on)?;
+            }
+        }
+        _ => {
+            let _guard = skills::LOCK
+                .write()
+                .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
+            for bot in targets {
+                skills::set_enabled(home, Some(bot), id, on)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A key in a bot's own .env can make a plugin ready for just that bot.
+pub(crate) fn ready_for_bot(row: &Value, bot: &str) -> bool {
+    if row["ready_bots"].is_array() && row["kind"] != "package" {
+        return includes(row, "ready_bots", bot);
+    }
+    row["ready"] != false || includes(row, "ready_bots", bot)
+}
+
+pub(crate) fn includes(row: &Value, field: &str, bot: &str) -> bool {
+    row[field]
+        .as_array()
+        .is_some_and(|bots| bots.iter().any(|b| b == bot))
+}
+
+pub(crate) fn check_targets(home: &Path, caller: &str, targets: &[String]) -> Result<()> {
+    common::user(home, caller)?;
+    check_bot_targets(&db::open(home)?, caller, targets)
+}
+
+#[cfg(test)]
 pub(crate) fn set_for_bot(
     home: &Path,
     caller: &str,
@@ -763,72 +841,7 @@ pub(crate) fn set_for_bot(
     bot: &str,
     on: bool,
 ) -> Result<()> {
-    bot_owner(home, caller, bot)?;
-    let current = find(home, caller, kind, id)?;
-    if kind == "connector" && id == "discord" {
-        return crate::discord::set_enabled(home, caller, bot, on);
-    }
-    let server = match (kind, id.strip_prefix("mcp:")) {
-        ("connector", Some(server)) => Some(server.to_owned()),
-        ("package", _) if has_server(home, id)? => Some(id.to_owned()),
-        _ => None,
-    };
-    // Ready for this bot: a skill or connector can be, through a key in its own `.env`.
-    let ready = match kind {
-        "skill" => skills::resolve(home, Some(bot))?
-            .iter()
-            .any(|s| s.name == id && s.ready),
-        "connector" if server.is_none() => connectors::get(home, Some(bot), id)?["ready"] == true,
-        // A package of skills can be ready for this bot alone.
-        _ => {
-            current["ready"] != false
-                || current["ready_bots"]
-                    .as_array()
-                    .is_some_and(|bots| bots.iter().any(|b| b == bot))
-        }
-    };
-    if on && !ready {
-        return Err(Error::new(
-            4209,
-            format!(
-                "Set up {} before giving it to a bot.",
-                current["name"].as_str().unwrap_or(id)
-            ),
-        ));
-    }
-    if let Some(server) = &server {
-        connectors::change_mcp_bots(home, server, |bots| {
-            bots.retain(|b| b != bot);
-            if on {
-                bots.push(bot.to_owned());
-            }
-            Ok(())
-        })?;
-    }
-    match kind {
-        "package" => {
-            skills::set_many(home, Some(bot), &package_skills(home, id)?, on)?;
-            let mut manifest = manifest(home, id)?;
-            if let Some(scope) = manifest["bots"].as_array_mut() {
-                scope.retain(|b| b != bot);
-                if on {
-                    scope.push(json!(bot));
-                }
-                write_manifest(home, id, &manifest)?;
-            }
-        }
-        "connector" if server.is_some() => {}
-        "connector" => connectors::set_enabled(home, bot, id, on)?,
-        // `find` above refused any other kind.
-        _ => {
-            let _guard = skills::LOCK
-                .write()
-                .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
-            skills::find_unlocked(home, Some(bot), id)?;
-            skills::set_enabled(home, Some(bot), id, on)?;
-        }
-    }
-    Ok(())
+    set_for_bots(home, caller, kind, id, &[bot.to_owned()], on)
 }
 
 fn set_scope(home: &Path, name: &str, bots: Option<&[String]>) -> Result<()> {
@@ -914,12 +927,41 @@ pub(crate) fn server_of(kind: &str, id: &str) -> Result<String> {
 /// set to null are removed; names left out keep theirs. The server keeps its
 /// bots, description and package.
 pub(crate) fn configure(home: &Path, name: &str, p: &Value) -> Result<()> {
+    configure_for(home, name, p, None)
+}
+
+/// Enable and install cards can only fill empty keys for the approved bots.
+/// Check the stored grants and values together with the write. Settings may
+/// have changed either while the card was open.
+pub(crate) fn configure_for(
+    home: &Path,
+    name: &str,
+    p: &Value,
+    approved: Option<&[String]>,
+) -> Result<()> {
     // Read, merge and write under the config lock, so saves made at the same
     // time, and bots given in between, all keep their part.
     common::update_config(home, |config| {
         let entry = config["mcp_servers"][name].clone();
         if !entry.is_object() {
             return Err(Error::new(4213, format!("unknown MCP server: {name}")));
+        }
+        if let Some(bots) = approved {
+            let stale = ["env", "headers"].iter().any(|place| {
+                p[*place]
+                    .as_object()
+                    .is_some_and(|values| values.keys().any(|key| entry[*place][key] != ""))
+            });
+            if stale
+                || connectors::mcp_bots(home, name)?
+                    .iter()
+                    .any(|b| !bots.contains(b))
+            {
+                return Err(Error::new(
+                    4209,
+                    "Server settings or access changed. Review them in Settings, Plugins before saving the key.",
+                ));
+            }
         }
         let command = p["command"].as_str().filter(|s| !s.trim().is_empty());
         let url = p["url"]
@@ -1041,13 +1083,15 @@ fn package_rows_of(
         .cloned()
         .unwrap_or_default();
     let mut rows = vec![];
+    let library = skills::resolve(home, None)?;
     for name in names {
         let Ok(manifest) = manifest(home, &name) else {
             continue;
         };
-        let parts = skills::resolve(home, None)?
-            .into_iter()
+        let parts = library
+            .iter()
             .filter(|s| s.plugin.as_deref() == Some(name.as_str()))
+            .cloned()
             .collect::<Vec<_>>();
         let entry = &config["mcp_servers"][name.as_str()];
         let server = (manifest["server"] == true)
@@ -1116,6 +1160,21 @@ fn package_rows_of(
         });
         if server.is_none() {
             row["ready_bots"] = json!(ready_bots);
+        }
+        // A partly enabled package still needs consent for its remaining parts.
+        let partial = per_bot
+            .iter()
+            .filter(|(bot, list)| {
+                given.contains(bot)
+                    && ((server.is_some() && !server_bots.contains(bot))
+                        || parts
+                            .iter()
+                            .any(|p| !list.iter().any(|s| s.name == p.name && s.enabled_for_bot)))
+            })
+            .map(|(bot, _)| bot)
+            .collect::<Vec<_>>();
+        if !partial.is_empty() {
+            row["partial_bots"] = json!(partial);
         }
         row["waiting_bots"] = json!(waiting_bots);
         if let Some(bot) = bot {

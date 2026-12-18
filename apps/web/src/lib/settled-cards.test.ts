@@ -337,6 +337,17 @@ describe('settled cards', () => {
         '{"note":"Already on.","on":true,"plugin":"skill:pdf"}'
       )
     ).toBeNull()
+    const batch = { action: 'disable', id: 'skill:pdf', bots: ['fox', 'owl'] }
+    expect(plugin(batch, { plugin: 'skill:pdf', bots: ['fox'], declined: ['owl'] })).toMatchObject({
+      decision: 'once',
+      form: { action: 'disable', bot: 'fox' }
+    })
+    expect(plugin(batch, 'The user said no.', 'error')).toMatchObject({ decision: 'deny' })
+    expect(
+      plugin(batch, "The user agreed on the card, but it didn't work: stopped", 'error')
+    ).toMatchObject({ failed: true })
+    expect(plugin(batch, { plugin: 'skill:pdf', note: 'Already off.' })).toBeNull()
+    expect(plugin({ action: 'disable', id: 'skill:pdf' }, { plugin: 'skill:pdf' })).toBeNull()
     expect(plugin({ action: 'list' }, '{"plugins":[]}')).toBeNull()
     // Agreed on, then the install failed: the card stays, saying so.
     expect(
