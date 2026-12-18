@@ -133,3 +133,14 @@ test('every build Apple processes reaches the public link group', async () => {
   assert.match(workflow, /^      asc_build_id: \$\{\{ app_store_connect\.build_upload\.build\.id \}\}$/m)
   assert.match(workflow, /^      external_groups: \[Website0\]$/m)
 })
+
+test('only a failed distribution retries the same TestFlight build', async () => {
+  const workflow = await easWorkflow('testflight-testers.yml')
+  const [first, wait, retry] = workflow.split(/^  (?:wait_for_apple|retry_testflight):$/m)
+  assert.match(first, /^    params: &testflight_params$/m)
+  assert.match(wait, /^    after: \[testflight\]$/m)
+  assert.match(wait, /^    if: \$\{\{ after\.testflight\.status == 'failure' \}\}$/m)
+  assert.match(wait, /^      - run: sleep [1-9]\d*$/m)
+  assert.match(retry, /^    needs: \[wait_for_apple\]$/m)
+  assert.match(retry, /^    type: testflight\n    params: \*testflight_params$/m)
+})
