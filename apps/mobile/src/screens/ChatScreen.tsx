@@ -117,7 +117,7 @@ export interface ChatScreenProps {
   onSend: (text: string) => void
   onStop?: () => void
   /** Leave out to hide the attach button. Its menu offers photos, the camera and files. */
-  onAttach?: (source: AttachSource) => void
+  onAttach?: (source: AttachSource | DataTransfer) => void
   loadTools?: () => Promise<ComposerTools>
   attachments?: ComposerAttachment[]
   onRemoveAttachment?: (id: string) => void
@@ -356,10 +356,26 @@ export function ChatTitle(props: ChatScreenProps) {
  * The route supplies the header using `ChatTitle` and `chatActions`.
  */
 export function ChatScreen(props: ChatScreenProps) {
-  return (
+  const screen = (
     <Screen edges={['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
     </Screen>
+  )
+
+  if (Platform.OS !== 'web') return screen
+  // React Native Web's View does not forward browser drop events.
+  return (
+    <div
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      onDragOver={event => event.preventDefault()}
+      onDrop={event => {
+        event.preventDefault()
+        if (!props.archived && !props.elsewhere && event.dataTransfer.types.includes('Files'))
+          props.onAttach?.(event.dataTransfer)
+      }}
+    >
+      {screen}
+    </div>
   )
 }
 

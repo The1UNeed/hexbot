@@ -474,3 +474,115 @@ it('shows the drop target while files are over the chat, through every child the
   fireEvent.dragLeave(child, { dataTransfer: files })
   expect(screen.queryByTestId('drop-target')).toBeNull()
 })
+
+const droppedFile = (name: string) => ({
+  name,
+  isFile: true,
+  file: (resolve: (file: File) => void) => resolve(new File([name], name))
+})
+
+const folder = (name: string, ...batches: unknown[][]) => ({
+  name,
+  isDirectory: true,
+  createReader: () => ({
+    readEntries: (resolve: (entries: unknown[]) => void) => resolve(batches.shift() ?? [])
+  })
+})
+
+it('attaches every batch in a dropped folder alongside loose files, once each', async () => {
+  render(<ConversationColumn />)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(field, { target: { value: 'Review the files' } })
+  const loose = new File(['plan'], 'plan.txt')
+
+  const trip = folder(
+    'Trip',
+    [droppedFile('budget.csv'), droppedFile('.env')],
+    [folder('Places', [droppedFile('notes.md')]), folder('.git', [droppedFile('config')])]
+  )
+
+  const dataTransfer = {
+    types: ['Files'],
+    files: [new File([], 'Trip'), loose],
+    items: [
+      { kind: 'file', webkitGetAsEntry: () => trip },
+      { kind: 'string' },
+      { kind: 'file', getAsFile: () => loose }
+    ]
+  }
+
+  fireEvent.drop(field, { dataTransfer })
+  // Drag data is no longer available once the drop handler returns.
+  dataTransfer.files.length = 0
+  dataTransfer.items.length = 0
+  const button = screen.getByRole('button', { name: 'Send' })
+  expect(button).toBeDisabled()
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(submits).toBe(0)
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.click(button)
+  await waitFor(() => expect(accepted).toHaveLength(1))
+  expect(acceptedFiles[0]?.map(item => item.name)).toEqual(['budget.csv', 'notes.md', 'plan.txt'])
+})
+
+it('accepts plain file lists and reports empty folders without staging a placeholder', async () => {
+  render(<ConversationColumn />)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+
+  fireEvent.drop(field, {
+    dataTransfer: {
+      types: ['Files'],
+      files: [new File([], 'Empty')],
+      items: [{ kind: 'file', webkitGetAsEntry: () => folder('Empty') }]
+    }
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('No files to attach in Empty')
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  fireEvent.drop(field, { dataTransfer: { files: [new File([], 'empty.txt')] } })
+  expect(await screen.findByRole('button', { name: 'Preview empty.txt' })).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('reports an unreadable file and keeps reading the rest of its folder', async () => {
+  render(<ConversationColumn />)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+
+  const trip = folder('Trip', [
+    { name: 'gone.txt', isFile: true, file: (_: unknown, reject: () => void) => reject() },
+    droppedFile('notes.md')
+  ])
+
+  fireEvent.drop(field, {
+    dataTransfer: {
+      types: ['Files'],
+      items: [{ kind: 'file', webkitGetAsEntry: () => trip }]
+    }
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read gone.txt')
+  expect(await screen.findByRole('button', { name: 'Preview notes.md' })).toBeVisible()
+  expect(staged.size).toBe(1)
+})
+
+it('does not attach a late folder read to a different daemon', async () => {
+  render(<ConversationColumn />)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  const read = deferred()
+
+  const held = {
+    name: 'late.txt',
+    isFile: true,
+    file: (resolve: (file: unknown) => void) => read.promise.then(resolve)
+  }
+
+  fireEvent.drop(field, {
+    dataTransfer: {
+      types: ['Files'],
+      files: [],
+      items: [{ kind: 'file', webkitGetAsEntry: () => folder('Trip', [held]) }]
+    }
+  })
+  await act(async () => useConnection.setState({ epoch: 'second' }))
+  await act(async () => read.resolve(new File(['late'], 'late.txt')))
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  expect(call.mock.calls.some(([method]) => method === 'attachments.part')).toBe(false)
+})

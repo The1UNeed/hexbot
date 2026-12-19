@@ -373,6 +373,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   /** Files upload one after another, each as soon as it is picked. */
   const uploads = useRef<Promise<void>>(Promise.resolve())
   const [uploading, setUploading] = useState(false)
+  const [readingDrops, setReadingDrops] = useState<ReturnType<typeof chatNow>[]>([])
   const [questionAnswer, setQuestionAnswer] = useState('')
   const [questionChoices, setQuestionChoices] = useState<string[]>([])
   const [refreshing, setRefreshing] = useState(false)
@@ -690,7 +691,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       setConnectPending(false)
     }
   }
-  const attach = async (source: AttachSource) => {
+  const attach = async (source: AttachSource | DataTransfer) => {
     if (mobile.route?.kind !== 'section') return
     const sessionId = mobile.liveSessionId()
     if (!sessionId) throw new Error('Open this chat again before attaching a file.')
@@ -702,10 +703,19 @@ function MobileApp({ children }: { children?: ReactNode }) {
       setResource({ kind: source, chat: sessionId })
       return
     }
-    const { files, refused } = await pickAttachments(source)
-    if (files.length && !sameChat(origin, chatNow()))
-      throw new Error('The chat changed while you picked. Attach the files again.')
-    stage(files, refused)
+    const dropped = typeof source !== 'string'
+    if (dropped && mobile.route.section.peer_bot) return
+    if (dropped) setReadingDrops(reads => [...reads, origin])
+    try {
+      const { files, refused } = await pickAttachments(source)
+      if (!sameChat(origin, chatNow())) {
+        if (dropped || !files.length) return
+        throw new Error('The chat changed while you picked. Attach the files again.')
+      }
+      stage(files, refused)
+    } finally {
+      if (dropped) setReadingDrops(reads => reads.filter(read => read !== origin))
+    }
   }
   /** Puts files in the composer, each uploading as soon as it is added. */
   const stage = (files: PickedFile[], refused: string | null = null) => {
@@ -2037,7 +2047,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
       ? 'Sending message'
       : unconfirmed
         ? 'Retry or discard the previous message first'
-        : attachments.some(file => file.status === 'uploading')
+        : readingDrops.some(read => sameChat(read, chatNow())) ||
+            attachments.some(file => file.status === 'uploading')
           ? 'Uploading files'
           : attachments.some(file => file.status === 'failed')
             ? 'A file did not upload. Retry or remove it'

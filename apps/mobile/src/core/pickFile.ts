@@ -2,6 +2,7 @@ import { Platform } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import { File } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
+import { droppedFiles } from '../../../web/src/lib/drop-files'
 
 /**
  * Where the composer's + takes a file from. Android's camera takes a photo or
@@ -44,12 +45,19 @@ export async function pickFile(type: string | string[] = '*/*', maxBytes = LIMIT
  * did not fit was left out.
  */
 export async function pickAttachments(
-  source: Exclude<AttachSource, 'folder' | 'device'>,
+  source: Exclude<AttachSource, 'folder' | 'device'> | DataTransfer,
   maxBytes = LIMIT
 ): Promise<{ files: PickedFile[]; refused: string | null }> {
-  const assets = await pickAssets(source)
   const files: PickedFile[] = []
   let refused: string | null = null
+  let assets: Asset[]
+  if (typeof source === 'string') {
+    assets = await pickAssets(source)
+  } else {
+    const drop = await droppedFiles(source)
+    refused = drop.refused
+    assets = drop.files.map(file => ({ file, name: file.name, mimeType: file.type, uri: '' }))
+  }
   for (const asset of assets) {
     try {
       files.push(await readAsset(asset, maxBytes))
@@ -156,5 +164,6 @@ async function readAsset(asset: Asset, maxBytes: number): Promise<PickedFile> {
   const bytes =
     Math.floor((base64.length * 3) / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
   if (bytes > maxBytes) throw new Error('This file exceeds the size limit.')
-  return { uri: asset.uri, name: asset.name, mimeType: asset.mimeType, base64, bytes }
+  const uri = asset.uri || `data:${asset.mimeType || 'application/octet-stream'};base64,${base64}`
+  return { uri, name: asset.name, mimeType: asset.mimeType, base64, bytes }
 }

@@ -214,6 +214,9 @@ the same on both apps.
   request to a paired device. Do not store arguments or results here.
 - The chat **+** menu uploads copies, shares live folders on supported
   daemon computers and paired desktops, or names a device in the draft.
+  Dropping files or folders on a bot chat attaches copies without giving
+  the bot access to the originals. Each file gets its own attachment.
+  Inside folders, skip files and subfolders whose names start with a dot.
   On a paired computer, use the native picker to offer a folder to this
   pairing. The owner can assign that folder from any client. Keep the
   absolute path on the source. Sharing a folder grants no terminal or

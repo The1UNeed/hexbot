@@ -38,6 +38,8 @@ For file work, set **Working directory** in Bot settings, Tools to the project f
 
 If you connect remotely, the bot's files still belong to the daemon computer, and its commands run on the computers it may use, never on yours unless you turn that on there. Attach a file from your device when the bot needs to read it: drop it on the chat, paste it or pick it with +. It uploads straight away and shows how far it is; Send waits until every file is up, and clicking one previews it. Images can be up to 25 MiB; PDFs, videos, audio and other files can be up to 45 MiB each. A video or audio file you send plays in the chat, and so do the voice replies, clips and files your bots make or share. Select an audio or video filename to load its player from the daemon. If the file changes while you listen or watch, select **Reload** to open the current version.
 
+In the desktop app or a browser, drop a folder on a bot's chat to attach copies of the files inside. Hexbot includes subfolders and skips files and subfolders whose names start with a dot. You can preview or remove each attachment before sending. To let a bot work on the originals, use [Share a folder](/docs/devices/#files-and-folders).
+
 ## Next tasks
 
 - Keep talking in the bot's [chat](/docs/bots-and-sections/); it summarises older messages as it grows and keeps what matters in memory.
