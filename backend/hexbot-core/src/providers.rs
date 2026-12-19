@@ -178,6 +178,12 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
         &serde_json::to_vec_pretty(value).map_err(|e| Error::new(5200, e.to_string()))?,
     )
 }
+fn write_json_if_changed(path: &Path, value: &Value) -> Result<()> {
+    common::atomic_write_if_changed(
+        path,
+        &serde_json::to_vec_pretty(value).map_err(|e| Error::new(5200, e.to_string()))?,
+    )
+}
 fn credentials_lock() -> &'static Mutex<()> {
     common::credentials_lock()
 }
@@ -292,12 +298,104 @@ pub fn compaction_point(compaction: &Value, provider: &str, model: &str, window:
     // Both are non-negative, so the difference cannot overflow.
     i64::try_from(window).unwrap_or(i64::MAX) - i64::try_from(reserve).unwrap_or(i64::MAX)
 }
-fn key(home: &Path, p: &Value) -> Result<Option<String>> {
-    let disabled = read_json(&home.join("providers-disabled.json"))?;
-    if disabled[string(p, "name")] == true {
-        return Ok(None);
+const GH_TOKEN_TTL: Duration = Duration::from_secs(60);
+const GH_TOKEN_NEGATIVE_TTL: Duration = Duration::from_secs(30);
+
+type GhCacheKey = (
+    Option<std::ffi::OsString>,
+    Option<std::ffi::OsString>,
+    Option<std::ffi::OsString>,
+    Option<std::ffi::OsString>,
+);
+
+struct GhTokenCacheEntry {
+    key: GhCacheKey,
+    token: Option<String>,
+    expires_at: std::time::Instant,
+}
+
+fn gh_cache_key() -> GhCacheKey {
+    (
+        std::env::var_os("PATH"),
+        std::env::var_os("GH_CONFIG_DIR"),
+        std::env::var_os("GH_HOST"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn gh_token_cache() -> &'static Mutex<Option<GhTokenCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<GhTokenCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Return a fresh cached `gh auth token` result without spawning `gh`.
+/// `None` means a cache miss or expiry; `Some(token)` is the cached value.
+fn peek_github_cli_token() -> Option<Option<String>> {
+    let key = gh_cache_key();
+    let guard = gh_token_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.as_ref()?;
+    (entry.key == key && std::time::Instant::now() < entry.expires_at).then(|| entry.token.clone())
+}
+
+/// Probe `gh auth token` with short-TTL positive and negative caching.
+/// Must never be called while holding `credentials_lock()`.
+fn cached_github_cli_token() -> Option<String> {
+    if let Some(cached) = peek_github_cli_token() {
+        return cached;
     }
-    let values = common::env_values(home)?;
+    static PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _probe = PROBE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = peek_github_cli_token() {
+        return cached;
+    }
+    let key = gh_cache_key();
+    let token = github_cli_token("gh".as_ref());
+    let ttl = if token.is_some() {
+        GH_TOKEN_TTL
+    } else {
+        GH_TOKEN_NEGATIVE_TTL
+    };
+    *gh_token_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(GhTokenCacheEntry {
+        key,
+        token: token.clone(),
+        expires_at: std::time::Instant::now() + ttl,
+    });
+    token
+}
+
+struct DirCredentials {
+    dir: PathBuf,
+    disabled: Value,
+    env: std::collections::BTreeMap<String, String>,
+    auth: Value,
+}
+
+impl DirCredentials {
+    fn load(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            disabled: read_json(&dir.join("providers-disabled.json"))?,
+            env: common::env_values(dir)?,
+            auth: read_json(&dir.join("auth.json"))?,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CopilotGh<'a> {
+    /// Already resolved outside `credentials_lock` (or intentionally skipped).
+    Resolved(Option<&'a str>),
+    /// Only consult the in-memory cache; never spawn `gh`.
+    CachedOnly,
+}
+
+fn explicit_env_key(
+    env: &std::collections::BTreeMap<String, String>,
+    p: &Value,
+) -> Option<Option<String>> {
     let explicit = p["env_vars"]
         .as_array()
         .into_iter()
@@ -305,27 +403,128 @@ fn key(home: &Path, p: &Value) -> Result<Option<String>> {
         .filter_map(Value::as_str)
         .filter(|name| !name.ends_with("_BASE_URL"))
         .find_map(|name| {
-            values
-                .get(name)
+            env.get(name)
                 .cloned()
                 .or_else(|| std::env::var(name).ok())
                 .filter(|s| !s.is_empty())
-        });
-    if explicit.is_some() {
-        return Ok(explicit
-            .filter(|key| string(p, "name") != "copilot" || !key.trim().starts_with("ghp_")));
-    }
-    let slug = string(p, "name");
-    if let Some(entry) = pool_entry(home, slug, false)? {
-        return Ok(Some(string(&entry, "access_token").to_owned()));
-    }
-    if slug == "copilot"
-        && home
+        })?;
+    Some(
+        (string(p, "name") != "copilot" || !explicit.trim().starts_with("ghp_"))
+            .then_some(explicit),
+    )
+}
+
+fn copilot_gh_allowed(dir: &Path, slug: &str) -> bool {
+    slug == "copilot"
+        && dir
             .parent()
             .and_then(Path::file_name)
             .is_none_or(|name| name != "profiles")
-    {
-        return Ok(github_cli_token("gh".as_ref()));
+}
+
+fn pool_entry_in(auth: &Value, slug: &str, oauth: bool) -> Option<Value> {
+    auth["credential_pool"][slug]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| {
+            (v["auth_type"] == "oauth" || string(v, "access_token").starts_with("sk-ant-oat"))
+                == oauth
+        })
+        .filter(|v| {
+            !string(v, "access_token").is_empty()
+                && v["disabled"] != true
+                && v["source"] != "claude_code"
+        })
+        .min_by_key(|v| v["priority"].as_i64().unwrap_or(0))
+        .cloned()
+}
+
+fn key_in(
+    creds: &DirCredentials,
+    p: &Value,
+    gh: CopilotGh<'_>,
+    needs_gh_probe: Option<&mut bool>,
+) -> Option<String> {
+    let slug = string(p, "name");
+    if creds.disabled[slug] == true {
+        return None;
+    }
+    if let Some(explicit) = explicit_env_key(&creds.env, p) {
+        return explicit;
+    }
+    if let Some(entry) = pool_entry_in(&creds.auth, slug, false) {
+        return Some(string(&entry, "access_token").to_owned());
+    }
+    if copilot_gh_allowed(&creds.dir, slug) {
+        return match gh {
+            CopilotGh::Resolved(token) => token.map(str::to_owned),
+            CopilotGh::CachedOnly => match peek_github_cli_token() {
+                Some(cached) => cached,
+                None => {
+                    if let Some(flag) = needs_gh_probe {
+                        *flag = true;
+                    }
+                    None
+                }
+            },
+        };
+    }
+    None
+}
+
+fn oauth_in(dir: &Path, auth: &Value, slug: &str) -> Result<Value> {
+    let state = &auth["providers"][slug];
+    if state.is_object() {
+        return Ok(state.clone());
+    }
+    if let Some(mut entry) = pool_entry_in(auth, slug, true) {
+        if let Some(ms) = entry["expires_at_ms"].as_f64() {
+            entry["expires_at"] = json!(ms / 1000.0);
+        }
+        return Ok(entry);
+    }
+    if slug == "anthropic" {
+        let login = read_json(&dir.join(".anthropic_oauth.json"))?;
+        if !string(&login, "accessToken").is_empty() {
+            return Ok(
+                json!({"access_token":login["accessToken"],"refresh_token":login["refreshToken"],"expires_at":login["expiresAt"].as_f64().unwrap_or(0.0)/1000.0}),
+            );
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn custom_key_in(creds: &DirCredentials, p: &Value, gh: CopilotGh<'_>) -> Option<String> {
+    let literal = string(p, "api_key");
+    if let Some(name) = literal.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        return creds
+            .env
+            .get(name)
+            .cloned()
+            .or_else(|| std::env::var(name).ok());
+    }
+    if !literal.is_empty() {
+        return Some(literal.to_owned());
+    }
+    key_in(creds, p, gh, None)
+}
+
+fn key(home: &Path, p: &Value) -> Result<Option<String>> {
+    let slug = string(p, "name");
+    let disabled = read_json(&home.join("providers-disabled.json"))?;
+    if disabled[slug] == true {
+        return Ok(None);
+    }
+    let values = common::env_values(home)?;
+    if let Some(explicit) = explicit_env_key(&values, p) {
+        return Ok(explicit);
+    }
+    if let Some(entry) = pool_entry(home, slug, false)? {
+        return Ok(Some(string(&entry, "access_token").to_owned()));
+    }
+    if copilot_gh_allowed(home, slug) {
+        return Ok(cached_github_cli_token());
     }
     Ok(None)
 }
@@ -368,43 +567,11 @@ fn github_cli_token(program: &Path) -> Option<String> {
 }
 fn pool_entry(home: &Path, slug: &str, oauth: bool) -> Result<Option<Value>> {
     let auth = read_json(&home.join("auth.json"))?;
-    Ok(auth["credential_pool"][slug]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| {
-            (v["auth_type"] == "oauth" || string(v, "access_token").starts_with("sk-ant-oat"))
-                == oauth
-        })
-        .filter(|v| {
-            !string(v, "access_token").is_empty()
-                && v["disabled"] != true
-                && v["source"] != "claude_code"
-        })
-        .min_by_key(|v| v["priority"].as_i64().unwrap_or(0))
-        .cloned())
+    Ok(pool_entry_in(&auth, slug, oauth))
 }
 fn oauth(home: &Path, slug: &str) -> Result<Value> {
     let auth = read_json(&home.join("auth.json"))?;
-    let state = &auth["providers"][slug];
-    if state.is_object() {
-        return Ok(state.clone());
-    }
-    if let Some(mut entry) = pool_entry(home, slug, true)? {
-        if let Some(ms) = entry["expires_at_ms"].as_f64() {
-            entry["expires_at"] = json!(ms / 1000.0);
-        }
-        return Ok(entry);
-    }
-    if slug == "anthropic" {
-        let login = read_json(&home.join(".anthropic_oauth.json"))?;
-        if !string(&login, "accessToken").is_empty() {
-            return Ok(
-                json!({"access_token":login["accessToken"],"refresh_token":login["refreshToken"],"expires_at":login["expiresAt"].as_f64().unwrap_or(0.0)/1000.0}),
-            );
-        }
-    }
-    Ok(Value::Null)
+    oauth_in(home, &auth, slug)
 }
 // A grant copied into several legacy bot directories still maps to one daemon store.
 // The import files remain read-only. Rotated tokens are committed here before use.
@@ -1443,6 +1610,86 @@ pub async fn list_models(home: &Path, p: &Value) -> Result<Value> {
     Ok(output)
 }
 
+/// Determine which `daemon_oauth` slug `prepare_pi_config_locked` will export
+/// as `"oauth"` for `provider`, so `prepare_pi_for_request` can refresh it
+/// before running a single `prepare_pi_config_locked` pass.
+fn daemon_oauth_slug(
+    home: &Path,
+    profile_home: &Path,
+    agent_dir: &Path,
+    provider: &str,
+) -> Result<Option<String>> {
+    let slug = canonical_provider(provider);
+    if !daemon_oauth(&slug) && slug != "xai" {
+        return Ok(None);
+    }
+    let root_cfg = common::read_config(home)?;
+    let profile_cfg = common::read_config(profile_home)?;
+    let model_field = |field: &str| -> Option<&str> {
+        if let Some(model) = profile_cfg["model"].as_object()
+            && let Some(value) = model.get(field)
+        {
+            return value.as_str().filter(|s| !s.is_empty());
+        }
+        root_cfg["model"][field].as_str().filter(|s| !s.is_empty())
+    };
+    let selected_provider = canonical_provider(model_field("provider").unwrap_or(""));
+    let inline_api_key = model_field("api_key");
+    let root_creds = DirCredentials::load(home)?;
+    let profile_creds = DirCredentials::load(profile_home)?;
+    let has_api_key = |target: &str| -> Result<bool> {
+        if root_creds.disabled[target] == true {
+            return Ok(false);
+        }
+        if target == selected_provider && inline_api_key.is_some() {
+            return Ok(true);
+        }
+        let p = profile(target)?;
+        Ok(
+            key_in(&profile_creds, p, CopilotGh::Resolved(None), None).is_some()
+                || key_in(&root_creds, p, CopilotGh::Resolved(None), None).is_some(),
+        )
+    };
+    let target = if slug == "xai" {
+        "xai-oauth"
+    } else {
+        slug.as_str()
+    };
+    if target == "xai-oauth" && selected_provider == "xai" {
+        // `prepare_pi_config_locked` skips `xai-oauth` when `xai` is selected;
+        // `auth["xai"]` stays `"oauth"` only if `"xai"` is neither disabled nor
+        // given an API key and the existing mirror already holds an OAuth entry.
+        if root_creds.disabled["xai"] == true || has_api_key("xai")? {
+            return Ok(None);
+        }
+        let existing = read_json(&agent_dir.join("auth.json"))?;
+        return Ok((existing["xai"]["type"] == "oauth").then(|| "xai-oauth".to_owned()));
+    }
+    // `"xai"` runs after `"xai-oauth"` in `profiles()` when neither is selected,
+    // so an enabled `"xai"` API key (or disabled `"xai"`, which removes `"xai"`) wins.
+    if target == "xai-oauth"
+        && selected_provider != "xai-oauth"
+        && (root_creds.disabled["xai"] == true || has_api_key("xai")?)
+    {
+        return Ok(None);
+    }
+    if root_creds.disabled[target] == true || has_api_key(target)? {
+        return Ok(None);
+    }
+    let profile_state = oauth_in(&profile_creds.dir, &profile_creds.auth, target)?;
+    let state = if profile_state.is_object() {
+        profile_state
+    } else {
+        oauth_in(&root_creds.dir, &root_creds.auth, target)?
+    };
+    let tokens = if state["tokens"].is_object() {
+        &state["tokens"]
+    } else {
+        &state
+    };
+    Ok((!string(tokens, "access_token").is_empty()).then(|| target.to_owned()))
+}
+
 /// Prepare transport credentials. The daemon alone owns and rotates OAuth refresh tokens.
 pub fn prepare_pi_for_bot(home: &Path, bot: &str, agent_dir: &Path) -> Result<()> {
     common::identifier(bot)?;
@@ -1455,26 +1702,63 @@ pub async fn prepare_pi_for_request(
     agent_dir: &Path,
     provider: Option<&str>,
 ) -> Result<()> {
-    prepare_pi_for_bot(home, bot, agent_dir)?;
-    let Some(provider) = provider else {
-        return Ok(());
-    };
-    let mut slug = canonical_provider(provider);
-    let auth = read_json(&agent_dir.join("auth.json"))?;
-    if slug == "xai" && auth["xai"]["type"] == "oauth" {
-        slug = "xai-oauth".into();
-    }
-    if daemon_oauth(&slug) && auth[pi_provider(&slug)]["type"] == "oauth" {
+    common::identifier(bot)?;
+    let profile_home = home.join("profiles").join(bot);
+    if let Some(provider) = provider
+        && let Some(slug) = daemon_oauth_slug(home, &profile_home, agent_dir, provider)?
+    {
         request_auth(home, bot, &slug).await?;
-        prepare_pi_for_bot(home, bot, agent_dir)?;
+    }
+    let needs_gh = {
+        let _lock = credentials_lock()
+            .lock()
+            .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
+        prepare_pi_config_locked(
+            home,
+            Some(&profile_home),
+            agent_dir,
+            provider,
+            CopilotGh::CachedOnly,
+        )?
+    };
+    if needs_gh
+        && let Some(token) = tokio::task::spawn_blocking(cached_github_cli_token)
+            .await
+            .map_err(|e| Error::new(5200, e.to_string()))?
+    {
+        let _lock = credentials_lock()
+            .lock()
+            .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
+        prepare_pi_config_locked(
+            home,
+            Some(&profile_home),
+            agent_dir,
+            provider,
+            CopilotGh::Resolved(Some(&token)),
+        )?;
     }
     Ok(())
 }
 fn prepare_pi_config(home: &Path, profile_home: Option<&Path>, agent_dir: &Path) -> Result<()> {
-    let _lock = credentials_lock()
-        .lock()
-        .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
-    prepare_pi_config_locked(home, profile_home, agent_dir)
+    let needs_gh = {
+        let _lock = credentials_lock()
+            .lock()
+            .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
+        prepare_pi_config_locked(home, profile_home, agent_dir, None, CopilotGh::CachedOnly)?
+    };
+    if needs_gh && let Some(token) = cached_github_cli_token() {
+        let _lock = credentials_lock()
+            .lock()
+            .map_err(|_| Error::new(5200, "credentials lock unavailable"))?;
+        prepare_pi_config_locked(
+            home,
+            profile_home,
+            agent_dir,
+            None,
+            CopilotGh::Resolved(Some(&token)),
+        )?;
+    }
+    Ok(())
 }
 // The caller holds the credentials lock across the store update and every Pi mirror.
 fn refresh_pi_mirrors(home: &Path) -> Result<()> {
@@ -1484,7 +1768,13 @@ fn refresh_pi_mirrors(home: &Path) -> Result<()> {
             if fs::symlink_metadata(&agent_dir)?.file_type().is_symlink() {
                 return Err(Error::new(4202, "Pi directory must not be a symlink"));
             }
-            prepare_pi_config_locked(home, (dir != home).then_some(dir.as_path()), &agent_dir)?;
+            prepare_pi_config_locked(
+                home,
+                (dir != home).then_some(dir.as_path()),
+                &agent_dir,
+                None,
+                CopilotGh::CachedOnly,
+            )?;
         }
     }
     Ok(())
@@ -1493,7 +1783,9 @@ fn prepare_pi_config_locked(
     home: &Path,
     profile_home: Option<&Path>,
     agent_dir: &Path,
-) -> Result<()> {
+    requested_provider: Option<&str>,
+    gh: CopilotGh<'_>,
+) -> Result<bool> {
     let root = common::read_config(home)?;
     let profile_cfg = profile_home
         .map(common::read_config)
@@ -1536,8 +1828,16 @@ fn prepare_pi_config_locked(
             fallbacks.push(json!({"provider":provider,"model":model}));
         }
     }
+    let copilot_needed = selected_provider == "copilot"
+        || requested_provider.map(canonical_provider).as_deref() == Some("copilot")
+        || fallbacks
+            .iter()
+            .any(|fallback| canonical_provider(string(fallback, "provider")) == "copilot");
+    let root_creds = DirCredentials::load(home)?;
+    let profile_creds = profile_home.map(DirCredentials::load).transpose()?;
+    let disabled = &root_creds.disabled;
     let mut auth = read_json(&agent_dir.join("auth.json"))?;
-    let disabled = read_json(&home.join("providers-disabled.json"))?;
+    let mut needs_gh_probe = false;
     for p in profiles() {
         let slug = string(p, "name");
         let pi = pi_provider(slug);
@@ -1557,7 +1857,9 @@ fn prepare_pi_config_locked(
             }
             continue;
         }
-        let profile_key = profile_home.map(|dir| key(dir, p)).transpose()?.flatten();
+        let profile_key = profile_creds
+            .as_ref()
+            .and_then(|creds| key_in(creds, p, CopilotGh::Resolved(None), None));
         let inline_key = if slug == selected_provider {
             cfg["model"]["api_key"]
                 .as_str()
@@ -1566,24 +1868,33 @@ fn prepare_pi_config_locked(
         } else {
             None
         };
-        if let Some(key) = inline_key.or(profile_key).or(key(home, p)?) {
+        let resolved_key = inline_key.or(profile_key).or_else(|| {
+            key_in(
+                &root_creds,
+                p,
+                gh,
+                (slug == "copilot" && copilot_needed).then_some(&mut needs_gh_probe),
+            )
+        });
+        if let Some(key) = resolved_key {
             auth[&pi] = json!({"type":"api_key","key":key});
             continue;
         }
-        let profile_state = profile_home
-            .map(|dir| oauth(dir, slug))
+        let profile_state = profile_creds
+            .as_ref()
+            .map(|creds| oauth_in(&creds.dir, &creds.auth, slug))
             .transpose()?
             .unwrap_or(Value::Null);
         let mut state = if profile_state.is_object() {
             profile_state
         } else {
-            oauth(home, slug)?
+            oauth_in(&root_creds.dir, &root_creds.auth, slug)?
         };
         if slug == "qwen-oauth"
             && string(&state, "access_token").is_empty()
             && !state["tokens"].is_object()
         {
-            state = import_qwen(home)?;
+            state = import_qwen_with_config(&root)?;
         }
         let tokens = if state["tokens"].is_object() {
             &state["tokens"]
@@ -1616,7 +1927,6 @@ fn prepare_pi_config_locked(
             auth[&pi] = json!({"type":"api_key","key":state["agent_key"].as_str().filter(|s|!s.is_empty()).unwrap_or(access)});
         }
     }
-    write_json(&agent_dir.join("auth.json"), &auth)?;
     let mut providers = json!({});
     let pi_catalog = pi_catalog();
     let cache = read_json(&home.join("models_dev_cache.json")).unwrap_or_else(|_| json!({}));
@@ -1625,7 +1935,7 @@ fn prepare_pi_config_locked(
     for p in profiles() {
         let slug = string(p, "name");
         let pi = pi_provider(slug);
-        let selected = canonical_provider(string(&cfg["model"], "provider")) == slug;
+        let selected = selected_provider == slug;
         // ACP's custom stream is registered by the bundled Pi extension.
         if slug == "copilot-acp" {
             continue;
@@ -1634,11 +1944,10 @@ fn prepare_pi_config_locked(
         let override_url = if env_name.is_empty() {
             None
         } else {
-            profile_home
-                .map(common::env_values)
-                .transpose()?
-                .and_then(|env| env.get(env_name).cloned())
-                .or(common::env_values(home)?.get(env_name).cloned())
+            profile_creds
+                .as_ref()
+                .and_then(|creds| creds.env.get(env_name).cloned())
+                .or_else(|| root_creds.env.get(env_name).cloned())
                 .or_else(|| std::env::var(env_name).ok())
                 .filter(|v| !v.is_empty())
         };
@@ -1821,11 +2130,10 @@ fn prepare_pi_config_locked(
             "responses" | "codex_responses" => "openai-responses",
             _ => "openai-completions",
         };
-        let key = profile_home
-            .map(|home| custom_key(home, &custom))
-            .transpose()?
-            .flatten()
-            .or(custom_key(home, &custom)?);
+        let key = profile_creds
+            .as_ref()
+            .and_then(|creds| custom_key_in(creds, &custom, CopilotGh::Resolved(None)))
+            .or_else(|| custom_key_in(&root_creds, &custom, gh));
         for id in [slug.to_owned(), format!("custom:{slug}")] {
             if custom["saved"] == true {
                 // A server from Settings gets its key from the daemon on each
@@ -1844,7 +2152,7 @@ fn prepare_pi_config_locked(
             }
         }
     }
-    write_json(&agent_dir.join("auth.json"), &auth)?;
+    write_json_if_changed(&agent_dir.join("auth.json"), &auth)?;
     let mut models = read_json(&agent_dir.join("models.json"))?;
     if !models["providers"].is_object() {
         models["providers"] = json!({})
@@ -1884,8 +2192,9 @@ fn prepare_pi_config_locked(
             }
         }
     }
-    write_json(&agent_dir.join("models.json"), &models)?;
-    write_pi_settings(agent_dir, &models["providers"])
+    write_json_if_changed(&agent_dir.join("models.json"), &models)?;
+    write_pi_settings(agent_dir, &models["providers"])?;
+    Ok(needs_gh_probe)
 }
 fn jwt_claims(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
@@ -2366,7 +2675,9 @@ fn validate_nous(tokens: &Value) -> Result<()> {
     Ok(())
 }
 fn import_qwen(home: &Path) -> Result<Value> {
-    let cfg = common::read_config(home)?;
+    import_qwen_with_config(&common::read_config(home)?)
+}
+fn import_qwen_with_config(cfg: &Value) -> Result<Value> {
     let path = if let Some(path) = cfg["provider_auth"]["qwen-oauth"]["auth_file"].as_str() {
         PathBuf::from(path)
     } else {
@@ -3803,5 +4114,72 @@ mod migration_tests {
         let missing = compaction_settings(&home.path().join("missing"));
         assert!(missing.is_null());
         assert_eq!(compaction_point(&missing, "x", "y", 100000), 83616);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prepare_pi_skips_unchanged_writes_and_respects_xai_api_vs_oauth() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+        let profile = home.path().join("profiles/owl");
+        let dir = profile.join("pi");
+        fs::write(home.path().join(".env"), "OPENAI_API_KEY='sk-test'\n").unwrap();
+        common::write_config(
+            home.path(),
+            &json!({"model":{"provider":"openai-api","default":"gpt-5.6"}}),
+        )
+        .unwrap();
+        prepare_pi_for_request(home.path(), "owl", &dir, Some("openai-api"))
+            .await
+            .unwrap();
+        let auth_ino = fs::metadata(dir.join("auth.json")).unwrap().ino();
+        let models_ino = fs::metadata(dir.join("models.json")).unwrap().ino();
+        prepare_pi_for_request(home.path(), "owl", &dir, Some("openai-api"))
+            .await
+            .unwrap();
+        assert_eq!(fs::metadata(dir.join("auth.json")).unwrap().ino(), auth_ino);
+        assert_eq!(
+            fs::metadata(dir.join("models.json")).unwrap().ino(),
+            models_ino
+        );
+        // With an xai-oauth grant and no xAI API key, `"xai"` resolves to `"xai-oauth"`.
+        fs::write(
+            home.path().join("auth.json"),
+            json!({"providers":{"xai-oauth":{"access_token":"tok","refresh_token":"ref","expires_at":common::now()+3600.0}}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            daemon_oauth_slug(home.path(), &profile, &dir, "xai")
+                .unwrap()
+                .as_deref(),
+            Some("xai-oauth")
+        );
+        // An enabled xAI API key overrides xai-oauth when neither is selected.
+        fs::write(
+            home.path().join(".env"),
+            "OPENAI_API_KEY='sk-test'\nXAI_API_KEY='xai-key'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            daemon_oauth_slug(home.path(), &profile, &dir, "xai").unwrap(),
+            None
+        );
+        assert_eq!(
+            daemon_oauth_slug(home.path(), &profile, &dir, "xai-oauth").unwrap(),
+            None
+        );
+        // When `xai-oauth` is explicitly selected, its grant takes precedence over `XAI_API_KEY`.
+        common::write_config(
+            &profile,
+            &json!({"model":{"provider":"xai-oauth","default":"grok-4.6"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            daemon_oauth_slug(home.path(), &profile, &dir, "xai-oauth")
+                .unwrap()
+                .as_deref(),
+            Some("xai-oauth")
+        );
     }
 }

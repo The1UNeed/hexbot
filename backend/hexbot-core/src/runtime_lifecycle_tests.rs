@@ -1544,9 +1544,13 @@ async fn sections_report_context_usage_and_compaction_point() {
     );
     runtime.close_stored("alice", "first").await.unwrap();
     let script = home.path().join("pi.cjs");
+    let state_log = home.path().join("get-state.log");
     let source = fs::read_to_string(&script).unwrap().replace(
         "success:true,data:{}",
-        "success:true,data:c.type==='get_session_stats'?{contextUsage:{tokens:20000,contextWindow:32768,percent:61}}:c.type==='get_state'?{model:{provider:'openai',id:'fixture',contextWindow:32768}}:{}",
+        &format!(
+            "success:true,data:c.type==='get_session_stats'?{{contextUsage:{{tokens:20000,contextWindow:32768,percent:61}}}}:c.type==='get_state'?(require('node:fs').appendFileSync({:?},'1\\n'),{{model:{{provider:'openai',id:'fixture',contextWindow:32768}}}}):{{}}",
+            state_log
+        ),
     );
     fs::write(script, source).unwrap();
     let opened = runtime
@@ -1554,6 +1558,8 @@ async fn sections_report_context_usage_and_compaction_point() {
         .await
         .unwrap()
         .unwrap();
+    // Cold open reuses its startup `get_state` reply for `context_usage`.
+    assert_eq!(fs::read_to_string(&state_log).unwrap().lines().count(), 1);
     // The reserve is a quarter of the 32k window (8192).
     let seq = opened["context"]["seq"].as_u64().unwrap();
     assert!(seq > first_seq);
