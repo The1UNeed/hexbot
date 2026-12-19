@@ -2330,15 +2330,30 @@ function BotConversation() {
 
   // The transcript's real end, past the padding the floating composer covers;
   // `scrollIntoView` on the last row would leave it under the composer.
-  const toEnd = (behavior: ScrollBehavior = 'auto') => {
-    const node = viewport.current
+  const scrollFrame = useRef(0)
+  const atBottomRef = useRef(atBottom)
+  atBottomRef.current = atBottom
 
-    if (node && behavior === 'smooth') {
-      node.scrollTo({ behavior, top: node.scrollHeight })
-    } else if (node) {
-      node.scrollTop = node.scrollHeight
+  const cancelScheduledScroll = useCallback(() => {
+    if (scrollFrame.current) {
+      cancelAnimationFrame(scrollFrame.current)
+      scrollFrame.current = 0
     }
-  }
+  }, [])
+
+  const toEnd = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      cancelScheduledScroll()
+      const node = viewport.current
+
+      if (node && behavior === 'smooth') {
+        node.scrollTo({ behavior, top: node.scrollHeight })
+      } else if (node) {
+        node.scrollTop = node.scrollHeight
+      }
+    },
+    [cancelScheduledScroll]
+  )
 
   const messages = useMemo<TranscriptMessage[]>(
     () => (ready || kept ? (transcript?.messages ?? cached ?? []) : []),
@@ -2616,17 +2631,49 @@ function BotConversation() {
     }
   }, [ready, peerBot, entry, params.section, liveId, router, location, target, epoch])
   // The card a failed read leaves under the messages comes into view too.
+  // While tokens stream, coalesce scroll writes to at most one per frame.
   useEffect(() => {
-    if (atBottom) {
-      toEnd()
+    if (!atBottom) {
+      cancelScheduledScroll()
+
+      return
     }
-  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure, working])
+
+    if (!streaming || typeof requestAnimationFrame !== 'function') {
+      toEnd()
+
+      return
+    }
+
+    if (!scrollFrame.current) {
+      scrollFrame.current = requestAnimationFrame(() => {
+        scrollFrame.current = 0
+
+        if (atBottomRef.current) {
+          toEnd()
+        }
+      })
+    }
+  }, [
+    approvals.length,
+    atBottom,
+    cancelScheduledScroll,
+    clarifies,
+    composerHeight,
+    messages,
+    openFailure,
+    streaming,
+    toEnd,
+    working
+  ])
+
+  useEffect(() => cancelScheduledScroll, [cancelScheduledScroll])
   // The turn, not its bubble: a card closes the bubble while the turn runs on.
   const busy = Boolean(transcript?.turnActive) || streaming
   // A finished reply notifies from lib/events.ts, for every bot's chat.
   useConversationFeelings(bot?.name, section?.id, messages, ready, busy)
   const emotion = useEmotion(bot?.name)
-  const shown = messages.slice(-visible)
+  const shown = useMemo(() => messages.slice(-visible), [messages, visible])
 
   const history = useHistoryScroll(
     viewport,
@@ -3343,7 +3390,14 @@ function BotConversation() {
         className="hex-fade-mask absolute inset-0 overflow-y-auto"
         onScroll={event => {
           const node = event.currentTarget
-          setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80)
+          const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80
+          atBottomRef.current = nearBottom
+
+          if (!nearBottom) {
+            cancelScheduledScroll()
+          }
+
+          setAtBottom(nearBottom)
           history.onScroll(node)
         }}
         ref={viewport}

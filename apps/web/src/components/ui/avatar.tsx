@@ -1,5 +1,13 @@
 import { cva, type VariantProps } from 'class-variance-authority'
-import { useEffect, useId, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from 'react'
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useSyncExternalStore
+} from 'react'
 
 import {
   AVATAR_SHAPES,
@@ -25,6 +33,7 @@ import {
   type MorphKind,
   pencilTransform,
   restFrame,
+  settleFace,
   SPARKS,
   tints
 } from '../../lib/face-motion'
@@ -74,6 +83,8 @@ export interface LiveFaceProps {
   still?: boolean
   /** Faces with one key move as one while they share a mood and a look. */
   sync?: string
+  /** Optional parent-owned visibility, avoiding a second IntersectionObserver inside `Avatar`. */
+  visible?: boolean
 }
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
@@ -175,7 +186,7 @@ function Morph({
  * it thinks, writes or loads. A look turns it toward its neighbour. Held
  * still, off screen, or with reduced motion it rests in its mood's pose.
  */
-export function LiveFace({
+export const LiveFace = memo(function LiveFace({
   className,
   color,
   eyes,
@@ -183,12 +194,15 @@ export function LiveFace({
   mood = 'idle',
   shape = 'hexagon',
   still = false,
-  sync
+  sync,
+  visible: parentVisible
 }: LiveFaceProps) {
   const outline = AVATAR_SHAPES.find(item => item.id === shape) ?? AVATAR_SHAPES[0]!
-  const { ref, visible } = useFaceVisibility<SVGSVGElement>()
+  const { ref, visible: ownVisible } = useFaceVisibility<SVGSVGElement>(parentVisible === undefined)
+  const visible = parentVisible ?? ownVisible
   const reduced = useReducedMotion()
   const motion = useRef<FaceMotion | null>(null)
+  const hadSyncMotion = useRef(false)
   const lastMood = useRef(mood)
   const tint = `hex-tint-${useId().replace(/[^\w-]/g, '')}`
   const moving = visible && !still && !reduced
@@ -196,15 +210,10 @@ export function LiveFace({
   const { ball } = outline
 
   useLayoutEffect(() => {
-    // Made once; the effects below hand it every change.
-    const face = new FaceMotion(ref.current!, { look, mood })
-    motion.current = face
-
     return () => {
-      face.stop()
+      motion.current?.stop()
       motion.current = null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useLayoutEffect(() => {
@@ -212,14 +221,29 @@ export function LiveFace({
   }, [look, mood])
 
   useLayoutEffect(() => {
-    const face = motion.current
+    if (sync) {
+      if (motion.current) {
+        motion.current.stop()
+        motion.current = null
+      }
 
-    if (moving && !sync) {
-      face?.start()
-    } else {
-      face?.stop(still || reduced)
+      if (!moving && (still || reduced) && hadSyncMotion.current && ref.current) {
+        settleFace(ref.current, { look, mood })
+      }
+
+      return
     }
-  }, [moving, reduced, still, sync])
+
+    if (moving) {
+      if (!motion.current && ref.current) {
+        motion.current = new FaceMotion(ref.current, { look, mood })
+      }
+
+      motion.current?.start()
+    } else {
+      motion.current?.stop(still || reduced)
+    }
+  }, [look, mood, moving, reduced, ref, still, sync])
 
   useLayoutEffect(() => {
     // A synced face hands its motion to the copies it shares a mood with.
@@ -229,6 +253,8 @@ export function LiveFace({
     if (!moving || !sync) {
       return
     }
+
+    hadSyncMotion.current = true
 
     return joinFaceMotion(`${sync}|${mood}|${look ?? ''}`, ref.current!, { look, mood }, from)
   }, [look, mood, moving, ref, sync])
@@ -326,7 +352,7 @@ export function LiveFace({
       </g>
     </svg>
   )
-}
+})
 
 export function Face({
   style,
@@ -429,6 +455,7 @@ export function Avatar({
             still={Boolean(playing.act)}
             style={face}
             sync={sync}
+            visible={visible}
           />
         )}
       </span>
