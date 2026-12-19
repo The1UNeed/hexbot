@@ -52,7 +52,7 @@ import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 import { useAppBadge } from '../app-badge'
 import { botRowState, chatShown } from '../bot-mood'
-import { rememberedTab } from '../bot-settings'
+import { rememberedTab } from '../bot-settings/tabs'
 import { type LiveMood, liveMoodsOf } from '../conversation/steps'
 import { UpdatePill } from '../update-pill'
 

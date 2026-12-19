@@ -10,11 +10,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentType } from 'react'
 
 import { ChatChooser } from '../app/chat-chooser'
-import { HEXBOT_ACT_NAMES } from '../components/ui/hexbot-act'
-import { HexbotMark } from '../components/ui/wordmark'
-import { landingSection } from '../lib/landing-section'
-import { setActiveRpc } from '../lib/rpc'
-import type { Bot } from '../lib/types'
 import {
   AboutStep,
   ChoiceStep,
@@ -26,10 +21,15 @@ import {
   InstallStep,
   JobsStep,
   MeetStep,
-  Route,
   ToolsStep,
   WelcomeStep
-} from '../routes/onboarding'
+} from '../app/onboarding'
+import { HEXBOT_ACT_NAMES } from '../components/ui/hexbot-act'
+import { HexbotMark } from '../components/ui/wordmark'
+import { landingSection } from '../lib/landing-section'
+import { setActiveRpc } from '../lib/rpc'
+import type { Bot } from '../lib/types'
+import { Route } from '../routes/onboarding'
 import { useBots } from '../stores/bots'
 import { useConnection } from '../stores/connection'
 
