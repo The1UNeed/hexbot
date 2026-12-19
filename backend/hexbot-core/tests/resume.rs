@@ -210,6 +210,14 @@ async fn a_reply_the_user_stopped_and_an_idle_chat_do_not_carry_on() {
 #[tokio::test]
 async fn a_scheduled_job_cut_off_by_a_stop_runs_again_without_counting_the_cut_run() {
     let h = home();
+    // Keep the daily dream schedule from racing with the resumed job's prompt log.
+    db::open(h.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(key,value) VALUES('dream_enabled','false')",
+            [],
+        )
+        .unwrap();
     let app = start(&h);
     bot(&app).await;
     let job = app
