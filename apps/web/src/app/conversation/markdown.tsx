@@ -101,94 +101,69 @@ const rehypePlugins: Options['rehypePlugins'] = [rehypeKatex]
 const parsed = new Map<string, ReactElement>()
 const PARSED = 400
 
-const REFERENCE_DEF = /^[ \t]{0,3}\[[^\]\n]+\]:/m
+const REFERENCE_DEF =
+  /^(?:[ \t>]|(?:[*+-]|\d{1,9}[.)])[ \t])*\[(?:\\[^\r\n]|\\(?=\r?\n)|[^[\]\\\r\n]|\r?\n(?![ \t]*(?:\r?\n|$))){1,999}\]:/m
+
 const FOOTNOTE_REF = /\[\^[^\]\s]+\]/
 const BLANK_LINE = /^[ \t]*$/
 const LIST_ITEM_START = /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?:$|[ \t])/
-const LIST_CONTINUATION = /^(?:[ \t]|[*+-](?:$|[ \t])|\d{1,9}(?:$|[.)](?:$|[ \t])))/
-const INDENTED_CODE = /^(?: {4}|\t)/
-const LIST_MARKER_STEP = /^ {0,3}(?:[*+-]|\d{1,9}[.)])[ \t]/
+const LIST_CONTINUATION = /^(?:[ \t]|[*+-](?:$|[ \t])|\d{1,9}[.)](?:$|[ \t]))/
+const BLOCKQUOTE_LIST = /^ {0,3}>(?:[ \t]*>)*[ \t]*(?:[*+-]|\d{1,9}[.)])(?:$|[ \t])/
+const PARTIAL_ORDERED_ITEM = /^ {0,3}\d{1,9}$/
+const INDENTED_CODE = /^(?: {4}| {0,3}\t)/
 const BACKTICK_OPEN = /^(`{3,})[^`]*$/
 const TILDE_OPEN = /^(~{3,})/
 const DOLLAR_OPEN = /^(\${2,})[^$]*$/
+const LIST_FENCE_LINE = /^(?:[ \t>]|(?:[*+-]|\d{1,9}[.)])[ \t])*(?:`{3,}|~{3,}|\${2,})/
+
+const LIST_MARKER_FENCE =
+  /^ {0,3}(?:[*+-]|\d{1,9}[.)])[ \t]+(?:(?:[*+-]|\d{1,9}[.)])[ \t]+)*(?:`{3,}|~{3,}|\${2,})/
+
+const HTML_BLOCK_START =
+  /^(?:[ \t>]|(?:[*+-]|\d{1,9}[.)])[ \t])*<(?:!--|\?|![A-Za-z]|!\[CDATA\[|\/?[A-Za-z][A-Za-z0-9-]*(?:$|[\t />]))/
+
+const MATH_CODE_SPLIT = /`|~~~|\]\(/
+const INLINE_DOLLAR_FENCE = /\\\(\$+\\\)/
+const BRACKET_OPEN_DOLLAR = /\\\[[ \t]*\$+[ \t]*(?:$|\\\])/
+const CLEAN_BRACKET_OPEN = /^ {0,3}\\\[(?:[^\\]|\\[^[\]])*$/
+const CLEAN_BRACKET_BODY = /^(?:[^\\]|\\[^[\]])*\\?$/
+const CLEAN_BRACKET_CLOSE = /^(?: {0,3}|(?![ \t>]*\\\])(?:[^\\]|\\[^[\]])+)\\\][ \t]*$/
 
 interface OpenFence {
   char: '$' | '`' | '~'
-  inList: boolean
   len: number
 }
 
-/** Detects a fenced code block (```` ``` ```` / `~~~`) or flow math (`$$`) opener at line start or after a list marker. */
-function detectOpeningFence(
-  rawLine: string,
-  inList: boolean
-): { fence: OpenFence; startedList: boolean } | null {
-  let rest = rawLine
-  let startedList = false
-
-  if (inList) {
-    rest = rest.trimStart()
-
-    while (true) {
-      const marker = LIST_MARKER_STEP.exec(rest)
-
-      if (!marker) {
-        break
-      }
-
-      rest = rest.slice(marker[0].length).trimStart()
-    }
-  } else {
-    if (INDENTED_CODE.test(rest)) {
-      return null
-    }
-
-    while (true) {
-      const marker = LIST_MARKER_STEP.exec(rest)
-
-      if (!marker) {
-        break
-      }
-
-      startedList = true
-      rest = rest.slice(marker[0].length)
-    }
-
-    if (INDENTED_CODE.test(rest)) {
-      return null
-    }
-
-    rest = rest.replace(/^ {0,3}/, '')
+/** Detects a top-level fenced code block (```` ``` ```` / `~~~`) or flow math (`$$`) opener. */
+function detectTopLevelFence(rawLine: string): OpenFence | null {
+  if (INDENTED_CODE.test(rawLine)) {
+    return null
   }
 
+  const rest = rawLine.replace(/^ {0,3}/, '')
   const backtick = BACKTICK_OPEN.exec(rest)
 
   if (backtick) {
-    return {
-      fence: { char: '`', inList: inList || startedList, len: backtick[1]!.length },
-      startedList
-    }
+    return { char: '`', len: backtick[1]!.length }
   }
 
   const tilde = TILDE_OPEN.exec(rest)
 
   if (tilde) {
-    return {
-      fence: { char: '~', inList: inList || startedList, len: tilde[1]!.length },
-      startedList
-    }
+    return { char: '~', len: tilde[1]!.length }
   }
 
   const dollar = DOLLAR_OPEN.exec(rest)
 
   if (dollar) {
-    return {
-      fence: { char: '$', inList: inList || startedList, len: dollar[1]!.length },
-      startedList
-    }
+    return { char: '$', len: dollar[1]!.length }
   }
 
   return null
+}
+
+function isListFenceLine(rawLine: string, inList: boolean): boolean {
+  return inList ? LIST_FENCE_LINE.test(rawLine) : LIST_MARKER_FENCE.test(rawLine)
 }
 
 /** Tracks unescaped `\[` / `\]` display-math depth outside inline code spans and link URLs. */
@@ -302,7 +277,8 @@ function isClosingFence(trimmed: string, char: '$' | '`' | '~', len: number): bo
  * Splits streaming Markdown into completed top-level blocks followed by the
  * active trailing block. Never splits inside fenced code blocks, display math
  * (`$$` or `\[...\]`), lists (including loose items and indented continuations),
- * indented code blocks, tables, or documents with reference definitions/footnotes.
+ * indented code blocks, tables, or documents with raw HTML blocks/comments,
+ * reference definitions, or footnotes.
  */
 export function splitStreamingBlocks(text: string): string[] {
   if (!text.includes('\n\n') && !text.includes('\r\n\r\n')) {
@@ -330,10 +306,29 @@ export function splitStreamingBlocks(text: string): string[] {
     const rawLine = text.slice(pos, lineEnd)
 
     if (fence) {
-      const trimmed = fence.inList ? rawLine.trimStart() : rawLine.replace(/^ {0,3}/, '')
+      const trimmed = rawLine.replace(/^ {0,3}/, '')
 
-      if (isClosingFence(trimmed, fence.char, fence.len)) {
+      if (fence.char === '$') {
+        if (
+          INLINE_DOLLAR_FENCE.test(rawLine) ||
+          rawLine.includes('\\[') ||
+          rawLine.includes('```') ||
+          rawLine.includes('~~~')
+        ) {
+          break
+        }
+
+        if (isClosingFence(trimmed, '$', fence.len)) {
+          fence = null
+        }
+      } else if (isClosingFence(trimmed, fence.char, fence.len)) {
+        if (trimmed.startsWith(fence.char.repeat(6))) {
+          break
+        }
+
         fence = null
+      } else if (rawLine.includes(fence.char.repeat(3))) {
+        break
       }
 
       contentEnd = lineEnd
@@ -343,7 +338,22 @@ export function splitStreamingBlocks(text: string): string[] {
     }
 
     if (bracketDepth > 0) {
-      bracketDepth = scanBracketMathLine(rawLine, bracketDepth)
+      if (
+        HTML_BLOCK_START.test(rawLine) ||
+        LIST_FENCE_LINE.test(rawLine) ||
+        MATH_CODE_SPLIT.test(rawLine) ||
+        INLINE_DOLLAR_FENCE.test(rawLine)
+      ) {
+        break
+      }
+
+      if (CLEAN_BRACKET_CLOSE.test(rawLine)) {
+        bracketDepth = 0
+        block.kind = 'other'
+      } else if (!CLEAN_BRACKET_BODY.test(rawLine)) {
+        break
+      }
+
       contentEnd = lineEnd
       pos = nextPos
 
@@ -352,6 +362,10 @@ export function splitStreamingBlocks(text: string): string[] {
 
     if (BLANK_LINE.test(rawLine)) {
       if (block.kind !== 'none') {
+        if ((block.kind === 'indented' || block.kind === 'list') && INDENTED_CODE.test(rawLine)) {
+          contentEnd = lineEnd
+        }
+
         sawBlank = true
       }
 
@@ -362,8 +376,14 @@ export function splitStreamingBlocks(text: string): string[] {
 
     if (sawBlank) {
       const continues =
-        (block.kind === 'list' && LIST_CONTINUATION.test(rawLine)) ||
-        (block.kind === 'indented' && INDENTED_CODE.test(rawLine))
+        (block.kind === 'list' &&
+          (LIST_CONTINUATION.test(rawLine) ||
+            BLOCKQUOTE_LIST.test(rawLine) ||
+            (nextPos === text.length && PARTIAL_ORDERED_ITEM.test(rawLine)))) ||
+        (block.kind === 'indented' &&
+          (INDENTED_CODE.test(rawLine) ||
+            LIST_ITEM_START.test(rawLine) ||
+            BLOCKQUOTE_LIST.test(rawLine)))
 
       if (!continues) {
         blocks.push(text.slice(blockStart, contentEnd))
@@ -374,29 +394,76 @@ export function splitStreamingBlocks(text: string): string[] {
       sawBlank = false
     }
 
-    const opened = detectOpeningFence(rawLine, block.kind === 'list')
+    // Conservatively stop splitting at raw HTML blocks/comments, list-scoped fences,
+    // or inline math that rewrites to a pure `$` fence so earlier blocks stay cached safely.
+    if (
+      ((block.kind === 'list' || !INDENTED_CODE.test(rawLine)) && HTML_BLOCK_START.test(rawLine)) ||
+      isListFenceLine(rawLine, block.kind === 'list') ||
+      INLINE_DOLLAR_FENCE.test(rawLine)
+    ) {
+      break
+    }
+
+    const opened = detectTopLevelFence(rawLine)
 
     if (opened) {
-      fence = opened.fence
+      if (opened.char === '$') {
+        if (
+          rawLine.includes('\\(') ||
+          rawLine.includes('\\[') ||
+          rawLine.includes('```') ||
+          rawLine.includes('~~~')
+        ) {
+          break
+        }
+      } else if (
+        opened.len >= 6 ||
+        rawLine.replace(/^ {0,3}/, '').slice(opened.len).includes(opened.char.repeat(3))
+      ) {
+        break
+      }
 
-      if (opened.startedList) {
-        block.kind = 'list'
-      } else if (block.kind === 'none') {
+      fence = opened
+
+      if (block.kind === 'none' || block.kind === 'indented') {
         block.kind = 'other'
       }
     } else {
-      if (block.kind === 'none') {
+      if (rawLine.includes('```') || rawLine.includes('~~~')) {
+        break
+      }
+
+      if (block.kind === 'none' || (block.kind === 'indented' && !INDENTED_CODE.test(rawLine))) {
         block.kind = LIST_ITEM_START.test(rawLine)
           ? 'list'
           : INDENTED_CODE.test(rawLine)
             ? 'indented'
             : 'other'
-      } else if (block.kind === 'other' && LIST_ITEM_START.test(rawLine)) {
-        block.kind = 'list'
+      } else if (block.kind === 'other') {
+        if (LIST_ITEM_START.test(rawLine)) {
+          block.kind = 'list'
+        } else if (INDENTED_CODE.test(rawLine)) {
+          block.kind = 'indented'
+        }
       }
 
-      if (block.kind !== 'indented') {
-        bracketDepth = scanBracketMathLine(rawLine, bracketDepth)
+      if (
+        rawLine.includes('\\[') &&
+        (MATH_CODE_SPLIT.test(rawLine) || BRACKET_OPEN_DOLLAR.test(rawLine))
+      ) {
+        break
+      }
+
+      bracketDepth = scanBracketMathLine(rawLine, bracketDepth)
+
+      if (
+        bracketDepth > 0 &&
+        (block.kind === 'list' ||
+          block.kind === 'indented' ||
+          bracketDepth > 1 ||
+          !CLEAN_BRACKET_OPEN.test(rawLine))
+      ) {
+        break
       }
     }
 
