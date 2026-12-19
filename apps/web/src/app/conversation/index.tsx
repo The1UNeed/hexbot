@@ -17,6 +17,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -43,6 +44,7 @@ import {
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
+import { droppedFiles } from '../../lib/drop-files'
 import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
@@ -1471,11 +1473,14 @@ function stranded(message: TranscriptMessage): boolean {
   )
 }
 
+type DropFiles = (transfer: DataTransfer, current: () => boolean) => void
+
 function Composer({
   accessory,
   bot,
   dock,
   draftVersion,
+  dropRef,
   onFile,
   onImage,
   onScreenshot,
@@ -1490,6 +1495,7 @@ function Composer({
   dock?: React.ReactNode
   /** Changes when the draft was written outside the composer, as by Recall. */
   draftVersion?: number
+  dropRef: React.Ref<DropFiles>
   /** Opens an uploaded file beside the chat. */
   onFile: (file: FileTarget) => void
   /** Opens an uploaded picture over the chat. */
@@ -1516,16 +1522,39 @@ function Composer({
       : saved
   })
 
-  const [captureError, setCaptureError] = useState('')
+  const [attachmentError, setAttachmentError] = useState('')
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
   const draft = useDraftFiles(sending ? null : sessionId)
   const { add, files } = draft
+  const [readingDrops, setReadingDrops] = useState(0)
+  const ready = !readingDrops && draft.ready
+
+  // The whole chat accepts drops. Keep the read and its result with this draft.
+  useImperativeHandle(
+    dropRef,
+    () => async (transfer, current) => {
+      setReadingDrops(count => count + 1)
+
+      try {
+        const { files, refused } = await droppedFiles(transfer)
+
+        if (current()) {
+          add(files)
+          setAttachmentError(refused ?? '')
+        }
+      } finally {
+        setReadingDrops(count => count - 1)
+      }
+    },
+    [add]
+  )
   // Comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
   const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
+  const empty = !text.trim() && !files.length && !comments.length
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
 
   // One page copy per file, so opening it again goes back to its tab.
@@ -1559,7 +1588,7 @@ function Composer({
       add(incoming)
 
       if (incoming.some(file => file instanceof Screenshot)) {
-        setCaptureError('')
+        setAttachmentError('')
         onScreenshot()
         const field = document.getElementById('conversation-composer')
         // Wait for the + menu to finish returning focus to its trigger.
@@ -1573,7 +1602,7 @@ function Composer({
 
   const send = async (flushed = false) => {
     // A file still on its way, or one that did not get there, holds the message back.
-    if (sending || (!text.trim() && !files.length && !comments.length) || !draft.ready) {
+    if (sending || empty || !ready) {
       return
     }
 
@@ -1770,13 +1799,13 @@ function Composer({
   // A message sent while the chat opened goes once it is open and any file
   // added meanwhile is up.
   useEffect(() => {
-    if (queued && sessionId && draft.ready) {
+    if (queued && sessionId && ready) {
       setQueued(false)
       void send()
     }
     // `send` reads the latest text and files when the chat opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queued, sessionId, draft.ready])
+  }, [queued, sessionId, ready])
 
   // A chat you switch to takes your typing at once. A touch screen keeps its
   // keyboard down until you tap the field.
@@ -1823,8 +1852,6 @@ function Composer({
       settleDraft(takenId)
     }
   }, [takenId])
-
-  const empty = !text.trim() && !files.length && !comments.length
 
   useEffect(() => {
     const held = strandedId ? sentDrafts.get(strandedId) : undefined
@@ -1914,7 +1941,7 @@ function Composer({
         <AddMenu
           bot={bot?.name}
           onAttach={() => picker.current?.click()}
-          onError={setCaptureError}
+          onError={setAttachmentError}
           onRequest={insert}
           onResource={bot ? setResource : undefined}
           onScreen={files => {
@@ -1932,18 +1959,19 @@ function Composer({
           }}
         />
       }
-      canSend={(Boolean(text.trim()) || files.length > 0 || comments.length > 0) && draft.ready}
+      canSend={!empty && ready}
       dock={
         <>
           {dock}
-          {captureError ? (
+          {readingDrops > 0 && <p role="status">Reading files…</p>}
+          {attachmentError ? (
             <button
               className="mb-2 text-danger"
-              onClick={() => setCaptureError('')}
+              onClick={() => setAttachmentError('')}
               role="alert"
               type="button"
             >
-              {captureError} ×
+              {attachmentError} ×
             </button>
           ) : null}
         </>
@@ -2200,6 +2228,7 @@ function BotConversation() {
   // gives no `relatedTarget` to tell them apart.
   const [dropping, setDropping] = useState(false)
   const dragDepth = useRef(0)
+  const dropRef = useRef<DropFiles>(null)
   // A chat opens on its newest messages, so switching paints in one frame;
   // the rest of the first page follows without holding up input.
   const [historyWindow, setWindow] = useState({ section: params.section, count: FIRST_PAINT })
@@ -3289,22 +3318,11 @@ function BotConversation() {
         dragDepth.current = 0
         setDropping(false)
 
-        if (!canPrompt()) {
-          return
-        }
-
-        const input =
-          viewport.current?.parentElement?.querySelector<HTMLInputElement>('input[type=file]')
-
-        if (input) {
-          const transfer = new DataTransfer()
-
-          for (const file of event.dataTransfer.files) {
-            transfer.items.add(file)
-          }
-
-          input.files = transfer.files
-          input.dispatchEvent(new Event('change', { bubbles: true }))
+        if (
+          canPrompt() &&
+          (event.dataTransfer.files?.length || event.dataTransfer.types?.includes('Files'))
+        ) {
+          dropRef.current?.(event.dataTransfer, canPrompt)
         }
       }}
     >
@@ -3313,7 +3331,9 @@ function BotConversation() {
           className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-panel border-2 border-dashed border-accent/60 bg-background/70"
           data-testid="drop-target"
         >
-          <p className="hex-glass rounded-full px-4 py-2 font-medium">Drop files to attach</p>
+          <p className="hex-glass rounded-full px-4 py-2 font-medium">
+            Drop files or folders to attach
+          </p>
         </div>
       ) : null}
       {/* Messages fade out under the header and the composer, as every
@@ -3582,6 +3602,7 @@ function BotConversation() {
               bot={bot}
               dock={dock}
               draftVersion={draftVersion}
+              dropRef={dropRef}
               key={params.section}
               onFile={openBeside}
               onImage={showImage}

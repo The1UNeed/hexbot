@@ -296,7 +296,10 @@ export function DraftFiles({
   onRetry: (id: string) => void
 }) {
   return (
-    <div className="mb-2 flex flex-wrap gap-2" data-testid="draft-files">
+    <div
+      className="pointer-events-auto -mx-2 -mt-2 flex max-h-[40dvh] flex-wrap gap-2 overflow-y-auto overscroll-contain p-2"
+      data-testid="draft-files"
+    >
       {files.map(item => {
         const { file, upload } = item
         const going = upload.state === 'waiting' || upload.state === 'uploading'

@@ -460,6 +460,34 @@ it.each(['idle', 'busy', 'reloading'])('keeps a live visual through completion a
   }
 })
 
+it('on web, a folder read holds Send only in the chat where it was dropped', async () => {
+  state.platform.OS = 'web'
+  const { pickAttachments } = await import('./pickFile')
+  const read = Promise.withResolvers<Awaited<ReturnType<typeof pickAttachments>>>()
+  vi.mocked(pickAttachments).mockReturnValueOnce(read.promise)
+  const fox = { ...owner, bot: 'fox', id: 'fox', live_session_id: 'live-fox' }
+  sections = [owner, fox]
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+    if (method === 'hexbot.bots.list') return { bots: [bot, { name: 'fox', display_name: 'Fox' }] }
+    if (method === 'hexbot.sections.create' && params.bot === 'fox') return { section: fox }
+    return answer(method, params)
+  })
+  await open('Bot')
+  await screen.findByText('owner history')
+  act(() => state.chat!.onAttach!({} as DataTransfer))
+  expect(state.chat!.sendDisabledReason).toBe('Uploading files')
+  act(() => state.screens!.select('bot-fox'))
+  await screen.findByText('fox history')
+  expect(state.chat!.sendDisabledReason).toBeUndefined()
+  await act(async () => read.resolve({
+    files: [{ name: 'notes.txt', uri: 'file:///notes.txt', base64: 'YQ==', bytes: 1 }],
+    refused: null
+  }))
+  expect(state.chat!.attachments).toEqual([])
+  expect(state.chat!.error).toBeNull()
+})
+
 it('a file you send carries the path the daemon gave its upload, so its card previews before the chat reloads', async () => {
   const { pickAttachments } = await import('./pickFile')
   vi.mocked(pickAttachments).mockResolvedValueOnce({
