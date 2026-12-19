@@ -8,8 +8,8 @@ import { binDir, hexbotExecutable, hexbotHome } from './backend/paths'
 import { launchdPlist, systemdUnit, type ServiceFileOptions } from './service-files'
 
 const exec = promisify(execFile)
-const servicePath = (): string =>
-  process.platform === 'darwin'
+const servicePath = (targetPlatform = process.platform): string =>
+  targetPlatform === 'darwin'
     ? join(homedir(), 'Library', 'LaunchAgents', 'app.hexbot.daemon.plist')
     : join(homedir(), '.config', 'systemd', 'user', 'hexbot.service')
 const options = (): ServiceFileOptions => ({
@@ -110,14 +110,47 @@ export async function serviceStatus(
 // it. A pending transition marker means the daemon still owns that cleanup. The
 // daemon keeps a forwarding script in venv/bin/hexbot because launchd may run
 // the old path until its next reload; that one stays.
-async function removeLegacyRuntime(home: string): Promise<void> {
+async function legacyRuntimeArtifacts(home: string): Promise<string[]> {
   const runtime = join(home, 'runtime')
-  if (!(await lstat(runtime).catch(() => undefined))?.isDirectory()) return
-  if (await lstat(join(runtime, 'native-transition-pending')).catch(() => undefined)) return
+  if (!(await lstat(runtime).catch(() => undefined))?.isDirectory()) return []
+  if (await lstat(join(runtime, 'native-transition-pending')).catch(() => undefined)) return []
   const shim = (await readFile(join(runtime, 'venv/bin/hexbot'), 'utf8').catch(() => '')).startsWith('#!/bin/sh\n')
-  for (const name of await readdir(runtime))
-    if ((name === 'venv' && !shim) || ['src', 'ripgrep-extract', 'uv-install.sh'].includes(name) || /^ripgrep-.+\.tar\.gz$/.test(name))
-      await rm(join(runtime, name), { recursive: true, force: true })
+  return (await readdir(runtime).catch(() => [] as string[]))
+    .filter(
+      name =>
+        (name === 'venv' && !shim) ||
+        ['src', 'ripgrep-extract', 'uv-install.sh'].includes(name) ||
+        /^ripgrep-.+\.tar\.gz$/.test(name)
+    )
+    .map(name => join(runtime, name))
+}
+
+async function removeLegacyRuntime(home: string): Promise<void> {
+  for (const artifact of await legacyRuntimeArtifacts(home))
+    await rm(artifact, { recursive: true, force: true })
+}
+
+function legacyServiceEntry(home: string, targetPlatform: NodeJS.Platform): string {
+  const legacy = join(home, 'runtime', 'venv', 'bin', 'hexbot')
+  const escaped = legacy
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+  return targetPlatform === 'darwin'
+    ? `<string>${escaped}</string>`
+    : `ExecStart="${legacy.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" serve`
+}
+
+export async function needsLegacyServiceMigration(
+  file?: string,
+  targetPlatform = process.platform,
+  home = hexbotHome()
+): Promise<boolean> {
+  if (targetPlatform !== 'darwin' && targetPlatform !== 'linux') return false
+  const old = await readFile(file ?? servicePath(targetPlatform), 'utf8').catch(() => '')
+  if (old.includes(legacyServiceEntry(home, targetPlatform))) return true
+  return (await legacyRuntimeArtifacts(home)).length > 0
 }
 
 // Rewrite only the service for this home, once the native bundle is verified.
@@ -129,11 +162,7 @@ export async function migrateLegacyService(
     if (error.code === 'ENOENT') return ''
     throw error
   })
-  const legacy = join(config.home, 'runtime', 'venv', 'bin', 'hexbot')
-  const escaped = legacy.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-  const legacyEntry = targetPlatform === 'darwin' ? `<string>${escaped}</string>`
-    : `ExecStart="${legacy.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" serve`
-  if (!old.includes(legacyEntry)) return removeLegacyRuntime(config.home)
+  if (!old.includes(legacyServiceEntry(config.home, targetPlatform))) return removeLegacyRuntime(config.home)
   const content = targetPlatform === 'darwin' ? launchdPlist(config) : systemdUnit(config)
   const temporary = `${file}.native-${process.pid}`
   const running = await run(targetPlatform === 'darwin' ? 'launchctl' : 'systemctl',

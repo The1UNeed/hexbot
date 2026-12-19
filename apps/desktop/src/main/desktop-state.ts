@@ -1,3 +1,4 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { hexbotHome } from './backend/paths'
@@ -82,4 +83,100 @@ export async function readUpdateChannel(
 ): Promise<UpdateChannel> {
   const channel = (await readDesktopState(file)).updateChannel
   return channel === 'stable' || channel === 'nightly' ? channel : fallback
+}
+
+export interface DebouncedDesktopStateWriterOptions {
+  delayMs?: number
+  file?: () => string
+  onError?: (error: unknown) => void
+  write?: (patch: Partial<DesktopState>, file: string) => Promise<void>
+}
+
+export interface DebouncedDesktopStateWriter {
+  schedule(patch: Partial<DesktopState>): void
+  flush(): Promise<void>
+  flushSync(): void
+}
+
+/**
+ * Coalesces high-frequency desktop-state patches (such as window resize/move
+ * bounds) into a single serialized write after `delayMs` of quiet, with
+ * explicit flush methods for window close and app quit so final bounds are
+ * never lost.
+ */
+export function createDebouncedDesktopStateWriter(
+  options: DebouncedDesktopStateWriterOptions = {}
+): DebouncedDesktopStateWriter {
+  const delayMs = options.delayMs ?? 250
+  const resolveFile = options.file ?? desktopStateFile
+  const onError = options.onError
+  const write = options.write ?? updateDesktopState
+  let timer: NodeJS.Timeout | undefined
+  let pending: Partial<DesktopState> | undefined
+  let pendingFile: string | undefined
+  let lastWrite: Promise<void> = Promise.resolve()
+
+  const clearTimer = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
+
+  const flush = (): Promise<void> => {
+    clearTimer()
+    if (!pending) return lastWrite
+    const patch = pending
+    const file = pendingFile ?? resolveFile()
+    pending = undefined
+    pendingFile = undefined
+    const next = write(patch, file)
+    lastWrite = next.catch(() => undefined)
+    return next
+  }
+
+  const flushSync = (): void => {
+    clearTimer()
+    if (!pending) return
+    const file = pendingFile ?? resolveFile()
+    if (writes.has(file) || options.write) {
+      void flush().catch(error => onError?.(error))
+      return
+    }
+    const patch = pending
+    pending = undefined
+    pendingFile = undefined
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      let state: DesktopState = {}
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+        if (parsed && typeof parsed === 'object') state = parsed as DesktopState
+      } catch {
+        state = {}
+      }
+      writeFileSync(file, `${JSON.stringify({ ...state, ...patch })}\n`)
+    } catch (error) {
+      onError?.(error)
+    }
+  }
+
+  return {
+    schedule(patch: Partial<DesktopState>): void {
+      const file = resolveFile()
+      if (pending && pendingFile && pendingFile !== file) {
+        void flush().catch(error => onError?.(error))
+      }
+      pending = { ...pending, ...patch }
+      pendingFile = file
+      clearTimer()
+      timer = setTimeout(() => {
+        timer = undefined
+        void flush().catch(error => onError?.(error))
+      }, delayMs)
+      timer.unref()
+    },
+    flush,
+    flushSync
+  }
 }

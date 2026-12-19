@@ -2,7 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { changeDesktopState, readDesktopState, updateDesktopState } from './desktop-state'
+import {
+  changeDesktopState,
+  createDebouncedDesktopStateWriter,
+  readDesktopState,
+  updateDesktopState
+} from './desktop-state'
 
 vi.mock('electron', () => ({ app: {} }))
 const directories: string[] = []
@@ -70,5 +75,46 @@ describe('desktop state', () => {
     await rm(blocked)
     await updateDesktopState({ width: 1000 }, file)
     expect(await readDesktopState(file)).toEqual({ width: 1000 })
+  })
+
+  it('coalesces rapid bounds updates and flushes final bounds on close or quit', async () => {
+    const file = await stateFile()
+    await updateDesktopState({ updateChannel: 'nightly', zoomLevel: 1 }, file)
+    let writeCount = 0
+    const writer = createDebouncedDesktopStateWriter({
+      delayMs: 30,
+      file: () => file,
+      write: async (patch, target) => {
+        writeCount += 1
+        await updateDesktopState(patch, target)
+      }
+    })
+    for (let i = 0; i < 20; i += 1) {
+      writer.schedule({ x: i, y: i * 2, width: 900 + i, height: 600 + i })
+    }
+    expect(writeCount).toBe(0)
+    await writer.flush()
+    expect(writeCount).toBe(1)
+    expect(await readDesktopState(file)).toEqual({
+      updateChannel: 'nightly',
+      zoomLevel: 1,
+      x: 19,
+      y: 38,
+      width: 919,
+      height: 619
+    })
+
+    // Synchronous flush for before-quit preserves existing keys and writes final bounds immediately.
+    const syncWriter = createDebouncedDesktopStateWriter({ delayMs: 60_000, file: () => file })
+    syncWriter.schedule({ x: 120, y: 140, width: 1280, height: 800 })
+    syncWriter.flushSync()
+    expect(await readDesktopState(file)).toEqual({
+      updateChannel: 'nightly',
+      zoomLevel: 1,
+      x: 120,
+      y: 140,
+      width: 1280,
+      height: 800
+    })
   })
 })

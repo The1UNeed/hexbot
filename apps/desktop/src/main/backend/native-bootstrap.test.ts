@@ -1,15 +1,26 @@
-import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash, webcrypto } from 'node:crypto'
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { runningDaemonPort } from './manager'
 import { toolAsset, type Tool } from './tools'
-import { performBootstrap, pruneNativeRuntimes, runChild, type BootstrapDeps } from './bootstrap'
+import {
+  needsRuntimeReconcile,
+  performBootstrap,
+  pruneNativeRuntimes,
+  reconcilePackagedRuntime,
+  runChild,
+  type BootstrapDeps
+} from './bootstrap'
 
 const migration = vi.hoisted(() => vi.fn(async () => undefined))
-vi.mock('../service', () => ({ migrateLegacyService: migration }))
+const needsMigration = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('../service', () => ({
+  migrateLegacyService: migration,
+  needsLegacyServiceMigration: needsMigration
+}))
 
 const helper = 'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'
 const bundleFiles = [
@@ -251,6 +262,80 @@ describe('native runtime bootstrap', () => {
         'unsupported system'
       )
       expect(existsSync(f.stable)).toBe(false)
+    } finally {
+      await f.close()
+    }
+  })
+
+  it('reuses a verified stamp on unchanged cold launches and re-hashes on file, racy-stamp, or manifest change', async () => {
+    const f = await fixture()
+    const digestSpy = vi.spyOn(webcrypto.subtle, 'digest')
+    try {
+      await f.bundle('1.0.0', 100)
+      await writeFile(join(f.source, 'hexbot-core'), 'signed daemon')
+      // Ensure coarse filesystem clocks (Linux ~4ms tick) advance between file
+      // writes above and the verification stamp clock probed on the first run.
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      await performBootstrap(f.options('1.0.0'))
+      expect(digestSpy).toHaveBeenCalledTimes(bundleFiles.length)
+
+      digestSpy.mockClear()
+      const cached = await performBootstrap(f.options('1.0.0'))
+      expect(cached?.version).toBe('1.0.0')
+      expect(digestSpy).not.toHaveBeenCalled()
+      const effective = JSON.parse(
+        await readFile(join(dirname(cached!.executable), 'manifest.json'), 'utf8')
+      )
+      expect(effective.files['hexbot-core']).toBe(sha256('signed daemon'))
+
+      // A racy stamp (stampedAtNs <= file mtimeNs/ctimeNs) must force re-hashing
+      // even when every fingerprint field matches.
+      const stampPath = join(f.home, 'desktop-data', 'runtime-verify-stamp.json')
+      const stamp = JSON.parse(await readFile(stampPath, 'utf8')) as {
+        entries: Record<string, { stampedAtNs: string; files: Record<string, { mtimeNs: string }> }>
+      }
+      const entry = Object.values(stamp.entries)[0]!
+      entry.stampedAtNs = entry.files['hexbot']!.mtimeNs
+      await writeFile(stampPath, JSON.stringify(stamp))
+      digestSpy.mockClear()
+      await performBootstrap(f.options('1.0.0'))
+      expect(digestSpy).toHaveBeenCalledTimes(bundleFiles.length)
+
+      // Permission change invalidates the stamp via mode/ctime.
+      digestSpy.mockClear()
+      await chmod(join(f.source, 'hexbot'), 0o755)
+      await performBootstrap(f.options('1.0.0'))
+      expect(digestSpy).toHaveBeenCalledTimes(bundleFiles.length)
+
+      // Same-size tampering after verification must re-hash and fail.
+      digestSpy.mockClear()
+      await writeFile(join(f.source, 'hexbot'), 'broken')
+      await expect(performBootstrap(f.options('1.0.0'))).rejects.toThrow('checksum failed')
+      expect(digestSpy).toHaveBeenCalled()
+    } finally {
+      digestSpy.mockRestore()
+      await f.close()
+    }
+  })
+
+  it('skips background reconcile when selected runtime and code tools are current, and runs on upgrade', async () => {
+    const f = await fixture()
+    try {
+      await f.bundle('1.0.0', 100)
+      expect(await needsRuntimeReconcile(f.options('1.0.0'))).toBe(true)
+      await performBootstrap(f.options('1.0.0'))
+
+      f.commands.length = 0
+      expect(await needsRuntimeReconcile(f.options('1.0.0'))).toBe(false)
+      expect(await reconcilePackagedRuntime(f.options('1.0.0'))).toBe(false)
+      expect(f.commands).toEqual([])
+
+      // Newer app bundle triggers background reconciliation.
+      await f.bundle('1.0.1', 200)
+      expect(await needsRuntimeReconcile(f.options('1.0.1'))).toBe(true)
+      expect(await reconcilePackagedRuntime(f.options('1.0.1'))).toBe(true)
+      expect(f.commands.some(item => item.args.includes('--select-runtime'))).toBe(true)
     } finally {
       await f.close()
     }

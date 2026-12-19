@@ -20,7 +20,10 @@ import { expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({
   app: { isPackaged: true, getVersion: () => '0.1.5-nightly.20261022.59', on: vi.fn() }
 }))
-vi.mock('../service', () => ({ migrateLegacyService: async () => undefined }))
+vi.mock('../service', () => ({
+  migrateLegacyService: async () => undefined,
+  needsLegacyServiceMigration: async () => false
+}))
 vi.mock('../updater', () => ({
   runRemoteUpdate: async () => ({ outcome: 'up-to-date', message: 'The app is already current.' })
 }))
