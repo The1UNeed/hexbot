@@ -7,6 +7,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
 import { app } from 'electron'
 
+import { drainDesktopStateWrites } from '../desktop-state'
 import { binDir, canonicalRuntimePath, daemonDirectory, hexbotExecutable, hexbotHome } from './paths'
 
 // 'external': a service or another copy of the app runs the daemon for this
@@ -134,13 +135,16 @@ export class DaemonManager extends EventEmitter {
       event.preventDefault()
       this.quitting = true
       this.cancelTransition()
-      void this.transition.then(() => this.stopForQuit()).then(
-        () => app.exit(0),
-        error => {
-          console.error('Daemon shutdown failed:', error)
-          app.exit(1)
-        }
-      )
+      void this.transition
+        .then(() => this.stopForQuit())
+        .finally(() => drainDesktopStateWrites())
+        .then(
+          () => app.exit(0),
+          error => {
+            console.error('Daemon shutdown failed:', error)
+            app.exit(1)
+          }
+        )
     })
   }
 
@@ -267,6 +271,17 @@ export class DaemonManager extends EventEmitter {
     this.emit('transition-cancelled')
   }
 
+  private async probeRunningDaemon(): Promise<number | undefined> {
+    const probe = new AbortController()
+    const abort = (): void => probe.abort()
+    this.on('transition-cancelled', abort)
+    try {
+      return await runningDaemonPort(hexbotHome(), probe.signal)
+    } finally {
+      this.off('transition-cancelled', abort)
+    }
+  }
+
   start(
     prepare?: () => Promise<RuntimeActivation | undefined>,
     policy: 'attach-or-start' | 'owned-replacement' = 'owned-replacement'
@@ -281,6 +296,18 @@ export class DaemonManager extends EventEmitter {
       try {
         if (this.quitting || epoch !== this.requestEpoch)
           throw new Error('Daemon start was superseded')
+        if (policy === 'attach-or-start' && !this.child) {
+          const running = await this.probeRunningDaemon()
+          if (this.quitting || epoch !== this.requestEpoch)
+            throw new Error('Daemon start was superseded')
+          if (running) {
+            this.ownedIntent = false
+            this.intentionalStop = false
+            this.failures = []
+            this.setStatus({ state: 'external', port: running })
+            return this.status()
+          }
+        }
         activation = await prepare?.()
         if (prepare && !activation)
           throw new Error('Runtime preparation returned no verified selection')

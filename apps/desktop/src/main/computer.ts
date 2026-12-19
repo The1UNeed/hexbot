@@ -248,7 +248,21 @@ export function killTree(
 }
 
 /** When a process started, as `ps` reports it; empty when there is none. */
-export function startedAt(pid: number): string {
+export function startedAt(pid: number): Promise<string> {
+  return new Promise(resolve => {
+    execFile(
+      'ps',
+      ['-o', 'lstart=', '-p', String(pid)],
+      { encoding: 'utf8', timeout: 2000 },
+      (error, stdout) => {
+        resolve(error ? '' : String(stdout).trim())
+      }
+    )
+  })
+}
+
+/** Synchronous `ps` lookup used only during app quit (`before-quit`) for remaining live groups. */
+function startedAtSync(pid: number): string {
   try {
     return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
@@ -257,6 +271,11 @@ export function startedAt(pid: number): string {
   } catch {
     return ''
   }
+}
+
+interface TrackedGroup {
+  promise: Promise<string>
+  resolved?: string
 }
 
 /**
@@ -269,9 +288,29 @@ export function startedAt(pid: number): string {
  * its group on purpose (setsid, a daemon) is not followed.
  */
 export class Groups {
-  private readonly ids = new Map<number, string>()
+  private readonly ids = new Map<number, TrackedGroup>()
+  private readonly ending = new Map<number, TrackedGroup>()
   private timer: NodeJS.Timeout | null = null
-  constructor(private readonly started: (pid: number) => string = startedAt) {}
+  private readonly startedSync: (pid: number) => string
+  constructor(
+    private readonly started: (pid: number) => Promise<string> | string = startedAt,
+    startedSync?: (pid: number) => string
+  ) {
+    this.startedSync = startedSync ?? startedAtSync
+  }
+  private lookup(pid: number): Promise<string> {
+    try {
+      return Promise.resolve(this.started(pid)).catch(() => '')
+    } catch {
+      return Promise.resolve('')
+    }
+  }
+  private stopTimerIfEmpty(): void {
+    if (!this.ids.size && this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
   private prune(): void {
     for (const id of this.ids.keys()) {
       try {
@@ -280,41 +319,92 @@ export class Groups {
         this.ids.delete(id)
       }
     }
-    if (!this.ids.size && this.timer) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
+    this.stopTimerIfEmpty()
   }
   add(pid: number | undefined): void {
     if (!pid || process.platform === 'win32') return
     this.prune()
-    this.ids.set(pid, this.started(pid))
+    // Cancel any delayed teardown for a previously exited group with the same ID.
+    this.ending.delete(pid)
+    const entry: TrackedGroup = { promise: Promise.resolve('') }
+    try {
+      const result = this.started(pid)
+      if (typeof result === 'string') {
+        entry.resolved = result
+        entry.promise = Promise.resolve(result)
+      } else {
+        entry.promise = result
+          .catch(() => '')
+          .then(value => {
+            entry.resolved = value
+            return value
+          })
+      }
+    } catch {
+      entry.resolved = ''
+    }
+    this.ids.set(pid, entry)
     if (!this.timer) {
       this.timer = setInterval(() => this.prune(), 3000)
       this.timer.unref()
     }
   }
   /** Whether a group is still the one started: its leader gone, or the same process. */
-  private ours(id: number, started: string): boolean {
-    const now = this.started(id)
+  private async ours(id: number, started: string): Promise<boolean> {
+    const now = await this.lookup(id)
     return now === '' || now === started
   }
   /** Ends one group, if it is still the one started. */
-  endOne(id: number | undefined): void {
+  async endOne(id: number | undefined): Promise<void> {
     if (!id) return
-    const started = this.ids.get(id)
-    if (started === undefined) return
+    const entry = this.ids.get(id)
+    if (!entry) return
     this.ids.delete(id)
-    if (!this.ours(id, started)) return
+    this.stopTimerIfEmpty()
+    this.ending.set(id, entry)
     try {
-      process.kill(-id, 'SIGKILL')
-    } catch {
-      // Already gone.
+      const started = await entry.promise
+      if (this.ending.get(id) !== entry) return
+      if (!(await this.ours(id, started))) return
+      if (this.ending.get(id) !== entry) return
+      try {
+        process.kill(-id, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+    } finally {
+      if (this.ending.get(id) === entry) this.ending.delete(id)
     }
   }
   /** Ends every group still alive and still the one started. */
-  end(): void {
-    for (const id of [...this.ids.keys()]) this.endOne(id)
+  async end(): Promise<void> {
+    await Promise.all([...this.ids.keys()].map(id => this.endOne(id)))
+  }
+  /**
+   * Synchronous fallback for `before-quit`: ends any live tracked or in-flight
+   * groups before Electron exits, without running `ps` when no groups are alive.
+   */
+  endSync(): void {
+    const remaining = new Map<number, TrackedGroup>()
+    for (const [id, entry] of this.ending) remaining.set(id, entry)
+    this.ending.clear()
+    for (const [id, entry] of this.ids) remaining.set(id, entry)
+    this.ids.clear()
+    this.stopTimerIfEmpty()
+    for (const [id, entry] of remaining) {
+      try {
+        process.kill(-id, 0)
+      } catch {
+        continue
+      }
+      const now = this.startedSync(id)
+      if (now !== '' && now !== entry.resolved) continue
+      try {
+        process.kill(-id, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+    }
   }
   get size(): number {
     return this.ids.size
@@ -743,6 +833,8 @@ export class ThisComputer {
   private desktopNow: null | string = null
   /** A Cua still exiting: no new one starts until it has. */
   private closing: Promise<void> = Promise.resolve()
+  /** Background command process groups still being verified and signalled. */
+  private endingGroups: Promise<void> = Promise.resolve()
   private closeClient(): void {
     const client = this.client
     this.client = null
@@ -845,7 +937,7 @@ export class ThisComputer {
   }
 
   /** Ends the terminal's commands and the desktop connection, as asked. */
-  private end(terminal: boolean, desktop: boolean): void {
+  private end(terminal: boolean, desktop: boolean, quitting = false): void {
     if (terminal) this.generations.terminal++
     if (desktop) this.generations.desktop++
     if (terminal) {
@@ -855,7 +947,11 @@ export class ThisComputer {
       }
       for (const control of this.macRuns.keys()) control.abort()
       this.macRuns.clear()
-      this.groups.end()
+      if (quitting) this.groups.endSync()
+      else {
+        const ending = this.groups.end()
+        this.endingGroups = Promise.all([this.endingGroups, ending]).then(() => undefined)
+      }
     }
     if (desktop) this.closeClient()
   }
@@ -868,9 +964,9 @@ export class ThisComputer {
    * next connection offers this computer again.
    */
   release(quitting = false): Promise<void> {
-    this.end(true, true)
+    this.end(true, true, quitting)
     if (quitting) killCuaNow()
-    return this.closing
+    return Promise.all([this.closing, this.endingGroups]).then(() => undefined)
   }
 
   private async save(): Promise<ComputerShare> {
@@ -973,7 +1069,7 @@ export class ThisComputer {
     this.byRequest.delete(requestId)
     this.running.delete(child)
     killTree(child)
-    this.groups.endOne(child.pid)
+    void this.groups.endOne(child.pid)
   }
 
   /** The tray's Stop: nothing here takes a bot's work any more. */
@@ -981,7 +1077,8 @@ export class ThisComputer {
     // Always ends everything, so a dialog left open can't undo it.
     this.end(true, true)
     this.allowed = { desktop: false, macApps: [], terminal: false }
-    return this.save()
+    const [share] = await Promise.all([this.save(), this.endingGroups])
+    return share
   }
 
   /** Sets Cua up to share this desktop; the system asks for its permissions then. */

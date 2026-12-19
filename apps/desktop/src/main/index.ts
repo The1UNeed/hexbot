@@ -29,7 +29,7 @@ import {
   installAppProtocol,
   registerAppScheme
 } from './app-protocol'
-import { bootstrap, type BootstrapProgress } from './backend/bootstrap'
+import { bootstrap, reconcilePackagedRuntime, type BootstrapProgress } from './backend/bootstrap'
 import { DaemonManager } from './backend/manager'
 import { hexbotHome } from './backend/paths'
 import { resolveWebDevUrl } from './dev-url'
@@ -45,7 +45,13 @@ import { computerUseBinary, computerUseBundle } from './mac-computer-use'
 import { ThisComputer, type ComputerShare } from './computer'
 import { createTray, setComputerActivity } from './tray'
 import { crashReportsAvailable, setCrashReports, startCrashReports } from './crash-reports'
-import { readDesktopState, updateDesktopState } from './desktop-state'
+import {
+  createDebouncedDesktopStateWriter,
+  drainDesktopStateWrites,
+  hasPendingDesktopStateWrites,
+  readDesktopState,
+  updateDesktopState
+} from './desktop-state'
 import { readUsageData, setUsageData, startUsageData, usageAvailable } from './usage-data'
 import { errorMessage, log } from './log'
 import { WindowLifecycle } from './window-lifecycle'
@@ -179,23 +185,11 @@ function validateGrantPair(value: unknown): GrantPairOptions {
     tls: item.tls as boolean | undefined
   }
 }
-async function loadBounds(): Promise<Partial<Rectangle>> {
-  try {
-    const value = await readDesktopState()
-    return value.width && value.height ? value : {}
-  } catch {
-    return {}
-  }
-}
 // The page's zoom, kept across restarts (View > Zoom In, Zoom Out, Actual Size).
 let zoomLevel = 0
-async function loadZoomLevel(): Promise<number> {
-  try {
-    return savedZoomLevel((await readDesktopState()).zoomLevel)
-  } catch {
-    return 0
-  }
-}
+const boundsWriter = createDebouncedDesktopStateWriter({
+  onError: error => log.warn(`window bounds: ${errorMessage(error)}`)
+})
 function zoom(direction: ZoomDirection): void {
   const window = mainWindow
   if (!window || window.isDestroyed()) return
@@ -205,9 +199,18 @@ function zoom(direction: ZoomDirection): void {
     log.warn(`zoom level: ${errorMessage(error)}`)
   )
 }
-async function saveBounds(window: BrowserWindow): Promise<void> {
+function scheduleBounds(window: BrowserWindow): void {
   if (window.isDestroyed() || window.isMaximized() || window.isFullScreen()) return
-  await updateDesktopState(window.getBounds())
+  boundsWriter.schedule(window.getBounds())
+}
+function savedBounds(state: Awaited<ReturnType<typeof readDesktopState>>): Partial<Rectangle> {
+  if (!state.width || !state.height) return {}
+  return {
+    width: state.width,
+    height: state.height,
+    ...(typeof state.x === 'number' ? { x: state.x } : {}),
+    ...(typeof state.y === 'number' ? { y: state.y } : {})
+  }
 }
 function createWindow(): Promise<BrowserWindow> {
   if (mainWindow && !mainWindow.isDestroyed()) return Promise.resolve(mainWindow)
@@ -216,14 +219,15 @@ function createWindow(): Promise<BrowserWindow> {
   }))
 }
 async function buildWindow(): Promise<BrowserWindow> {
-  zoomLevel = await loadZoomLevel()
+  const state = await readDesktopState()
+  zoomLevel = savedZoomLevel(state.zoomLevel)
   const window = new BrowserWindow({
     icon: devIcon,
     width: 1280,
     height: 800,
     minWidth: 960,
     minHeight: 600,
-    ...(await loadBounds()),
+    ...savedBounds(state),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     // Matches the page background in tokens.css, so the first frame is not white.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0e0e' : '#ffffff',
@@ -275,7 +279,14 @@ async function buildWindow(): Promise<BrowserWindow> {
     () => !!tray && !tray.isDestroyed(),
     () => void explainBackground()
   )
+  const flushBounds = (): void => {
+    if (lifecycle.exiting) boundsWriter.flushSync()
+    else void boundsWriter.flush().catch(error => log.warn(`window bounds: ${errorMessage(error)}`))
+  }
+  window.on('close', flushBounds)
+  window.on('session-end', () => boundsWriter.flushSync())
   window.on('closed', () => {
+    flushBounds()
     mainWindow = null
   })
   // Frames may only load the visual frame page, an own blob (and Chromium's PDF viewer inside it),
@@ -292,8 +303,8 @@ async function buildWindow(): Promise<BrowserWindow> {
     )
       event.preventDefault()
   })
-  window.on('resize', () => void saveBounds(window))
-  window.on('move', () => void saveBounds(window))
+  window.on('resize', () => scheduleBounds(window))
+  window.on('move', () => scheduleBounds(window))
   if (app.isPackaged) await window.loadURL(`${APP_ORIGIN}/`)
   else {
     const devUrl = webDevUrl!
@@ -417,10 +428,16 @@ function registerIpc(): void {
   handle('hexbot:daemon:status', () => daemonStatus())
   handle('hexbot:daemon:start', async () => {
     requireRuntime('Running a daemon on this machine')
-    return daemon.start(
+    const status = await daemon.start(
       app.isPackaged ? () => bootstrap(sendProgress) : undefined,
       'attach-or-start'
     )
+    if (app.isPackaged && status.state === 'external') {
+      void reconcilePackagedRuntime().catch(error =>
+        log.warn(`background runtime reconcile: ${errorMessage(error)}`)
+      )
+    }
+    return status
   })
   handle('hexbot:daemon:stop', () => daemon.stop())
   handle('hexbot:daemon:local-token', async () => {
@@ -563,7 +580,10 @@ else {
   })
   void app.whenReady().then(async () => {
     // Register before the first window can intercept close.
-    powerMonitor.on('shutdown', () => lifecycle.beginQuit())
+    powerMonitor.on('shutdown', () => {
+      lifecycle.beginQuit()
+      boundsWriter.flushSync()
+    })
     if (devIcon && process.platform === 'darwin') app.dock?.setIcon(devIcon)
     installAppProtocol(rendererDirectory, existsSync)
     daemon = new DaemonManager(undefined, async () => (await serviceStatus()).installed)
@@ -639,10 +659,26 @@ else {
 }
 app.on('before-quit', () => {
   lifecycle.beginQuit()
+  boundsWriter.flushSync()
   oauthReturns.closeAll()
   // Nothing bots started on this computer outlives the app: Cua is killed
   // at once, since the app may exit before a gentler stop would finish.
   void thisComputer.release(true)
+})
+let desktopStateDrain: 'idle' | 'draining' | 'done' = 'idle'
+app.on('will-quit', event => {
+  if (desktopStateDrain === 'done') return
+  if (desktopStateDrain === 'draining') {
+    event.preventDefault()
+    return
+  }
+  if (!hasPendingDesktopStateWrites()) return
+  desktopStateDrain = 'draining'
+  event.preventDefault()
+  void drainDesktopStateWrites().finally(() => {
+    desktopStateDrain = 'done'
+    app.quit()
+  })
 })
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

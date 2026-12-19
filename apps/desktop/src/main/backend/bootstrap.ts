@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, webcrypto } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { arch, platform } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { app } from 'electron'
 import semver from 'semver'
 
-import { migrateLegacyService } from '../service'
+import { migrateLegacyService, needsLegacyServiceMigration } from '../service'
 import voiceRequirements from '../../../../../backend/hexbot-core/assets/edge-tts.requirements.txt?raw'
 import { lockedDaemonPid, type RuntimeActivation } from './manager'
 import { downloadTool, installTool } from './tools'
@@ -39,6 +39,7 @@ export interface BootstrapDeps {
 }
 
 let activeInstall: Promise<RuntimeActivation | undefined> | undefined
+let activeReconcile: Promise<boolean> | undefined
 
 async function appendLog(data: string | Buffer): Promise<void> {
   const { appendFile } = await import('node:fs/promises')
@@ -111,33 +112,231 @@ interface NativeManifest {
   builtAt?: number
 }
 
+interface FileFingerprint {
+  size: string
+  mtimeNs: string
+  ctimeNs: string
+  ino: string
+  mode: string
+}
+
+interface VerifyStampEntry {
+  appVersion: string
+  target: string
+  builtAt: number | null
+  manifestHash: string
+  stampedAtNs: string
+  files: Record<string, FileFingerprint>
+  hashes: Record<string, string>
+}
+
+interface VerifyStampStore {
+  version: 1
+  entries: Record<string, VerifyStampEntry>
+}
+
+const MAX_STAMP_ENTRIES = 8
+const SIGNED_MACHO_FILES = new Set([
+  'node',
+  'hexbot-core',
+  'bin/rg',
+  'bin/fd',
+  'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'
+])
+
+const verifyStampPath = (): string => join(hexbotHome(), 'desktop-data', 'runtime-verify-stamp.json')
+
 const readManifest = async (directory: string): Promise<NativeManifest> =>
   JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8')) as NativeManifest
 
+function expectedDigest(
+  file: string,
+  digest: string,
+  targetPlatform: NodeJS.Platform,
+  signedHashes: Record<string, string> | undefined,
+  actualHash: string
+): string {
+  // macOS signs Mach-O files after staging. The signed app's resource is
+  // authoritative; installed copies must still match its exact bytes.
+  return targetPlatform === 'darwin' && SIGNED_MACHO_FILES.has(file)
+    ? (signedHashes?.[file] ?? actualHash)
+    : digest
+}
+
+async function hashFileSha256(path: string): Promise<string> {
+  const data = await readFile(path)
+  const digest = await webcrypto.subtle.digest('SHA-256', data)
+  return Buffer.from(digest).toString('hex')
+}
+
+async function readVerifyStampStore(): Promise<VerifyStampStore> {
+  try {
+    const parsed = JSON.parse(await readFile(verifyStampPath(), 'utf8')) as Partial<VerifyStampStore>
+    if (parsed?.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
+      return { version: 1, entries: { ...parsed.entries } }
+    }
+  } catch {
+    /* missing or corrupt stamp falls back to full hashing */
+  }
+  return { version: 1, entries: {} }
+}
+
+async function probeStampClock(): Promise<{ temporary: string; stampedAtNs: string } | undefined> {
+  const path = verifyStampPath()
+  const directory = dirname(path)
+  const temporary = join(
+    directory,
+    `.runtime-verify-stamp.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
+  )
+  try {
+    await mkdir(directory, { recursive: true })
+    // Probe the filesystem's own timestamp clock before hashing begins so any
+    // same-tick modification during verification cannot slip past the guard.
+    await writeFile(temporary, '', { mode: 0o600 })
+    const stampInfo = await stat(temporary, { bigint: true })
+    return { temporary, stampedAtNs: stampInfo.mtimeNs.toString() }
+  } catch {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    return undefined
+  }
+}
+
+async function writeVerifyStampEntry(
+  canonicalDir: string,
+  entry: VerifyStampEntry,
+  temporary: string
+): Promise<void> {
+  const path = verifyStampPath()
+  try {
+    const store = await readVerifyStampStore()
+    delete store.entries[canonicalDir]
+    store.entries[canonicalDir] = entry
+    const keys = Object.keys(store.entries)
+    while (keys.length > MAX_STAMP_ENTRIES) {
+      const oldest = keys.shift()!
+      delete store.entries[oldest]
+    }
+    await writeFile(temporary, `${JSON.stringify(store)}\n`, { mode: 0o600 })
+    await rename(temporary, path)
+  } catch {
+    await rm(temporary, { force: true }).catch(() => undefined)
+  }
+}
+
 async function verifyNativeRuntime(
   directory: string, deps: BootstrapDeps, signedHashes?: Record<string, string>
-): Promise<Record<string, string>> {
-  const manifest = await readManifest(directory)
+): Promise<{ manifest: NativeManifest; hashes: Record<string, string> }> {
+  const rawManifest = await readFile(join(directory, 'manifest.json'), 'utf8')
+  const manifest = JSON.parse(rawManifest) as NativeManifest
   if (manifest.version !== deps.appVersion || manifest.target !== `${deps.platform}-${deps.arch}`)
     throw new Error('Native runtime version or architecture does not match this app')
   const required = [...(deps.platform === 'win32' ? ['hexbot.exe', 'hexbot-cli.exe', 'node.exe', 'pi/launch.mjs', 'pi/search-tools.mjs', 'bin/rg.exe', 'bin/fd.exe', 'web/index.html'] : ['hexbot', 'hexbot-core', 'node', 'pi/hexbot-pi']), 'pi/package-lock.json',
     'pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js']
   if (!manifest.files || required.some(file => !manifest.files[file]))
     throw new Error('Native runtime manifest is incomplete')
-  const actualHashes: Record<string, string> = {}
-  for (const [file, digest] of Object.entries(manifest.files)) {
+  const entries = Object.entries(manifest.files)
+  for (const [file] of entries) {
     if (file.startsWith('/') || file.includes('\\') || file.split('/').some(part => !part || part === '.' || part === '..'))
       throw new Error('Invalid native runtime manifest path')
-    const hash = createHash('sha256').update(await readFile(join(directory, file))).digest('hex')
-    // macOS signs Mach-O files after staging. The signed app's resource is
-    // authoritative; installed copies must still match its exact bytes.
-    const expected = deps.platform === 'darwin' && ['node', 'hexbot-core', 'bin/rg', 'bin/fd',
-      'Hexbot Computer Use.app/Contents/MacOS/Hexbot Computer Use'].includes(file)
-      ? signedHashes?.[file] ?? hash : digest
-    if (hash !== expected) throw new Error(`Native runtime checksum failed: ${file}`)
-    actualHashes[file] = hash
   }
-  return actualHashes
+  const manifestHash = createHash('sha256').update(rawManifest).digest('hex')
+  const canonicalDir = await realpath(directory)
+  const fileStats = await Promise.all(
+    entries.map(async ([file]) => {
+      const info = await stat(join(directory, file), { bigint: true })
+      if (!info.isFile()) throw new Error(`Native runtime checksum failed: ${file}`)
+      return {
+        file,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        fingerprint: {
+          size: info.size.toString(),
+          mtimeNs: info.mtimeNs.toString(),
+          ctimeNs: info.ctimeNs.toString(),
+          ino: info.ino.toString(),
+          mode: info.mode.toString()
+        }
+      }
+    })
+  )
+  const store = await readVerifyStampStore()
+  const cached = store.entries[canonicalDir]
+  if (
+    cached &&
+    cached.appVersion === deps.appVersion &&
+    cached.target === manifest.target &&
+    cached.builtAt === (manifest.builtAt ?? null) &&
+    cached.manifestHash === manifestHash &&
+    cached.files &&
+    cached.hashes &&
+    Object.keys(cached.files).length === entries.length &&
+    Object.keys(cached.hashes).length === entries.length
+  ) {
+    let stampedAtNs: bigint | undefined
+    try {
+      stampedAtNs = BigInt(cached.stampedAtNs)
+    } catch {
+      stampedAtNs = undefined
+    }
+    if (stampedAtNs !== undefined) {
+      let hit = true
+      for (let i = 0; i < entries.length; i += 1) {
+        const [file, digest] = entries[i]!
+        const current = fileStats[i]!
+        const previous = cached.files[file]
+        const cachedHash = cached.hashes[file]
+        if (
+          !previous ||
+          typeof cachedHash !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(cachedHash) ||
+          current.mtimeNs >= stampedAtNs ||
+          current.ctimeNs >= stampedAtNs ||
+          previous.size !== current.fingerprint.size ||
+          previous.mtimeNs !== current.fingerprint.mtimeNs ||
+          previous.ctimeNs !== current.fingerprint.ctimeNs ||
+          previous.ino !== current.fingerprint.ino ||
+          previous.mode !== current.fingerprint.mode ||
+          cachedHash !== expectedDigest(file, digest, deps.platform, signedHashes, cachedHash)
+        ) {
+          hit = false
+          break
+        }
+      }
+      if (hit) return { manifest, hashes: { ...cached.hashes } }
+    }
+  }
+  const stampClock = await probeStampClock()
+  let actualHashes: Record<string, string>
+  try {
+    const hashed = await Promise.all(
+      entries.map(async ([file, digest]) => {
+        const hash = await hashFileSha256(join(directory, file))
+        const expected = expectedDigest(file, digest, deps.platform, signedHashes, hash)
+        if (hash !== expected) throw new Error(`Native runtime checksum failed: ${file}`)
+        return [file, hash] as const
+      })
+    )
+    actualHashes = Object.fromEntries(hashed)
+  } catch (error) {
+    if (stampClock) await rm(stampClock.temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
+  if (stampClock) {
+    await writeVerifyStampEntry(
+      canonicalDir,
+      {
+        appVersion: deps.appVersion,
+        target: manifest.target,
+        builtAt: manifest.builtAt ?? null,
+        manifestHash,
+        stampedAtNs: stampClock.stampedAtNs,
+        files: Object.fromEntries(fileStats.map(item => [item.file, item.fingerprint])),
+        hashes: actualHashes
+      },
+      stampClock.temporary
+    )
+  }
+  return { manifest, hashes: actualHashes }
 }
 
 export async function installCodeRuntime(deps: BootstrapDeps): Promise<void> {
@@ -259,8 +458,8 @@ async function probe(deps: BootstrapDeps, command: string, args: string[]): Prom
 async function installNativeRuntime(deps: BootstrapDeps): Promise<RuntimeActivation | undefined> {
   const source = join(deps.resourcesPath, 'hexbot-native')
   deps.emit({ stage: 'runtime', message: 'Preparing Hexbot runtime' })
-  const signedHashes = await verifyNativeRuntime(source, deps)
-  const { builtAt = 0 } = await readManifest(source)
+  const { manifest, hashes: signedHashes } = await verifyNativeRuntime(source, deps)
+  const builtAt = manifest.builtAt ?? 0
   if (deps.platform === 'win32') {
     const selected = await selectedRuntime(deps)
     // Rust owns Windows setup and atomic selection for both Full and Headless.
@@ -273,13 +472,11 @@ async function installNativeRuntime(deps: BootstrapDeps): Promise<RuntimeActivat
   }
   // The newest build wins whichever app or updater installed it, so Stable and
   // Nightly apps sharing this home never go back to an older daemon.
-  return selectPosixRuntime(deps, source, signedHashes)
+  return selectPosixRuntime(deps, source, manifest, signedHashes)
 }
 
-export async function performBootstrap(
-  overrides: Partial<BootstrapDeps> = {}
-): Promise<RuntimeActivation | undefined> {
-  const deps: BootstrapDeps = {
+function defaultBootstrapDeps(overrides: Partial<BootstrapDeps> = {}): BootstrapDeps {
+  return {
     appIsPackaged: app?.isPackaged ?? false,
     appVersion: app?.getVersion?.() ?? '0.0.0',
     resourcesPath: process.resourcesPath,
@@ -291,6 +488,115 @@ export async function performBootstrap(
     arch: arch(),
     ...overrides
   }
+}
+
+function isNewerNightly(candidate: string, selected: string): boolean {
+  const parse = (raw: string): semver.SemVer | null => {
+    const version = semver.parse(raw)
+    if (!version || version.build.length > 0 || version.prerelease.length !== 3) return null
+    const [tag, date, run] = version.prerelease
+    const dateStr = String(date)
+    const runNum = Number(run)
+    if (tag !== 'nightly' || !/^\d{8}$/.test(dateStr) || !Number.isSafeInteger(runNum) || runNum <= 0)
+      return null
+    return version
+  }
+  const next = parse(candidate)
+  const old = parse(selected)
+  if (!next || !old) return false
+  return next.major === old.major && next.minor === old.minor && next.patch === old.patch && semver.gt(next, old)
+}
+
+/**
+ * Lightweight check run after attaching to an already-running external daemon:
+ * skips full hashing and CLI probes when the selected runtime, code tools, and
+ * service definition are already current for this packaged app.
+ */
+export async function needsRuntimeReconcile(
+  overrides: Partial<BootstrapDeps> = {}
+): Promise<boolean> {
+  const deps = defaultBootstrapDeps(overrides)
+  if (!deps.appIsPackaged) return false
+  try {
+    const source = join(deps.resourcesPath, 'hexbot-native')
+    const sourceManifest = await readManifest(source)
+    if (
+      sourceManifest.version !== deps.appVersion ||
+      sourceManifest.target !== `${deps.platform}-${deps.arch}` ||
+      !sourceManifest.files
+    )
+      return true
+    const current = JSON.parse(await readFile(join(runtimeDir(), 'native-current.json'), 'utf8')) as {
+      version?: string
+      executable?: string
+    }
+    const executable = canonicalRuntimePath(nativeServiceExecutable(deps.platform))
+    const nativeRoot = canonicalRuntimePath(join(runtimeDir(), 'native'))
+    const rel = relative(nativeRoot, executable)
+    const expectedLauncher = deps.platform === 'win32' ? 'hexbot.exe' : 'hexbot'
+    if (
+      !current.executable ||
+      basename(executable) !== expectedLauncher ||
+      executable !== canonicalRuntimePath(current.executable) ||
+      rel.startsWith('..') ||
+      isAbsolute(rel)
+    )
+      return true
+    const selectedManifest = await readManifest(dirname(executable))
+    if (
+      current.version !== selectedManifest.version ||
+      selectedManifest.target !== sourceManifest.target
+    )
+      return true
+    const sourceBuiltAt = sourceManifest.builtAt ?? 0
+    const selectedBuiltAt = selectedManifest.builtAt ?? 0
+    if (sourceBuiltAt <= 0 || selectedBuiltAt <= 0) return true
+    if (sourceBuiltAt > selectedBuiltAt) return true
+    if (
+      sourceBuiltAt === selectedBuiltAt &&
+      isNewerNightly(sourceManifest.version, selectedManifest.version)
+    )
+      return true
+    if (deps.platform !== 'win32') {
+      const python = join(binDir(), 'python3.11')
+      const voice = join(binDir(), 'edge-tts')
+      const voiceReceipt = join(runtimeDir(), 'tools', 'edge-tts.requirements.txt')
+      const voiceCurrent =
+        deps.exists(voice) && (await readFile(voiceReceipt, 'utf8').catch(() => '')) === voiceRequirements
+      if (!deps.exists(python) || !voiceCurrent) return true
+      if (await needsLegacyServiceMigration(undefined, deps.platform)) return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+export function reconcilePackagedRuntime(
+  overrides: Partial<BootstrapDeps> = {}
+): Promise<boolean> {
+  const custom = Object.keys(overrides).length > 0
+  if (custom) {
+    return (async () => {
+      if (!(await needsRuntimeReconcile(overrides))) return false
+      await performBootstrap(overrides)
+      return true
+    })()
+  }
+  activeReconcile ??= (async () => {
+    if (!(await needsRuntimeReconcile())) return false
+    await bootstrap(() => undefined)
+    return true
+  })().finally(() => {
+    activeReconcile = undefined
+  })
+  return activeReconcile
+}
+
+export async function performBootstrap(
+  overrides: Partial<BootstrapDeps> = {}
+): Promise<RuntimeActivation | undefined> {
+  const deps = defaultBootstrapDeps(overrides)
   const emit = (stage: BootstrapStage, message: string, percent?: number): void =>
     deps.emit({ stage, message, percent })
   if (!deps.appIsPackaged) {
@@ -315,12 +621,21 @@ export function bootstrap(emit: ProgressListener): Promise<RuntimeActivation | u
   return activeInstall
 }
 
-async function selectPosixRuntime(deps: BootstrapDeps, source: string, files: Record<string, string>): Promise<RuntimeActivation> {
+async function selectPosixRuntime(
+  deps: BootstrapDeps,
+  source: string,
+  manifest: NativeManifest,
+  files: Record<string, string>
+): Promise<RuntimeActivation> {
   if (deps.platform !== 'darwin' && deps.platform !== 'linux')
     throw new Error('Runtime-only selection is unavailable on this platform')
-  const manifest = await readManifest(source)
-  await probe(deps, join(source, 'pi/hexbot-pi'), ['--version'])
-  await probe(deps, join(source, 'hexbot'), ['version'])
+  const probes = await Promise.allSettled([
+    probe(deps, join(source, 'pi/hexbot-pi'), ['--version']),
+    probe(deps, join(source, 'hexbot'), ['version'])
+  ])
+  for (const result of probes) {
+    if (result.status === 'rejected') throw result.reason
+  }
   await installCodeRuntime(deps)
   const scratch = await mkdtemp(join(tmpdir(), 'hexbot-runtime-manifest-'))
   let failure: unknown

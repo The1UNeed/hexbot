@@ -661,11 +661,11 @@ exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
     expect((await second).output).toContain('two')
   })
 
-  it('never signals a group whose leader is now another process', () => {
+  it('never signals a group whose leader is now another process', async () => {
     const killed: number[] = []
     const real = process.kill
     let leader = 'Mon Nov 18 10:00:00 2026'
-    const groups = new Groups(() => leader)
+    const groups = new Groups(async () => leader)
     ;(process as unknown as { kill: (pid: number, signal?: string | number) => boolean }).kill = (
       pid,
       signal
@@ -676,16 +676,151 @@ exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
     try {
       groups.add(4242)
       leader = 'Tue Nov 19 12:00:00 2026'
-      groups.end()
+      await groups.end()
       expect(killed).toEqual([])
       leader = 'Mon Nov 18 10:00:00 2026'
       groups.add(4343)
-      groups.end()
+      await groups.end()
       expect(killed).toEqual([-4343])
+
+      // Ending while the initial async lookup is still in flight still enforces ownership.
+      let resolveInitial!: (value: string) => void
+      let calls = 0
+      const pendingGroups = new Groups(() => {
+        calls++
+        return calls === 1
+          ? new Promise<string>(resolve => {
+              resolveInitial = resolve
+            })
+          : Promise.resolve('Wed Nov 20 08:00:00 2026')
+      })
+      pendingGroups.add(4444)
+      const ending = pendingGroups.end()
+      resolveInitial('Mon Nov 18 10:00:00 2026')
+      await ending
+      expect(killed).toEqual([-4343])
+
+      // Quit-only endSync signals live owned groups synchronously before returning
+      // and skips groups whose leader PID was reused.
+      let syncLeader = 'Mon Nov 18 10:00:00 2026'
+      const syncGroups = new Groups(
+        () => syncLeader,
+        () => syncLeader
+      )
+      syncGroups.add(4545)
+      await Promise.resolve()
+      syncGroups.endSync()
+      expect(killed).toEqual([-4343, -4545])
+
+      syncGroups.add(4646)
+      await Promise.resolve()
+      syncLeader = 'Thu Nov 21 09:00:00 2026'
+      syncGroups.endSync()
+      expect(killed).toEqual([-4343, -4545])
+
+      // Re-tracking a reused group ID invalidates any pending teardown for the old group.
+      let releaseStaleLookup!: (value: string) => void
+      let markStaleLookupStarted!: () => void
+      const staleLookupStarted = new Promise<void>(resolve => {
+        markStaleLookupStarted = resolve
+      })
+      let reuseCalls = 0
+      const reusedGroups = new Groups(() => {
+        reuseCalls += 1
+        if (reuseCalls === 1) return Promise.resolve('old-leader')
+        if (reuseCalls === 2) {
+          markStaleLookupStarted()
+          return new Promise<string>(resolve => {
+            releaseStaleLookup = resolve
+          })
+        }
+        return Promise.resolve('new-leader')
+      })
+      reusedGroups.add(4747)
+      const staleEnd = reusedGroups.end()
+      await staleLookupStarted
+      reusedGroups.add(4747)
+      releaseStaleLookup('old-leader')
+      await staleEnd
+      expect(reuseCalls).toBe(3)
+      expect(killed).toEqual([-4343, -4545])
+      expect(reusedGroups.size).toBe(1)
     } finally {
       ;(process as unknown as { kill: typeof real }).kill = real
     }
   })
+
+  it(
+    'does not kill a new command started while a prior release is still ending old groups',
+    { skip: process.platform === 'win32' },
+    async () => {
+      const dir = temp()
+      const computer = new ThisComputer(join(dir, 'c.json'), {
+        acting: () => {},
+        changed: () => {},
+        confirm: async () => true
+      })
+      await computer.allow({ terminal: true })
+      let releaseOldLookup!: (value: string) => void
+      let lookupCalls = 0
+      ;(computer as unknown as { groups: Groups }).groups = new Groups(() => {
+        lookupCalls += 1
+        // Delay the second lookup (endOne's ownership check for the old group)
+        // so the first release() is still pending when the new command starts.
+        if (lookupCalls === 2) {
+          return new Promise<string>(resolve => {
+            releaseOldLookup = resolve
+          })
+        }
+        return Promise.resolve('same-leader')
+      })
+      await computer.run({
+        command: 'sleep 60 > /dev/null 2>&1 &',
+        kind: 'terminal',
+        timeout: 10
+      })
+      const firstRelease = computer.release()
+      const secondRun = computer.run({
+        command: 'sleep 0.15; echo survived',
+        kind: 'terminal',
+        timeout: 10
+      }) as Promise<{ exit_code: number; output: string }>
+      await new Promise(resolve => setTimeout(resolve, 20))
+      releaseOldLookup('same-leader')
+      await firstRelease
+      const result = await secondRun
+      expect(result.exit_code).toBe(0)
+      expect(result.output).toContain('survived')
+      await computer.release(true)
+    }
+  )
+
+  it(
+    'ends background jobs synchronously on quit release before returning',
+    { skip: process.platform === 'win32' },
+    async () => {
+      const dir = temp()
+      const pidFile = join(dir, 'pid')
+      const computer = new ThisComputer(join(dir, 'c.json'), {
+        acting: () => {},
+        changed: () => {},
+        confirm: async () => true
+      })
+      await computer.allow({ terminal: true })
+      const result = (await computer.run({
+        command: `sleep 60 > /dev/null 2>&1 & echo $! > ${pidFile}`,
+        kind: 'terminal',
+        timeout: 10
+      })) as { exit_code: number }
+      expect(result.exit_code).toBe(0)
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      expect(() => process.kill(pid, 0)).not.toThrow()
+      // Calling release(true) must synchronously drain and SIGKILL without awaiting.
+      void computer.release(true)
+      expect((computer as unknown as { groups: Groups }).groups.size).toBe(0)
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 1000 })
+    }
+  )
 
   it('refuses a desktop request the daemon stopped while Cua was starting', async () => {
     let found: (value: { note: null; target: string }) => void = () => {}
