@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, lstatSync, readlinkSync, statSync, existsSy
 import { resolve, dirname, basename, relative, sep, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createBashTool, createReadTool, createWriteTool, createEditTool, createGrepTool, createFindTool, createLsTool, createLocalBashOperations } from '@earendil-works/pi-coding-agent';
-import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, lockedGit, scanFailureReason, type WorkspaceScan} from './isolation.ts';
+import {credentialPolicy, fold, isolatedCommand, isolationAvailable, isWorkspaceScanValid, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, lockedGit, scanFailureReason, type WorkspaceScan} from './isolation.ts';
 import { registerAcp } from './acp.ts';
 import { lazyStream } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
@@ -193,14 +193,8 @@ export default function hexbot(pi: any) {
   let iterations = 0;
   let limitReached = false;
   const maxTurns = Number(config.maxTurns);
-  let scanEpoch = 0;
-  let activeExecutions = 0;
-  let activeGates = 0;
-  const pendingExternalCalls = new Set<string>();
   pi.on('turn_end', async (event: any, ctx: any) => {
     allowedCalls.clear();
-    pendingExternalCalls.clear();
-    scanEpoch++;
     lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
     iterations++;
     if (Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns && event.message?.stopReason === 'toolUse') {
@@ -285,8 +279,7 @@ export default function hexbot(pi: any) {
     return workspaceRoots().some(root => under(target, canonicalPath(root, process.cwd())));
   };
   type Level = 'none' | 'base' | 'confined';
-  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>, connector?: {name: string, input: string}, scan?: WorkspaceScan, scanRoots?: string[], scanEpoch?: number};
-  const sameRoots = (a?: string[], b?: string[]) => !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]);
+  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>, connector?: {name: string, input: string}, scan?: WorkspaceScan};
   const levelFor = (input: any): Level => live.approvalMode === 'off' ? 'none' : input?.full_access === true ? 'base' : 'confined';
   // What the gate allowed for each call: the mode it decided under, how bash
   // runs, and the file it checked. Pi may gate several calls before running
@@ -305,23 +298,13 @@ export default function hexbot(pi: any) {
       const where = event.toolName === 'clarify' ? 'its answer comes back in the chat' : 'the user answers it on a card in the chat';
       return {block: true, reason: `Call ${event.toolName} yourself, not from code: ${where}.`};
     }
-    const batched = allowedCalls.size > 0 || pendingExternalCalls.size > 0 || activeExecutions > 0 || activeGates > 0;
-    const epoch = ++scanEpoch;
-    activeGates++;
-    try {
-      const allowed: AllowedCall = {mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input),
-        ...(event.toolName === 'bash' ? {computer: computerOf(event.input)} : {})};
-      const denial = await check(event, ctx, call => Object.assign(allowed, call), epoch, batched);
-      if (!denial && event.toolCallId) {
-        if (wrapped.has(event.toolName) || allowed.connector) allowedCalls.set(event.toolCallId, allowed);
-        else pendingExternalCalls.add(event.toolCallId);
-      }
-      return denial;
-    } finally {
-      activeGates--;
-    }
+    const allowed: AllowedCall = {mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input),
+      ...(event.toolName === 'bash' ? {computer: computerOf(event.input)} : {})};
+    const denial = await check(event, ctx, call => Object.assign(allowed, call));
+    if (!denial && event.toolCallId && (wrapped.has(event.toolName) || allowed.connector)) allowedCalls.set(event.toolCallId, allowed);
+    return denial;
   };
-  const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}, epoch?: number, batched = false) => {
+  const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}) => {
     const askUser = async (event: any, ctx: any, ask: {key: string, command: string, reason: string, once?: boolean, input?: any}) => {
       const mcp = event.toolName.startsWith('mcp__');
       const cwd = live.cwd ?? config.cwd;
@@ -344,12 +327,8 @@ export default function hexbot(pi: any) {
       const reviewInput = elsewhere === 'host' ? input : {...input, computer: elsewhere};
       const reviewCwd = elsewhere === 'host' ? cwd : `${live.computersNow?.find((item: any) => item?.id === elsewhere)?.name ?? elsewhere} (computer ${elsewhere}), from its home folder`;
       const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
-      // Waiting on an interactive prompt or Auto review can outlive any pending scan snapshot.
-      scanEpoch++;
       const choice = await ctx.ui.select('__HEXBOT_APPROVAL__' + JSON.stringify({tool: event.toolName, command: ask.command, reason: ask.reason, ...reviewed}),
         ask.once ? ['once', 'deny'] : ['once', 'session', 'deny']);
-      scanEpoch++;
-      checked({scan: undefined, scanRoots: undefined, scanEpoch: undefined});
       if (mcp || review) {
         // Pi emits execution_start before tool_call. Its public API has no MCP
         // execute wrapper; the last blocking hook is this gate. Recheck after UI,
@@ -495,9 +474,8 @@ export default function hexbot(pi: any) {
         checked({target: path});
         if (credentialPath(resolve(cwd, input), live.home) || credentialPath(path, live.home)) return {block: true, reason: 'Credential files are private.'};
         if (['write', 'edit'].includes(event.toolName)) {
-          const roots = [cwd, ...live.outputDirs ?? []];
-          const scan = workspaceProtected(roots);
-          if (!batched && epoch !== undefined) checked({scan, scanRoots: roots, scanEpoch: epoch});
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []]);
+          checked({scan});
           const denial = writeDenial(input, cwd, live.home, live.outputDirs, scan);
           if (denial) return {block: true, reason: denial};
           if (live.approvalMode === 'manual') ask = {key: 'file', command: path, reason: 'Manual mode asks before every file change.'};
@@ -526,9 +504,8 @@ export default function hexbot(pi: any) {
       }
       if (process.platform === 'linux' && event.toolName === 'bash' && levelFor(event.input) === 'confined' && isolationAvailable()) {
         try {
-          const roots = [cwd, ...live.outputDirs ?? []];
-          const scan = workspaceProtected(roots);
-          if (!batched && epoch !== undefined) checked({scan, scanRoots: roots, scanEpoch: epoch});
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []]);
+          checked({scan});
           if (scan.exhausted || scan.failure) return {block: true, reason: scan.exhausted ? SCAN_REASON : scanFailureReason(scan)};
           // A missing hooks folder that would pin a whole repository read-only, or a
           // replaceable link to Git metadata, asks instead.
@@ -586,98 +563,90 @@ export default function hexbot(pi: any) {
     pi.registerTool({...tool, ...definition, async execute(id: string, args: any, signal: any, update: any, ctx: any) {
       const allowed = allowedCalls.get(id);
       allowedCalls.delete(id);
-      activeExecutions++;
-      try {
-        if (ctx) await refresh(ctx);
-        const scanValid = activeExecutions === 1 && allowedCalls.size === 0 && pendingExternalCalls.size === 0 && activeGates === 0 && allowed?.scanEpoch !== undefined && allowed.scanEpoch === scanEpoch;
-        scanEpoch++;
-        const elsewhere = name === 'bash' && terminalComputer(args, config.computers) !== 'host';
-        if (!bypass() && !elsewhere) requireSupportedExecution();
-        if (!allowed || allowed.mode !== live.approvalMode) throw new Error('The approval mode changed before this ran. Try again.');
-        if (allowed.cwd !== (live.cwd ?? config.cwd)) throw new Error('The working directory changed before this ran. Try again.');
-        const cwd = live.cwd ?? config.cwd;
-        if (name === 'bash') {
-          const computer = terminalComputer(args, config.computers);
-          if (computer !== allowed.computer) throw new Error('The computer changed before this ran. Try again.');
-          if (!frozenTerminal(computer, config.computers) || (Array.isArray(live.computersNow) && !live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true)))
-            throw new Error(`You can't use the terminal of ${computer} any more.`);
-          if (computer !== 'host') {
-            // The daemon runs it on the bots' computer or the user's computer.
-            // The mode the gate decided under goes with it: the daemon refuses
-            // the command if the mode changed before it could run.
-            const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {}), ...(vaultIds(args).length ? {vault: vaultIds(args)} : {})});
-            const text = String(result?.output ?? '') || '(no output)';
-            if (result?.exit_code !== 0) throw new Error(text);
-            return {content: [{type: 'text', text}], details: {computer}};
-          }
+      if (ctx) await refresh(ctx);
+      const elsewhere = name === 'bash' && terminalComputer(args, config.computers) !== 'host';
+      if (!bypass() && !elsewhere) requireSupportedExecution();
+      if (!allowed || allowed.mode !== live.approvalMode) throw new Error('The approval mode changed before this ran. Try again.');
+      if (allowed.cwd !== (live.cwd ?? config.cwd)) throw new Error('The working directory changed before this ran. Try again.');
+      const cwd = live.cwd ?? config.cwd;
+      if (name === 'bash') {
+        const computer = terminalComputer(args, config.computers);
+        if (computer !== allowed.computer) throw new Error('The computer changed before this ran. Try again.');
+        if (!frozenTerminal(computer, config.computers) || (Array.isArray(live.computersNow) && !live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true)))
+          throw new Error(`You can't use the terminal of ${computer} any more.`);
+        if (computer !== 'host') {
+          // The daemon runs it on the bots' computer or the user's computer.
+          // The mode the gate decided under goes with it: the daemon refuses
+          // the command if the mode changed before it could run.
+          const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {}), ...(vaultIds(args).length ? {vault: vaultIds(args)} : {})});
+          const text = String(result?.output ?? '') || '(no output)';
+          if (result?.exit_code !== 0) throw new Error(text);
+          return {content: [{type: 'text', text}], details: {computer}};
         }
-        // Recheck at execution too, before a factory can touch files or launch.
-        if (!bypass()) requireSupportedExecution();
-        if (name === 'bash') {
-          const level = allowed.level;
-          // The daemon hands over the command's keys only now, and takes the
-          // SSH agent back when it ends.
-          const ids = vaultIds(args);
-          const lease = ids.length ? await bridge(ctx, 'hexbot_vault_lease', {ids, computer: 'host', revisions: allowed.vault ?? {}}) : undefined;
-          const hide = hider(lease?.blank ?? []);
-          // Keys leave the output as it streams, before Pi buffers, truncates,
-          // shows or spools any of it; `hide` checks the result again.
-          // stderr joins stdout in the command itself, so the redactor reads one
-          // stream and a diagnostic can't split a key it would otherwise find.
-          const operations = lease?.blank?.length ? {operations: redactingOperations(lease.blank), commandPrefix: 'exec 2>&1'} : {};
-          try {
-            if (lease) {
-              // Starting an agent takes a moment: what was allowed must still
-              // hold when the keys go to the command.
-              await refresh(ctx);
-              const host = !Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === 'host' && item?.terminal === true);
-              if (allowed.mode !== live.approvalMode || allowed.cwd !== (live.cwd ?? config.cwd) || !frozenTerminal('host', config.computers) || !host)
-                throw new Error("The approval mode, working directory or this computer's terminal changed before this ran. Try again.");
-            }
-            const scan = scanValid && !lease && level === 'confined' && sameRoots(allowed.scanRoots, [cwd, ...live.outputDirs ?? []]) ? allowed.scan : undefined;
-            const raw = await factory(cwd, {...options(level, lease?.env, scan), ...operations}).execute(id, {command: args.command, timeout: args.timeout}, signal,
-              update && lease ? (partial: any) => update(hide(partial)) : update);
-            const result = hide(raw);
-            if (level === 'confined' && result.isError) result.content.push({type: 'text', text: sandboxNote()});
-            return result;
-          } catch (error: any) {
-            const message = hide(String(error?.message ?? error));
-            if (level !== 'confined' || !/Command exited with code/.test(message)) throw lease ? new Error(message) : error;
-            throw new Error(message + '\n\n' + sandboxNote());
-          } finally {
-            if (lease) await bridge(ctx, 'hexbot_vault_release', {lease: lease.lease}).catch(() => {});
-          }
-        }
-        if (bypass()) return await factory(cwd, options()).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
-        // Pass the checked canonical target to Pi too: its lexical normalization
-        // of '..' must not select a different file after a symlink was checked.
-        const path = canonicalPath(args.path ?? '.', cwd);
-        if (credentialPath(resolve(cwd, args.path ?? '.'), live.home) || credentialPath(path, live.home)) throw new Error('Credential files are private.');
-        if (['write', 'edit'].includes(name)) {
-          // The approval covered the file the gate resolved, not a link swapped in since.
-          if (path !== allowed.target) throw new Error('The file changed after it was checked. Try again.');
-          if (allowed.overwrites !== undefined && existsSync(path) !== allowed.overwrites) throw new Error('The file changed after it was reviewed. Try again.');
-          const scan = scanValid && sameRoots(allowed.scanRoots, [cwd, ...live.outputDirs ?? []]) ? allowed.scan : undefined;
-          const denial = writeDenial(args.path ?? '.', cwd, live.home, live.outputDirs, scan);
-          if (denial) throw new Error(denial);
-        }
-        args = {...args, path};
-        // Reuse the same read-deny roots for every candidate and the output filter.
-        const denied = readDenied();
-        // Avoid streaming unfiltered search output.
-        const operations = ['write','edit'].includes(name) ? {operations:fileOperations(ctx, id, name, path, {
-          approvalMode:live.approvalMode, cwd, outputDirs:live.outputDirs ?? [], fileWorkdir:live.fileWorkdir, fileEpoch:live.fileEpoch,
-        })} : options();
-        const result = await factory(cwd, operations).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
-        if (['grep', 'find', 'ls'].includes(name)) {
-          const base = statSync(path).isDirectory() ? path : dirname(path);
-          return sanitizeSearchResult(result, name, base, live.home, denied);
-        }
-        return result;
-      } finally {
-        activeExecutions--;
-        scanEpoch++;
       }
+      // Recheck at execution too, before a factory can touch files or launch.
+      if (!bypass()) requireSupportedExecution();
+      if (name === 'bash') {
+        const level = allowed.level;
+        // The daemon hands over the command's keys only now, and takes the
+        // SSH agent back when it ends.
+        const ids = vaultIds(args);
+        const lease = ids.length ? await bridge(ctx, 'hexbot_vault_lease', {ids, computer: 'host', revisions: allowed.vault ?? {}}) : undefined;
+        const hide = hider(lease?.blank ?? []);
+        // Keys leave the output as it streams, before Pi buffers, truncates,
+        // shows or spools any of it; `hide` checks the result again.
+        // stderr joins stdout in the command itself, so the redactor reads one
+        // stream and a diagnostic can't split a key it would otherwise find.
+        const operations = lease?.blank?.length ? {operations: redactingOperations(lease.blank), commandPrefix: 'exec 2>&1'} : {};
+        try {
+          if (lease) {
+            // Starting an agent takes a moment: what was allowed must still
+            // hold when the keys go to the command.
+            await refresh(ctx);
+            const host = !Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === 'host' && item?.terminal === true);
+            if (allowed.mode !== live.approvalMode || allowed.cwd !== (live.cwd ?? config.cwd) || !frozenTerminal('host', config.computers) || !host)
+              throw new Error("The approval mode, working directory or this computer's terminal changed before this ran. Try again.");
+          }
+          const scan = !lease && level === 'confined' && isWorkspaceScanValid(allowed.scan, [cwd, ...live.outputDirs ?? []]) ? allowed.scan : undefined;
+          const raw = await factory(cwd, {...options(level, lease?.env, scan), ...operations}).execute(id, {command: args.command, timeout: args.timeout}, signal,
+            update && lease ? (partial: any) => update(hide(partial)) : update);
+          const result = hide(raw);
+          if (level === 'confined' && result.isError) result.content.push({type: 'text', text: sandboxNote()});
+          return result;
+        } catch (error: any) {
+          const message = hide(String(error?.message ?? error));
+          if (level !== 'confined' || !/Command exited with code/.test(message)) throw lease ? new Error(message) : error;
+          throw new Error(message + '\n\n' + sandboxNote());
+        } finally {
+          if (lease) await bridge(ctx, 'hexbot_vault_release', {lease: lease.lease}).catch(() => {});
+        }
+      }
+      if (bypass()) return factory(cwd, options()).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
+      // Pass the checked canonical target to Pi too: its lexical normalization
+      // of '..' must not select a different file after a symlink was checked.
+      const path = canonicalPath(args.path ?? '.', cwd);
+      if (credentialPath(resolve(cwd, args.path ?? '.'), live.home) || credentialPath(path, live.home)) throw new Error('Credential files are private.');
+      if (['write', 'edit'].includes(name)) {
+        // The approval covered the file the gate resolved, not a link swapped in since.
+        if (path !== allowed.target) throw new Error('The file changed after it was checked. Try again.');
+        if (allowed.overwrites !== undefined && existsSync(path) !== allowed.overwrites) throw new Error('The file changed after it was reviewed. Try again.');
+        const scan = isWorkspaceScanValid(allowed.scan, [cwd, ...live.outputDirs ?? []]) ? allowed.scan : undefined;
+        const denial = writeDenial(args.path ?? '.', cwd, live.home, live.outputDirs, scan);
+        if (denial) throw new Error(denial);
+      }
+      args = {...args, path};
+      // Reuse the same read-deny roots for every candidate and the output filter.
+      const denied = readDenied();
+      // Avoid streaming unfiltered search output.
+      const operations = ['write','edit'].includes(name) ? {operations:fileOperations(ctx, id, name, path, {
+        approvalMode:live.approvalMode, cwd, outputDirs:live.outputDirs ?? [], fileWorkdir:live.fileWorkdir, fileEpoch:live.fileEpoch,
+      })} : options();
+      const result = await factory(cwd, operations).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
+      if (['grep', 'find', 'ls'].includes(name)) {
+        const base = statSync(path).isDirectory() ? path : dirname(path);
+        return sanitizeSearchResult(result, name, base, live.home, denied);
+      }
+      return result;
     }});
   }
   pi.on('user_bash', async (event: any, ctx: any) => {
@@ -687,19 +656,12 @@ export default function hexbot(pi: any) {
     const level = levelFor({});
     const approvedCwd = live.cwd ?? config.cwd;
     return {operations: {exec: async (command: string, cwd: string, opts: any) => {
-      activeExecutions++;
-      scanEpoch++;
-      try {
-        await refresh(ctx);
-        if (level !== levelFor({}) || approvedCwd !== (live.cwd ?? config.cwd)) throw new Error('The approval mode or working directory changed before this ran. Try again.');
-        if (level !== 'none') requireSupportedExecution();
-        const {createLocalBashOperations} = await import('@earendil-works/pi-coding-agent');
-        if (level === 'none') return await createLocalBashOperations().exec(command, live.cwd ?? cwd, opts);
-        return await createLocalBashOperations().exec(spawnFor(level, command), live.cwd ?? cwd, {...opts, env: shellEnvironment(opts.env ?? process.env)});
-      } finally {
-        activeExecutions--;
-        scanEpoch++;
-      }
+      await refresh(ctx);
+      if (level !== levelFor({}) || approvedCwd !== (live.cwd ?? config.cwd)) throw new Error('The approval mode or working directory changed before this ran. Try again.');
+      if (level !== 'none') requireSupportedExecution();
+      const {createLocalBashOperations} = await import('@earendil-works/pi-coding-agent');
+      if (level === 'none') return createLocalBashOperations().exec(command, live.cwd ?? cwd, opts);
+      return createLocalBashOperations().exec(spawnFor(level, command), live.cwd ?? cwd, {...opts, env: shellEnvironment(opts.env ?? process.env)});
     }}};
   });
 
@@ -867,7 +829,7 @@ export default function hexbot(pi: any) {
       pi.appendEntry('hexbot_recall', {entryId: id});
     },
   });
-  pi.on('agent_settled', () => { requested = false; allowedCalls.clear(); pendingExternalCalls.clear(); scanEpoch++; });
+  pi.on('agent_settled', () => { requested = false; allowedCalls.clear(); });
   // A run whose model request failed, after Pi's own retries for transient
   // errors, carries on once with the same model, which keeps its cache, and
   // then once with the fallback model. Pi leaves the failed reply out of the
@@ -892,11 +854,7 @@ export default function hexbot(pi: any) {
   });
   pi.on('tool_call', gate);
   const finishCall = (event: any) => {
-    scanEpoch++;
-    if (event?.toolCallId) {
-      allowedCalls.delete(event.toolCallId);
-      pendingExternalCalls.delete(event.toolCallId);
-    }
+    if (event?.toolCallId) allowedCalls.delete(event.toolCallId);
   };
   pi.on('tool_result', finishCall);
   pi.on('tool_execution_end', finishCall);
@@ -907,8 +865,6 @@ export default function hexbot(pi: any) {
       description: tool.description,
       parameters: tool.parameters ?? tool.inputSchema ?? { type: 'object', properties: {} },
       async execute(id: string, args: any, signal: AbortSignal | undefined, _update: any, ctx: any) {
-        activeExecutions++;
-        scanEpoch++;
         try {
           if (signal?.aborted) throw new Error('Tool interrupted');
           if (tool.name === 'clarify') {
@@ -942,10 +898,7 @@ export default function hexbot(pi: any) {
           const content = Array.isArray(result.result?.content) ? result.result.content.filter((item: any) => item.type === 'text' || item.type === 'image') : undefined;
           return { content: content?.length ? content : [{ type: 'text', text: JSON.stringify(result.result) }], details: result.result ?? {} };
         } finally {
-          activeExecutions--;
-          scanEpoch++;
           allowedCalls.delete(id);
-          pendingExternalCalls.delete(id);
         }
       }
     });

@@ -230,6 +230,7 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
 export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
 type WatchKind = 'dir' | 'file' | 'link';
 type WatchEntry = {path: string, kind: WatchKind, stamp: string};
+type ScanValidation = {at: number, roots: string[], scanned: string[], limit: number, globalConfigs: string[], watched: WatchEntry[]};
 const WORKSPACE_CACHE_TTL = 5000;
 const WORKSPACE_CACHE_MAX = 32;
 // Skip caching paths modified within this window of the scan start so coarse
@@ -237,7 +238,9 @@ const WORKSPACE_CACHE_MAX = 32;
 // never serve stale scans.
 const WORKSPACE_RACY_NS = 100_000_000n;
 const WORKSPACE_COARSE_RACY_NS = 1_100_000_000n;
-const workspaceScanCache = new Map<string, {at: number, watched: WatchEntry[], scan: WorkspaceScan}>();
+const workspaceScanCache = new Map<string, {validation: ScanValidation, scan: WorkspaceScan}>();
+const scanValidations = new WeakMap<WorkspaceScan, ScanValidation>();
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 function statWatch(path: string, kind: WatchKind): {stamp: string, racy?: bigint} | undefined {
   try {
     const s = (kind === 'file' ? statSync : lstatSync)(path, {bigint: true, throwIfNoEntry: false});
@@ -246,6 +249,10 @@ function statWatch(path: string, kind: WatchKind): {stamp: string, racy?: bigint
       if (s.isSymbolicLink()) return {stamp: `L:${s.dev}:${s.ino}:${readlinkSync(path)}`};
       return {stamp: `E:${s.dev}:${s.ino}:${s.mode}`};
     }
+    // Special files (such as /dev/null or FIFOs) are never read by regularFile();
+    // ignore their mtime/ctime (e.g. writes to /dev/null on macOS) while still
+    // invalidating if replaced by a regular file or directory.
+    if (kind === 'file' && !s.isFile() && !s.isDirectory()) return {stamp: `S:${s.dev}:${s.ino}:${s.mode}`};
     const recent = s.mtimeNs > s.ctimeNs ? s.mtimeNs : s.ctimeNs;
     return {stamp: `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`, racy: recent};
   } catch {
@@ -260,6 +267,22 @@ const cloneScan = (scan: WorkspaceScan): WorkspaceScan => ({
   files: [...scan.files],
   links: [...scan.links],
 });
+// Verify a previously computed WorkspaceScan still matches live filesystem state
+// and Git config env after any asynchronous wait (such as settings refresh).
+export function isWorkspaceScanValid(scan: WorkspaceScan | undefined, roots: string[], limit = WORKSPACE_DIRS): boolean {
+  if (!scan) return false;
+  const meta = scanValidations.get(scan);
+  if (!meta) return false;
+  const now = Date.now();
+  if (now < meta.at || now - meta.at >= WORKSPACE_CACHE_TTL) return false;
+  if (meta.limit !== limit || !sameList(meta.roots, roots) || !sameList(meta.globalConfigs, globalGitConfigs())) return false;
+  if (meta.scanned.length !== roots.length) return false;
+  for (let i = 0; i < roots.length; i++) {
+    try { if (realRoot(roots[i]!) !== meta.scanned[i]) return false; }
+    catch { return false; }
+  }
+  return meta.watched.every(entry => statWatch(entry.path, entry.kind)?.stamp === entry.stamp);
+}
 export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): WorkspaceScan {
   requireSupportedExecution();
   const startedAt = Date.now();
@@ -275,8 +298,11 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
   if (cacheKey) {
     const cached = workspaceScanCache.get(cacheKey);
     if (cached) {
-      if (startedAt >= cached.at && startedAt - cached.at < WORKSPACE_CACHE_TTL && cached.watched.every(entry => statWatch(entry.path, entry.kind)?.stamp === entry.stamp)) {
-        return cloneScan(cached.scan);
+      const {validation} = cached;
+      if (startedAt >= validation.at && startedAt - validation.at < WORKSPACE_CACHE_TTL && validation.watched.every(entry => statWatch(entry.path, entry.kind)?.stamp === entry.stamp)) {
+        const cloned = cloneScan(cached.scan);
+        scanValidations.set(cloned, validation);
+        return cloned;
       }
       workspaceScanCache.delete(cacheKey);
     }
@@ -469,8 +495,10 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
   }
   const result: WorkspaceScan = {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], exhausted, failure, cause};
   if (cacheable && cacheKey && !failure) {
+    const validation: ScanValidation = {at: startedAt, roots: [...roots], scanned, limit, globalConfigs, watched: [...watched.values()]};
     if (workspaceScanCache.size >= WORKSPACE_CACHE_MAX) workspaceScanCache.delete(workspaceScanCache.keys().next().value!);
-    workspaceScanCache.set(cacheKey, {at: startedAt, watched: [...watched.values()], scan: cloneScan(result)});
+    workspaceScanCache.set(cacheKey, {validation, scan: cloneScan(result)});
+    scanValidations.set(result, validation);
   }
   return result;
 }

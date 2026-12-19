@@ -1955,4 +1955,57 @@ test('pending write calls re-scan when a sibling call gates, prompts, or runs co
     await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, AbortSignal.abort(), undefined, f.ctx), /Tool interrupted/);
     await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, undefined, undefined, f.ctx), /connector request changed/);
   }
+  // 5. External filesystem mutations during execute()'s settings refresh invalidate even a settled cached scan (write and Linux confined bash).
+  {
+    const fs = await import('node:fs');
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-refresh-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const past = new Date(Date.now() - 5000);
+    for (const path of [work, join(work, '.git'), join(work, '.git/hooks'), join(work, '.git/config'), join(work, 'hooks')]) fs.utimesSync(path, past, past);
+    const realNow = Date.now;
+    t.mock.method(Date, 'now', () => realNow() + 2000);
+    const f = fixture(t, 'smart', ['file'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w5'), undefined);
+    const origInput = f.ctx.ui.input;
+    f.ctx.ui.input = async (title, ...rest) => {
+      if (title.includes('hexbot_session_settings')) gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w5', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-linux-refresh-env-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    const home = join(work, 'home'), cwd = join(work, 'cwd'), shims = join(work, 'shims');
+    for (const dir of [home, cwd, shims]) mkdirSync(dir, {recursive:true});
+    const seenArgs = join(work, 'bwrap-args');
+    writeFileSync(join(shims, 'bwrap'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${seenArgs}'\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$#" -gt 0 ] && shift\nexec "$@"\n`, {mode:0o755});
+    const configPath = join(home, 'config.json');
+    writeFileSync(configPath, JSON.stringify({home, cwd, prompt:'p', tools:[], enabledToolsets:['terminal'], provider:'test', model:'m'}));
+    const script = `Object.defineProperty(process, 'platform', {value:'linux'});
+      const fs = await import('node:fs');
+      const {join} = await import('node:path');
+      const past = new Date(Date.now() - 5000);
+      fs.utimesSync(${JSON.stringify(cwd)}, past, past);
+      const realNow = Date.now;
+      Date.now = () => realNow() + 2000;
+      const {default: hexbot} = await import(${JSON.stringify(new URL('./extension.ts', import.meta.url).href)});
+      const handlers = {}, tools = {};
+      const settings = {home:${JSON.stringify(home)}, cwd:${JSON.stringify(cwd)}, approvalMode:'smart'};
+      let createEnv = false;
+      const ctx = {ui:{async input(title) {
+        if (createEnv && title.includes('hexbot_session_settings')) { createEnv = false; fs.writeFileSync(join(${JSON.stringify(cwd)}, '.env'), 'SECRET=1\\n'); }
+        return JSON.stringify({result:settings});
+      }, async select() { return 'deny'; }, notify() {}}};
+      hexbot({on:(n, h) => handlers[n] = h, registerTool:t => tools[t.name] = t, registerProvider() {}});
+      const blocked = await handlers.tool_call({toolName:'bash', input:{command:'echo ok'}, toolCallId:'b1'}, ctx);
+      if (blocked) throw new Error(blocked.reason);
+      createEnv = true;
+      await tools.bash.execute('b1', {command:'echo ok'}, undefined, undefined, ctx);`;
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {env:{...process.env, PATH:`${shims}:${process.env.PATH ?? ''}`, HEXBOT_SESSION_CONFIG:configPath}, encoding:'utf8'});
+    assert.ok(readFileSync(seenArgs, 'utf8').includes(join(cwd, '.env')), 'newly created .env during refresh must be masked in bwrap arguments');
+  }
 });
