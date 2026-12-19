@@ -15,7 +15,15 @@ const regexEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // child spells).
 export const foldCase = process.platform === 'darwin' || process.platform === 'win32';
 export const fold = (s: string) => foldCase ? s.toLowerCase() : s;
-export const policyRegex = (source: string) => new RegExp(source, foldCase ? 'i' : '');
+const regexCache = new Map<string, RegExp>();
+export const policyRegex = (source: string) => {
+  let regex = regexCache.get(source);
+  if (!regex) {
+    regex = new RegExp(source, foldCase ? 'i' : '');
+    regexCache.set(source, regex);
+  }
+  return regex;
+};
 // Write policy entries are absolute or relative to the user's home.
 export const userHomes = () => [...new Set(process.platform === 'win32'
   ? [process.env.USERPROFILE, process.env.HOME, homedir()].filter((path): path is string => !!path)
@@ -28,9 +36,15 @@ export function requireSupportedExecution(): void {
 }
 // Seatbelt regexes use character pairs rather than JavaScript's i flag.
 const sandboxRegex = (source: string) => foldCase ? source.replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`) : source;
-export const privateKeyName = (name: string) => !policyRegex(credentialPolicy.sshPublic).test(name);
+const sshPublicRegex = policyRegex(credentialPolicy.sshPublic);
+const secretFileRegex = policyRegex(credentialPolicy.secretFile);
+const secretFileExampleRegex = policyRegex(credentialPolicy.secretFileExample);
+const basenameRegex = policyRegex(credentialPolicy.basename);
+const homeRegex = policyRegex(credentialPolicy.home);
+const skipDirs = new Set((credentialPolicy.skip as string[]).map(fold));
+export const privateKeyName = (name: string) => !sshPublicRegex.test(name);
 // Project secrets such as .env, wherever they are; .env.example and the like are not.
-export const secretFileName = (name: string) => policyRegex(credentialPolicy.secretFile).test(name) && !policyRegex(credentialPolicy.secretFileExample).test(name);
+export const secretFileName = (name: string) => secretFileRegex.test(name) && !secretFileExampleRegex.test(name);
 const entries = (dir: string) => { try { return readdirSync(dir, {withFileTypes:true}); } catch { return []; } };
 const cache = new Map<string, {at: number, paths: string[]}>();
 function secretPaths(home: string): string[] {
@@ -41,8 +55,8 @@ function secretPaths(home: string): string[] {
   const walk = (dir: string) => {
     for (const entry of entries(dir)) {
       const path = join(dir, entry.name), local = relative(home, path);
-      if (policyRegex(credentialPolicy.basename).test(entry.name) || policyRegex(credentialPolicy.home).test(local)) add(path);
-      else if (entry.isDirectory() && !credentialPolicy.skip.includes(fold(entry.name)) && fold(local) !== 'runtime/sessions') walk(path);
+      if (basenameRegex.test(entry.name) || homeRegex.test(local)) add(path);
+      else if (entry.isDirectory() && !skipDirs.has(fold(entry.name)) && fold(local) !== 'runtime/sessions') walk(path);
     }
   };
   walk(home);
@@ -214,12 +228,101 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
 // the way to any of them. cause: why Git configuration could not be scanned,
 // when a limit stopped it.
 export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
+type WatchKind = 'dir' | 'file' | 'link';
+type WatchEntry = {path: string, kind: WatchKind, stamp: string};
+type ScanValidation = {at: number, roots: string[], scanned: string[], limit: number, globalConfigs: string[], watched: WatchEntry[]};
+const WORKSPACE_CACHE_TTL = 5000;
+const WORKSPACE_CACHE_MAX = 32;
+// Skip caching paths modified within this window of the scan start so coarse
+// filesystem mtime ticks (e.g. Linux 4ms jiffies, or 1s on HFS+/NFS/FUSE)
+// never serve stale scans.
+const WORKSPACE_RACY_NS = 100_000_000n;
+const WORKSPACE_COARSE_RACY_NS = 1_100_000_000n;
+const workspaceScanCache = new Map<string, {validation: ScanValidation, scan: WorkspaceScan}>();
+const scanValidations = new WeakMap<WorkspaceScan, ScanValidation>();
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+function statWatch(path: string, kind: WatchKind): {stamp: string, racy?: bigint} | undefined {
+  try {
+    const s = (kind === 'file' ? statSync : lstatSync)(path, {bigint: true, throwIfNoEntry: false});
+    if (!s) return {stamp: ''};
+    if (kind === 'link') {
+      if (s.isSymbolicLink()) return {stamp: `L:${s.dev}:${s.ino}:${readlinkSync(path)}`};
+      return {stamp: `E:${s.dev}:${s.ino}:${s.mode}`};
+    }
+    // Special files (such as /dev/null or FIFOs) are never read by regularFile();
+    // ignore their mtime/ctime (e.g. writes to /dev/null on macOS) while still
+    // invalidating if replaced by a regular file or directory.
+    if (kind === 'file' && !s.isFile() && !s.isDirectory()) return {stamp: `S:${s.dev}:${s.ino}:${s.mode}`};
+    const recent = s.mtimeNs > s.ctimeNs ? s.mtimeNs : s.ctimeNs;
+    return {stamp: `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`, racy: recent};
+  } catch {
+    return undefined;
+  }
+}
+const cloneScan = (scan: WorkspaceScan): WorkspaceScan => ({
+  ...scan,
+  git: [...scan.git],
+  secrets: [...scan.secrets],
+  worktrees: [...scan.worktrees],
+  files: [...scan.files],
+  links: [...scan.links],
+});
+// Verify a previously computed WorkspaceScan still matches live filesystem state
+// and Git config env after any asynchronous wait (such as settings refresh).
+export function isWorkspaceScanValid(scan: WorkspaceScan | undefined, roots: string[], limit = WORKSPACE_DIRS): boolean {
+  if (!scan) return false;
+  const meta = scanValidations.get(scan);
+  if (!meta) return false;
+  const now = Date.now();
+  if (now < meta.at || now - meta.at >= WORKSPACE_CACHE_TTL) return false;
+  if (meta.limit !== limit || !sameList(meta.roots, roots) || !sameList(meta.globalConfigs, globalGitConfigs())) return false;
+  if (meta.scanned.length !== roots.length) return false;
+  for (let i = 0; i < roots.length; i++) {
+    try { if (realRoot(roots[i]!) !== meta.scanned[i]) return false; }
+    catch { return false; }
+  }
+  return meta.watched.every(entry => statWatch(entry.path, entry.kind)?.stamp === entry.stamp);
+}
 export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): WorkspaceScan {
   requireSupportedExecution();
+  const startedAt = Date.now();
+  const startedNs = BigInt(startedAt) * 1_000_000n;
+  const globalConfigs = globalGitConfigs();
+  const scanned: string[] = [];
+  let cacheable = true;
+  for (const root of roots) {
+    try { scanned.push(realRoot(root)); }
+    catch { cacheable = false; }
+  }
+  const cacheKey = cacheable ? JSON.stringify([roots, scanned, limit, globalConfigs]) : undefined;
+  if (cacheKey) {
+    const cached = workspaceScanCache.get(cacheKey);
+    if (cached) {
+      const {validation} = cached;
+      if (startedAt >= validation.at && startedAt - validation.at < WORKSPACE_CACHE_TTL && validation.watched.every(entry => statWatch(entry.path, entry.kind)?.stamp === entry.stamp)) {
+        const cloned = cloneScan(cached.scan);
+        scanValidations.set(cloned, validation);
+        return cloned;
+      }
+      workspaceScanCache.delete(cacheKey);
+    }
+  }
+  const watched = new Map<string, WatchEntry>();
+  const watch = (path: string, kind: WatchKind) => {
+    if (!cacheable) return;
+    const key = `${kind}:${path}`;
+    if (watched.has(key)) return;
+    const info = statWatch(path, kind);
+    const racyWindow = info?.racy !== undefined && info.racy % 1_000_000_000n === 0n ? WORKSPACE_COARSE_RACY_NS : WORKSPACE_RACY_NS;
+    if (!info || (info.racy !== undefined && info.racy + racyWindow >= startedNs)) {
+      cacheable = false;
+      return;
+    }
+    watched.set(key, {path, kind, stamp: info.stamp});
+  };
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
   const add = (set: Set<string>, path: string) => { set.add(path); set.add(realRoot(path)); };
-  const scanned = roots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
   // A command could replace a link inside the workspace and so swap the metadata
   // a later ordinary git command trusts. The path is walked as the kernel walks
   // it, so a `..` after a link leaves the link's target, not the link's folder.
@@ -232,6 +335,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
       if (!part || part === '.') continue;
       if (part === '..') { dir = dirname(dir); continue; }
       const next = join(dir, part);
+      watch(next, 'link');
       let link: string | undefined;
       try { if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next); } catch { /* Not there yet. */ }
       if (link === undefined || ++hops > LINK_HOPS) { dir = next; continue; }
@@ -250,6 +354,8 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
   let steps = 0;
   const stop = (reason: string) => { cause ??= reason; return new Error(reason); };
   const configAt = (file: string) => {
+    watch(file, 'link');
+    watch(file, 'file');
     const real = realRoot(file);
     let found = configs.get(real);
     if (!found) {
@@ -262,7 +368,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
   // Settings from the user's own configuration matter only where they name a
   // folder inside the scanned roots; the rest is outside the sandbox already.
   const hooks = (dirs: string[], worktree: string) => {
-    const queue = [...dirs.flatMap(dir => [join(dir, 'config'), join(dir, 'config.worktree')]).map(file => ({file, depth: 0, user: false})), ...globalGitConfigs().map(file => ({file, depth: 0, user: true}))];
+    const queue = [...dirs.flatMap(dir => [join(dir, 'config'), join(dir, 'config.worktree')]).map(file => ({file, depth: 0, user: false})), ...globalConfigs.map(file => ({file, depth: 0, user: true}))];
     const visited = new Set<string>(), own = new Set<string>();
     for (let i = 0; i < queue.length; i++) {
       const {file, depth, user} = queue[i]!;
@@ -289,6 +395,8 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     }
   };
   const metadata = (path: string, worktree = dirname(path)) => {
+    watch(path, 'link');
+    watch(path, 'file');
     add(git, path);
     worktrees.add(realRoot(worktree));
     linked(path);
@@ -299,7 +407,10 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
       dir = pointerTarget(dirname(path), pointer[1]!.trim());
       add(git, dir);
     }
-    const common = regularFile(join(dir, 'commondir'))?.toString('utf8').trim();
+    const commonPath = join(dir, 'commondir');
+    watch(commonPath, 'link');
+    watch(commonPath, 'file');
+    const common = regularFile(commonPath)?.toString('utf8').trim();
     const dirs = [dir];
     if (common) {
       const target = pointerTarget(dir, common);
@@ -313,6 +424,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     for (const gitDir of dirs) for (const name of ['hooks', 'config', 'config.worktree', 'commondir']) {
       const entry = join(gitDir, name);
       linked(entry, exempt);
+      watch(entry, 'file');
       add(git, entry);
       if (name !== 'hooks') files.add(realRoot(entry));
     }
@@ -327,11 +439,16 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     if (root === '/tmp' || root === tmpdir()) continue;
     let dir: string;
     try { dir = realRoot(root); } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
+    if (fold(basename(dir)).endsWith('.git')) {
+      watch(join(dir, 'HEAD'), 'file');
+      watch(join(dir, 'objects'), 'file');
+    }
     if (bareRepository(dir)) recordMetadata(dir, dir);
     queue.push({dir, depth: 0});
     // A section can use a subdirectory of a linked worktree as its cwd.
     for (let parent = dir; dirname(parent) !== parent; parent = dirname(parent)) {
       const marker = join(parent, '.git');
+      watch(marker, 'file');
       if (existsSync(marker)) recordMetadata(marker);
     }
   }
@@ -341,6 +458,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     if (seen.has(dir)) continue;
     if (seen.size >= limit) { exhausted = true; break; }
     seen.add(dir);
+    watch(dir, 'dir');
     // Record every entry before visiting any child, even at the budget boundary.
     const list: Dirent[] = [];
     try {
@@ -356,9 +474,14 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     entriesLeft -= list.length;
     for (const entry of list.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const path = join(dir, entry.name);
-      if (fold(entry.name) === '.git') recordMetadata(path, dir);
-      else if (bareRepository(path)) recordMetadata(path, path);
+      const folded = fold(entry.name);
+      if (folded === '.git') recordMetadata(path, dir);
+      else if (folded.endsWith('.git') && (watch(join(path, 'HEAD'), 'file'), watch(join(path, 'objects'), 'file'), bareRepository(path))) recordMetadata(path, path);
       else if (secretFileName(entry.name) && !entry.isDirectory()) {
+        if (entry.isSymbolicLink()) {
+          watch(path, 'link');
+          watch(path, 'file');
+        }
         // Follow valid directory links, but keep unresolved secret names masked.
         let directory = false;
         try { directory = statSync(path).isDirectory(); } catch { /* Mask unresolved secret names. */ }
@@ -367,10 +490,17 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
         secrets.add(path);
         try { secrets.add(realRoot(path)); } catch { /* Nothing to read through it. */ }
       }
-      else if (entry.isDirectory() && depth < WORKSPACE_DEPTH && !credentialPolicy.skip.includes(fold(entry.name))) queue.push({dir: path, depth: depth + 1});
+      else if (entry.isDirectory() && depth < WORKSPACE_DEPTH && !skipDirs.has(folded)) queue.push({dir: path, depth: depth + 1});
     }
   }
-  return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], exhausted, failure, cause};
+  const result: WorkspaceScan = {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], exhausted, failure, cause};
+  if (cacheable && cacheKey && !failure) {
+    const validation: ScanValidation = {at: startedAt, roots: [...roots], scanned, limit, globalConfigs, watched: [...watched.values()]};
+    if (workspaceScanCache.size >= WORKSPACE_CACHE_MAX) workspaceScanCache.delete(workspaceScanCache.keys().next().value!);
+    workspaceScanCache.set(cacheKey, {validation, scan: cloneScan(result)});
+    scanValidations.set(result, validation);
+  }
+  return result;
 }
 export function scanFailureReason(scan: Pick<WorkspaceScan, 'cause'>): string {
   return `The workspace safety scan could not finish${scan.cause ? ` because ${scan.cause}` : ''}. Retry with full_access and a reason.`;
@@ -504,7 +634,7 @@ function confined(workspace: string[]) {
   }
   return {writable, config};
 }
-export function sandboxProfile(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function sandboxProfile(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? [], scan?: WorkspaceScan): string {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const patterns = roots.flatMap(root => ['^' + regexEscape(root) + '/(.*/)?' + credentialPolicy.basename.slice(1), '^' + regexEscape(root) + '/' + credentialPolicy.home.slice(1)]);
   const ssh = join(homedir(), '.ssh');
@@ -520,7 +650,7 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   if (workspace) {
     const {writable: open, config} = confined(workspace);
     const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(p => `(subpath ${JSON.stringify(p)})`)].join(' ');
-    const protectedPaths = workspaceProtected(searchRoots);
+    const protectedPaths = scan ?? workspaceProtected(searchRoots);
     const browserRoots = readDenied();
     const git = lockedGit(protectedPaths, open);
     const secretPaths = protectedPaths.secrets.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
@@ -535,7 +665,7 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
-export function bwrapArguments(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string[] {
+export function bwrapArguments(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? [], scan?: WorkspaceScan): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const confine = workspace && confined(workspace);
   const args = confine ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
@@ -546,20 +676,20 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   for (const root of roots) args.push('--ro-bind', root, root);
   for (const path of writable) if (!confine || confine.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
   // Host binds come before every mask, so a later bind can never uncover one.
-  const scan = confine && workspaceProtected(searchRoots);
-  if (scan) {
-    if (scan.exhausted) throw new Error(SCAN_REASON);
-    if (scan.failure) throw new Error(scanFailureReason(scan));
-    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true)) args.push('--ro-bind', path, path);
+  const resolvedScan = confine && (scan ?? workspaceProtected(searchRoots));
+  if (resolvedScan) {
+    if (resolvedScan.exhausted) throw new Error(SCAN_REASON);
+    if (resolvedScan.failure) throw new Error(scanFailureReason(resolvedScan));
+    for (const path of lockedGit(resolvedScan, confine.writable.filter(p => p !== '/tmp'), true)) args.push('--ro-bind', path, path);
     for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
   }
   // A store that does not exist yet cannot be bound (bubblewrap would create the
   // mount point on the host).
   for (const path of denied) if (existsSync(path)) args.push(...!confine ? ['--ro-bind', path, path] : statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]);
-  if (scan) {
+  if (resolvedScan) {
     for (const path of readDenied()) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
     // A dangling link has nothing to read yet, and bubblewrap would create its target.
-    for (const path of scan.secrets) if (existsSync(path)) args.push('--ro-bind', '/dev/null', path);
+    for (const path of resolvedScan.secrets) if (existsSync(path)) args.push('--ro-bind', '/dev/null', path);
   }
   for (const path of paths) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
   return args;
@@ -572,7 +702,7 @@ export function processLimit(): number | undefined {
   const listed = spawnSync('ps', [...process.platform === 'linux' ? ['-L'] : [], '-U', String(process.getuid?.() ?? ''), '-o', 'pid='], {encoding: 'utf8', timeout: 5000});
   return listed.status === 0 ? listed.stdout.split('\n').filter(Boolean).length + PROCESS_HEADROOM : undefined;
 }
-export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? [], scan?: WorkspaceScan): string {
   // Approval/full_access cannot turn missing Windows containment into execution.
   requireSupportedExecution();
   // A command that cannot be capped does not run.
@@ -580,8 +710,8 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
     const limit = processLimit();
     command = limit ? `ulimit -u ${limit} || exit 126\n${command}` : "echo 'Hexbot could not cap processes for the sandbox.' >&2; exit 126";
   }
-  if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots))} /bin/bash --noprofile --norc -c ${quote(command)}`;
+  if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots, scan))} /bin/bash --noprofile --norc -c ${quote(command)}`;
   const executable = probeIsolation();
-  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
+  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots, scan), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
   return command;
 }
