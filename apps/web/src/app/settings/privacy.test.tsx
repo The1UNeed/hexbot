@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settingsGet, settingsSet } from '../../lib/api'
 import type { HexbotBridge } from '../../lib/bridge'
 import type { Settings } from '../../lib/types'
-import { UsageStep } from '../../routes/onboarding'
 import { useSettings } from '../../stores/settings'
+import { UsageStep } from '../onboarding'
 
 import { PrivacySettings } from './privacy'
 

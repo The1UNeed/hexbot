@@ -38,6 +38,10 @@ vi.mock('../app/chat-chooser', () => ({ ChatChooser: () => null }))
 const remembered = { bot: 'owl', section: 'remembered' }
 const appPage = vi.fn(() => <p>Conversation content</p>)
 
+beforeAll(async () => {
+  await import('../app/onboarding')
+})
+
 beforeEach(() => {
   localStorage.clear()
   delete window.hexbot

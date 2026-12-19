@@ -217,6 +217,10 @@ describe('Fingerprint', () => {
     expect(api.botMemoryGet).toHaveBeenCalledTimes(2)
   })
 
+  beforeAll(async () => {
+    await import('./document-editor')
+  })
+
   beforeEach(seed)
 
   it('shows soul and memory with the day each changed', async () => {

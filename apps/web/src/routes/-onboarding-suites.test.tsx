@@ -11,7 +11,7 @@ vi.mock('../app/settings/plugin-sheet', () => ({
   )
 }))
 
-import { AccountSuites } from './onboarding'
+import { AccountSuites } from '../app/onboarding'
 
 const outlook = (signedIn: boolean) =>
   ({

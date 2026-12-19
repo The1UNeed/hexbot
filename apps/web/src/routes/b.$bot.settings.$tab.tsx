@@ -13,16 +13,15 @@ import {
   UserRound,
   Wrench
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { AppShell } from '../app/app-shell'
 import {
-  BotSettingsPanel,
   type BotSettingsTab,
   isBotSettingsTab,
   rememberTab,
   TAB_LABELS
-} from '../app/bot-settings'
+} from '../app/bot-settings/tabs'
 import { Avatar, useReducedMotion } from '../components/ui/avatar'
 import {
   SettingsShell,
@@ -37,6 +36,10 @@ import { botMissing, selectBotList, useBots } from '../stores/bots'
 import { sectionsActions } from '../stores/sections'
 import { useSettings } from '../stores/settings'
 import { uiActions } from '../stores/ui'
+
+const BotSettingsPanel = lazy(() =>
+  import('../app/bot-settings').then(module => ({ default: module.BotSettingsPanel }))
+)
 
 export const Route = createFileRoute('/b/$bot/settings/$tab')({
   // A removed tab, such as Sections from before chats, opens Profile.
@@ -245,13 +248,15 @@ function BotSettingsDialog() {
           </p>
         ) : null}
         {bot ? (
-          <BotSettingsPanel
-            bot={bot}
-            connector={connector}
-            key={botName}
-            onDelete={remove}
-            tab={current}
-          />
+          <Suspense fallback={<p className="p-10 text-muted">Loading…</p>}>
+            <BotSettingsPanel
+              bot={bot}
+              connector={connector}
+              key={botName}
+              onDelete={remove}
+              tab={current}
+            />
+          </Suspense>
         ) : (
           <p className="p-10 text-muted">{gone ? 'This bot no longer exists.' : 'Loading…'}</p>
         )}

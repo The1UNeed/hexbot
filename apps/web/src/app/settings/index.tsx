@@ -81,28 +81,6 @@ import { UsageSettings } from './usage'
 import { VaultSettings } from './vault'
 import { VoiceSettings } from './voice'
 
-export const SETTINGS_TABS = [
-  'providers',
-  'plugins',
-  'vault',
-  'computer',
-  'network',
-  'connect',
-  'memory',
-  'usage',
-  'approvals',
-  'voice',
-  'notifications',
-  'appearance',
-  'updates',
-  'privacy',
-  'about',
-  'diagnostics',
-  'experimental'
-] as const
-
-export type SettingsTab = (typeof SETTINGS_TABS)[number]
-
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** A short notice under a heading: a warning, or progress the user should know about. */

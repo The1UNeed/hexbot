@@ -52,6 +52,10 @@ const reply = (method: string) =>
           : {}
   )
 
+beforeAll(async () => {
+  await import('../app/bot-settings')
+})
+
 beforeEach(() => {
   useBots.setState({
     byName: { owl: { name: 'owl', display_name: 'Owl', sections_recent: [] } as never },
@@ -141,7 +145,7 @@ it('requires the exact display name, then fades directly into the next chat', as
   )
   const { router } = await mount('advanced')
   const navigate = vi.spyOn(router, 'navigate')
-  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   const input = screen.getByLabelText('Confirm bot name')
   const submit = screen.getByRole('button', { name: 'Delete permanently' })
   expect(screen.getByText('Night Owl', { selector: 'strong' }).textContent).toBe('Night  Owl')
@@ -171,6 +175,7 @@ it('requires the exact display name, then fades directly into the next chat', as
 it('keeps a refused deletion open and clears the confirmation on cancel', async () => {
   call.mockRejectedValueOnce(new Error('Stop the bot first'))
   const { router } = await mount('advanced')
+  await screen.findByRole('button', { name: 'Delete' })
   const ask = () => fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
   ask()
   fireEvent.change(screen.getByLabelText('Confirm bot name'), { target: { value: 'Owl' } })

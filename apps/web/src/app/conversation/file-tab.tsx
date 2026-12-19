@@ -1,6 +1,6 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { Download, FileText } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ScrollArea } from '../../components/ui/scroll-area'
 import { filesRead, filesWrite, filesWriteBytes, type OpenedFile } from '../../lib/api'
@@ -17,14 +17,37 @@ import { useTranscript } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 import { type FileTab, fileTab, visualsActions } from '../../stores/visuals'
 import { errorText } from '../bot-settings/shared'
-import { DocumentEditor } from '../panel/document-editor'
 import { CommentLayer, type CommentTarget, useTextSelection } from '../panel/files/comment-layer'
-import { CsvView, type SheetMode } from '../panel/files/csv-view'
+import type { SheetMode } from '../panel/files/csv-view'
 import { downloadBlob, downloadEntry, FileToolbar, ViewSwitch } from '../panel/files/file-toolbar'
-import { ImageEditor } from '../panel/files/image-editor'
-import { DocxView, officeKind, PptxView, XlsxView } from '../panel/files/office-view'
+import { officeKind } from '../panel/files/office-kind'
 
 import type { FileTarget } from './shared-files'
+
+// File editors load the first time a matching file opens; most sessions never open one.
+const DocumentEditor = lazy(() =>
+  import('../panel/document-editor').then(module => ({ default: module.DocumentEditor }))
+)
+
+const CsvView = lazy(() =>
+  import('../panel/files/csv-view').then(module => ({ default: module.CsvView }))
+)
+
+const ImageEditor = lazy(() =>
+  import('../panel/files/image-editor').then(module => ({ default: module.ImageEditor }))
+)
+
+const DocxView = lazy(() =>
+  import('../panel/files/office-view').then(module => ({ default: module.DocxView }))
+)
+
+const PptxView = lazy(() =>
+  import('../panel/files/office-view').then(module => ({ default: module.PptxView }))
+)
+
+const XlsxView = lazy(() =>
+  import('../panel/files/office-view').then(module => ({ default: module.XlsxView }))
+)
 
 // The bot's tools that change a file; when one finishes, an open file is read again.
 export { FILE_TOOLS }
@@ -751,7 +774,15 @@ export function FileTabView({ shown, tab }: { shown: boolean; tab: FileTab }) {
         </span>
       ) : null}
       {own ? (
-        <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Suspense
+            fallback={
+              <p className="m-4 text-[length:var(--text-secondary)] text-muted">Opening {name}…</p>
+            }
+          >
+            {body}
+          </Suspense>
+        </div>
       ) : (
         <ScrollArea className="flex-1" viewportClassName="overflow-auto p-1">
           {body}

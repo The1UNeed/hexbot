@@ -1,6 +1,6 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Bot, Message, ToolCall } from '../../lib/types'
 import { useBots } from '../../stores/bots'
@@ -24,6 +24,14 @@ vi.mock('../../lib/api', async importOriginal => ({
   ...(await importOriginal<object>()),
   ...api
 }))
+
+beforeAll(async () => {
+  await Promise.all([
+    import('../panel/document-editor'),
+    import('../panel/files/csv-view'),
+    import('../panel/files/image-editor')
+  ])
+})
 
 const call = (partial: Partial<ToolCall>): ToolCall => ({
   args: { content: '# Plan', path: '/work/plan.md' },

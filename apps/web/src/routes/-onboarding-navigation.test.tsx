@@ -10,6 +10,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 
 import { ChatChooser } from '../app/chat-chooser'
+import { UsageStep } from '../app/onboarding'
 import type * as AvatarBuilder from '../lib/avatar-builder'
 import { setActiveRpc } from '../lib/rpc'
 import type { Bot, DaemonInfo, Section } from '../lib/types'
@@ -18,7 +19,7 @@ import { useConnection } from '../stores/connection'
 import { useSections } from '../stores/sections'
 import { useUi } from '../stores/ui'
 
-import { Route, UsageStep } from './onboarding'
+import { Route } from './onboarding'
 
 import { Route as HomeRoute } from './index'
 
