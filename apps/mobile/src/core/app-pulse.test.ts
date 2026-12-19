@@ -397,17 +397,76 @@ it('keeps historical items, the face and row callbacks stable while a reply stre
   await open('Bot')
   await screen.findByText('owner history')
   const before = state.chat!
+  const beforeScreens = state.screens!
   act(() => state.event({ type: 'message.start', session_id: 'live-owner', payload: {} }))
   for (let i = 0; i < 5; i++)
     act(() => state.event({ type: 'message.delta', session_id: 'live-owner', payload: { text: 'token' } }))
   const after = state.chat!
+  const afterScreens = state.screens!
   expect(after.items[0]).toBe(before.items[0])
   expect(after.face).toBe(before.face)
   expect(after.renderMessageText).toBe(before.renderMessageText)
+  expect(after.onOpenFile).toBe(before.onOpenFile)
+  expect(after.onOpenThread).toBe(before.onOpenThread)
+  expect(after.loadMedia).toBe(before.loadMedia)
+  expect(after.onReact).toBe(before.onReact)
   expect(after.onRecall).toBe(before.onRecall)
   expect(after.onApprove).toBe(before.onApprove)
   expect(after.onOpenVisual).toBe(before.onOpenVisual)
+  expect(afterScreens.homeProps).toBe(beforeScreens.homeProps)
+  expect(afterScreens.settings).toBe(beforeScreens.settings)
+  expect(afterScreens.library).toBe(beforeScreens.library)
   expect(after.items.at(-2)).toMatchObject({ streaming: true, text: 'tokentokentokentokentoken' })
+})
+
+it('isolates draft edits from root re-renders and resets or carries drafts across chat switches', async () => {
+  rooms = [room]
+  let releaseBot = () => {}
+  const botOpening = new Promise<void>(resolve => {
+    releaseBot = resolve
+  })
+  const answer = state.request.getMockImplementation()!
+  state.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'hexbot.sections.create') await botOpening
+    return answer(method, params)
+  })
+  let routeRenders = 0
+  function CountingRoutes() {
+    routeRenders += 1
+    return Routes()
+  }
+  render(createElement(App, null, createElement(CountingRoutes)))
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Garden' }))
+  await waitFor(() => expect(state.chat?.title).toBe('Garden'))
+  const beforeRenders = routeRenders
+  act(() => {
+    state.chat!.onDraftChange!('h')
+    state.chat!.onDraftChange!('hi')
+    state.chat!.onDraftChange!('hi there')
+  })
+  expect(state.chat!.draftStore!.get()).toBe('hi there')
+  expect(routeRenders).toBe(beforeRenders)
+
+  // Typing while the next conversation is still opening stays isolated from root re-renders
+  // and carries straight into that conversation once it opens.
+  act(() => state.screens!.select('bot-owl'))
+  await waitFor(() => expect(state.chat!.opening).toBe(true))
+  expect(state.chat!.draftStore!.get()).toBe('')
+  const openingRenders = routeRenders
+  act(() => state.chat!.onDraftChange!('Early bot draft'))
+  expect(state.chat!.draftStore!.get()).toBe('Early bot draft')
+  expect(routeRenders).toBe(openingRenders)
+
+  await act(async () => releaseBot())
+  await screen.findByText('owner history')
+  expect(state.chat!.opening).toBeFalsy()
+  expect(state.chat!.title).toBe('Owl')
+  expect(state.chat!.draftStore!.get()).toBe('Early bot draft')
+
+  // Switching to another conversation without an early draft clears the previous chat's draft.
+  act(() => state.screens!.select('room-garden'))
+  await waitFor(() => expect(state.chat!.title).toBe('Garden'))
+  expect(state.chat!.draftStore!.get()).toBe('')
 })
 
 it.each(['idle', 'busy', 'reloading'])('keeps a live visual through completion and history when the chat is %s', async status => {
@@ -528,7 +587,7 @@ it('retries a lost acknowledgement under the same key with no second upload or i
   await act(async () => state.chat!.onAttach!('files'))
   await waitFor(() => expect(state.chat!.attachments?.[0]?.status).toBe('ready'))
   await act(async () => state.chat!.onSend('Summarize'))
-  expect(state.chat!.draft).toBe('Summarize')
+  expect(state.chat!.draftStore!.get()).toBe('Summarize')
   expect(state.chat!.error).toBe('Lost reply')
   await act(async () => state.chat!.onRetry!())
   const [first, retry] = calls('prompt.submit').map(([, params]) => params)
@@ -536,7 +595,7 @@ it('retries a lost acknowledgement under the same key with no second upload or i
   expect(retry).toEqual({ ...first, interrupt: false })
   expect(calls('attachments.part')).toHaveLength(1)
   expect(calls('attachments.remove')).toHaveLength(0)
-  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.draftStore!.get()).toBe('')
   expect(state.chat!.error).toBeNull()
   expect(state.chat!.attachments).toEqual([])
 })
@@ -567,7 +626,7 @@ it('takes a double tap once and preserves typing done while the answer was missi
   act(() => state.chat!.onDraftChange!('Second message'))
   await act(async () => lose())
   expect(calls('prompt.submit')).toHaveLength(1)
-  expect(state.chat!.draft).toBe('Second message')
+  expect(state.chat!.draftStore!.get()).toBe('Second message')
   await act(() => state.reconnect())
   expect(state.chat!.error).toBe("Hexbot couldn't confirm delivery.")
   expect(state.chat!.sendDisabledReason).toMatch(/previous message/)
@@ -577,7 +636,7 @@ it('takes a double tap once and preserves typing done while the answer was missi
   const [first, retry] = calls('prompt.submit').map(([, params]) => params)
   expect(first).toMatchObject({ attachments: ['first-file'], text: 'First message' })
   expect(retry).toEqual({ ...first, interrupt: false })
-  expect(state.chat!.draft).toBe('Second message')
+  expect(state.chat!.draftStore!.get()).toBe('Second message')
   expect(state.chat!.sendDisabledReason).toBeUndefined()
   await act(async () => state.chat!.onSend('Second message'))
   const second = calls('prompt.submit')[2]![1]
@@ -630,7 +689,7 @@ it('uses the stored chat message when a retry finds the first send already reser
   await act(async () => state.chat!.onRetry!())
   expect(calls('prompt.submit').map(([, p]) => p.input_id)).toEqual([submitted, submitted])
   expect(screen.getAllByText('Hello')).toHaveLength(1)
-  expect(state.chat!.draft).toBe('')
+  expect(state.chat!.draftStore!.get()).toBe('')
   expect(state.chat!.busy).toBe(true)
   expect(state.chat!.error).toBeNull()
 })
@@ -662,9 +721,9 @@ it.each(['', 'Next question'])('a late confirmation leaves the next room draft "
     })
   )
   arrive(1, 'another-client')
-  expect(state.chat!.draft).toBe(next || 'Hi')
+  expect(state.chat!.draftStore!.get()).toBe(next || 'Hi')
   arrive(2, id)
-  expect(state.chat!.draft).toBe(next)
+  expect(state.chat!.draftStore!.get()).toBe(next)
   expect(state.chat!.error).toBeNull()
   await act(async () => state.chat!.onSend(next || 'Hi'))
   expect(calls('hexbot.rooms.send')[1]![1].input_id).not.toBe(id)
