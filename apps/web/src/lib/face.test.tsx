@@ -352,4 +352,73 @@ describe('original faces', () => {
     expect(container.querySelector('[data-act]')).toBeNull()
     unmount()
   })
+
+  it('sleeps the frame loop while an idle face rests and wakes for blinks and glances', () => {
+    vi.useFakeTimers()
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+
+    const { container, unmount } = render(<LiveFace color="pink" eyes="white" mood="idle" />)
+    const gaze = container.querySelector('[data-part="gaze"]')!
+    const eyes = [...container.querySelectorAll('[data-part="eye"]')]
+
+    // Freshly settled idle face schedules a wake timer instead of spinning rAF at mount.
+    expect(raf).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(1)
+
+    // Advancing past the first idle blink/glance wakes the loop, animates, then returns to sleep.
+    let sawMovement = false
+    const restGaze = gaze.getAttribute('transform')
+    const restEye = eyes[0]?.getAttribute('transform')
+
+    for (let step = 0; step < 30; step++) {
+      act(() => vi.advanceTimersByTime(150))
+
+      if (
+        gaze.getAttribute('transform') !== restGaze ||
+        eyes[0]?.getAttribute('transform') !== restEye
+      ) {
+        sawMovement = true
+      }
+    }
+
+    expect(sawMovement).toBe(true)
+    expect(raf).toHaveBeenCalled()
+
+    // While hidden, neither rAF nor wake timers continue firing.
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    const callsWhileHidden = raf.mock.calls.length
+    act(() => vi.advanceTimersByTime(5000))
+    expect(raf.mock.calls.length).toBe(callsWhileHidden)
+
+    hidden.mockRestore()
+    raf.mockRestore()
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('plays mood transitions after waking from an idle sleep longer than the gesture duration', () => {
+    vi.useFakeTimers()
+    // Keep random delays comfortably past the 1.5s sleep so the face stays asleep until mood changes.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.99)
+
+    const { container, rerender, unmount } = render(
+      <LiveFace color="pink" eyes="white" mood="idle" />
+    )
+
+    const part = (name: string) => container.querySelector(`[data-part="${name}"]`)!
+
+    act(() => vi.advanceTimersByTime(1500))
+    rerender(<LiveFace color="pink" eyes="white" mood="celebrating" />)
+    act(() => vi.advanceTimersByTime(150))
+
+    expect(part('sparks')).toHaveAttribute('display', 'inline')
+    expect(part('trail')).toHaveAttribute('display', 'inline')
+
+    random.mockRestore()
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
 })

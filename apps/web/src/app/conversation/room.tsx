@@ -1,6 +1,7 @@
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { Info, Search } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 
 import { Avatar, useFaceColor } from '../../components/ui/avatar'
 import { RoomCluster } from '../../components/ui/room-cluster'
@@ -25,7 +26,7 @@ import { useEmotion, useEmotions, useRoomFeelings } from '../../stores/emotions'
 import { useMe } from '../../stores/me'
 import { roomFailure, type RoomsState, roomStatus, useRooms } from '../../stores/rooms'
 import { useSearch } from '../../stores/search'
-import { useTranscripts } from '../../stores/transcripts'
+import { type Transcript, useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 
 import { AskRows } from './asking-row'
@@ -72,6 +73,7 @@ interface Unsent {
 const NO_EVENTS: RoomEvent[] = []
 const NO_TURNS: Record<string, RoomTurn> = {}
 const NO_COMPLETING: RoomsState['completingByRoom'][string] = {}
+const NO_TRANSCRIPTS: Record<string, Transcript | undefined> = {}
 
 function RoomBubble({
   bot,
@@ -348,7 +350,31 @@ export function RoomConversation() {
   const loaded = useRooms(state => roomId in state.eventsByRoom)
   const turns = useRooms(state => state.liveTurnsByRoom[roomId] ?? NO_TURNS)
   const completing = useRooms(state => state.completingByRoom[roomId] ?? NO_COMPLETING)
-  const transcripts = useTranscripts(state => state.bySession)
+
+  const roomSessionIds = useMemo(
+    () =>
+      Object.values(turns)
+        .map(turn => turn.live_session_id)
+        .filter((id): id is string => Boolean(id)),
+    [turns]
+  )
+
+  const transcripts = useTranscripts(
+    useShallow(state => {
+      if (!roomSessionIds.length) {
+        return NO_TRANSCRIPTS
+      }
+
+      const scoped: Record<string, Transcript | undefined> = {}
+
+      for (const id of roomSessionIds) {
+        scoped[id] = state.bySession[id]
+      }
+
+      return scoped
+    })
+  )
+
   const bots = useBots(state => state.byName)
   const [text, setText] = useState('')
   const [unsent, setUnsent] = useState<Unsent[]>([])
@@ -428,11 +454,42 @@ export function RoomConversation() {
       void useRooms.getState().markRead(roomId, seq)
     }
   }, [events, focused, hidden, present, roomId])
-  useEffect(() => {
-    if (atBottom.current) {
-      void bottom.current?.scrollIntoView({ block: 'end' })
+  const streaming = Object.keys(turns).length > 0
+  const scrollFrame = useRef(0)
+
+  const cancelScheduledScroll = () => {
+    if (scrollFrame.current) {
+      cancelAnimationFrame(scrollFrame.current)
+      scrollFrame.current = 0
     }
-  }, [composerHeight, events, transcripts, unsent])
+  }
+
+  useEffect(() => {
+    if (!atBottom.current) {
+      cancelScheduledScroll()
+
+      return
+    }
+
+    if (!streaming || typeof requestAnimationFrame !== 'function') {
+      cancelScheduledScroll()
+      void bottom.current?.scrollIntoView({ block: 'end' })
+
+      return
+    }
+
+    if (!scrollFrame.current) {
+      scrollFrame.current = requestAnimationFrame(() => {
+        scrollFrame.current = 0
+
+        if (atBottom.current) {
+          void bottom.current?.scrollIntoView({ block: 'end' })
+        }
+      })
+    }
+  }, [composerHeight, events, streaming, transcripts, unsent])
+
+  useEffect(() => cancelScheduledScroll, [])
 
   const members = useMemo(
     () => room?.members.filter(member => member.member_kind === 'bot' && !member.left_at) ?? [],
@@ -448,7 +505,6 @@ export function RoomConversation() {
 
   const mention = /(?:^|\s)@([\w-]*)$/.exec(text)?.[1]
   const speakers = Object.keys({ ...turns, ...completing })
-  const streaming = Object.keys(turns).length > 0
   const status = roomStatus(events, turns)
   const failure = roomFailure(events)
   const notificationsNotice = useNotificationsNotice()
@@ -724,6 +780,11 @@ export function RoomConversation() {
         onScroll={event => {
           const node = event.currentTarget
           atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80
+
+          if (!atBottom.current) {
+            cancelScheduledScroll()
+          }
+
           history.onScroll(node)
         }}
         top={

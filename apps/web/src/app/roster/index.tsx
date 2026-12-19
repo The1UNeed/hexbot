@@ -42,7 +42,7 @@ import {
   knownChat,
   legacyChat,
   type LiveSections,
-  liveSectionsOf,
+  liveSectionsFromActivity,
   markSectionsRead,
   sectionsActions,
   useSections
@@ -53,7 +53,7 @@ import { useUi } from '../../stores/ui'
 import { useAppBadge } from '../app-badge'
 import { botRowState, chatShown } from '../bot-mood'
 import { rememberedTab } from '../bot-settings'
-import { type LiveMood, liveMoodsOf } from '../conversation/steps'
+import { type LiveMood, liveMoodsFromActivity } from '../conversation/steps'
 import { UpdatePill } from '../update-pill'
 
 import { needsPrimary, PrimaryChoice } from './primary-choice'
@@ -630,10 +630,22 @@ export function RosterColumn() {
 
     return () => setShownSection(null)
   }, [shown])
-  const streamingSessions = useTranscripts(state => state.bySession)
+  const sessionActivity = useTranscripts(state => state.sessionActivity)
 
-  const liveSections = useMemo(() => liveSectionsOf(streamingSessions), [streamingSessions])
-  const liveMoods = useMemo(() => liveMoodsOf(streamingSessions), [streamingSessions])
+  const liveSections = useMemo(() => liveSectionsFromActivity(sessionActivity), [sessionActivity])
+  const liveMoods = useMemo(() => liveMoodsFromActivity(sessionActivity), [sessionActivity])
+
+  const allSections = useMemo(() => Object.values(sectionMap), [sectionMap])
+
+  const sectionsByBot = useMemo(() => {
+    const grouped: Record<string, Section[]> = {}
+
+    for (const section of allSections) {
+      ;(grouped[section.bot] ??= []).push(section)
+    }
+
+    return grouped
+  }, [allSections])
 
   const ordered = useMemo(() => orderedBots(bots), [bots])
 
@@ -754,47 +766,51 @@ export function RosterColumn() {
   useAppBadge({
     bots,
     rooms,
-    sections: Object.values(sectionMap),
+    sections: allSections,
     shownBot: lookingAt ?? null,
     // The room reads what lands only while no thread or bot's face covers it.
     shownRoom: !openThread && !asking ? (activeRoom ?? null) : null
   })
 
-  const rosterEntry = (entry: RosterItem, tile: boolean) =>
-    entry.kind === 'room' ? (
-      <RoomRow
-        active={activeRoom === (entry.item as Room).id}
-        focused={focused}
-        key={`room:${(entry.item as Room).id}`}
-        onOpen={openRoom}
-        onRename={setRenaming}
-        onSettings={openRoomSettings}
-        query={query}
-        room={entry.item as Room}
-        tile={tile}
-      />
-    ) : (
+  const rosterEntry = (entry: RosterItem, tile: boolean) => {
+    if (entry.kind === 'room') {
+      return (
+        <RoomRow
+          active={activeRoom === (entry.item as Room).id}
+          focused={focused}
+          key={`room:${(entry.item as Room).id}`}
+          onOpen={openRoom}
+          onRename={setRenaming}
+          onSettings={openRoomSettings}
+          query={query}
+          room={entry.item as Room}
+          tile={tile}
+        />
+      )
+    }
+
+    const bot = entry.item as Bot
+    const botSections = sectionsByBot[bot.name] ?? []
+
+    return (
       <BotRow
-        active={chatShown((entry.item as Bot).name, asking, params)}
-        bot={entry.item as Bot}
+        active={chatShown(bot.name, asking, params)}
+        bot={bot}
         covered={Boolean(openThread || peerRoute)}
-        draft={Object.values(sectionMap).some(
-          section => section.bot === (entry.item as Bot).name && Boolean(drafts[section.id])
-        )}
+        draft={botSections.some(section => Boolean(drafts[section.id]))}
         focused={focused}
-        key={`bot:${(entry.item as Bot).name}`}
+        key={`bot:${bot.name}`}
         live={liveSections}
         moods={liveMoods}
         onOpen={name => void openChat(name)}
         onRename={setRenaming}
         onSettings={openBotSettings}
         query={query}
-        sections={Object.values(sectionMap).filter(
-          section => section.bot === (entry.item as Bot).name
-        )}
+        sections={botSections}
         tile={tile}
       />
     )
+  }
 
   const label =
     connection.status === 'connected'

@@ -42,6 +42,7 @@ import { connectionRead, useConnection } from './connection'
 import {
   needsAnswer,
   releaseHeartbeatMessages,
+  type SessionActivity,
   type Transcript,
   useTranscripts
 } from './transcripts'
@@ -1544,6 +1545,27 @@ export function liveSectionsOf(
       live[transcript.sectionId] = 'needs_you'
     } else if (transcript.streamingMessageId && live[transcript.sectionId] !== 'needs_you') {
       live[transcript.sectionId] = 'working'
+    }
+  }
+
+  return live
+}
+
+/** Same per-section live status derived from `useTranscripts`'s low-frequency `sessionActivity`. */
+export function liveSectionsFromActivity(
+  sessionActivity: Record<string, SessionActivity>
+): LiveSections {
+  const live: LiveSections = {}
+
+  for (const activity of Object.values(sessionActivity)) {
+    if (!activity.sectionId) {
+      continue
+    }
+
+    if (activity.needsAnswer) {
+      live[activity.sectionId] = 'needs_you'
+    } else if (activity.streaming && live[activity.sectionId] !== 'needs_you') {
+      live[activity.sectionId] = 'working'
     }
   }
 

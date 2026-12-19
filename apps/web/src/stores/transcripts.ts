@@ -9,7 +9,7 @@
  * observe them without a socket.
  */
 
-import { create } from 'zustand'
+import { create, type StateCreator } from 'zustand'
 
 import {
   approvalReceived,
@@ -41,6 +41,7 @@ import type {
   Usage,
   VaultSecretForm
 } from '../lib/types'
+import { stepMood, type StepMood } from '../lib/work-label'
 
 import { clearWaiting, resumeWaiting } from './bots'
 import { useConnection } from './connection'
@@ -230,6 +231,12 @@ export interface TranscriptsState {
   warnings: Record<string, string>
   setWarning: (sectionId: string, message: string | null) => void
   bySession: Record<string, Transcript>
+  /**
+   * Low-frequency per-session summary derived from `bySession`. Updates only
+   * when status, mood, running tool, or memory-write count transitions —
+   * never on `message.delta` / `reasoning.delta` text growth.
+   */
+  sessionActivity: Record<string, SessionActivity>
   drop: (sessionId: string) => void
   dropAll: () => void
   /** Older messages, from Load earlier messages, go in front of what is shown. */
@@ -397,15 +404,223 @@ function newAssistantMessage(checking?: string): Message {
   }
 }
 
+/**
+ * The face a bot wears while it works: thinking, searching, reading, writing,
+ * listening for someone's answer, working, or on the computer.
+ */
+export type LiveMood = StepMood | 'thinking'
+
+/**
+ * The face a bot wears over a message while it streams: thinking before
+ * anything happens; while a step runs, the face of that step (peering while
+ * it searches, eyes down the page while it reads, a pencil while it writes,
+ * a pointer on the computer); writing while its words stream. None once the
+ * message is done.
+ */
+export function liveMood(message: Message): LiveMood | undefined {
+  if (!message.streaming) {
+    return undefined
+  }
+
+  const running = message.toolCalls.findLast(
+    call => call.status === 'running' && call.name !== ASKING_TOOL
+  )
+
+  if (running && !message.checking) {
+    return stepMood(running)
+  }
+
+  if (message.checking || message.activity) {
+    return 'working'
+  }
+
+  if (message.text) {
+    return 'writing'
+  }
+
+  if (message.thinking) {
+    return 'thinking'
+  }
+
+  // Nothing has happened yet: the bot thinks until it does, whatever the model shows.
+  return message.toolCalls.length ? 'working' : 'thinking'
+}
+
+/** Narrow summary of a live session for chrome that does not render token text. */
+export interface SessionActivity {
+  memoryWrites: number
+  mood: LiveMood | undefined
+  needsAnswer: boolean
+  runningTool: ToolCall | null
+  sectionId?: string
+  streaming: boolean
+}
+
+function sessionActivityOf(transcript: Transcript): SessionActivity {
+  const streamingMessage = transcript.streamingMessageId
+    ? transcript.messages.findLast(item => item.id === transcript.streamingMessageId)
+    : undefined
+
+  let memoryWrites = 0
+
+  for (let i = 0; i < transcript.messages.length; i++) {
+    const calls = transcript.messages[i]!.toolCalls
+
+    for (let j = 0; j < calls.length; j++) {
+      const call = calls[j]!
+
+      if (call.name === 'memory' && call.status === 'ok') {
+        memoryWrites += 1
+      }
+    }
+  }
+
+  return {
+    memoryWrites,
+    mood: streamingMessage ? liveMood(streamingMessage) : undefined,
+    needsAnswer: needsAnswer(transcript),
+    runningTool:
+      transcript.messages.at(-1)?.toolCalls.findLast(call => call.status === 'running') ?? null,
+    sectionId: transcript.sectionId,
+    streaming: Boolean(transcript.streamingMessageId)
+  }
+}
+
+function sessionActivityEqual(a: SessionActivity | undefined, b: SessionActivity): boolean {
+  return (
+    a !== undefined &&
+    a.sectionId === b.sectionId &&
+    a.needsAnswer === b.needsAnswer &&
+    a.streaming === b.streaming &&
+    a.mood === b.mood &&
+    a.runningTool === b.runningTool &&
+    a.memoryWrites === b.memoryWrites
+  )
+}
+
+function reconcileSessionActivity(
+  prevBySession: Record<string, Transcript>,
+  prevActivity: Record<string, SessionActivity>,
+  nextBySession: Record<string, Transcript>
+): Record<string, SessionActivity> {
+  let changed = false
+  let updates: Record<string, SessionActivity> | null = null
+
+  for (const sessionId in nextBySession) {
+    const nextTranscript = nextBySession[sessionId]!
+
+    if (nextTranscript === prevBySession[sessionId] && sessionId in prevActivity) {
+      continue
+    }
+
+    const nextEntry = sessionActivityOf(nextTranscript)
+
+    if (!sessionActivityEqual(prevActivity[sessionId], nextEntry)) {
+      changed = true
+      updates ??= {}
+      updates[sessionId] = nextEntry
+    }
+  }
+
+  for (const sessionId in prevActivity) {
+    if (!(sessionId in nextBySession)) {
+      changed = true
+
+      break
+    }
+  }
+
+  if (!changed) {
+    return prevActivity
+  }
+
+  const nextActivity: Record<string, SessionActivity> = {}
+
+  for (const sessionId in nextBySession) {
+    nextActivity[sessionId] =
+      updates && sessionId in updates ? updates[sessionId]! : prevActivity[sessionId]!
+  }
+
+  return nextActivity
+}
+
+function withSessionActivity(
+  config: StateCreator<TranscriptsState>
+): StateCreator<TranscriptsState> {
+  return (set, get, api) => {
+    const wrappedSet: typeof set = (partial, replace) => {
+      if (replace) {
+        const prev = get()
+        const resolved = (typeof partial === 'function' ? partial(prev) : partial) as TranscriptsState
+
+        if (resolved?.bySession) {
+          const sessionActivity = reconcileSessionActivity(
+            prev.bySession,
+            prev.sessionActivity,
+            resolved.bySession
+          )
+
+          return set({ ...resolved, sessionActivity }, true)
+        }
+
+        return set(resolved, true)
+      }
+
+      return set(state => {
+        const patch = typeof partial === 'function' ? partial(state) : partial
+
+        if (!patch || patch === state || !('bySession' in patch) || !patch.bySession) {
+          return patch
+        }
+
+        if (patch.bySession === state.bySession) {
+          return patch
+        }
+
+        const sessionActivity = reconcileSessionActivity(
+          state.bySession,
+          state.sessionActivity,
+          patch.bySession
+        )
+
+        return sessionActivity === state.sessionActivity ? patch : { ...patch, sessionActivity }
+      })
+    }
+
+    api.setState = wrappedSet
+
+    return config(wrappedSet, get, api)
+  }
+}
+
 function replaceMessage(
   transcript: Transcript,
   id: string,
   patch: (message: Message) => Message
 ): Transcript {
-  return {
-    ...transcript,
-    messages: transcript.messages.map(message => (message.id === id ? patch(message) : message))
+  const { messages } = transcript
+  const last = messages.length - 1
+
+  const index =
+    last >= 0 && messages[last]!.id === id
+      ? last
+      : messages.findIndex(message => message.id === id)
+
+  if (index < 0) {
+    return transcript
   }
+
+  const current = messages[index]!
+  const updated = patch(current)
+
+  if (updated === current) {
+    return transcript
+  }
+
+  const next = messages.slice()
+  next[index] = updated
+
+  return { ...transcript, messages: next }
 }
 
 /** Only an exact durable user binding connects a local input to an operation. */
@@ -917,11 +1132,20 @@ function withCurrentAssistant(
 
 function identifyMessage(message: Message, identity: Transcript['identity']): Message {
   const id = identity?.messageId
+  const sameTurn = !identity?.turnId || message.turnId === identity.turnId
+  const sameFragment = !id || Boolean(message.fragmentIds?.includes(id))
+
+  if (sameTurn && sameFragment) {
+    return message
+  }
 
   return {
     ...message,
     ...(identity?.turnId && { turnId: identity.turnId }),
-    ...(id && { fragmentIds: [...new Set([...(message.fragmentIds ?? []), id])] })
+    ...(id &&
+      !sameFragment && {
+        fragmentIds: [...(message.fragmentIds ?? []), id]
+      })
   }
 }
 
@@ -929,17 +1153,24 @@ function textIdentity(message: Message, id: string | undefined): Message {
   const next =
     message.text && message.textId !== id && (message.textId || id) ? closePart(message) : message
 
-  return { ...next, textId: id }
+  return next.textId === id ? next : { ...next, textId: id }
 }
 
-export const useTranscripts = create<TranscriptsState>((set, get) => {
-  const update = (sessionId: string, patch: (transcript: Transcript) => Transcript): void => {
-    set(state => {
-      const current = state.bySession[sessionId] ?? emptyTranscript(sessionId)
+export const useTranscripts = create<TranscriptsState>()(
+  withSessionActivity((set, get) => {
+    const update = (sessionId: string, patch: (transcript: Transcript) => Transcript): void => {
+      set(state => {
+        const existed = sessionId in state.bySession
+        const current = state.bySession[sessionId] ?? emptyTranscript(sessionId)
+        const next = patch(current)
 
-      return { bySession: { ...state.bySession, [sessionId]: patch(current) } }
-    })
-  }
+        if (existed && next === current) {
+          return state
+        }
+
+        return { bySession: { ...state.bySession, [sessionId]: next } }
+      })
+    }
 
   const updateAnswer = (sessionId: string, patch: (transcript: Transcript) => Transcript) => {
     const before = get().bySession[sessionId]
@@ -982,6 +1213,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       })
     },
     bySession: {},
+    sessionActivity: {},
 
     open(sessionId, sectionId, messages, hydration, snapshot) {
       set(state => {
@@ -2820,7 +3052,8 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       })
     }
   }
-})
+  })
+)
 
 // ---------------------------------------------------------------------------
 // Selectors
@@ -2833,6 +3066,15 @@ export function selectTranscript(sessionId: null | string) {
 
 export function useTranscript(sessionId: null | string): Transcript | undefined {
   return useTranscripts(selectTranscript(sessionId))
+}
+
+export function selectSessionActivity(sessionId: null | string) {
+  return (state: TranscriptsState): SessionActivity | undefined =>
+    sessionId ? state.sessionActivity[sessionId] : undefined
+}
+
+export function useSessionActivity(sessionId: null | string): SessionActivity | undefined {
+  return useTranscripts(selectSessionActivity(sessionId))
 }
 
 export function transcriptActions(): TranscriptsState {
