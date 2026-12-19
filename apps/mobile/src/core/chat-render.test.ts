@@ -4,9 +4,11 @@ import * as Clipboard from 'expo-clipboard'
 import { createElement, type ReactNode } from 'react'
 import { ActionSheetIOS } from 'react-native'
 import { afterEach, expect, it, vi } from 'vitest'
+import { MarkdownText, type ResolveTag } from '../MarkdownText'
 import { chatActions, ChatScreen } from '../screens/ChatScreen'
 import type { ChatScreenProps } from '../screens/ChatScreen'
-import type { ChatItem } from '../screens/types'
+import type { ChatItem, DraftStore } from '../screens/types'
+import * as messageTextModule from './message-text'
 import { formatDayDivider } from '../ui/format'
 
 const nativeAnim = vi.hoisted(() => ({
@@ -42,7 +44,9 @@ vi.mock('react-native', async () => {
     stop: () => onStop?.()
   })
   return {
-    View: view, ScrollView: view, Text: view,
+    View: view, ScrollView: view,
+    Text: ({ children, onPress, style, testID }: { children?: ReactNode; onPress?: () => void; style?: unknown; testID?: string }) =>
+      createElement('div', { 'data-fill': fill(style), 'data-testid': testID, onClick: onPress }, children),
     Image: ({ source, onError, onLoad }: { source: { uri: string }; onError: () => void; onLoad: () => void }) =>
       createElement('img', { src: source.uri, onError, onLoad }),
     AccessibilityInfo: {
@@ -75,8 +79,16 @@ vi.mock('react-native', async () => {
     Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
       visible ? createElement('div', null, children) : null,
     // Only the sheet's read-only text shows what it holds.
-    TextInput: ({ testID, value }: { testID?: string; value?: string }) =>
-      testID === 'select-text-body' ? createElement('div', { 'data-testid': testID }, value) : null,
+    TextInput: ({ onChangeText, testID, value }: { onChangeText?: (next: string) => void; testID?: string; value?: string }) =>
+      testID === 'select-text-body'
+        ? createElement('div', { 'data-testid': testID }, value)
+        : testID === 'chat-input'
+          ? createElement('input', {
+              'data-testid': testID,
+              value: value ?? '',
+              onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value)
+            })
+          : null,
     ActionSheetIOS: { showActionSheetWithOptions: vi.fn() },
     Alert: { alert: vi.fn() },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -260,6 +272,109 @@ it('renders only the streaming row per delta, and refreshes historical rows when
   renderText.mockClear()
   view.rerender(createElement(ChatScreen, { ...props, face: { name: 'Renamed Owl' }, items: [...history, live] }))
   expect(renderText).toHaveBeenCalledTimes(61)
+})
+
+it('resolves tags with the message speaker without re-parsing unchanged MarkdownText rows during typing or streaming', () => {
+  const opened: Array<{ handle: string; speaker?: string }> = []
+  const resolveTag: ResolveTag = (tag, speaker) =>
+    tag.kind === 'bot'
+      ? { label: tag.handle.toUpperCase(), onPress: () => opened.push({ handle: tag.handle, speaker }) }
+      : null
+  const renderMessageText: NonNullable<ChatScreenProps['renderMessageText']> = item =>
+    item.text
+      ? createElement(MarkdownText, { resolveTag, selectable: false, speaker: item.speaker, text: item.text })
+      : null
+  const history: ChatItem[] = Array.from({ length: 20 }, (_, i) => ({
+    kind: 'message', id: `h-${i}`, role: 'bot', speaker: i % 2 ? 'fox' : 'owl', text: `Check @bio on item ${i}`
+  }))
+  let draftValue = ''
+  const listeners = new Set<() => void>()
+  const draftStore: DraftStore = {
+    get: () => draftValue,
+    set: next => {
+      const updated = typeof next === 'function' ? next(draftValue) : next
+      if (updated === draftValue) return
+      draftValue = updated
+      for (const listener of listeners) listener()
+    },
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+  const parseSpy = vi.spyOn(messageTextModule, 'parseMessage')
+  try {
+    const props: ChatScreenProps = {
+      title: 'Owl', face: { name: 'Owl' }, items: history, draftStore,
+      onDraftChange: next => draftStore.set(next), onSend: vi.fn(), onApprove: vi.fn(), renderMessageText
+    }
+    const view = render(createElement(ChatScreen, props))
+    expect(parseSpy).toHaveBeenCalledTimes(20)
+
+    // Typing into the scoped draft store updates only the composer, never re-rendering the list or parsing messages.
+    parseSpy.mockClear()
+    renderedList.mockClear()
+    const input = screen.getByTestId('chat-input') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'hello' } })
+    fireEvent.change(input, { target: { value: 'hello world' } })
+    expect(input.value).toBe('hello world')
+    expect(renderedList).not.toHaveBeenCalled()
+    expect(parseSpy).not.toHaveBeenCalled()
+
+    // Streaming deltas parse only the streaming row; unchanged historical bubbles never re-parse.
+    let live: ChatItem = { kind: 'message', id: 'live', role: 'bot', speaker: 'owl', text: 'a', streaming: true }
+    view.rerender(createElement(ChatScreen, { ...props, items: [...history, live] }))
+    parseSpy.mockClear()
+    for (let i = 0; i < 4; i++) {
+      live = { ...live, text: `${live.text}b` }
+      view.rerender(createElement(ChatScreen, { ...props, items: [...history, live] }))
+    }
+    expect(parseSpy).toHaveBeenCalledTimes(4)
+
+    // Changing the bot face forces every MessageBubble to re-call renderMessageText;
+    // memo(MarkdownText) still skips re-rendering and re-parsing unchanged historical rows.
+    parseSpy.mockClear()
+    view.rerender(createElement(ChatScreen, { ...props, face: { name: 'Renamed Owl' }, items: history }))
+    expect(parseSpy).not.toHaveBeenCalled()
+
+    // Even when resolveTag changes (forcing MarkdownText to re-render), parseMessage stays cached per text.
+    const nextOpened: Array<{ handle: string; speaker?: string }> = []
+    const nextResolveTag: ResolveTag = (tag, speaker) =>
+      tag.kind === 'bot'
+        ? { label: tag.handle.toUpperCase(), onPress: () => nextOpened.push({ handle: tag.handle, speaker }) }
+        : null
+    const nextRenderMessageText: NonNullable<ChatScreenProps['renderMessageText']> = item =>
+      item.text
+        ? createElement(MarkdownText, {
+            resolveTag: nextResolveTag,
+            selectable: false,
+            speaker: item.speaker,
+            text: item.text
+          })
+        : null
+    parseSpy.mockClear()
+    view.rerender(
+      createElement(ChatScreen, {
+        ...props,
+        face: { name: 'Renamed Owl' },
+        items: history,
+        renderMessageText: nextRenderMessageText
+      })
+    )
+    expect(parseSpy).not.toHaveBeenCalled()
+
+    // Tags resolve with each row's speaker using the latest resolver.
+    const bioTags = screen.getAllByText('BIO')
+    fireEvent.click(bioTags[0]!)
+    fireEvent.click(bioTags[1]!)
+    expect(opened).toEqual([])
+    expect(nextOpened).toEqual([
+      { handle: 'bio', speaker: 'fox' },
+      { handle: 'bio', speaker: 'owl' }
+    ])
+  } finally {
+    parseSpy.mockRestore()
+  }
 })
 
 it('divides the chat between days and after quiet spells, not between quick messages', () => {

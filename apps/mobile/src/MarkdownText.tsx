@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons'
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import { Linking, Text as NativeText, View } from 'react-native'
 import { linkLabel, type Tag, tagHint } from '../../web/src/lib/tags'
 import { parseMessage, type Span } from './core/message-text'
@@ -19,7 +19,10 @@ export interface ResolvedTag {
  * room that is gone, a file outside a bot's own chat, a page this phone lacks.
  * Such a tag reads as its plain words.
  */
-export type ResolveTag = (tag: Exclude<Tag, { kind: 'link' }>) => null | ResolvedTag
+export type ResolveTag = (
+  tag: Exclude<Tag, { kind: 'link' }>,
+  speaker?: string
+) => null | ResolvedTag
 
 /** The glyph a tag leads with; a bot's name stands in its colour instead. */
 const GLYPHS: Record<Exclude<Tag['kind'], 'bot'>, keyof typeof Ionicons.glyphMap> = {
@@ -32,7 +35,7 @@ const GLYPHS: Record<Exclude<Tag['kind'], 'bot'>, keyof typeof Ionicons.glyphMap
   skill: 'sparkles-outline'
 }
 
-function inline(spans: Span[], ink: string, resolveTag?: ResolveTag) {
+function inline(spans: Span[], ink: string, resolveTag?: ResolveTag, speaker?: string) {
   return spans.map((span, i) => {
     if (span.kind === 'link')
       return (
@@ -52,7 +55,7 @@ function inline(spans: Span[], ink: string, resolveTag?: ResolveTag) {
       )
     if (span.kind === 'tag') {
       const tag = span.tag
-      const found = resolveTag?.(tag)
+      const found = resolveTag?.(tag, speaker)
       // Nothing to open here: the words as the bot wrote them.
       if (!found) return span.text
       return (
@@ -99,7 +102,8 @@ export const MarkdownText = memo(function MarkdownText({
   text,
   user = false,
   selectable = true,
-  resolveTag
+  resolveTag,
+  speaker
 }: {
   text: string
   user?: boolean
@@ -110,13 +114,16 @@ export const MarkdownText = memo(function MarkdownText({
   selectable?: boolean
   /** What the tags in the message open; without it they read as plain words. */
   resolveTag?: ResolveTag
+  /** The bot that spoke the message, passed to `resolveTag` without breaking memoization. */
+  speaker?: string
 }) {
   const theme = useTheme()
   // Links are underlined in the text colour too; the accent is too faint on a washed bubble.
   const color = user ? theme.onInk : theme.text
+  const blocks = useMemo(() => parseMessage(text), [text])
   return (
     <View style={{ gap: 10 }}>
-      {parseMessage(text).map((block, index) =>
+      {blocks.map((block, index) =>
         block.kind === 'code' ? (
           <NativeText
             key={index}
@@ -136,7 +143,7 @@ export const MarkdownText = memo(function MarkdownText({
               lineHeight: block.heading ? 26 : 23
             }}
           >
-            {inline(block.spans, color, resolveTag)}
+            {inline(block.spans, color, resolveTag, speaker)}
           </NativeText>
         )
       )}

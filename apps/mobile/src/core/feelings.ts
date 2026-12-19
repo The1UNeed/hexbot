@@ -36,7 +36,9 @@ const unresolvedErrors = (
   return count
 }
 
-export function chatMoment(chat: ChatState): Moment {
+export function chatMoment(
+  chat: Pick<ChatState, 'busy' | 'error' | 'messages' | 'tools'>
+): Moment {
   const users = chat.messages.filter(message => message.role === 'user')
   const id = `turn-${users.length}`
   const said = users.at(-1)
@@ -86,7 +88,11 @@ export function useFeeling(
   chat: ChatState,
   ready = true
 ): FaceEmotion | undefined {
-  const moment = useMemo(() => chatMoment(chat), [chat])
+  const { busy, error, messages, tools } = chat
+  const moment = useMemo(
+    () => chatMoment({ busy, error, messages, tools }),
+    [busy, error, messages, tools]
+  )
   const [emotion, setEmotion] = useState<FaceEmotion>()
   const last = useRef({ conversation, moment, ready })
 
@@ -122,8 +128,6 @@ export function useFeeling(
 
     return () => clearTimeout(passing)
   }, [emotion])
-
-  const busy = chat.busy
 
   useEffect(() => {
     if (!conversation || !ready || busy) {

@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AppState } from 'react-native'
 
 import { allowPush, type PushPermission, pushPermission } from './push'
@@ -43,19 +43,23 @@ export function useNotificationsPrompt(rpc: Rpc, device: string | undefined, con
 
   const visible = connected && !closed && (status === 'denied' || status === 'undetermined')
 
-  return visible
-    ? {
-        onEnable: () => {
-          void Promise.resolve()
-            .then(() => allowPush(rpc, device))
-            .then(setStatus, check)
-        },
-        onClose: () => {
-          setClosed(true)
-          void Promise.resolve()
-            .then(() => AsyncStorage.setItem(KEY, 'closed'))
-            .catch(() => undefined)
-        }
-      }
-    : null
+  return useMemo(
+    () =>
+      visible
+        ? {
+            onEnable: () => {
+              void Promise.resolve()
+                .then(() => allowPush(rpc, device))
+                .then(setStatus, check)
+            },
+            onClose: () => {
+              setClosed(true)
+              void Promise.resolve()
+                .then(() => AsyncStorage.setItem(KEY, 'closed'))
+                .catch(() => undefined)
+            }
+          }
+        : null,
+    [visible, rpc, device, check]
+  )
 }

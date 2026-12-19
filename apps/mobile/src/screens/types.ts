@@ -158,6 +158,13 @@ export interface ComposerAttachment extends AttachmentView {
   error?: string
 }
 
+/** Scoped draft text store so keystrokes update only the composer, not the root app. */
+export interface DraftStore {
+  get: () => string
+  set: (next: string | ((current: string) => string)) => void
+  subscribe: (listener: () => void) => () => void
+}
+
 /** One entry in a chat transcript, oldest first. */
 export type ChatItem =
   | {

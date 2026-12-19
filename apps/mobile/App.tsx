@@ -71,6 +71,7 @@ import {
   type ConversationSummary,
   type DaemonArea,
   type DaemonEntry,
+  type DraftStore,
   type FaceSource
 } from './src/screens'
 import {
@@ -105,7 +106,6 @@ import { useNotificationsPrompt } from './src/core/notificationsPrompt'
 import {
   botStatusOf,
   chatPreview,
-  isOpenRoom,
   pulseTarget,
   purposeOf,
   routeId,
@@ -165,6 +165,27 @@ const SETTINGS_PANELS: Partial<Record<string, Panel['kind']>> = {
 }
 /** One empty list, so a chat without comments keeps the same one. */
 const NO_COMMENTS: FileComment[] = []
+const EMPTY_BOTS: BotSummary[] = []
+const EMPTY_ITEMS: ChatItem[] = []
+function createDraftStore(initial = ''): DraftStore {
+  let value = initial
+  const listeners = new Set<() => void>()
+  return {
+    get: () => value,
+    set(next) {
+      const updated = typeof next === 'function' ? next(value) : next
+      if (updated === value) return
+      value = updated
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+}
 /** Which status a conversation shows when several bots are busy in it. */
 const URGENCY: Partial<Record<BotStatus, number>> = { needs_you: 3, stopped: 2, working: 1 }
 /** Rows Search and Files read at a time from a long chat, the most the daemon sends at once. */
@@ -174,6 +195,13 @@ const faceOf = (b: Bot): FaceSource =>
   b.face
     ? { name: b.display_name, face: b.face }
     : { name: b.display_name, imageUri: avatarSrc(b.avatar) }
+const roomMembersOf = (room: Room, bots: Bot[]): FaceSource[] =>
+  room.members
+    .filter(m => m.member_kind === 'bot' && !m.left_at)
+    .flatMap(m => {
+      const b = bots.find(bot => bot.name === m.member_id)
+      return b ? [faceOf(b)] : []
+    })
 const DEMO_BOTS: BotSummary[] = [
   {
     id: 'owl',
@@ -326,7 +354,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   }, [])
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
   const [searchMemory, setSearchMemory] = useState('')
-  const [draft, setDraft] = useState('')
+  const draftStore = useMemo(() => createDraftStore(), [])
+  const earlyStore = useMemo(() => createDraftStore(), [])
   // Only a retry of the unchanged draft may use the previous message's key.
   const retry = useRef<{
     id: string
@@ -339,9 +368,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   } | null>(null)
   const sending = useRef<{ typing: boolean } | null>(null)
   // What was typed while a tapped chat opened, by its row: that chat's first draft.
-  const [early, setEarly] = useState<{ row: string; text: string } | null>(null)
-  const earlyRef = useRef(early)
-  earlyRef.current = early
+  const earlyRef = useRef<{ row: string; text: string } | null>(null)
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [question, setQuestion] = useState<{
     requestId: string
@@ -468,8 +495,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
     setVisual(null)
     setFile(null)
     retry.current = null
-    setDraft(typed && typed.row === row ? typed.text : '')
-    setEarly(null)
+    draftStore.set(typed && typed.row === row ? typed.text : '')
+    earlyRef.current = null
+    earlyStore.set('')
     setAttachments([])
     attachmentData.current.clear()
     setQuestion(null)
@@ -479,7 +507,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       : mobile.route?.kind === 'room'
         ? mobile.route.room.id
         : null,
-    mobile.active?.id
+    mobile.active?.id,
+    draftStore,
+    earlyStore
   ])
   const firstQuestion = mobile.chat.questions[0]
   const firstQuestionId = firstQuestion?.questions[0]?.id
@@ -527,19 +557,23 @@ function MobileApp({ children }: { children?: ReactNode }) {
       return next
     })
   }
-  // For the memoised tag handlers, which would otherwise keep an old chat's.
+  // For the memoised tag handlers and transcript rows, which would otherwise keep an old chat's.
   const showFileRef = useRef(showFile)
   showFileRef.current = showFile
+  const openFile = useCallback((opened: AttachmentView) => {
+    showFileRef.current(opened)
+  }, [])
   const setChatComments = (key: string, change: (list: FileComment[]) => FileComment[]) =>
     setFileComments(all => ({ ...all, [key]: change(all[key] ?? []) }))
   const sameDraft = (pending: NonNullable<typeof retry.current>) =>
     pending.files.join(',') === Array.from(attachmentData.current.keys()).join(',') &&
-    pending.text === withComments(attachmentPrompt(draft, attachmentData.current.size > 0), chatComments)
+    pending.text ===
+      withComments(attachmentPrompt(draftStore.get(), attachmentData.current.size > 0), chatComments)
   const retireSend = (pending: NonNullable<typeof retry.current>, discard = false) => {
     if (retry.current !== pending) return
     retry.current = null
     if (mobile.error === pending.error) mobile.setError(null)
-    if (pending.separate === undefined && sameDraft(pending)) setDraft('')
+    if (pending.separate === undefined && sameDraft(pending)) draftStore.set('')
     if (commentKey) setChatComments(commentKey, list => list.filter(c => !pending.comments.includes(c)))
     for (const id of pending.files) {
       if (discard) releaseUpload(attachmentData.current.get(id)?.upload)
@@ -891,27 +925,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
       item.kind === 'pdf' ? 'application/pdf' : (imageMime(item.name) ?? mimeOf(item.name))
     setFile({ ...item, local: { name: item.name, mime, data_url: `data:${mime};base64,${base64}` } })
   }
-  const saved: DaemonEntry[] = mobile.saved.map(d => ({
-    id: d.id,
-    name: d.name,
-    address: new URL(d.origin).host,
-    via: d.kind === 'connect' ? 'connect' : 'lan',
-    current: d.id === mobile.active?.id
-  }))
+  const saved: DaemonEntry[] = useMemo(
+    () =>
+      mobile.saved.map(d => ({
+        id: d.id,
+        name: d.name,
+        address: new URL(d.origin).host,
+        via: d.kind === 'connect' ? 'connect' : 'lan',
+        current: d.id === mobile.active?.id
+      })),
+    [mobile.saved, mobile.active?.id]
+  )
   const unreadOf = (b: Bot) => unreadOfBot(b, mobile.sections)
-  const bots: BotSummary[] = mobile.bots.map(b => {
-    return {
-      ...faceOf(b),
-      id: b.name,
-      primary: b.primary === true,
-      title: b.title,
-      description: b.description,
-      preview: previewLine(chatPreview(b.name, mobile.sections, b.sections_recent) ?? '') || null,
-      activity: b.status_detail?.text,
-      status: botStatusOf(b, mobile.sections),
-      updatedAt: ms(b.last_activity_at)
-    }
-  })
   const botByName = (name: string) => mobile.bots.find(b => b.name === name)
   // The bots' computer, once the Computer card or Settings, Devices read it.
   const vmComputer = mobile.computers?.find(c => c.id === 'vm')
@@ -973,206 +998,230 @@ function MobileApp({ children }: { children?: ReactNode }) {
     mobile.rooms,
     mobile.bots
   ])
-  const membersOf = (r: Room) =>
-    r.members
-      .filter(m => m.member_kind === 'bot' && !m.left_at)
-      .flatMap(m => {
-        const b = botByName(m.member_id)
-        return b ? [faceOf(b)] : []
-      })
-  // Where a busy bot is working or waiting when it is not its own chat: a room,
-  // Check-ins, or a conversation with another bot. That row shows the status.
-  const elsewhere = (b: Bot) => {
-    const detail = b.status_detail
-    if (!detail || !b.status || b.status === 'idle') return null
-    const room = detail.room_id
-      ? mobile.rooms.find(r => r.id === detail.room_id && !r.archived_at)
-      : undefined
-    if (room) return { room }
-    const section = detail.section_id
+  const openRoomId = route?.kind === 'room' ? route.room.id : null
+  const { bots, conversations, primaryBot, unreadTotal, waitingElsewhere } = useMemo(() => {
+    const findBot = (name: string) => mobile.bots.find(b => b.name === name)
+    // Where a busy bot is working or waiting when it is not its own chat: a room,
+    // Check-ins, or a conversation with another bot. That row shows the status.
+    const awayFromChat = (b: Bot) => {
+      const detail = b.status_detail
+      if (!detail || !b.status || b.status === 'idle') return null
+      const room = detail.room_id
+        ? mobile.rooms.find(r => r.id === detail.room_id && !r.archived_at)
+        : undefined
+      if (room) return { room }
+      const section = detail.section_id
+        ? mobile.sections.find(
+            s =>
+              s.id === detail.section_id &&
+              s.bot === b.name &&
+              (s.peer_bot || purposeOf(s, mobile.sections))
+          )
+        : undefined
+      return section ? { section } : null
+    }
+    const urgent = (statuses: (BotStatus | undefined)[]) =>
+      statuses.reduce<BotStatus | undefined>(
+        (best, next) => ((URGENCY[next!] ?? 0) > (URGENCY[best!] ?? 0) ? next : best),
+        undefined
+      )
+    const bots: BotSummary[] = mobile.bots.map(b => ({
+      ...faceOf(b),
+      id: b.name,
+      primary: b.primary === true,
+      title: b.title,
+      description: b.description,
+      preview: previewLine(chatPreview(b.name, mobile.sections, b.sections_recent) ?? '') || null,
+      activity: b.status_detail?.text,
+      status: botStatusOf(b, mobile.sections),
+      updatedAt: ms(b.last_activity_at)
+    }))
+    const primaryBot = mobile.bots.find(b => b.primary)
+    const checkins = primaryBot
       ? mobile.sections.find(
           s =>
-            s.id === detail.section_id &&
-            s.bot === b.name &&
-            (s.peer_bot || purposeOf(s, mobile.sections))
+            s.bot === primaryBot.name &&
+            purposeOf(s, mobile.sections) === 'checkins' &&
+            !s.archived_at
         )
       : undefined
-    return section ? { section } : null
-  }
-  const urgent = (statuses: (BotStatus | undefined)[]) =>
-    statuses.reduce<BotStatus | undefined>(
-      (best, next) => ((URGENCY[next!] ?? 0) > (URGENCY[best!] ?? 0) ? next : best),
-      undefined
-    )
-  const primaryBot = mobile.bots.find(b => b.primary)
-  const checkins = primaryBot
-    ? mobile.sections.find(
-        s =>
-          s.bot === primaryBot.name &&
-          purposeOf(s, mobile.sections) === 'checkins' &&
-          !s.archived_at
-      )
-    : undefined
-  const conversations: ConversationSummary[] = demo
-    ? DEMO_BOTS.map(b => ({ ...b, kind: 'bot' as const, face: b }))
-    : [
-        ...bots.map(b => {
-          const away = elsewhere(botByName(b.id)!)
-          return {
-            kind: 'bot' as const,
-            id: b.id,
-            name: b.name,
-            face: b,
-            preview: b.preview,
-            activity: away ? null : b.activity,
-            status: away ? undefined : b.status,
-            updatedAt: b.updatedAt,
-            primary: b.primary,
-            // Older daemons send no pins; their primary bot stays on top.
-            pinned:
-              botByName(b.id)!.pinned_at != null ||
-              (botByName(b.id)!.pinned_at === undefined && b.primary),
-            pinnedAt: ms(botByName(b.id)!.pinned_at),
-            unread: unreadOf(botByName(b.id)!).length > 0,
-            unreadCount: unreadCountOf(botByName(b.id)!, mobile.sections)
-          }
-        }),
-        ...mobile.rooms
-          .filter(r => !r.archived_at)
-          .map(r => {
-            const here = mobile.bots.filter(b => elsewhere(b)?.room?.id === r.id)
+    const conversations: ConversationSummary[] = demo
+      ? DEMO_BOTS.map(b => ({ ...b, kind: 'bot' as const, face: b }))
+      : [
+          ...bots.map(b => {
+            const raw = findBot(b.id)!
+            const away = awayFromChat(raw)
             return {
-              kind: 'room' as const,
-              id: r.id,
-              name: r.name,
-              members: membersOf(r),
-              discord: !!r.discord,
-              status: urgent([...here.map(b => b.status), r.turns?.length ? 'working' : undefined]),
-              activity: here.find(b => b.status === 'working')?.status_detail?.text,
-              updatedAt: ms(r.last_activity_at),
-              pinned: r.pinned_at != null,
-              pinnedAt: ms(r.pinned_at),
-              // The open room is read as its messages land.
-              unreadCount: isOpenRoom(mobile.route, r.id) ? 0 : (r.unread_count ?? 0)
+              kind: 'bot' as const,
+              id: b.id,
+              name: b.name,
+              face: b,
+              preview: b.preview,
+              activity: away ? null : b.activity,
+              status: away ? undefined : b.status,
+              updatedAt: b.updatedAt,
+              primary: b.primary,
+              // Older daemons send no pins; their primary bot stays on top.
+              pinned: raw.pinned_at != null || (raw.pinned_at === undefined && b.primary),
+              pinnedAt: ms(raw.pinned_at),
+              unread: unreadOfBot(raw, mobile.sections).length > 0,
+              unreadCount: unreadCountOf(raw, mobile.sections)
             }
           }),
-        ...(primaryBot && checkins
-          ? [
-              {
-                kind: 'checkins' as const,
-                id: checkins.id,
-                name: 'Check-ins',
-                face: faceOf(primaryBot),
-                preview: checkins.preview || null,
-                status:
-                  elsewhere(primaryBot)?.section?.id === checkins.id
-                    ? primaryBot.status
-                    : undefined,
-                updatedAt: ms(checkins.updated_at)
+          ...mobile.rooms
+            .filter(r => !r.archived_at)
+            .map(r => {
+              const here = mobile.bots.filter(b => awayFromChat(b)?.room?.id === r.id)
+              return {
+                kind: 'room' as const,
+                id: r.id,
+                name: r.name,
+                members: roomMembersOf(r, mobile.bots),
+                discord: !!r.discord,
+                status: urgent([...here.map(b => b.status), r.turns?.length ? 'working' : undefined]),
+                activity: here.find(b => b.status === 'working')?.status_detail?.text,
+                updatedAt: ms(r.last_activity_at),
+                pinned: r.pinned_at != null,
+                pinnedAt: ms(r.pinned_at),
+                // The open room is read as its messages land.
+                unreadCount: openRoomId === r.id ? 0 : (r.unread_count ?? 0)
               }
-            ]
-          : [])
-      ]
-  // The number on the app's icon: every message not seen yet on the daemon in use.
-  const unreadTotal = demo
-    ? 0
-    : conversations.reduce((total, c) => total + (c.unreadCount ?? 0), 0)
+            }),
+          ...(primaryBot && checkins
+            ? [
+                {
+                  kind: 'checkins' as const,
+                  id: checkins.id,
+                  name: 'Check-ins',
+                  face: faceOf(primaryBot),
+                  preview: checkins.preview || null,
+                  status:
+                    awayFromChat(primaryBot)?.section?.id === checkins.id
+                      ? primaryBot.status
+                      : undefined,
+                  updatedAt: ms(checkins.updated_at)
+                }
+              ]
+            : [])
+        ]
+    // The number on the app's icon: every message not seen yet on the daemon in use.
+    const unreadTotal = demo
+      ? 0
+      : conversations.reduce((total, c) => total + (c.unreadCount ?? 0), 0)
+    // A bot waiting in a conversation with another bot has no row there; the list names it.
+    const waitingElsewhere = bots.filter(b => {
+      const bot = findBot(b.id)
+      return bot?.status === 'needs_you' && !!awayFromChat(bot)?.section?.peer_bot
+    })
+    return { bots, conversations, primaryBot, unreadTotal, waitingElsewhere }
+  }, [demo, mobile.bots, mobile.rooms, mobile.sections, openRoomId])
   const listsRead = mobile.connection === 'connected' && mobile.info !== null
   useEffect(() => {
     if (demo || listsRead) setAppBadge(unreadTotal)
   }, [demo, listsRead, unreadTotal])
-  // A bot waiting in a conversation with another bot has no row there; the list names it.
-  const waitingElsewhere = bots.filter(b => {
-    const bot = botByName(b.id)
-    return bot?.status === 'needs_you' && !!elsewhere(bot)?.section?.peer_bot
-  })
-  const daemon = demo
-    ? {
-        name: 'Demo',
-        address: 'Preview only',
-        via: 'demo' as const,
-        state: 'connected' as const,
-        detail: 'Connect a daemon to run your bots.'
-      }
-    : mobile.active
-      ? {
-          name: mobile.info?.daemon_name || mobile.active.name,
-          address: new URL(mobile.active.origin).host,
-          via: mobile.active.kind === 'connect' ? ('connect' as const) : ('lan' as const),
-          state:
-            mobile.connection === 'revoked'
-              ? ('unauthorized' as const)
-              : mobile.reconnecting
-                ? // Still connected: the list says so and nothing is taken away.
-                  ('reconnecting' as const)
-                : mobile.connection,
-          version: mobile.info?.version,
-          platform: mobile.info?.platform
-        }
-      : null
-  const area = (
-    key: DaemonArea['key'],
-    label: string,
-    icon: DaemonArea['icon'],
-    detail?: string | null
-  ): DaemonArea => ({ key, label, icon, detail })
-  const licenses = { areas: [area('licenses', 'Licenses', 'document-text-outline')] }
-  const settingsGroups: { title?: string; areas: DaemonArea[] }[] = demo
-    ? [licenses]
-    : // The groups of the desktop app's Settings, with the areas this phone has.
-      [
-        {
-          title: 'Models',
-          areas: [
-            area('providers', 'Providers', 'key-outline'),
-            area('usage', 'Usage', 'speedometer-outline')
-          ]
-        },
-        {
-          title: 'Bots',
-          areas: [
-            area(
-              'plugins',
-              'Plugins',
-              'extension-puzzle-outline',
-              'Connectors, MCP servers, skills'
-            ),
-            area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities')
-          ]
-        },
-        {
-          title: 'Connections',
-          areas: [
-            area('computer', 'Devices', 'desktop-outline', 'Sharing and bot access'),
-            area('connect', 'Hex Connect', 'globe-outline')
-          ]
-        },
-        {
-          title: 'You',
-          areas: [
-            area('daemon-memory', 'Memory', 'bulb-outline', 'About you, dreaming'),
-            // Only once Voice is installed from Plugins.
-            ...(mobile.voiceInstalled ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')] : []),
-            area('approvals', 'Approvals', 'shield-checkmark-outline', 'Models, budgets, workspace'),
-            area('notifications', 'Notifications', 'notifications-outline')
-          ]
-        },
-        {
-          title: 'App',
-          areas: [
-            area('updates', 'Updates', 'download-outline', mobile.info?.version ?? null),
-            area('privacy', 'Privacy', 'eye-off-outline'),
-            area('licenses', 'Licenses', 'document-text-outline')
-          ]
-        },
-        {
-          title: 'Advanced',
-          areas: [
-            area('activity', 'Bot activity', 'pulse-outline'),
-            area('experimental', 'Experimental', 'flask-outline', 'Features still being tried')
-          ]
-        }
-      ]
+  const daemon = useMemo(
+    () =>
+      demo
+        ? {
+            name: 'Demo',
+            address: 'Preview only',
+            via: 'demo' as const,
+            state: 'connected' as const,
+            detail: 'Connect a daemon to run your bots.'
+          }
+        : mobile.active
+          ? {
+              name: mobile.info?.daemon_name || mobile.active.name,
+              address: new URL(mobile.active.origin).host,
+              via: mobile.active.kind === 'connect' ? ('connect' as const) : ('lan' as const),
+              state:
+                mobile.connection === 'revoked'
+                  ? ('unauthorized' as const)
+                  : mobile.reconnecting
+                    ? // Still connected: the list says so and nothing is taken away.
+                      ('reconnecting' as const)
+                    : mobile.connection,
+              version: mobile.info?.version,
+              platform: mobile.info?.platform
+            }
+          : null,
+    [
+      demo,
+      mobile.active,
+      mobile.info?.daemon_name,
+      mobile.info?.version,
+      mobile.info?.platform,
+      mobile.connection,
+      mobile.reconnecting
+    ]
+  )
+  const settingsGroups: { title?: string; areas: DaemonArea[] }[] = useMemo(() => {
+    const area = (
+      key: DaemonArea['key'],
+      label: string,
+      icon: DaemonArea['icon'],
+      detail?: string | null
+    ): DaemonArea => ({ key, label, icon, detail })
+    const licenses = { areas: [area('licenses', 'Licenses', 'document-text-outline')] }
+    return demo
+      ? [licenses]
+      : // The groups of the desktop app's Settings, with the areas this phone has.
+        [
+          {
+            title: 'Models',
+            areas: [
+              area('providers', 'Providers', 'key-outline'),
+              area('usage', 'Usage', 'speedometer-outline')
+            ]
+          },
+          {
+            title: 'Bots',
+            areas: [
+              area(
+                'plugins',
+                'Plugins',
+                'extension-puzzle-outline',
+                'Connectors, MCP servers, skills'
+              ),
+              area('vault', 'Vault', 'lock-closed-outline', 'Logins, keys and identities')
+            ]
+          },
+          {
+            title: 'Connections',
+            areas: [
+              area('computer', 'Devices', 'desktop-outline', 'Sharing and bot access'),
+              area('connect', 'Hex Connect', 'globe-outline')
+            ]
+          },
+          {
+            title: 'You',
+            areas: [
+              area('daemon-memory', 'Memory', 'bulb-outline', 'About you, dreaming'),
+              // Only once Voice is installed from Plugins.
+              ...(mobile.voiceInstalled
+                ? [area('voice', 'Voice', 'mic-outline', 'Speak instead of typing')]
+                : []),
+              area('approvals', 'Approvals', 'shield-checkmark-outline', 'Models, budgets, workspace'),
+              area('notifications', 'Notifications', 'notifications-outline')
+            ]
+          },
+          {
+            title: 'App',
+            areas: [
+              area('updates', 'Updates', 'download-outline', mobile.info?.version ?? null),
+              area('privacy', 'Privacy', 'eye-off-outline'),
+              area('licenses', 'Licenses', 'document-text-outline')
+            ]
+          },
+          {
+            title: 'Advanced',
+            areas: [
+              area('activity', 'Bot activity', 'pulse-outline'),
+              area('experimental', 'Experimental', 'flask-outline', 'Features still being tried')
+            ]
+          }
+        ]
+  }, [demo, mobile.voiceInstalled, mobile.info?.version])
   // The bot whose chat this is; a room's messages name their own.
   const chatBot = route?.kind === 'section' ? route.bot.name : undefined
   const { botTurnTotal, items: historyItems, trailingAsk, trailingUntaggedSpeaker } =
@@ -1340,246 +1389,260 @@ function MobileApp({ children }: { children?: ReactNode }) {
       trailingUntaggedSpeaker
     }
   }, [mobile.chat.messages, mobile.bots, mobile.user?.id, mobile.reactions, route?.kind, chatBot, commentKey])
-  const items = [...historyItems]
-  const liveTurns =
-    route?.kind === 'room'
-      ? Object.values(mobile.chat.turns)
-      : [{ ...mobile.chat, sessionId: 'section', bot: route?.bot.name ?? '' }]
-  const activeTurnBots = new Set(liveTurns.map(turn => turn.bot).filter(Boolean))
-  const pushAsks = (
-    speaker: string,
-    tools: ChatTool[],
-    turnId?: string,
-    overrideTurnIndex?: number,
-    startedFresh?: boolean
-  ) => {
-    const isRoom = route?.kind === 'room'
-    const toolIdByTarget = new Map<string, string>()
-    const toolTurnByTarget = new Map<string, string>()
-    for (const t of tools) {
-      if (t.name !== 'message_bot') continue
-      const targetKey =
-        askTarget({
+  const items = useMemo(() => {
+    const findBot = (name: string) => mobile.bots.find(b => b.name === name)
+    const items = [...historyItems]
+    const liveTurns =
+      route?.kind === 'room'
+        ? Object.values(mobile.chat.turns)
+        : [{ ...mobile.chat, sessionId: 'section', bot: chatBot ?? '' }]
+    const activeTurnBots = new Set(liveTurns.map(turn => turn.bot).filter(Boolean))
+    const pushAsks = (
+      speaker: string,
+      tools: ChatTool[],
+      turnId?: string,
+      overrideTurnIndex?: number,
+      startedFresh?: boolean
+    ) => {
+      const isRoom = route?.kind === 'room'
+      const toolIdByTarget = new Map<string, string>()
+      const toolTurnByTarget = new Map<string, string>()
+      for (const t of tools) {
+        if (t.name !== 'message_bot') continue
+        const targetKey =
+          askTarget({
+            args: t.args,
+            name: t.name,
+            result: t.detail,
+            status: t.status,
+            summary: t.action
+          }) ?? ''
+        if (!toolIdByTarget.has(targetKey)) toolIdByTarget.set(targetKey, t.id)
+        if (t.turnId && !toolTurnByTarget.has(targetKey)) toolTurnByTarget.set(targetKey, t.turnId)
+      }
+      asksOf(
+        tools.map(t => ({
           args: t.args,
           name: t.name,
           result: t.detail,
           status: t.status,
           summary: t.action
-        }) ?? ''
-      if (!toolIdByTarget.has(targetKey)) toolIdByTarget.set(targetKey, t.id)
-      if (t.turnId && !toolTurnByTarget.has(targetKey)) toolTurnByTarget.set(targetKey, t.turnId)
-    }
-    asksOf(
-      tools.map(t => ({
-        args: t.args,
-        name: t.name,
-        result: t.detail,
-        status: t.status,
-        summary: t.action
-      }))
-    ).forEach(ask => {
-      const target = ask.target ? botByName(ask.target) : undefined
-      const words = askWords(ask, null)
-      const targetKey = ask.target ?? ''
-      const effectiveTurnId = turnId ?? toolTurnByTarget.get(targetKey)
-      const turnIndex =
-        overrideTurnIndex ??
-        (!isRoom && !effectiveTurnId && !startedFresh && trailingUntaggedSpeaker === speaker
-          ? Math.max(0, (botTurnTotal[speaker] ?? 1) - 1)
-          : (botTurnTotal[speaker] ?? 0))
-      items.push({
-        kind: 'ask',
-        id: askItemId({
-          isRoom,
-          speaker,
-          target: ask.target,
-          toolId: toolIdByTarget.get(targetKey),
-          turnId: effectiveTurnId,
-          turnIndex
-        }),
-        ...words,
-        name: target?.display_name ?? ask.target ?? (words.before ? 'a teammate' : 'A teammate'),
-        face: target ? faceOf(target) : undefined,
-        bot: ask.target ?? undefined,
-        peer: speaker,
-        ...(ask.sectionId ? { sectionId: ask.sectionId } : {}),
-        ...(ask.status === 'running' ? { running: true } : {})
+        }))
+      ).forEach(ask => {
+        const target = ask.target ? findBot(ask.target) : undefined
+        const words = askWords(ask, null)
+        const targetKey = ask.target ?? ''
+        const effectiveTurnId = turnId ?? toolTurnByTarget.get(targetKey)
+        const turnIndex =
+          overrideTurnIndex ??
+          (!isRoom && !effectiveTurnId && !startedFresh && trailingUntaggedSpeaker === speaker
+            ? Math.max(0, (botTurnTotal[speaker] ?? 1) - 1)
+            : (botTurnTotal[speaker] ?? 0))
+        items.push({
+          kind: 'ask',
+          id: askItemId({
+            isRoom,
+            speaker,
+            target: ask.target,
+            toolId: toolIdByTarget.get(targetKey),
+            turnId: effectiveTurnId,
+            turnIndex
+          }),
+          ...words,
+          name: target?.display_name ?? ask.target ?? (words.before ? 'a teammate' : 'A teammate'),
+          face: target ? faceOf(target) : undefined,
+          bot: ask.target ?? undefined,
+          peer: speaker,
+          ...(ask.sectionId ? { sectionId: ask.sectionId } : {}),
+          ...(ask.status === 'running' ? { running: true } : {})
+        })
       })
-    })
-  }
-  const sameSectionTurn = (
-    speaker: string,
-    turnId: string | undefined,
-    startedFresh?: boolean
-  ) =>
-    Boolean(
-      trailingAsk &&
-        trailingAsk.group.speaker === speaker &&
-        (turnId ? trailingAsk.group.turnId === turnId : !trailingAsk.group.turnId && !startedFresh)
-    )
-  let mergedTrailing = false
-  const consumeTrailingAsks = () => {
-    if (!trailingAsk || mergedTrailing) return
-    mergedTrailing = true
-    for (let i = items.length - 1; i >= 0; i--) {
-      const entry = items[i]
-      if (entry?.kind === 'ask' && trailingAsk.itemIds.has(entry.id)) items.splice(i, 1)
     }
-  }
-  const sectionCompletingTools =
-    route?.kind === 'section'
-      ? (
-          mobile.chat.completingAsks?.[route.bot.name] ??
-          mobile.chat.completingAsks?.[''] ??
-          []
-        ).filter(t => t.name === 'message_bot')
-      : []
-  let completingOffset = 0
-  if (route?.kind === 'section' && sectionCompletingTools.length) {
-    const speaker = route.bot.name
-    const byTurn = new Map<string, ChatTool[]>()
-    for (const tool of sectionCompletingTools) {
-      const key = tool.turnId
-        ? `t:${tool.turnId}`
-        : tool.freshExchange !== undefined
-          ? `f:${tool.freshExchange}`
-          : tool.afterHistoryCount !== undefined
-            ? `a:${tool.afterHistoryCount}`
-            : 'u'
-      const group = byTurn.get(key)
-      if (group) group.push(tool)
-      else byTurn.set(key, [tool])
-    }
-    for (const [turnKey, groupTools] of byTurn) {
-      const completingTurnId = turnKey.startsWith('t:') ? turnKey.slice(2) : undefined
-      const isFreshUntagged = turnKey.startsWith('f:') || turnKey.startsWith('a:')
-      if (!mergedTrailing && sameSectionTurn(speaker, completingTurnId, isFreshUntagged)) {
-        consumeTrailingAsks()
-        pushAsks(
-          speaker,
-          mergeTurnTools(trailingAsk!.group.tools, groupTools),
-          completingTurnId ?? trailingAsk!.group.turnId,
-          trailingAsk!.group.turnIndex
-        )
-      } else {
-        pushAsks(
-          speaker,
-          groupTools,
-          completingTurnId,
-          (botTurnTotal[speaker] ?? 0) + completingOffset,
-          true
-        )
-        completingOffset += 1
+    const sameSectionTurn = (
+      speaker: string,
+      turnId: string | undefined,
+      startedFresh?: boolean
+    ) =>
+      Boolean(
+        trailingAsk &&
+          trailingAsk.group.speaker === speaker &&
+          (turnId ? trailingAsk.group.turnId === turnId : !trailingAsk.group.turnId && !startedFresh)
+      )
+    let mergedTrailing = false
+    const consumeTrailingAsks = () => {
+      if (!trailingAsk || mergedTrailing) return
+      mergedTrailing = true
+      for (let i = items.length - 1; i >= 0; i--) {
+        const entry = items[i]
+        if (entry?.kind === 'ask' && trailingAsk.itemIds.has(entry.id)) items.splice(i, 1)
       }
     }
-  }
-  for (const turn of liveTurns) {
-    const bot = botByName(turn.bot)
-    const author = bot ? faceOf(bot) : { name: turn.bot }
-    turn.interim.forEach((text, i) =>
-      items.push({
-        kind: 'message',
-        id: `${turn.sessionId}-interim-${i}`,
-        role: 'bot',
-        text,
-        author,
-        speaker: turn.bot || undefined
-      })
-    )
-    if (route?.kind === 'section') {
-      const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
-      for (const visual of chatVisuals(turn.sessionId, tools)) {
-        items.push({ kind: 'visual', id: visual.toolId, visual })
+    const sectionCompletingTools =
+      route?.kind === 'section' && chatBot
+        ? (mobile.chat.completingAsks?.[chatBot] ?? mobile.chat.completingAsks?.[''] ?? []).filter(
+            t => t.name === 'message_bot'
+          )
+        : []
+    let completingOffset = 0
+    if (route?.kind === 'section' && chatBot && sectionCompletingTools.length) {
+      const speaker = chatBot
+      const byTurn = new Map<string, ChatTool[]>()
+      for (const tool of sectionCompletingTools) {
+        const key = tool.turnId
+          ? `t:${tool.turnId}`
+          : tool.freshExchange !== undefined
+            ? `f:${tool.freshExchange}`
+            : tool.afterHistoryCount !== undefined
+              ? `a:${tool.afterHistoryCount}`
+              : 'u'
+        const group = byTurn.get(key)
+        if (group) group.push(tool)
+        else byTurn.set(key, [tool])
+      }
+      for (const [turnKey, groupTools] of byTurn) {
+        const completingTurnId = turnKey.startsWith('t:') ? turnKey.slice(2) : undefined
+        const isFreshUntagged = turnKey.startsWith('f:') || turnKey.startsWith('a:')
+        if (!mergedTrailing && sameSectionTurn(speaker, completingTurnId, isFreshUntagged)) {
+          consumeTrailingAsks()
+          pushAsks(
+            speaker,
+            mergeTurnTools(trailingAsk!.group.tools, groupTools),
+            completingTurnId ?? trailingAsk!.group.turnId,
+            trailingAsk!.group.turnIndex
+          )
+        } else {
+          pushAsks(
+            speaker,
+            groupTools,
+            completingTurnId,
+            (botTurnTotal[speaker] ?? 0) + completingOffset,
+            true
+          )
+          completingOffset += 1
+        }
       }
     }
-    if (turn.streaming && (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase())))
-      items.push({
-        kind: 'message',
-        id: `${turn.sessionId}-streaming`,
-        role: 'bot',
-        text: turn.streaming,
-        streaming: true,
-        author,
-        speaker: turn.bot || undefined
-      })
-    if (turn.bot) {
-      const turnTools =
-        route?.kind === 'room' && 'asked' in turn && turn.asked?.length
-          ? turn.asked
-          : (turn.tools ?? [])
-      const liveAsks = turnTools.filter(t => t.name === 'message_bot')
-      const liveTurnId = turn.turnId ?? liveAsks.find(t => t.turnId)?.turnId
+    for (const turn of liveTurns) {
+      const bot = findBot(turn.bot)
+      const author = bot ? faceOf(bot) : { name: turn.bot }
+      turn.interim.forEach((text, i) =>
+        items.push({
+          kind: 'message',
+          id: `${turn.sessionId}-interim-${i}`,
+          role: 'bot',
+          text,
+          author,
+          speaker: turn.bot || undefined
+        })
+      )
+      if (route?.kind === 'section') {
+        const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
+        for (const visual of chatVisuals(turn.sessionId, tools)) {
+          items.push({ kind: 'visual', id: visual.toolId, visual })
+        }
+      }
       if (
-        route?.kind !== 'room' &&
-        liveAsks.length &&
-        !mergedTrailing &&
-        sameSectionTurn(turn.bot, liveTurnId, turn.startedFresh)
-      ) {
-        consumeTrailingAsks()
-        pushAsks(
-          turn.bot,
-          mergeTurnTools(trailingAsk!.group.tools, turnTools),
-          liveTurnId ?? trailingAsk!.group.turnId,
-          trailingAsk!.group.turnIndex
-        )
-      } else {
-        pushAsks(
-          turn.bot,
-          turnTools,
-          turn.turnId,
-          route?.kind !== 'room' && completingOffset
-            ? (botTurnTotal[turn.bot] ?? 0) + completingOffset
-            : undefined,
-          turn.startedFresh
-        )
+        turn.streaming &&
+        (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase()))
+      )
+        items.push({
+          kind: 'message',
+          id: `${turn.sessionId}-streaming`,
+          role: 'bot',
+          text: turn.streaming,
+          streaming: true,
+          author,
+          speaker: turn.bot || undefined
+        })
+      if (turn.bot) {
+        const turnTools =
+          route?.kind === 'room' && 'asked' in turn && turn.asked?.length
+            ? turn.asked
+            : (turn.tools ?? [])
+        const liveAsks = turnTools.filter(t => t.name === 'message_bot')
+        const liveTurnId = turn.turnId ?? liveAsks.find(t => t.turnId)?.turnId
+        if (
+          route?.kind !== 'room' &&
+          liveAsks.length &&
+          !mergedTrailing &&
+          sameSectionTurn(turn.bot, liveTurnId, turn.startedFresh)
+        ) {
+          consumeTrailingAsks()
+          pushAsks(
+            turn.bot,
+            mergeTurnTools(trailingAsk!.group.tools, turnTools),
+            liveTurnId ?? trailingAsk!.group.turnId,
+            trailingAsk!.group.turnIndex
+          )
+        } else {
+          pushAsks(
+            turn.bot,
+            turnTools,
+            turn.turnId,
+            route?.kind !== 'room' && completingOffset
+              ? (botTurnTotal[turn.bot] ?? 0) + completingOffset
+              : undefined,
+            turn.startedFresh
+          )
+        }
+      }
+      if (turn.error)
+        items.push({
+          kind: 'notice',
+          id: `${turn.sessionId}-error`,
+          text: turn.error,
+          tone: 'danger'
+        })
+    }
+    if (route?.kind === 'room') {
+      for (const [speaker, text] of Object.entries(mobile.chat.completingText ?? {})) {
+        if (activeTurnBots.has(speaker)) continue
+        const bot = findBot(speaker)
+        items.push({
+          kind: 'message',
+          role: 'bot',
+          id: `completing-${speaker}`,
+          author: bot ? faceOf(bot) : { name: speaker },
+          speaker,
+          text
+        })
+      }
+      for (const [bot, tools] of Object.entries(mobile.chat.completingAsks ?? {})) {
+        if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
       }
     }
-    if (turn.error)
+    mobile.chat.approvals.forEach(a =>
       items.push({
-        kind: 'notice',
-        id: `${turn.sessionId}-error`,
-        text: turn.error,
-        tone: 'danger'
-      })
-  }
-  if (route?.kind === 'room') {
-    for (const [speaker, text] of Object.entries(mobile.chat.completingText ?? {})) {
-      if (activeTurnBots.has(speaker)) continue
-      const bot = botByName(speaker)
-      items.push({
-        kind: 'message',
-        role: 'bot',
-        id: `completing-${speaker}`,
-        author: bot ? faceOf(bot) : { name: speaker },
-        speaker,
-        text
-      })
-    }
-    for (const [bot, tools] of Object.entries(mobile.chat.completingAsks ?? {})) {
-      if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
-    }
-  }
-  mobile.chat.approvals.forEach(a =>
-    items.push({
-      kind: 'approval',
-      id: `approval-${a.requestId}`,
-      request: {
-        ...a,
-        choices: a.choices.filter(c =>
-          ['once', 'always', 'session', 'deny'].includes(c)
-        ) as ApprovalChoice[]
-      }
-    })
-  )
-  mobile.chat.questions.forEach(q =>
-    q.questions.forEach(question =>
-      items.push({
-        kind: 'notice',
-        id: `question-${question.id}`,
-        text: `Question: ${question.text}`
+        kind: 'approval',
+        id: `approval-${a.requestId}`,
+        request: {
+          ...a,
+          choices: a.choices.filter(c =>
+            ['once', 'always', 'session', 'deny'].includes(c)
+          ) as ApprovalChoice[]
+        }
       })
     )
-  )
+    mobile.chat.questions.forEach(q =>
+      q.questions.forEach(question =>
+        items.push({
+          kind: 'notice',
+          id: `question-${question.id}`,
+          text: `Question: ${question.text}`
+        })
+      )
+    )
+    return items
+  }, [
+    historyItems,
+    botTurnTotal,
+    trailingAsk,
+    trailingUntaggedSpeaker,
+    route?.kind,
+    chatBot,
+    mobile.bots,
+    mobile.chat
+  ])
   const send = (text: string, keepDraft = false) => {
     if (sending.current || !route) return
     // An unconfirmed send owns its input ID and staged files until it lands
@@ -1605,13 +1668,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
       const q = pending.questions[0]
       act(async () => {
         await mobile.answer(pending.requestId, q.id, encodeAnswer(q.multiSelect, [], text))
-        setDraft('')
+        draftStore.set('')
       })
       return
     }
     // In a chat, a message sent while the bot works cuts its reply off and goes
     // next; rooms queue messages themselves.
-    const previous = draft || text
+    const previous = draftStore.get() || text
     const stillSelected = mobile.sameSession()
     const current = () => {
       const now = mobileRef.current.route
@@ -1631,7 +1694,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const retryId =
       prior?.text === said && prior.files.join(',') === fileIds.join(',') ? prior.id : undefined
     if (sentKey && sentComments.length) setChatComments(sentKey, list => list.filter(c => !sentComments.includes(c)))
-    if (!keepDraft) setDraft('')
+    if (!keepDraft) draftStore.set('')
     act(async () => {
       const sessionId = mobile.liveSessionId()
       setUploading(true)
@@ -1715,7 +1778,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       } catch (e) {
         if (!current()) return
         if (!keepDraft && retry.current?.separate === undefined)
-          setDraft(typed => (previous && typed ? `${previous}\n\n${typed}` : previous || typed))
+          draftStore.set(typed => (previous && typed ? `${previous}\n\n${typed}` : previous || typed))
         if (sentKey && sentComments.length)
           setChatComments(sentKey, list => [...sentComments, ...list.filter(c => !sentComments.includes(c))])
         throw e
@@ -1768,94 +1831,95 @@ function MobileApp({ children }: { children?: ReactNode }) {
     },
     [act]
   )
+  const canOpenTagFile = Boolean(liveChat && route?.kind === 'section' && !route.section.peer_bot)
   // What a tag in a message opens on this phone, for the bot that wrote it.
-  const tagsFor = useCallback(
-    (speaker: string | undefined): ResolveTag =>
-      tag => {
-        const open = (kind: Panel['kind']) => ({ onPress: () => setPanels([{ kind }]) })
-        switch (tag.kind) {
-          case 'bot': {
-            const named = mobile.bots.find(b => b.name === tag.handle)
-            if (!named) return null
-            const paint = faceColor(faceOf(named))
-            return {
-              label: named.display_name || named.name,
-              // The face colour, pulled toward the text so it reads on any bubble.
-              color: paint ? (mixHex(paint.color, theme.text, 0.38) ?? paint.color) : undefined,
-              onPress: () =>
-                speaker && speaker !== tag.handle
-                  ? openThread(tag.handle, speaker, undefined, true)
-                  : act(() => mobileRef.current.openSection(named))
-            }
+  const resolveTag = useCallback<ResolveTag>(
+    (tag, speaker) => {
+      const open = (kind: Panel['kind']) => ({ onPress: () => setPanels([{ kind }]) })
+      switch (tag.kind) {
+        case 'bot': {
+          const named = mobile.bots.find(b => b.name === tag.handle)
+          if (!named) return null
+          const paint = faceColor(faceOf(named))
+          return {
+            label: named.display_name || named.name,
+            // The face colour, pulled toward the text so it reads on any bubble.
+            color: paint ? (mixHex(paint.color, theme.text, 0.38) ?? paint.color) : undefined,
+            onPress: () =>
+              speaker && speaker !== tag.handle
+                ? openThread(tag.handle, speaker, undefined, true)
+                : act(() => mobileRef.current.openSection(named))
           }
-          case 'file':
-            // Only a bot's own chat reads its files.
-            return liveChat && route?.kind === 'section' && !route.section.peer_bot
-              ? {
-                  onPress: () =>
-                    showFileRef.current({
-                      id: tag.path,
-                      kind: mediaKind(mimeOf(tag.name), tag.name),
-                      name: tag.name,
-                      path: tag.path
-                    })
-                }
-              : null
-          case 'room': {
-            const wanted = tag.room.trim().toLowerCase()
-            const room =
-              mobile.rooms.find(r => r.id === tag.room) ??
-              mobile.rooms.find(r => r.name.trim().toLowerCase() === wanted)
-            return room ? { onPress: () => act(() => mobileRef.current.openRoom(room)) } : null
-          }
-          case 'jobs': {
-            // The named bot's jobs, or those of the bot that is speaking.
-            const bot = mobile.bots.find(b => b.name === (tag.bot ?? speaker))
-            return { onPress: () => setPanels([{ kind: 'jobs', bot }]) }
-          }
-          case 'settings': {
-            const kind = SETTINGS_PANELS[tag.page]
-            return kind ? open(kind) : null
-          }
-          case 'plugin':
-          case 'skill':
-            return {
-              onPress: () =>
-                act(async () => {
-                  // Its own card over the list; the list alone when it is not there.
-                  const found = namedPlugin(
-                    pluginRows(await mobileRef.current.rpc<PluginsList>('hexbot.plugins.list')),
-                    tag.kind,
-                    tag.name
-                  )
-                  setPanels([
-                    { kind: 'plugins' },
-                    ...(found
-                      ? [
-                          {
-                            kind: 'plugin' as const,
-                            data: found as unknown as Record<string, unknown>
-                          }
-                        ]
-                      : [])
-                  ])
-                })
-            }
         }
-      },
-    [act, liveChat, mobile.bots, mobile.rooms, openThread, route, theme.text]
+        case 'file':
+          // Only a bot's own chat reads its files.
+          return canOpenTagFile
+            ? {
+                onPress: () =>
+                  showFileRef.current({
+                    id: tag.path,
+                    kind: mediaKind(mimeOf(tag.name), tag.name),
+                    name: tag.name,
+                    path: tag.path
+                  })
+              }
+            : null
+        case 'room': {
+          const wanted = tag.room.trim().toLowerCase()
+          const room =
+            mobile.rooms.find(r => r.id === tag.room) ??
+            mobile.rooms.find(r => r.name.trim().toLowerCase() === wanted)
+          return room ? { onPress: () => act(() => mobileRef.current.openRoom(room)) } : null
+        }
+        case 'jobs': {
+          // The named bot's jobs, or those of the bot that is speaking.
+          const bot = mobile.bots.find(b => b.name === (tag.bot ?? speaker))
+          return { onPress: () => setPanels([{ kind: 'jobs', bot }]) }
+        }
+        case 'settings': {
+          const kind = SETTINGS_PANELS[tag.page]
+          return kind ? open(kind) : null
+        }
+        case 'plugin':
+        case 'skill':
+          return {
+            onPress: () =>
+              act(async () => {
+                // Its own card over the list; the list alone when it is not there.
+                const found = namedPlugin(
+                  pluginRows(await mobileRef.current.rpc<PluginsList>('hexbot.plugins.list')),
+                  tag.kind,
+                  tag.name
+                )
+                setPanels([
+                  { kind: 'plugins' },
+                  ...(found
+                    ? [
+                        {
+                          kind: 'plugin' as const,
+                          data: found as unknown as Record<string, unknown>
+                        }
+                      ]
+                    : [])
+                ])
+              })
+          }
+      }
+    },
+    [act, canOpenTagFile, mobile.bots, mobile.rooms, openThread, theme.text]
   )
   const renderMessageText = useCallback<NonNullable<ChatScreenProps['renderMessageText']>>(
     item =>
       item.text ? (
         <MarkdownText
-          resolveTag={demo ? undefined : tagsFor(item.speaker)}
+          resolveTag={demo ? undefined : resolveTag}
           selectable={Platform.OS === 'web'}
+          speaker={item.speaker}
           text={item.text}
           user={item.role === 'user'}
         />
       ) : null,
-    [demo, tagsFor]
+    [demo, resolveTag]
   )
   // Your latest message in a bot's chat, while the bot is on it or after its turn
   // stopped, with or without its closed error.
@@ -1904,10 +1968,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
             const text = await mobileRef.current.recall(id)
             // The message box belongs to the chat open now; another one keeps its own.
             if (text && openChat.current === from)
-              setDraft(previous => (previous.trim() ? `${text}\n\n${previous}` : text))
+              draftStore.set(previous => (previous.trim() ? `${text}\n\n${previous}` : text))
           })
       ),
-    [act, chatKey, route?.kind, route?.kind === 'section' ? route.bot.display_name : null]
+    [act, chatKey, draftStore, route?.kind, route?.kind === 'section' ? route.bot.display_name : null]
   )
   const approve = useCallback(
     (id: string, choice: ApprovalChoice, answer?: CardAnswer) => {
@@ -1978,149 +2042,63 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const unconfirmed = retry.current?.separate !== undefined ? retry.current : null
   // Reconnecting clears transport errors, but cannot confirm a previous send.
   const sendError = unconfirmed?.error ?? mobile.error
-  const conversation = {
-    items,
-    hasEarlier: mobile.hasEarlier,
-    loadingEarlier: mobile.loadingEarlier,
-    onLoadEarlier: mobile.loadEarlier,
-    onOpenSearch: () => setSearchOpen(true),
-    focus,
-    renderMessageText,
-    loadMedia: route?.kind === 'section' && liveChat ? loadMedia : undefined,
-    busy: mobile.chat.busy,
-    // What the bot does right now, from the step it runs: "Opening Taobao".
-    waiting:
-      mobile.chat.busy && !mobile.chat.streaming
+  const hasStreaming = Boolean(mobile.chat.streaming)
+  const waiting = useMemo(
+    () =>
+      mobile.chat.busy && !hasStreaming
         ? waitingStatus(mobile.chat, handle => {
             const bot = mobile.bots.find(b => b.name.toLowerCase() === handle.toLowerCase())
             return bot ? bot.display_name || bot.name : undefined
           })
         : undefined,
-    onSend: send,
-    comments: route?.kind === 'section' ? chatComments : undefined,
-    onRemoveComment: (id: string) =>
-      commentKey && setChatComments(commentKey, list => list.filter(c => c.id !== id)),
-    onOpenComment: (comment: FileComment) =>
-      comment.path &&
-      setFile({
-        id: `comment-${comment.path}`,
-        kind: mediaKind(mimeOf(comment.name), comment.name),
-        name: comment.name,
-        path: comment.path,
-        // A picture still waiting in the composer is marked up only to send.
-        staged: attachments.some(file => file.path === comment.path)
-      }),
-    // Comments alone don't answer a question the bot is waiting on.
-    holdComments: Boolean(mobile.chat.questions[0]?.questions[0]),
-    draft,
-    onDraftChange: (value: string) => {
-      if (sending.current) sending.current.typing = Boolean(value)
-      if (retry.current?.separate === undefined) retry.current = null
-      setDraft(value)
-    },
-    // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
-    onStop: route?.kind === 'room' ? () => act(mobile.stop) : undefined,
-    attachments,
-    onRemoveAttachment: (id: string) => {
-      if (unconfirmed?.files.includes(id)) mobile.setError(unconfirmed.error)
-      else removeAttachment(id)
-    },
-    onOpenAttachment: route?.kind === 'section' ? openAttachment : undefined,
-    onRetryAttachment: uploadAttachment,
-    onApprove: approve,
-    rpc: mobile.rpc,
-    // The microphone shows once Voice is installed from Plugins and turned on.
-    voice:
-      route && mobile.active && mobile.voiceOn
-        ? {
-            onSetUp: () => setPanels([{ kind: 'voice' }]),
-            rpc: mobile.rpc,
-            scope: `${mobile.active.id}:${route.kind === 'room' ? `room:${route.room.id}` : route.section.id}`
-          }
-        : undefined,
-    onOpenVisual: setVisual,
-    onOpenFile: route?.kind === 'section' && liveChat ? showFile : undefined,
-    onReact: mobile.react,
-    onOpenThread: openThread,
-    onOpenProviders: () => setPanels([{ kind: 'providers' }]),
-    sendDisabledReason: uploading
-      ? 'Sending message'
-      : unconfirmed
-        ? 'Retry or discard the previous message first'
-        : readingDrops.some(read => sameChat(read, chatNow())) ||
-            attachments.some(file => file.status === 'uploading')
-          ? 'Uploading files'
-          : attachments.some(file => file.status === 'failed')
-            ? 'A file did not upload. Retry or remove it'
-            : mobile.loading
-              ? 'Opening conversation'
-              : mobile.connection !== 'connected'
-                ? 'Reconnect to send'
-                : route?.kind === 'section' && route.section.peer_bot
-                  ? 'Conversation between bots'
-                  : route?.kind === 'section' && !mobile.liveSessionId()
-                    ? 'Open this chat to send'
-                    : undefined,
-    error: mobile.chat.error || sendError || stoppedElsewhere?.text || null,
-    // A turn that stopped is explained in the bot's name; anything else, such
-    // as a refused send, is its own heading.
-    errorBot: (() => {
-      if (route?.kind !== 'section' || (sendError && !mobile.chat.error)) return undefined
-      const owner = botByName(route.bot.name) ?? route.bot
-      return stoppedElsewhere ||
-        (mobile.chat.error &&
-          owner.status === 'stopped' &&
-          owner.status_detail?.section_id === route.section.id)
-        ? route.bot.display_name
-        : undefined
-    })(),
-    errorAt:
-      !mobile.chat.error && !sendError && stoppedElsewhere
-        ? toMillis(stoppedElsewhere.since)
-        : undefined,
-    onDismissError: () => {
-      if (unconfirmed && !mobile.chat.error) {
-        confirm('Discard previous message', 'It may already have arrived. Your new draft will stay here.',
-          () => retireSend(unconfirmed, true))
-        return
-      }
-      setClosedOn(mobile.chat.messages.findLast(m => m.role === 'user')?.id ?? null)
-      if (stoppedElsewhere) setClosedSince(stoppedElsewhere.since)
-      act(mobile.dismissError)
-    },
-    recallId,
-    onRecall: recall,
-    onRetry: () => {
-      const pending = retry.current
-      if (
-        pending &&
-        pending.error === sendError &&
-        !mobile.chat.error &&
-        mobile.connection === 'connected' &&
-        !mobile.loading &&
-        !mobile.chat.questions.length &&
-        attachments.every(file => !pending.files.includes(file.id) || file.status === 'ready') &&
-        (pending.separate !== undefined || sameDraft(pending))
-      ) {
-        send(pending.separate ?? draft.trim(), pending.separate !== undefined)
-        return
-      }
-      act(async () => {
-        await mobile.retry()
-        await mobile.syncChat()
-      })
-    },
-    onUnarchive: () =>
-      act(async () => {
-        if (!route) return
-        await mobile.rpc(
-          route.kind === 'section' ? 'hexbot.sections.unarchive' : 'hexbot.rooms.unarchive',
-          { id: route.kind === 'section' ? route.section.id : route.room.id }
-        )
-        await mobile.syncChat()
-        await mobile.refresh()
-      })
-  }
+    [
+      mobile.chat.busy,
+      hasStreaming,
+      mobile.chat.checking,
+      mobile.chat.interim,
+      mobile.chat.startedFresh,
+      mobile.chat.tools,
+      mobile.chat.turnAt,
+      mobile.bots
+    ]
+  )
+  const holdComments = Boolean(mobile.chat.questions[0]?.questions[0])
+  const hasLiveSession = Boolean(mobile.liveSessionId())
+  const sendDisabledReason = uploading
+    ? 'Sending message'
+    : unconfirmed
+      ? 'Retry or discard the previous message first'
+      : readingDrops.some(read => sameChat(read, chatNow())) ||
+          attachments.some(file => file.status === 'uploading')
+        ? 'Uploading files'
+        : attachments.some(file => file.status === 'failed')
+          ? 'A file did not upload. Retry or remove it'
+          : mobile.loading
+            ? 'Opening conversation'
+            : mobile.connection !== 'connected'
+              ? 'Reconnect to send'
+              : route?.kind === 'section' && route.section.peer_bot
+                ? 'Conversation between bots'
+                : route?.kind === 'section' && !hasLiveSession
+                  ? 'Open this chat to send'
+                  : undefined
+  const chatError = mobile.chat.error || sendError || stoppedElsewhere?.text || null
+  // A turn that stopped is explained in the bot's name; anything else, such
+  // as a refused send, is its own heading.
+  const errorBot = (() => {
+    if (route?.kind !== 'section' || (sendError && !mobile.chat.error)) return undefined
+    const owner = botByName(route.bot.name) ?? route.bot
+    return stoppedElsewhere ||
+      (mobile.chat.error &&
+        owner.status === 'stopped' &&
+        owner.status_detail?.section_id === route.section.id)
+      ? route.bot.display_name
+      : undefined
+  })()
+  const errorAt =
+    !mobile.chat.error && !sendError && stoppedElsewhere
+      ? toMillis(stoppedElsewhere.since)
+      : undefined
   const refresh = () => {
     if (demo) return
     setRefreshing(true)
@@ -2215,6 +2193,342 @@ function MobileApp({ children }: { children?: ReactNode }) {
       'room' in target ? mobile.openRoom(target.room) : mobile.openSection(b, target.section)
     )
   }
+  // The sidebar row of the open chat or room.
+  const openChatRow = demo
+    ? botPage && `bot-${botPage}`
+    : route?.kind === 'room'
+      ? `room-${route.room.id}`
+      : route?.kind === 'section'
+        ? purposeOf(route.section, mobile.sections) === 'checkins'
+          ? `checkins-${route.section.id}`
+          : // A thread with another bot is not the bot's own chat.
+            route.section.peer_bot
+            ? null
+            : `bot-${route.bot.name}`
+        : null
+  // Also cancels a chat still opening, so it does not open after you left.
+  const closeChat = () => {
+    if (demo) setBotPage(null)
+    else {
+      mobileRef.current.back()
+      setPanels([])
+    }
+  }
+  /** Shows a chat's row, Settings or Bots & jobs beside the iOS sidebar; null goes back to it. */
+  const select = (key: string | null) => {
+    const row = conversations.find(c => `${c.kind}-${c.id}` === key)
+    if (key && key !== 'settings' && key !== 'library' && !row) return
+    if (selected === 'chat' && key === null && mobileRef.current.hasThreadReturn) {
+      if (uploading) return
+      closeChat()
+      return
+    }
+    if (selected === 'chat' && (key === null || key !== openChatRow)) {
+      // Leaving a chat closes it, as back does; while a file uploads, it
+      // stays. Another chat replaces it, so the column never empties. Explicit
+      // sidebar destinations (Settings, Bots & jobs) leave outright instead of
+      // popping the peer-thread return stack back to the originating chat.
+      if (uploading) return
+      if (row) setPanels([])
+      else if (key === null) closeChat()
+      else if (demo) setBotPage(null)
+      else {
+        mobileRef.current.leave()
+        setPanels([])
+      }
+    }
+    // Pages pushed beside the sidebar belong to what was shown there.
+    const shown = selected === 'chat' ? openChatRow || 'chat' : selected
+    if (key === null || key !== shown) setPanels([])
+    setSelected(row ? 'chat' : (key as 'settings' | 'library' | null))
+    // Until the daemon names the chat, its face loads in the column.
+    setAsked(row && key !== openChatRow ? row : null)
+    if (row && key !== openChatRow) openConversation(row)
+  }
+  const openRoomFromPanel = (room: Room) => {
+    setPanels([])
+    setBotPage(null)
+    act(() => mobile.openRoom(room))
+  }
+  const actions = {
+    attach,
+    closeChat,
+    disconnect: () => {
+      setDemo(false)
+      setBotPage(null)
+      // The next daemon opens on its list, not on this one's Settings.
+      setSelected(null)
+      if (!split && router.canDismiss()) router.dismissAll()
+      void mobile.disconnect()
+    },
+    dismissChatError: () => {
+      if (unconfirmed && !mobile.chat.error) {
+        confirm(
+          'Discard previous message',
+          'It may already have arrived. Your new draft will stay here.',
+          () => retireSend(unconfirmed, true)
+        )
+        return
+      }
+      setClosedOn(mobile.chat.messages.findLast(m => m.role === 'user')?.id ?? null)
+      if (stoppedElsewhere) setClosedSince(stoppedElsewhere.since)
+      act(mobile.dismissError)
+    },
+    markConversationRead,
+    openAttachment,
+    openBotFromLibrary: (id: string) => {
+      const b = botByName(id)
+      if (b && !demo) setPanels([{ kind: 'bot', bot: b }])
+    },
+    openChatSettings: () => {
+      if (uploading || !route) return
+      setPanels([
+        route.kind === 'room' ? { kind: 'room', room: route.room } : { kind: 'bot', bot: route.bot }
+      ])
+    },
+    openComment: (comment: FileComment) => {
+      if (!comment.path) return
+      setFile({
+        id: `comment-${comment.path}`,
+        kind: mediaKind(mimeOf(comment.name), comment.name),
+        name: comment.name,
+        path: comment.path,
+        // A picture still waiting in the composer is marked up only to send.
+        staged: attachments.some(file => file.path === comment.path)
+      })
+    },
+    openConversation,
+    openHome: (c: ConversationSummary) => (split ? select(`${c.kind}-${c.id}`) : openConversation(c)),
+    openLibrary: () => (split ? select('library') : router.navigate('/bots')),
+    openPanelFor,
+    openPulse,
+    openRoomFromPanel,
+    openSettings: () => (split ? select('settings') : router.navigate('/settings')),
+    pinConversation,
+    reconnect,
+    refresh,
+    removeAttachment: (id: string) => {
+      if (unconfirmed?.files.includes(id)) mobile.setError(unconfirmed.error)
+      else removeAttachment(id)
+    },
+    removeComment: (id: string) => {
+      if (commentKey) setChatComments(commentKey, list => list.filter(c => c.id !== id))
+    },
+    renameConversation,
+    retryChat: () => {
+      const pending = retry.current
+      if (
+        pending &&
+        pending.error === sendError &&
+        !mobile.chat.error &&
+        mobile.connection === 'connected' &&
+        !mobile.loading &&
+        !mobile.chat.questions.length &&
+        attachments.every(file => !pending.files.includes(file.id) || file.status === 'ready') &&
+        (pending.separate !== undefined || sameDraft(pending))
+      ) {
+        send(pending.separate ?? draftStore.get().trim(), pending.separate !== undefined)
+        return
+      }
+      act(async () => {
+        await mobile.retry()
+        await mobile.syncChat()
+      })
+    },
+    select,
+    send,
+    unarchive: () =>
+      act(async () => {
+        if (!route) return
+        await mobile.rpc(
+          route.kind === 'section' ? 'hexbot.sections.unarchive' : 'hexbot.rooms.unarchive',
+          { id: route.kind === 'section' ? route.section.id : route.room.id }
+        )
+        await mobile.syncChat()
+        await mobile.refresh()
+      }),
+    uploadAttachment
+  }
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
+  // Stable event delegates so memoized screens and transcript rows do not churn on unrelated updates.
+  const stable = useMemo(
+    () => ({
+      addPrimaryBot: () =>
+        act(async () => {
+          const result = await mobileRef.current
+            .rpc<{ bot: Bot; section: Section }>('hexbot.bots.create_primary', {})
+            .catch(error => {
+              if (!/unknown method|method not found/i.test(String(error))) throw error
+              return mobileRef.current.rpc<{ bot: Bot; section: Section }>('hexbot.bots.create', {
+                name: 'hexbot',
+                display_name: 'HexBot'
+              })
+            })
+          await mobileRef.current.refresh()
+          await mobileRef.current.openSection(result.bot, result.section)
+          // HexBot greets the user and says what it does, as it does on the web.
+          await mobileRef.current
+            .rpc('hexbot.bots.introduce', {
+              name: result.bot.name,
+              section: result.section.id
+            })
+            .catch(() => undefined)
+        }),
+      attach: (source: AttachSource | DataTransfer) => act(() => actionsRef.current.attach(source)),
+      closeChat: () => actionsRef.current.closeChat(),
+      disconnect: () => actionsRef.current.disconnect(),
+      dismissAppError: () => mobileRef.current.setError(null),
+      dismissChatError: () => actionsRef.current.dismissChatError(),
+      draftChange: (value: string) => {
+        if (sending.current) sending.current.typing = Boolean(value)
+        if (retry.current?.separate === undefined) retry.current = null
+        draftStore.set(value)
+      },
+      keepPanels: (count: number) =>
+        setPanels(stack => (stack.length > count ? stack.slice(0, count) : stack)),
+      loadEarlier: () => mobileRef.current.loadEarlier(),
+      loadTools: async () => {
+        const currentRoute = mobileRef.current.route
+        if (currentRoute?.kind !== 'section') return { plugins: [], skills: [] }
+        const bot = currentRoute.bot.name
+        const [plugins, { skills }] = await Promise.all([
+          mobileRef.current.rpc<PluginsList>('hexbot.plugins.list'),
+          mobileRef.current.rpc<{ skills: SkillInfo[] }>('hexbot.skills.list', { bot })
+        ])
+        return composerTools(bot, plugins, skills)
+      },
+      markConversationRead: (c: ConversationSummary) => actionsRef.current.markConversationRead(c),
+      newBot: () => setPanels([{ kind: 'bot-create' }]),
+      newRoom: () => setPanels([{ kind: 'room-create' }]),
+      openArea: (key: DaemonArea['key']) => setPanels([{ kind: key }]),
+      openAttachment: (id: string) => actionsRef.current.openAttachment(id),
+      openBotFromLibrary: (id: string) => actionsRef.current.openBotFromLibrary(id),
+      openChatSettings: () => actionsRef.current.openChatSettings(),
+      openComment: (comment: FileComment) => actionsRef.current.openComment(comment),
+      openComputer: () => setComputerOpen(true),
+      openFiles: () => setFilesOpen(true),
+      openHome: (c: ConversationSummary) => actionsRef.current.openHome(c),
+      openJobs: () => setPanels([{ kind: 'jobs' }]),
+      openLibrary: () => actionsRef.current.openLibrary(),
+      openPanelFor: (c: ConversationSummary) => actionsRef.current.openPanelFor(c),
+      openProviders: () => setPanels([{ kind: 'providers' }]),
+      openPulse: (id: string) => actionsRef.current.openPulse(id),
+      openRoomFromPanel: (room: Room) => actionsRef.current.openRoomFromPanel(room),
+      openRooms: () => setPanels([{ kind: 'rooms' }]),
+      openSearch: () => setSearchOpen(true),
+      openSettings: () => actionsRef.current.openSettings(),
+      openSwitcher: () => setSwitcherOpen(true),
+      openVoiceSetup: () => setPanels([{ kind: 'voice' }]),
+      pairAgain: () => setAddDaemon(true),
+      pinConversation: (c: ConversationSummary, pinned: boolean) =>
+        actionsRef.current.pinConversation(c, pinned),
+      reconnect: () => actionsRef.current.reconnect(),
+      refresh: () => actionsRef.current.refresh(),
+      removeAttachment: (id: string) => actionsRef.current.removeAttachment(id),
+      removeComment: (id: string) => actionsRef.current.removeComment(id),
+      renameConversation: (c: ConversationSummary, name: string) =>
+        actionsRef.current.renameConversation(c, name),
+      retryAttachment: (id: string) => actionsRef.current.uploadAttachment(id),
+      retryChat: () => actionsRef.current.retryChat(),
+      select: (key: string | null) => actionsRef.current.select(key),
+      send: (text: string) => actionsRef.current.send(text),
+      stopRoom: () => act(mobileRef.current.stop),
+      unarchive: () => actionsRef.current.unarchive()
+    }),
+    [act, draftStore]
+  )
+  const voiceScope =
+    route && mobile.active && mobile.voiceOn
+      ? `${mobile.active.id}:${route.kind === 'room' ? `room:${route.room.id}` : route.section.id}`
+      : null
+  // The microphone shows once Voice is installed from Plugins and turned on.
+  const voice = useMemo(
+    () => (voiceScope ? { onSetUp: stable.openVoiceSetup, rpc: mobile.rpc, scope: voiceScope } : undefined),
+    [voiceScope, stable, mobile.rpc]
+  )
+  const isSectionRoute = route?.kind === 'section'
+  const isRoomRoute = route?.kind === 'room'
+  const sectionMedia = isSectionRoute && liveChat ? loadMedia : undefined
+  const sectionOpenFile = isSectionRoute && liveChat ? openFile : undefined
+  const sectionComments = isSectionRoute ? chatComments : undefined
+  const sectionOpenAttachment = isSectionRoute ? stable.openAttachment : undefined
+  const roomStop = isRoomRoute ? stable.stopRoom : undefined
+  const conversation = useMemo(
+    () => ({
+      items,
+      hasEarlier: mobile.hasEarlier,
+      loadingEarlier: mobile.loadingEarlier,
+      onLoadEarlier: stable.loadEarlier,
+      onOpenSearch: stable.openSearch,
+      focus,
+      renderMessageText,
+      loadMedia: sectionMedia,
+      busy: mobile.chat.busy,
+      // What the bot does right now, from the step it runs: "Opening Taobao".
+      waiting,
+      onSend: stable.send,
+      comments: sectionComments,
+      onRemoveComment: stable.removeComment,
+      onOpenComment: stable.openComment,
+      // Comments alone don't answer a question the bot is waiting on.
+      holdComments,
+      draftStore,
+      onDraftChange: stable.draftChange,
+      // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
+      onStop: roomStop,
+      attachments,
+      onRemoveAttachment: stable.removeAttachment,
+      onOpenAttachment: sectionOpenAttachment,
+      onRetryAttachment: stable.retryAttachment,
+      onApprove: approve,
+      rpc: mobile.rpc,
+      voice,
+      onOpenVisual: setVisual,
+      onOpenFile: sectionOpenFile,
+      onReact: mobile.react,
+      onOpenThread: openThread,
+      onOpenProviders: stable.openProviders,
+      sendDisabledReason,
+      error: chatError,
+      errorBot,
+      errorAt,
+      onDismissError: stable.dismissChatError,
+      recallId,
+      onRecall: recall,
+      onRetry: stable.retryChat,
+      onUnarchive: stable.unarchive
+    }),
+    [
+      items,
+      mobile.hasEarlier,
+      mobile.loadingEarlier,
+      stable,
+      focus,
+      renderMessageText,
+      sectionMedia,
+      mobile.chat.busy,
+      waiting,
+      sectionComments,
+      holdComments,
+      draftStore,
+      roomStop,
+      attachments,
+      sectionOpenAttachment,
+      approve,
+      mobile.rpc,
+      voice,
+      sectionOpenFile,
+      mobile.react,
+      openThread,
+      sendDisabledReason,
+      chatError,
+      errorBot,
+      errorAt,
+      recallId,
+      recall
+    ]
+  )
   const demoBot = demo && botPage ? DEMO_BOTS.find(b => b.id === botPage) : undefined
   const connection =
     !demo && (!mobile.active || addDaemon) ? (
@@ -2252,110 +2566,147 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 : null
         }
         error={mobile.error}
-        onDismissError={() => mobile.setError(null)}
+        onDismissError={stable.dismissAppError}
       />
     ) : null
-  const chatStatus = () => {
-    if (route?.kind !== 'section') return
+  const chatStatusValue = (() => {
+    if (route?.kind !== 'section') return undefined
     const bot = botByName(route.bot.name) ?? route.bot
-    if (stoppedIn(bot, route.section)) return 'stopped'
+    if (stoppedIn(bot, route.section)) return 'stopped' as const
     if (mobile.chat.questions.length || mobile.chat.approvals.some(card => !card.decision))
-      return 'needs_you'
-    return bot.status_detail?.section_id === route.section.id ? bot.status : 'idle'
-  }
-  const chat = demoBot ? (
-    <ChatScreen
-      title={demoBot.name}
-      face={{ name: demoBot.name }}
-      items={DEMO_ITEMS}
-      onSend={() => {}}
-      onApprove={() => {}}
-      sendDisabledReason="Connect a daemon to chat"
-    />
-  ) : route?.kind === 'section' && !demo ? (
-    <ChatScreen
-      {...conversation}
-      title={route.bot.display_name}
-      subtitle={
-        purposeOf(route.section, mobile.sections) === 'checkins'
-          ? 'Check-ins'
-          : route.section.peer_bot
-            ? `With ${botByName(route.section.peer_bot)?.display_name ?? route.section.peer_bot}`
-            : null
-      }
-      face={chatFace}
-      emotion={emotion}
-      status={chatStatus()}
-      opening={mobile.opening}
-      intro={
+      return 'needs_you' as const
+    return bot.status_detail?.section_id === route.section.id ? bot.status : ('idle' as const)
+  })()
+  const sectionBot = route?.kind === 'section' ? route.bot : null
+  const sectionRecord = route?.kind === 'section' ? route.section : null
+  const sectionSubtitle = sectionRecord
+    ? purposeOf(sectionRecord, mobile.sections) === 'checkins'
+      ? 'Check-ins'
+      : sectionRecord.peer_bot
+        ? `With ${botByName(sectionRecord.peer_bot)?.display_name ?? sectionRecord.peer_bot}`
+        : null
+    : null
+  const chatIntro = useMemo(
+    () =>
+      sectionBot ? (
         <View style={{ alignItems: 'center', gap: 4, maxWidth: 320 }}>
-          {route.bot.description ? (
+          {sectionBot.description ? (
             <Text align="center" tone="muted" variant="callout">
-              {route.bot.description}
+              {sectionBot.description}
             </Text>
           ) : null}
           <ModelSummary
             models={mobile.models}
             testID="chat-intro-model"
             value={{
-              provider: route.bot.provider ?? '',
-              model: route.bot.model ?? '',
-              reasoning: route.bot.reasoning_effort ?? ''
+              provider: sectionBot.provider ?? '',
+              model: sectionBot.model ?? '',
+              reasoning: sectionBot.reasoning_effort ?? ''
             }}
           />
         </View>
-      }
-      notice={
-        // The bot's provider is gone: ask for a new model before the next message.
-        !route.section.peer_bot && providerGone(route.bot) ? (
-          <ProviderGoneCard bot={route.bot} models={mobile.models} rpc={mobile.rpc} />
-        ) : undefined
-      }
-      onAttach={liveChat ? source => act(() => attach(source)) : undefined}
-      loadTools={async () => {
-        const bot = route.bot.name
-        const [plugins, { skills }] = await Promise.all([
-          mobile.rpc<PluginsList>('hexbot.plugins.list'),
-          mobile.rpc<{ skills: SkillInfo[] }>('hexbot.skills.list', { bot })
-        ])
-        return composerTools(bot, plugins, skills)
-      }}
-      onOpenComputer={
-        offersComputer(mobile.computersListed, route.bot) ? () => setComputerOpen(true) : undefined
-      }
-      onOpenFiles={liveChat ? () => setFilesOpen(true) : undefined}
-      computerLive={!!mobile.computer?.actor || mobile.computer?.control === 'user'}
-      onOpenSettings={() => {
-        if (!uploading) setPanels([{ kind: 'bot', bot: route.bot }])
-      }}
-      archived={!!route.section.archived_at}
-    />
-  ) : route?.kind === 'room' && !demo ? (
-    <ChatScreen
-      {...conversation}
-      title={route.room.name}
-      subtitle={(() => {
-        const names = membersOf(route.room).map(m => m.name)
-        if (route.room.discord) return names.length ? `${names.join(', ')} in Discord` : null
-        return names.length ? `${names.join(', ')} and you` : null
-      })()}
-      members={membersOf(route.room)}
-      discord={!!route.room.discord}
-      archived={!!route.room.archived_at}
-      elsewhere={
-        route.room.discord
-          ? {
-              text: 'This room is in Discord. Reply there.',
-              actionLabel: 'Open in Discord',
-              onAction: () => void Linking.openURL(route.room.discord!.url)
-            }
-          : null
-      }
-      onOpenSettings={() => {
-        if (!uploading) setPanels([{ kind: 'room', room: route.room }])
-      }}
-    />
-  ) : null
+      ) : undefined,
+    [sectionBot, mobile.models]
+  )
+  const chatNotice = useMemo(
+    () =>
+      // The bot's provider is gone: ask for a new model before the next message.
+      sectionBot && sectionRecord && !sectionRecord.peer_bot && providerGone(sectionBot) ? (
+        <ProviderGoneCard bot={sectionBot} models={mobile.models} rpc={mobile.rpc} />
+      ) : undefined,
+    [sectionBot, sectionRecord, mobile.models, mobile.rpc]
+  )
+  const offersChatComputer = Boolean(sectionBot && offersComputer(mobile.computersListed, sectionBot))
+  const computerLive = Boolean(mobile.computer?.actor || mobile.computer?.control === 'user')
+  const sectionArchived = Boolean(sectionRecord?.archived_at)
+  const roomRecord = route?.kind === 'room' ? route.room : null
+  const roomMembers = useMemo(
+    () => (roomRecord ? roomMembersOf(roomRecord, mobile.bots) : undefined),
+    [roomRecord, mobile.bots]
+  )
+  const roomSubtitle = useMemo(() => {
+    if (!roomRecord || !roomMembers) return null
+    const names = roomMembers.map(m => m.name)
+    if (roomRecord.discord) return names.length ? `${names.join(', ')} in Discord` : null
+    return names.length ? `${names.join(', ')} and you` : null
+  }, [roomRecord, roomMembers])
+  const roomDiscordUrl = roomRecord?.discord?.url ?? null
+  const roomElsewhere = useMemo(
+    () =>
+      roomDiscordUrl
+        ? {
+            text: 'This room is in Discord. Reply there.',
+            actionLabel: 'Open in Discord',
+            onAction: () => void Linking.openURL(roomDiscordUrl)
+          }
+        : null,
+    [roomDiscordUrl]
+  )
+  const chat = useMemo(
+    () =>
+      demoBot ? (
+        <ChatScreen
+          title={demoBot.name}
+          face={{ name: demoBot.name }}
+          items={DEMO_ITEMS}
+          onSend={() => {}}
+          onApprove={() => {}}
+          sendDisabledReason="Connect a daemon to chat"
+        />
+      ) : sectionBot && !demo ? (
+        <ChatScreen
+          {...conversation}
+          title={sectionBot.display_name}
+          subtitle={sectionSubtitle}
+          face={chatFace}
+          emotion={emotion}
+          status={chatStatusValue}
+          opening={mobile.opening}
+          intro={chatIntro}
+          notice={chatNotice}
+          onAttach={liveChat ? stable.attach : undefined}
+          loadTools={stable.loadTools}
+          onOpenComputer={offersChatComputer ? stable.openComputer : undefined}
+          onOpenFiles={liveChat ? stable.openFiles : undefined}
+          computerLive={computerLive}
+          onOpenSettings={stable.openChatSettings}
+          archived={sectionArchived}
+        />
+      ) : roomRecord && !demo ? (
+        <ChatScreen
+          {...conversation}
+          title={roomRecord.name}
+          subtitle={roomSubtitle}
+          members={roomMembers}
+          discord={!!roomRecord.discord}
+          archived={!!roomRecord.archived_at}
+          elsewhere={roomElsewhere}
+          onOpenSettings={stable.openChatSettings}
+        />
+      ) : null,
+    [
+      demoBot,
+      sectionBot,
+      demo,
+      conversation,
+      sectionSubtitle,
+      chatFace,
+      emotion,
+      chatStatusValue,
+      mobile.opening,
+      chatIntro,
+      chatNotice,
+      liveChat,
+      stable,
+      offersChatComputer,
+      computerLive,
+      sectionArchived,
+      roomRecord,
+      roomSubtitle,
+      roomMembers,
+      roomElsewhere
+    ]
+  )
   // What this phone shares, and its usage data switch, for Devices and Privacy.
   const phoneShares =
     canSharePhone() && !demo
@@ -2409,204 +2760,164 @@ function MobileApp({ children }: { children?: ReactNode }) {
         }
       : undefined
   const phoneUsage = usage.available ? usage : undefined
-  const settingsScreen = (
-    <SettingsScreen
-      daemon={daemon}
-      error={mobile.error}
-      onDismissError={() => mobile.setError(null)}
-      user={mobile.user ? { name: mobile.user.display_name } : null}
-      onSwitchDaemon={() => setSwitcherOpen(true)}
-      groups={settingsGroups}
-      onOpenArea={key => setPanels([{ kind: key }])}
-      onReconnect={reconnect}
-      onPairAgain={() => setAddDaemon(true)}
-      onDisconnect={() => {
-        setDemo(false)
-        setBotPage(null)
-        // The next daemon opens on its list, not on this one's Settings.
-        setSelected(null)
-        if (!split && router.canDismiss()) router.dismissAll()
-        void mobile.disconnect()
-      }}
-      refreshing={refreshing}
-      onRefresh={demo ? undefined : refresh}
-    />
+  const userDisplayName = mobile.user?.display_name
+  const hasUser = Boolean(mobile.user)
+  const displayUser = useMemo(
+    () => (hasUser ? { name: userDisplayName! } : null),
+    [hasUser, userDisplayName]
   )
-  const libraryScreen = (
-    <LibraryScreen
-      bots={demo ? DEMO_BOTS : bots}
-      onOpenBot={id => {
-        const b = botByName(id)
-        if (b && !demo) setPanels([{ kind: 'bot', bot: b }])
-      }}
-      onNewBot={demo ? undefined : () => setPanels([{ kind: 'bot-create' }])}
-      onOpenJobs={demo ? undefined : () => setPanels([{ kind: 'jobs' }])}
-      onOpenRooms={demo ? undefined : () => setPanels([{ kind: 'rooms' }])}
-      archivedRooms={mobile.rooms.filter(r => r.archived_at).length}
-    />
+  const settingsScreen = useMemo(
+    () => (
+      <SettingsScreen
+        daemon={daemon}
+        error={mobile.error}
+        onDismissError={stable.dismissAppError}
+        user={displayUser}
+        onSwitchDaemon={stable.openSwitcher}
+        groups={settingsGroups}
+        onOpenArea={stable.openArea}
+        onReconnect={stable.reconnect}
+        onPairAgain={stable.pairAgain}
+        onDisconnect={stable.disconnect}
+        refreshing={refreshing}
+        onRefresh={demo ? undefined : stable.refresh}
+      />
+    ),
+    [daemon, mobile.error, stable, displayUser, settingsGroups, refreshing, demo]
   )
-  // The sidebar row of the open chat or room.
-  const openChatRow = demo
-    ? botPage && `bot-${botPage}`
-    : route?.kind === 'room'
-      ? `room-${route.room.id}`
-      : route?.kind === 'section'
-        ? purposeOf(route.section, mobile.sections) === 'checkins'
-          ? `checkins-${route.section.id}`
-          : // A thread with another bot is not the bot's own chat.
-            route.section.peer_bot
-            ? null
-            : `bot-${route.bot.name}`
-        : null
+  const archivedRoomsCount = useMemo(
+    () => mobile.rooms.filter(r => r.archived_at).length,
+    [mobile.rooms]
+  )
+  const libraryScreen = useMemo(
+    () => (
+      <LibraryScreen
+        bots={demo ? DEMO_BOTS : bots}
+        onOpenBot={stable.openBotFromLibrary}
+        onNewBot={demo ? undefined : stable.newBot}
+        onOpenJobs={demo ? undefined : stable.openJobs}
+        onOpenRooms={demo ? undefined : stable.openRooms}
+        archivedRooms={archivedRoomsCount}
+      />
+    ),
+    [demo, bots, stable, archivedRoomsCount]
+  )
   // A chat tapped beside the list, while the daemon names it: its face
   // loading, as an open chat shows while its history arrives, in place of
   // the chat open before it.
   const askedRow = asked && `${asked.kind}-${asked.id}`
-  const opening =
-    asked && askedRow !== openChatRow && !demo ? (
-      <ChatScreen
-        key={`${asked.kind}-${asked.id}`}
-        title={asked.name}
-        face={asked.face}
-        items={[]}
-        opening
-        onSend={() => {}}
-        onApprove={() => {}}
-        sendDisabledReason="Opening conversation"
-        // What you type here becomes the chat's draft once it opens.
-        draft={early?.row === askedRow ? early.text : ''}
-        onDraftChange={text => askedRow && setEarly({ row: askedRow, text })}
-        error={mobile.error}
-        onDismissError={() => mobile.setError(null)}
-        onRetry={() => openConversation(asked)}
-      />
-    ) : null
+  const askedRowRef = useRef(askedRow)
+  askedRowRef.current = askedRow
+  useEffect(() => {
+    const typed = earlyRef.current
+    earlyStore.set(typed && typed.row === askedRow ? typed.text : '')
+  }, [askedRow, earlyStore])
+  const onEarlyDraftChange = useCallback(
+    (text: string) => {
+      if (askedRowRef.current) earlyRef.current = { row: askedRowRef.current, text }
+      earlyStore.set(text)
+    },
+    [earlyStore]
+  )
+  const opening = useMemo(
+    () =>
+      asked && askedRow !== openChatRow && !demo ? (
+        <ChatScreen
+          key={`${asked.kind}-${asked.id}`}
+          title={asked.name}
+          face={asked.face}
+          items={EMPTY_ITEMS}
+          opening
+          onSend={() => {}}
+          onApprove={() => {}}
+          sendDisabledReason="Opening conversation"
+          // What you type here becomes the chat's draft once it opens.
+          draftStore={earlyStore}
+          onDraftChange={onEarlyDraftChange}
+          error={mobile.error}
+          onDismissError={stable.dismissAppError}
+          onRetry={() => actionsRef.current.openConversation(asked)}
+        />
+      ) : null,
+    [asked, askedRow, openChatRow, demo, earlyStore, onEarlyDraftChange, mobile.error, stable]
+  )
   const column = demoBot ? chat : opening || (route && !demo ? chat : null)
   // A profile or settings page over the chat, or another chat opening in its
   // place: what lands in it is not seen yet.
   const { setChatCovered } = mobile
   const covered = panels.length > 0 || !!opening
   useEffect(() => setChatCovered(covered), [covered, setChatCovered])
-  // Also cancels a chat still opening, so it does not open after you left.
-  const closeChat = () => {
-    if (demo) setBotPage(null)
-    else {
-      mobileRef.current.back()
-      setPanels([])
-    }
-  }
-  /** Shows a chat's row, Settings or Bots & jobs beside the iOS sidebar; null goes back to it. */
-  const select = (key: string | null) => {
-    const row = conversations.find(c => `${c.kind}-${c.id}` === key)
-    if (key && key !== 'settings' && key !== 'library' && !row) return
-    if (selected === 'chat' && key === null && mobileRef.current.hasThreadReturn) {
-      if (uploading) return
-      closeChat()
-      return
-    }
-    if (selected === 'chat' && (key === null || key !== openChatRow)) {
-      // Leaving a chat closes it, as back does; while a file uploads, it
-      // stays. Another chat replaces it, so the column never empties. Explicit
-      // sidebar destinations (Settings, Bots & jobs) leave outright instead of
-      // popping the peer-thread return stack back to the originating chat.
-      if (uploading) return
-      if (row) setPanels([])
-      else if (key === null) closeChat()
-      else if (demo) setBotPage(null)
-      else {
-        mobileRef.current.leave()
-        setPanels([])
-      }
-    }
-    // Pages pushed beside the sidebar belong to what was shown there.
-    const shown = selected === 'chat' ? openChatRow || 'chat' : selected
-    if (key === null || key !== shown) setPanels([])
-    setSelected(row ? 'chat' : (key as 'settings' | 'library' | null))
-    // Until the daemon names the chat, its face loads in the column.
-    setAsked(row && key !== openChatRow ? row : null)
-    if (row && key !== openChatRow) openConversation(row)
-  }
-  const openRoomFromPanel = (room: Room) => {
-    setPanels([])
-    setBotPage(null)
-    act(() => mobile.openRoom(room))
-  }
-  const homeProps: HomeScreenProps = {
-    error: mobile.error,
-    onDismissError: () => mobile.setError(null),
-    conversations,
-    // Beside the list where there is room; elsewhere the chat route opens.
-    onOpen: split ? c => select(`${c.kind}-${c.id}`) : openConversation,
-    onSettings: demo ? undefined : openPanelFor,
-    // A daemon from before pins sends no pinned_at and can't pin.
-    onPin: demo || mobile.bots.every(b => b.pinned_at === undefined) ? undefined : pinConversation,
-    onMarkRead: demo ? undefined : markConversationRead,
-    onRename: demo ? undefined : renameConversation,
-    waiting: demo ? [] : waitingElsewhere,
-    onOpenPulse: openPulse,
-    onNewBot: demo ? undefined : () => setPanels([{ kind: 'bot-create' }]),
-    onNewRoom: demo ? undefined : () => setPanels([{ kind: 'room-create' }]),
-    notificationsPrompt: demo ? null : notificationsPrompt,
-    primaryChoice:
+  const canPin = !demo && !mobile.bots.every(b => b.pinned_at === undefined)
+  const showPrimaryChoice =
+    !demo &&
+    mobile.connection === 'connected' &&
+    Boolean(mobile.info) &&
+    mobile.bots.every(b => b.primary === false)
+  const hasHexbotName = mobile.bots.some(b => b.name === 'hexbot')
+  const primaryChoice = useMemo(
+    () =>
       // A daemon from before the primary bot leaves `primary` out; an
       // empty one is offered HexBot too, falling back on older daemons.
       // Only a list loaded from the daemon counts: offline, it is just empty.
-      !demo &&
-      mobile.connection === 'connected' &&
-      mobile.info &&
-      mobile.bots.every(b => b.primary === false)
-        ? {
-            onAdd: mobile.bots.some(b => b.name === 'hexbot')
-              ? undefined
-              : () =>
-                  act(async () => {
-                    const result = await mobile
-                      .rpc<{ bot: Bot; section: Section }>('hexbot.bots.create_primary', {})
-                      .catch(error => {
-                        if (!/unknown method|method not found/i.test(String(error))) throw error
-                        return mobile.rpc<{ bot: Bot; section: Section }>('hexbot.bots.create', {
-                          name: 'hexbot',
-                          display_name: 'HexBot'
-                        })
-                      })
-                    await mobile.refresh()
-                    await mobile.openSection(result.bot, result.section)
-                    // HexBot greets the user and says what it does, as it does on the web.
-                    await mobile
-                      .rpc('hexbot.bots.introduce', {
-                        name: result.bot.name,
-                        section: result.section.id
-                      })
-                      .catch(() => undefined)
-                  })
-          }
-        : null,
-    daemon,
-    user: mobile.user ? { name: mobile.user.display_name } : null,
-    // Beside the list where there is room; pushed on the stack elsewhere.
-    onOpenSettings: () => (split ? select('settings') : router.navigate('/settings')),
-    onOpenLibrary: () => (split ? select('library') : router.navigate('/bots')),
-    onSwitchDaemon: saved.length > 1 ? () => setSwitcherOpen(true) : undefined,
-    selected: selected === 'chat' ? (opening && askedRow) || openChatRow || null : selected,
-    onReconnect: reconnect,
-    refreshing,
-    onRefresh: demo ? undefined : refresh,
-    loading: !demo && !mobile.info && mobile.connection === 'connecting'
-  }
-  const screens: AppScreens = {
-    homeProps,
-    chatProps: column?.props ?? null,
-    selected: selected === 'chat' ? openChatRow || 'chat' : selected,
-    select,
-    chat: column,
-    settings: settingsScreen,
-    library: libraryScreen,
-    onChatClosed: closeChat,
-    hasThreadReturn: mobile.hasThreadReturn,
-    uploading: !!uploading,
-    panels,
-    renderPanel: (index, frame) =>
-      panels[index] ? (
+      showPrimaryChoice ? { onAdd: hasHexbotName ? undefined : stable.addPrimaryBot } : null,
+    [showPrimaryChoice, hasHexbotName, stable]
+  )
+  const canSwitchDaemon = saved.length > 1
+  const homeSelected = selected === 'chat' ? (opening && askedRow) || openChatRow || null : selected
+  const homeLoading = !demo && !mobile.info && mobile.connection === 'connecting'
+  const homeProps = useMemo<HomeScreenProps>(
+    () => ({
+      error: mobile.error,
+      onDismissError: stable.dismissAppError,
+      conversations,
+      // Beside the list where there is room; elsewhere the chat route opens.
+      onOpen: stable.openHome,
+      onSettings: demo ? undefined : stable.openPanelFor,
+      // A daemon from before pins sends no pinned_at and can't pin.
+      onPin: canPin ? stable.pinConversation : undefined,
+      onMarkRead: demo ? undefined : stable.markConversationRead,
+      onRename: demo ? undefined : stable.renameConversation,
+      waiting: demo ? EMPTY_BOTS : waitingElsewhere,
+      onOpenPulse: stable.openPulse,
+      onNewBot: demo ? undefined : stable.newBot,
+      onNewRoom: demo ? undefined : stable.newRoom,
+      notificationsPrompt: demo ? null : notificationsPrompt,
+      primaryChoice,
+      daemon,
+      user: displayUser,
+      // Beside the list where there is room; pushed on the stack elsewhere.
+      onOpenSettings: stable.openSettings,
+      onOpenLibrary: stable.openLibrary,
+      onSwitchDaemon: canSwitchDaemon ? stable.openSwitcher : undefined,
+      selected: homeSelected,
+      onReconnect: stable.reconnect,
+      refreshing,
+      onRefresh: demo ? undefined : stable.refresh,
+      loading: homeLoading
+    }),
+    [
+      mobile.error,
+      stable,
+      conversations,
+      demo,
+      canPin,
+      waitingElsewhere,
+      notificationsPrompt,
+      primaryChoice,
+      daemon,
+      displayUser,
+      canSwitchDaemon,
+      homeSelected,
+      refreshing,
+      homeLoading
+    ]
+  )
+  const panelMobile = panels.length > 0 ? mobile : null
+  const panelPhoneShares = panels.length > 0 ? phoneShares : undefined
+  const panelPhoneUsage = panels.length > 0 ? phoneUsage : undefined
+  const renderPanel = useCallback<AppScreens['renderPanel']>(
+    (index, frame) =>
+      panels[index] && panelMobile ? (
         <Management
           panel={panels[index]}
           frame={frame}
@@ -2614,14 +2925,44 @@ function MobileApp({ children }: { children?: ReactNode }) {
           onClose={() => setPanels([])}
           onBack={() => setPanels(stack => stack.slice(0, index))}
           onNavigate={navigate}
-          mobile={mobile}
-          onOpenRoom={openRoomFromPanel}
-          phoneShares={phoneShares}
-          phoneUsage={phoneUsage}
+          mobile={panelMobile}
+          onOpenRoom={stable.openRoomFromPanel}
+          phoneShares={panelPhoneShares}
+          phoneUsage={panelPhoneUsage}
         />
       ) : null,
-    keepPanels: count => setPanels(stack => (stack.length > count ? stack.slice(0, count) : stack))
-  }
+    [panels, panelMobile, stable, panelPhoneShares, panelPhoneUsage]
+  )
+  const screensSelected = selected === 'chat' ? openChatRow || 'chat' : selected
+  const screens = useMemo<AppScreens>(
+    () => ({
+      homeProps,
+      chatProps: column?.props ?? null,
+      selected: screensSelected,
+      select: stable.select,
+      chat: column,
+      settings: settingsScreen,
+      library: libraryScreen,
+      onChatClosed: stable.closeChat,
+      hasThreadReturn: mobile.hasThreadReturn,
+      uploading: !!uploading,
+      panels,
+      renderPanel,
+      keepPanels: stable.keepPanels
+    }),
+    [
+      homeProps,
+      column,
+      screensSelected,
+      stable,
+      settingsScreen,
+      libraryScreen,
+      mobile.hasThreadReturn,
+      uploading,
+      panels,
+      renderPanel
+    ]
+  )
   return (
     <Screens.Provider value={screens}>
       <LayerRoot>
@@ -2717,7 +3058,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             close={() => setResource(null)}
             insert={hint => {
               if (resource.chat === mobile.liveSessionId())
-                setDraft(previous => (previous.trim() ? previous.trimEnd() + ' ' : '') + hint)
+                draftStore.set(previous => (previous.trim() ? previous.trimEnd() + ' ' : '') + hint)
               setResource(null)
             }}
           />
@@ -2936,7 +3277,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                     question.questionId,
                     encodeAnswer(question.multiSelect, questionChoices, questionAnswer)
                   )
-                  if (draft.trim() === questionAnswer.trim()) setDraft('')
+                  if (draftStore.get().trim() === questionAnswer.trim()) draftStore.set('')
                   setQuestion(null)
                   setQuestionAnswer('')
                   setQuestionChoices([])
