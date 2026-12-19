@@ -967,3 +967,34 @@ test('the scan reads a bounded number of entries, so a huge flat folder makes it
   for (let i = 140; i < 150; i++) writeFileSync(join(work, 'flat', String(i)), '');
   assert.equal(workspaceProtected([work], 3).exhausted, true);
 });
+
+test('cached workspace scans invalidate immediately on new secrets, git config edits, and dangling ancestor .git targets', async t => {
+  const {realpathSync} = await import('node:fs');
+  const {workspaceProtected} = await import('./isolation.ts');
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-cache-inv-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const workSecrets = join(base, 'secrets'), sub = join(workSecrets, 'sub');
+  const workConfig = join(base, 'config');
+  const nested = join(base, 'nested'), child = join(nested, 'child'), futureGit = join(nested, 'future-git');
+  mkdirSync(sub, {recursive:true});
+  mkdirSync(join(workConfig, '.git/hooks'), {recursive:true});
+  mkdirSync(join(workConfig, 'custom-hooks'), {recursive:true});
+  writeFileSync(join(workConfig, '.git/config'), '[core]\n\tbare = false\n');
+  mkdirSync(child, {recursive:true});
+  symlinkSync(futureGit, join(nested, '.git'));
+  // Settle once past the racy-mtime window so all three workspaces populate the cache independently.
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(workspaceProtected([workSecrets]).secrets, []);
+  assert.ok(!workspaceProtected([workConfig]).git.includes(join(workConfig, 'custom-hooks')));
+  assert.deepEqual(workspaceProtected([child]).git, []);
+  // A newly created secret file invalidates the cached scan immediately.
+  writeFileSync(join(sub, '.env'), 'SECRET=1\n');
+  assert.ok(workspaceProtected([workSecrets]).secrets.includes(join(sub, '.env')));
+  // An in-place .git/config edit invalidates the cached hooksPath immediately.
+  writeFileSync(join(workConfig, '.git/config'), '[core]\n\tbare = false\n\thooksPath = custom-hooks\n');
+  assert.ok(workspaceProtected([workConfig]).git.includes(join(workConfig, 'custom-hooks')));
+  // A dangling ancestor .git symlink whose target is created later invalidates immediately.
+  mkdirSync(join(futureGit, 'hooks'), {recursive:true});
+  writeFileSync(join(futureGit, 'config'), '[core]\n\thooksPath = child/evil-hooks\n');
+  assert.ok(workspaceProtected([child]).git.includes(join(child, 'evil-hooks')));
+});

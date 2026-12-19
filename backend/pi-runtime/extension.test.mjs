@@ -1865,3 +1865,94 @@ test('Pi never sees a saved key, not in updates, its spool file or a long result
   assert.equal(all.includes(key), false);
   assert.equal(all.includes(`line 3999 ${HIDDEN}`), true);
 });
+test('pending write calls re-scan when a sibling call gates, prompts, or runs concurrently', async t => {
+  // 1. Sibling prompt mutating .git/config between gate(write) and execute(write).
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-epoch-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file', 'terminal'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w1'), undefined);
+    const select = f.ctx.ui.select;
+    f.ctx.ui.select = async (title, options) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return select(title, options);
+    };
+    assert.equal((await f.gate('bash', {command:'echo hi', full_access:true, reason:'test'}, 'b1'))?.block, true);
+    await assert.rejects(f.tools.write.execute('w1', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  // 2. In-flight bash execution mutating .git/config while a concurrent write gates and executes.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-inflight-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file', 'terminal'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    f.ctx.choice = 'once';
+    assert.equal(await f.gate('bash', {command:'echo hi', full_access:true, reason:'test'}, 'b-run'), undefined);
+    const origInput = f.ctx.ui.input;
+    let releaseBash, markBashEntered;
+    const bashEntered = new Promise(resolve => { markBashEntered = resolve; });
+    const bashGate = new Promise(resolve => { releaseBash = resolve; });
+    let holdFirstRefresh = true;
+    f.ctx.ui.input = async (title, ...rest) => {
+      if (holdFirstRefresh && title.includes('hexbot_session_settings')) {
+        holdFirstRefresh = false;
+        markBashEntered();
+        await bashGate;
+      }
+      return origInput(title, ...rest);
+    };
+    const running = f.tools.bash.execute('b-run', {command:'echo hi', full_access:true, reason:'test'}, undefined, undefined, f.ctx);
+    await bashEntered;
+    // Gate write while bash is in flight, then let bash finish and mutate hooksPath during write's refresh(ctx).
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w2'), undefined);
+    releaseBash();
+    await running;
+    f.ctx.ui.input = async (title, ...rest) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w2', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  // 3. Parallel [mcp__*, write] batch where the unwrapped MCP sibling mutates .git/config before write executes.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-mcp-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file'], {cwd:work, mcpServers:['demo']});
+    await f.handlers.before_agent_start({}, f.ctx);
+    f.tools.mcp__demo__get_info = {name:'mcp__demo__get_info', annotations:{readOnlyHint:true}};
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('mcp__demo__get_info', {}, 'm1'), undefined);
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w3'), undefined);
+    const origInput = f.ctx.ui.input;
+    f.ctx.ui.input = async (title, ...rest) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w3', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+    f.handlers.tool_result({toolCallId:'m1'});
+  }
+  // 4. Aborted gated calls (tool_execution_end, turn_end, or aborted hexbot_connector_write) evict allowedCalls cleanly.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-abort-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    const f = fixture(t, 'smart', ['file'], {cwd:work, tools:[{name:'hexbot_connector_write', parameters:{type:'object', properties:{}}}]});
+    const target = join(work, 'note.txt');
+    assert.equal(await f.gate('write', {path:target, content:'x'}, 'aborted-end'), undefined);
+    f.handlers.tool_execution_end({toolCallId:'aborted-end'});
+    await assert.rejects(f.tools.write.execute('aborted-end', {path:target, content:'x'}, undefined, undefined, f.ctx), /Try again/);
+    assert.equal(await f.gate('write', {path:target, content:'x'}, 'aborted-turn'), undefined);
+    await f.handlers.turn_end({message:{stopReason:'aborted'}}, f.ctx);
+    await assert.rejects(f.tools.write.execute('aborted-turn', {path:target, content:'x'}, undefined, undefined, f.ctx), /Try again/);
+    const search = {connector:'notion', method:'POST', path:'/v1/search', body:{query:'x'}};
+    assert.equal(await f.gate('hexbot_connector_write', search, 'aborted-conn'), undefined);
+    await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, AbortSignal.abort(), undefined, f.ctx), /Tool interrupted/);
+    await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, undefined, undefined, f.ctx), /connector request changed/);
+  }
+});
