@@ -7,6 +7,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
 import { app } from 'electron'
 
+import { drainDesktopStateWrites } from '../desktop-state'
 import { binDir, canonicalRuntimePath, daemonDirectory, hexbotExecutable, hexbotHome } from './paths'
 
 // 'external': a service or another copy of the app runs the daemon for this
@@ -134,13 +135,16 @@ export class DaemonManager extends EventEmitter {
       event.preventDefault()
       this.quitting = true
       this.cancelTransition()
-      void this.transition.then(() => this.stopForQuit()).then(
-        () => app.exit(0),
-        error => {
-          console.error('Daemon shutdown failed:', error)
-          app.exit(1)
-        }
-      )
+      void this.transition
+        .then(() => this.stopForQuit())
+        .finally(() => drainDesktopStateWrites())
+        .then(
+          () => app.exit(0),
+          error => {
+            console.error('Daemon shutdown failed:', error)
+            app.exit(1)
+          }
+        )
     })
   }
 

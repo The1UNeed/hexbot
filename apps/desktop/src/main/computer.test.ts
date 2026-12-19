@@ -717,6 +717,34 @@ exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
       syncLeader = 'Thu Nov 21 09:00:00 2026'
       syncGroups.endSync()
       expect(killed).toEqual([-4343, -4545])
+
+      // Re-tracking a reused group ID invalidates any pending teardown for the old group.
+      let releaseStaleLookup!: (value: string) => void
+      let markStaleLookupStarted!: () => void
+      const staleLookupStarted = new Promise<void>(resolve => {
+        markStaleLookupStarted = resolve
+      })
+      let reuseCalls = 0
+      const reusedGroups = new Groups(() => {
+        reuseCalls += 1
+        if (reuseCalls === 1) return Promise.resolve('old-leader')
+        if (reuseCalls === 2) {
+          markStaleLookupStarted()
+          return new Promise<string>(resolve => {
+            releaseStaleLookup = resolve
+          })
+        }
+        return Promise.resolve('new-leader')
+      })
+      reusedGroups.add(4747)
+      const staleEnd = reusedGroups.end()
+      await staleLookupStarted
+      reusedGroups.add(4747)
+      releaseStaleLookup('old-leader')
+      await staleEnd
+      expect(reuseCalls).toBe(3)
+      expect(killed).toEqual([-4343, -4545])
+      expect(reusedGroups.size).toBe(1)
     } finally {
       ;(process as unknown as { kill: typeof real }).kill = real
     }

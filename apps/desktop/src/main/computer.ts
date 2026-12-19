@@ -324,6 +324,8 @@ export class Groups {
   add(pid: number | undefined): void {
     if (!pid || process.platform === 'win32') return
     this.prune()
+    // Cancel any delayed teardown for a previously exited group with the same ID.
+    this.ending.delete(pid)
     const entry: TrackedGroup = { promise: Promise.resolve('') }
     try {
       const result = this.started(pid)

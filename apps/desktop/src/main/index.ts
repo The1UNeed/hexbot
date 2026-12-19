@@ -47,6 +47,8 @@ import { createTray, setComputerActivity } from './tray'
 import { crashReportsAvailable, setCrashReports, startCrashReports } from './crash-reports'
 import {
   createDebouncedDesktopStateWriter,
+  drainDesktopStateWrites,
+  hasPendingDesktopStateWrites,
   readDesktopState,
   updateDesktopState
 } from './desktop-state'
@@ -662,6 +664,21 @@ app.on('before-quit', () => {
   // Nothing bots started on this computer outlives the app: Cua is killed
   // at once, since the app may exit before a gentler stop would finish.
   void thisComputer.release(true)
+})
+let desktopStateDrain: 'idle' | 'draining' | 'done' = 'idle'
+app.on('will-quit', event => {
+  if (desktopStateDrain === 'done') return
+  if (desktopStateDrain === 'draining') {
+    event.preventDefault()
+    return
+  }
+  if (!hasPendingDesktopStateWrites()) return
+  desktopStateDrain = 'draining'
+  event.preventDefault()
+  void drainDesktopStateWrites().finally(() => {
+    desktopStateDrain = 'done'
+    app.quit()
+  })
 })
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
