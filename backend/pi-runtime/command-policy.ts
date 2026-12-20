@@ -231,6 +231,9 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         if (c === '\n' && documents.length) {
           for (const doc of documents.splice(0)) {
             const part = documentEnd(source, i, doc);
+            // A bare << with no matching line can be an arithmetic shift.
+            // Keep scanning the following lines as commands.
+            if (!part && doc.expand) continue;
             if (!part) return unreadable;
             const {body} = part;
             // Quotes in data are literal. Only command substitutions run in
@@ -278,6 +281,7 @@ function closingParen(source: string, start: number) {
     } else if (!quote && c === '\n' && documents.length) {
       for (const doc of documents.splice(0)) {
         const part = documentEnd(source, i, doc);
+        if (!part && doc.expand) continue;
         if (!part) return -1;
         i = part.end;
       }

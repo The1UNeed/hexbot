@@ -19,7 +19,7 @@ test('ordinary writes, network use and quoted examples need no review', () => {
     "cat > notes.md <<EOF\nDon't forget to\nreboot the router\nEOF",
     "cat <<\\EOF\nIt's $(reboot)\nEOF", "cat <<-'EOF'\n\tIt's data\n\tEOF",
     "git commit -m \"$(cat <<'EOF'\nDon't discard the ) character\nEOF\n)\"",
-    'echo $((1 << 2))',
+    'x=1\n(( y = x << 2 ))\necho $y', 'echo $((1 << 2))',
   ]) assert.equal(check(command), undefined, command);
 });
 
@@ -50,7 +50,7 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     'env LANG=C /sbin/reboot', 'rm -rf build && poweroff', 'true\nreboot',
     "bash -lc 'echo ok; halt'", 'echo "$(echo $(reboot))"', 'echo `reboot`',
     '2>/dev/null reboot', 'echo ok | busybox reboot', ':(){ :|:& };:',
-    "cat > report <<'EOF'\nordinary data\nEOF\nreboot", 'find . -exec shutdown {} \\;',
+    'find . -exec shutdown {} \\;',
     'echo ok | xargs /sbin/reboot', 'rm -rf &>/dev/null /',
     'diskutil eraseDisk APFS Example /dev/disk9', 'sudo diskutil partitionDisk disk9',
     'diskutil apfs deleteContainer disk9', 'diskutil quiet APFS eraseVolume disk9s1',

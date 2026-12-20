@@ -520,7 +520,7 @@ export default function hexbot(pi: any) {
           const why = typeof event.input.reason === 'string' && event.input.reason.trim() ? event.input.reason.trim() : 'No reason given.';
           ask = {key: 'shell:full-access', command: event.input.command, reason: 'Run with fewer file and credential protections. ' + why};
         }
-        if (local && finding) {
+        if (finding && (local || !isolationAvailable())) {
           // Remember a flagged command only for this exact command, working
           // folder and access level. An earlier broad grant cannot cover it.
           const key = createHash('sha256').update(JSON.stringify([cwd, event.input.command, levelFor(event.input)])).digest('hex');

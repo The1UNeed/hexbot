@@ -1280,7 +1280,7 @@ test('without an OS sandbox every shell command asks in Manual and Auto', async 
   const script = `Object.defineProperty(process, 'platform', {value:'linux'});
     const {default: hexbot} = await import(${JSON.stringify(new URL('./extension.ts', import.meta.url).href)});
     const handlers = {}, tools = {}, choices = [];
-    const settings = {approvalMode:'manual'};
+    const settings = {approvalMode:'manual', canAsk:true};
     const ctx = {choice:'deny', ui:{
       async input(title) {const r = JSON.parse(title.slice('__HEXBOT_TOOL__'.length)); if (r.name === 'hexbot_session_settings') return JSON.stringify({result:settings}); return JSON.stringify({result:{}});},
       async select(title) {choices.push(JSON.parse(title.slice('__HEXBOT_APPROVAL__'.length))); return ctx.choice;}
@@ -1305,6 +1305,11 @@ test('without an OS sandbox every shell command asks in Manual and Auto', async 
     ctx.choice = 'deny';
     out.afterSession = (await gate('echo again')) === undefined;
     out.asked = choices.length;
+    for (const mode of ['manual', 'smart']) {
+      settings.approvalMode = mode;
+      const denied = await handlers.user_bash({command:'python3 -c "print(42)"', excludeFromContext:true}, ctx);
+      if (denied.result?.exitCode !== 1 || choices.at(-1).review) throw Error('Flagged helper ran under a general grant');
+    }
     settings.canAsk = false;
     out.unattendedDenied = (await gate('echo unattended'))?.reason;
     out.askedAfterUnattended = choices.length;
@@ -1312,7 +1317,7 @@ test('without an OS sandbox every shell command asks in Manual and Auto', async 
     out.offPasses = (await gate('pwd')) === undefined;
     console.log(JSON.stringify(out));`;
   const result = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {env:{...process.env, PATH:home, HEXBOT_SESSION_CONFIG:config}, encoding:'utf8'}));
-  assert.deepEqual(result, {manualDenied:true, manualFullAccessDenied:true, manualFullAccessReview:false, smartDenied:true, smartFullAccessDenied:true, fullAccessReview:false, fullAccessReason:result.reason, fullAccessApproved:true, fullAccessResult:result.fullAccessResult, reason:result.reason, sessionPasses:true, afterSession:true, asked:6, unattendedDenied:'This action needs approval. Run it in a visible section.', askedAfterUnattended:6, offPasses:true});
+  assert.deepEqual(result, {manualDenied:true, manualFullAccessDenied:true, manualFullAccessReview:false, smartDenied:true, smartFullAccessDenied:true, fullAccessReview:false, fullAccessReason:result.reason, fullAccessApproved:true, fullAccessResult:result.fullAccessResult, reason:result.reason, sessionPasses:true, afterSession:true, asked:6, unattendedDenied:'This action needs approval. Run it in a visible section.', askedAfterUnattended:8, offPasses:true});
   assert.match(result.reason, /no OS sandbox/);
   assert.match(JSON.stringify(result.fullAccessResult), /approved-full-access/);
 });
