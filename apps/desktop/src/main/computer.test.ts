@@ -279,6 +279,26 @@ describe('this computer', () => {
     expect(Date.now() - started).toBeLessThan(5000)
   })
 
+  it.runIf(process.platform === 'darwin')('rejects a window swap even if it only lasts through the approval lookup', () => {
+    const script = MAC_DESKTOP_SCRIPT + `
+      function run() {
+        const a = { window_id: 1, pid: 17, app: 'Notes', position: [-720, 0], size: [500, 500] }
+        const b = { ...a, window_id: 2 }
+        const at = { x: -630, y: 100 }
+        captured = { windows: [a] }
+        const frames = [[b], [{ ...b, app: 'Mail' }], [a]]
+        windows = () => frames.shift()
+        const lookup = () => {
+          try { return checkedWindows({x: -120, y: 100}, at)[0].app }
+          catch (error) { return error.message }
+        }
+        return [lookup(), lookup(), lookup()].join('|')
+      }`
+    expect(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], {
+      encoding: 'utf8'
+    }).trim()).toMatch(/display screenshot\.\|.*display screenshot\.\|Notes$/)
+  })
+
   it.runIf(process.platform === 'darwin')('types Unicode into a Mac text field', () => {
     // Deliver only to a disposable field, never to the user's focused app.
     const script = MAC_DESKTOP_SCRIPT + `
@@ -364,7 +384,14 @@ exec /usr/bin/osascript -l JavaScript "$(dirname "$0")/tools.js"
     await client.close()
   })
 
-  it('passes Cua only the arguments each desktop tool takes', () => {
+  it('passes only allowed desktop arguments and reserves targeting for the Mac helper', () => {
+    const cursor = { shape: 'cat', color: 'teal' }
+    const target = { action: 'click', window_id: 7, expected: { pid: 42 }, x: 12, y: 48, cursor }
+    expect(desktopArgs('computer_target', { ...target, sandbox: 'other', command: 'ls' }, true))
+      .toEqual(target)
+    expect(() => desktopArgs('computer_target', target)).toThrow(/Mac/)
+    expect(desktopArgs('computer_click', target)).toEqual({ x: 12, y: 48 })
+    expect(desktopArgs('computer_click', target, true)).toEqual({ x: 12, y: 48, cursor })
     expect(
       desktopArgs('computer_click', { button: 'left', sandbox: 'direct:10.0.0.7:3211', x: 1, y: 2 })
     ).toEqual({

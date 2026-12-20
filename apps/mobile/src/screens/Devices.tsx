@@ -89,7 +89,12 @@ export function Devices({
     const status =
       entry.id === 'host' || entry.id === 'vm'
         ? deviceCaption(entry)
-        : [entry.os, entry.current ? 'This device' : '', routes?.join(', ') || deviceStatus(entry)]
+        : [
+            entry.client?.hostname !== entry.name && entry.client?.hostname,
+            entry.os,
+            entry.current ? 'This device' : '',
+            routes?.join(', ') || deviceStatus(entry)
+          ]
             .filter(Boolean)
             .join(' · ')
     return (

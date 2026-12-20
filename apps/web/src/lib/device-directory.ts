@@ -54,7 +54,7 @@ export function deviceDirectory(
 
     const platform = reported || (generic ? (web ? 'Browser' : 'Desktop') : client?.platform)
 
-    const os = computer?.os || platform || ''
+    const os = computer?.os || client?.os || platform || ''
     const offered = services.filter(s => s.computer === id)
     const screen = computer?.desktop
 
@@ -283,6 +283,7 @@ export function deviceCaption(entry: DeviceEntry, devices?: DeviceEntry[]) {
   const duplicate = devices?.some(other => other.id !== entry.id && other.name === entry.name)
 
   return [
+    entry.client?.hostname !== entry.name && entry.client?.hostname,
     role,
     entry.current ? 'This device' : deviceStatus(entry),
     duplicate && entry.id.slice(-6)

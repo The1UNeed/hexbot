@@ -917,6 +917,8 @@ export interface ComputerList {
 }
 
 export interface Device {
+  hostname?: string | null
+  os?: string | null
   /** A shared pairing ID for sign-ins verified with the same key. */
   installation_id?: string | null
   access?: DeviceAccess

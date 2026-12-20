@@ -32,6 +32,7 @@ export async function prepareDevElectron(repositoryRoot = root, edition = proces
   const helper = createHash('sha256')
   for (const file of ['build-computer-use.sh', 'mac-computer-use.m', 'mac-desktop.js'])
     helper.update(await readFile(join(assets, file)))
+  helper.update(await readFile(join(root, 'apps/web/src/lib/face-geometry.ts')))
   const metadata = JSON.stringify({
     launcherVersion: 1, source, bundleId, name, helper: helper.digest('hex'),
     electronVersion: require('electron/package.json').version,

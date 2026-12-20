@@ -12,7 +12,7 @@
 import { useConnection } from '../stores/connection'
 
 import { computersAttach, computersReply } from './api'
-import { getBridge as bridge, type ComputerShare } from './bridge'
+import { getBridge as bridge } from './bridge'
 import { activeRpc } from './rpc'
 import type { ComputerRequest } from './types'
 
@@ -20,8 +20,6 @@ import type { ComputerRequest } from './types'
 export function canOfferComputer(): boolean {
   return Boolean(bridge()?.computer) && useConnection.getState().target?.kind === 'remote'
 }
-
-let offered: ComputerShare | null = null
 
 let offering: Promise<void> = Promise.resolve()
 
@@ -55,14 +53,7 @@ async function offerNow(): Promise<void> {
     return
   }
 
-  // Nothing allowed and nothing offered on this connection: nothing to say.
-  const sharing =
-    current.terminal || current.desktop || Boolean(current.macApps?.length || folders?.length)
-
-  if (!sharing && !offered) {
-    return
-  }
-
+  // Report the hostname even when this client shares nothing.
   try {
     await computersAttach({
       ...(folders ? { folders } : {}),
@@ -74,10 +65,8 @@ async function offerNow(): Promise<void> {
       screen_grants: true,
       terminal: current.terminal
     })
-    offered = sharing ? current : null
   } catch {
     // An older daemon has no computers; this computer simply stays off there.
-    offered = null
   }
 }
 
@@ -87,7 +76,6 @@ async function offerNow(): Promise<void> {
  * here. The next connect offers this computer again.
  */
 export function connectionClosed(): void {
-  offered = null
   void bridge()?.computer?.release?.()
 }
 
@@ -127,14 +115,8 @@ export async function handleComputerRequest(payload: Record<string, unknown>): P
   }
 
   // What bots started here ends: the user forgot this computer on the daemon
-  // (offered again on the next connection or switch change), or this
-  // connection replaced an older one (still offered, so a later stop or
-  // switch change still reaches the daemon).
+  // or this connection replaced an older one.
   if (payload.kind === 'release') {
-    if (payload.reason !== 'replaced') {
-      offered = null
-    }
-
     try {
       await computer?.release?.()
       await answer({ result: { released: Boolean(computer?.release) } })

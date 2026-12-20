@@ -69,6 +69,10 @@ On a Mac, open **Settings → Devices → Computer Use permissions**. Drag **Hex
 
 If you previously allowed Hexbot or Hexbot Client Nightly, the new helper needs its own permission. Leave Screen Recording on for the main app if you attach window screenshots yourself.
 
+When a bot acts on your desktop, a colored pointer with its face shows where it’s working. The pointer fades after a few seconds and lets your clicks through.
+
+On a Mac, you can ask a bot to work on a particular display or in a specific window. For example, ask it to “Check the download in the Safari window behind Mail and leave Mail in front.” The bot can see a covered window and use buttons, text fields and scrolling where the app supports those actions through Accessibility. If a control is unavailable, the action stops. You can also ask the bot to bring a window forward, drag it by its title bar or move it to another display. The same app approvals apply.
+
 On a Headless Mac, run `hexbot devices permissions` to check both permissions and see the path to **Hexbot Computer Use**. If either permission is missing, in **System Settings → Privacy & Security**, open each list, click **+**, press **Command-Shift-G** and paste the path. Turn on the helper in both lists and run `hexbot service restart`. The bots’ computer and other platforms use [Cua](https://cua.ai).
 
 - **The bots' computer** (suggested): a computer of their own, apart from yours, described [below](#your-bots-computer). Commands and saved vault fills run there without a sandbox or prompts in Auto because it is easy to reset; Manual asks first.

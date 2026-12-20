@@ -10,7 +10,11 @@ These plugins work in a bot's own chat and its scheduled jobs, never in rooms or
 
 ## Choose a device for each bot
 
-In **Settings**, open **Devices**. Map shows the daemon, the bots’ computer and paired devices. List shows what each one shares. Choose a device and open **Sharing**. For example, share Notes on your MacBook, then turn on Owl under **Apple Notes**. Owl can now use Notes on the MacBook from a chat on your phone. You can leave terminal and screen sharing off, and keep Notes on your Mac mini private.
+In **Settings**, open **Devices**. Map shows the daemon, the bots’ computer and paired devices. List shows what each one shares.
+
+Desktop apps, including Client, show the computer’s hostname even when sharing is off. If you rename the computer, reconnect to refresh its name. A custom label stays in place with the hostname alongside it. Phones use the device name the operating system provides.
+
+Choose a device and open **Sharing**. For example, share Notes on your MacBook, then turn on Owl under **Apple Notes**. Owl can now use Notes on the MacBook from a chat on your phone. You can leave terminal and screen sharing off, and keep Notes on your Mac mini private.
 
 Hexbot remembers each sign-in by its installation key and address. You can keep a LAN pairing and a Hex Connect sign-in on the same phone and revoke either one separately. Look under **Other sign-ins** for offline browsers and older sign-ins from the same installation or with the same default name. Live devices and devices with sharing or access configured stay in the main view. Search includes both groups. Choose a sign-in and open **Connection** to review it or revoke access.
 

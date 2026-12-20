@@ -1350,6 +1350,23 @@ fn face(home: &Path, name: &str) -> Result<Value> {
         .filter(|v| check_face(v).is_ok() && !v.is_null())
         .unwrap_or(Value::Null))
 }
+/// Only a face or a small PNG goes to the computer drawing the cursor.
+pub(crate) fn cursor_face(home: &Path, name: &str) -> Value {
+    if let Ok(style) = face(home, name)
+        && !style.is_null()
+    {
+        return style;
+    }
+    if let Ok(photo) = avatar(home, name)
+        && let Some((_, data)) = photo["data"].as_str().and_then(|s| s.split_once(','))
+        && let Ok(bytes) = STANDARD.decode(data)
+        && let Some(png) = crate::vault_icons::normalize(&bytes)
+    {
+        return json!({"png": STANDARD.encode(png)});
+    }
+    crate::faces::for_name(name)
+}
+
 fn check_face(value: &Value) -> Result<()> {
     if value.is_null() {
         return Ok(());

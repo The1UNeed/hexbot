@@ -30,6 +30,7 @@ import { refreshApprovalRulesIfLoaded } from '../stores/approval-rules'
 import { useBots } from '../stores/bots'
 import { useComputer } from '../stores/computer'
 import { useComputers } from '../stores/computers'
+import { useConnection } from '../stores/connection'
 import { useConnectors } from '../stores/connectors'
 import { useDiscord } from '../stores/discord'
 import { useHeartbeat } from '../stores/heartbeat'
@@ -51,6 +52,7 @@ import { refreshVaultIfLoaded } from '../stores/vault'
 import { refreshVoiceIfLoaded } from '../stores/voice'
 
 import { handleAppUpdateRequest } from './app-reporter'
+import { getBridge } from './bridge'
 import { handleComputerRequest } from './computer-endpoint'
 import { forgetUnsentDraft } from './draft-card'
 import { pageFocused, sectionShown } from './page-visible'
@@ -316,6 +318,25 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
       useComputer.getState().apply(payload as Partial<ComputerStatus>)
 
       return
+
+    case 'hexbot.computers.cursor': {
+      if (
+        useConnection.getState().target?.kind === 'local' &&
+        typeof payload.at === 'number' &&
+        Math.abs(Date.now() / 1000 - payload.at) < 2 &&
+        typeof payload.bot === 'string'
+      ) {
+        const bot = useBots.getState().byName[payload.bot]
+
+        if (bot) {
+          const face = bot.face ?? { png: bot.avatar?.data.split(',').pop() }
+
+          void getBridge()?.computer?.cursor?.(face).catch(() => {})
+        }
+      }
+
+      return
+    }
 
     case 'hexbot.computers.changed':
       void useComputers.getState().refreshLoaded()

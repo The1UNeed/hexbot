@@ -74,14 +74,20 @@ const DESKTOP_ARGS: Record<string, string[]> = {
   computer_move_cursor: ['x', 'y'],
   computer_screenshot: [],
   computer_scroll: ['direction', 'amount'],
+  computer_target: [
+    'action', 'display_id', 'window_id', 'expected', 'x', 'y',
+    'start_x', 'start_y', 'end_x', 'end_y', 'button', 'direction', 'amount', 'text'
+  ],
   computer_type: ['text'],
   computer_window_list: []
 }
 /** Only the arguments `tool` takes. */
-export function desktopArgs(tool: string, args: unknown): Record<string, unknown> {
+export function desktopArgs(tool: string, args: unknown, mac = false): Record<string, unknown> {
   const given = args && typeof args === 'object' ? (args as Record<string, unknown>) : {}
+  const keys = DESKTOP_ARGS[tool] ?? []
+  if (tool === 'computer_target' && !mac) throw new Error('This action needs a Mac.')
   return Object.fromEntries(
-    (DESKTOP_ARGS[tool] ?? []).filter(key => key in given).map(key => [key, given[key]])
+    (mac && keys.length ? [...keys, 'cursor'] : keys).filter(key => key in given).map(key => [key, given[key]])
   )
 }
 /** The Cua tool groups `DESKTOP_TOOLS` need, and no others. */
@@ -100,6 +106,7 @@ export const DESKTOP_TOOLS = new Set([
   'computer_hotkey',
   'computer_launch',
   'computer_window_list',
+  'computer_target',
   'computer_get_screen_size'
 ])
 /** The Mac apps a Mac can share, by the ids the daemon uses (`apple.rs`). */
@@ -131,6 +138,10 @@ export function macAppsOf(value: unknown): string[] {
 const TERMINAL_DEFAULT = 120
 const TERMINAL_MAX = 1800
 export const OUTPUT_CAP = 200_000
+
+export function computerName(): string {
+  return hostname().trim().replace(/\.local$/i, '').slice(0, 80)
+}
 
 export function osName(platform: NodeJS.Platform = process.platform): string {
   return platform === 'darwin'
@@ -222,14 +233,14 @@ export function capOutput(text: string, cap = OUTPUT_CAP): string {
 }
 
 /** Every Cua this app started that has not exited yet. */
-const liveCua = new Set<ChildProcessWithoutNullStreams>()
+const liveCua = new Map<ChildProcessWithoutNullStreams, NodeJS.Signals>()
 
 /**
- * Ends every Cua at once with SIGKILL. For quitting: the app may exit before
- * a gentler shutdown's 2 s escalation would fire.
+ * Quit immediately. Give the Mac helper a chance to release the mouse
+ * if a drag is in progress.
  */
 export function killCuaNow(): void {
-  for (const child of liveCua) child.kill('SIGKILL')
+  for (const [child, signal] of liveCua) child.kill(signal)
 }
 
 /** Ends a command and everything it started: its process group, or its tree on Windows. */
@@ -570,7 +581,7 @@ export class DesktopClient {
       }
     )
     this.child = child
-    liveCua.add(child)
+    liveCua.set(child, this.target === MAC_DESKTOP ? 'SIGTERM' : 'SIGKILL')
     child.once('exit', () => liveCua.delete(child))
     child.once('error', () => liveCua.delete(child))
     // Each Cua parses its own output: a reply cut off by a stop never runs
@@ -722,6 +733,8 @@ export interface ComputerHost {
   changed(share: ComputerShare): void
   /** A bot started or finished acting here. */
   acting(active: boolean): void
+  cursor?(face?: unknown): void
+  suspendCursor?(): (() => void) | undefined
 }
 
 export class ThisComputer {
@@ -838,7 +851,7 @@ export class ThisComputer {
       desktopReady: Boolean(target) && !permission,
       macApps: this.allowed.macApps,
       macAppsAvailable: this.platform === 'darwin',
-      name: hostname().replace(/\.local$/, ''),
+      name: computerName(),
       os: osName(),
       terminal: this.allowed.terminal
     }
@@ -857,7 +870,10 @@ export class ThisComputer {
       this.macRuns.clear()
       this.groups.end()
     }
-    if (desktop) this.closeClient()
+    if (desktop) {
+      this.host.cursor?.()
+      this.closeClient()
+    }
   }
 
   /**
@@ -1103,11 +1119,18 @@ export class ThisComputer {
           }
         }
         const client = this.client
-        const args = desktopArgs(request.tool!, request.args)
+        const args = desktopArgs(request.tool!, request.args, this.platform === 'darwin')
         this.desktopNow = id
+        const restore = request.tool === 'computer_screenshot' || request.tool === 'computer_window_list'
+          ? this.host.suspendCursor?.() : undefined
         try {
-          return await client.call(request.tool!, args, still, final)
+          const result = await client.call(request.tool!, args, still, final)
+          if (this.platform !== 'darwin' && final && request.args?.cursor && this.client === client) {
+            this.host.cursor?.(request.args.cursor)
+          }
+          return result
         } finally {
+          restore?.()
           if (this.desktopNow === id) this.desktopNow = null
         }
       })()

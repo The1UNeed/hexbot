@@ -112,6 +112,8 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
                 "push_platform",
                 "sign_in",
                 "push_sounds",
+                "hostname",
+                "os",
             ],
             "sections" => &["peer_bot", "purpose"],
             "bot_messages" => &["source_section"],

@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
 
 // Render the production App and useMobile. Only native views, storage and the
 // transport are adapters; navigation, history, card IDs and send guards are real.
+vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
   return {

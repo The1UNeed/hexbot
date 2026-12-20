@@ -471,10 +471,9 @@ try {
   await rpc('hexbot.bots.update', { name: 'owl', display_name: owlName })
   await rpc('hexbot.bots.pin', { name: 'owl', pinned: false })
   await expect(page.getByTestId('bot-row-owl')).toBeVisible()
-  const device = (await rpc('hexbot.devices.list')).devices.find(
-    d => d.name === 'Hexbot on Android'
-  )
+  const device = (await rpc('hexbot.devices.list')).devices.find(d => d.platform === 'web')
   assert(device, 'The browser preview must pair through the native credential flow')
+  assert(device.name && !device.name.startsWith('Hexbot on '), 'Use the reported client name')
   // One saved daemon: the list names no daemon, and Settings switches daemons.
   await expect(page.getByTestId('daemon-pill')).not.toBeVisible()
   await page.getByTestId('home-settings').click()
@@ -1082,7 +1081,7 @@ try {
       await page.getByTestId('devices-other').click()
       await expect(page.getByTestId('device-device:browser')).toBeVisible()
       await page.getByTestId('devices-view-list').click()
-      await page.getByTestId('devices-search').fill('Android')
+      await page.getByTestId('devices-search').fill(device.name)
       await expect(page.getByTestId('device-host')).not.toBeVisible()
       await page.getByTestId('device-device:' + device.id).click()
       await page.getByTestId('device-tabs-connection').click()

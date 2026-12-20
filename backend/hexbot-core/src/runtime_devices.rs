@@ -172,7 +172,13 @@ impl Runtime {
         let name = machines::shared_screen(&self.home, &s.owner, &s.bot, computer)?;
         let device = machines::device_id(computer).unwrap_or_default();
         let bot = self.bot_label(&s.bot);
-        let (action, ..) = crate::computers::translate(args)?;
+        let (action, tool, _) = crate::computers::translate(args)?;
+        if tool == "computer_target" {
+            return Err(Error::new(
+                4302,
+                "Request screen access with windows first, then select a target.",
+            ));
+        }
         let read = match action {
             "screenshot" => "take a screenshot",
             "windows" if args["capture_after"] != true => "list open windows",

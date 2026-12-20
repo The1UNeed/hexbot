@@ -288,7 +288,7 @@ pub fn local_token(home: &Path) -> Result<String> {
 pub(crate) fn devices(home: &Path, owner: &str) -> Result<Vec<Value>> {
     let mut devices = rows(
         &db::open(home)?,
-        "SELECT id,name,platform,created_at,last_seen_at,push_token IS NOT NULL AS push,
+        "SELECT id,name,hostname,os,platform,created_at,last_seen_at,push_token IS NOT NULL AS push,
          CASE WHEN jkt <> '' THEN first_value(id) OVER (PARTITION BY jkt ORDER BY created_at,id) END AS installation_id
          FROM devices WHERE revoked_at IS NULL AND owner_id=? ORDER BY created_at DESC,id",
         &[&owner],

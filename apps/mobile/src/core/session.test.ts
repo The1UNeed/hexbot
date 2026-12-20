@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileSession, type MobileConnectionState } from './session'
 import { watchPush } from './push'
 import type { SavedDaemon } from './types'
+vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 vi.mock('./push', () => ({ watchPush: vi.fn(() => vi.fn()) }))
 vi.mock('expo-crypto', () => ({
