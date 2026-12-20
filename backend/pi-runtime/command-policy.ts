@@ -35,10 +35,16 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (result) risk ??= result;
   };
   const words: string[] = [];
-  // A quoted document can feed a later shell in its pipeline. A shell in a
-  // separate command on the same line doesn't consume that document.
-  let pipeline = {shellInput: false};
-  const documents: {delimiter: string, pipeline: typeof pipeline}[] = [];
+  // Mark only documents upstream of a shell. A group can pipe its combined
+  // output to a later stage even when its inner commands end with semicolons.
+  const documents: {delimiter: string, shellInput: boolean}[] = [];
+  const groups: {first: number, end: number}[] = [];
+  let firstInput = 0;
+  const openGroup = () => {
+    groups.push({first: firstInput, end: documents.length});
+    firstInput = documents.length;
+  };
+  const closeGroup = () => { firstInput = groups.pop()?.first ?? firstInput; };
   let piped = false, downloaded = false, executable = false;
   function inspect(args: string[], nesting = 0): Finding | undefined {
     if (nesting > 8) return unreadable;
@@ -79,7 +85,10 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
-      pipeline.shellInput = true;
+      // A shell inside a group can also read the input piped to that group.
+      for (const group of groups)
+        while (group.first < group.end) documents[group.first++].shellInput = true;
+      while (firstInput < documents.length) documents[firstInput++].shellInput = true;
       const option = tail.findIndex(a => /^-[a-z]*c|^--?command$|^\/c$/i.test(a));
       const payload = name === 'eval' ? text : tail[option + 1];
       if (name === 'eval' || option >= 0) {
@@ -135,7 +144,12 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (!word) return;
     const value = word;
     word = '';
-    if (!redirect) { words.push(value); return; }
+    if (!redirect) {
+      if (!words.length && value === '{') openGroup();
+      if (!words.length && value === '}') closeGroup();
+      words.push(value);
+      return;
+    }
     const output = redirect === '>';
     redirect = '';
     if (!output) return;
@@ -175,7 +189,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if (c === '<' && source[i+1] === '<' && source[i-1] !== '<') {
         const doc = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&<>])/.exec(source.slice(i));
         if (doc) {
-          documents.push({delimiter: doc[2], pipeline});
+          documents.push({delimiter: doc[2], shellInput: false});
           i += doc[0].length - 1;
           continue;
         }
@@ -188,22 +202,26 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if (i === source.length || /[;|&()\n]/.test(c)) {
         const decision = inspect(words.splice(0));
         if (decision) return decision;
-        if (c === '\n') {
-          for (const {delimiter, pipeline} of documents.splice(0)) {
+        if (c === '\n' && documents.length) {
+          for (const {delimiter, shellInput} of documents.splice(0)) {
             const end = new RegExp('\\n' + delimiter + '(?=\\n|$)', 'g');
             end.lastIndex = i;
             const match = end.exec(source);
             if (!match) return unreadable;
-            if (pipeline.shellInput) {
+            if (shellInput) {
               const block = nested(source.slice(i + 1, match.index));
               if (block) return block;
             }
             i = end.lastIndex;
           }
+          for (const group of groups) group.first = group.end = 0;
         }
         piped = c === '|' && source[i+1] !== '|';
         if (c === '|' && (source[i+1] === '|' || source[i+1] === '&')) i++;
-        if (!piped && c !== '(' && c !== ')') pipeline = {shellInput: false};
+        if (c === '(') openGroup();
+        else if (c === ')') closeGroup();
+        else if (!piped) firstInput = documents.length;
+        if (groups.length > 64) return unreadable;
         redirect = '';
       }
     } else word += c;
