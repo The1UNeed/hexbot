@@ -39,7 +39,9 @@ function inlineOption(name: string, args: string[]) {
       if (!key || 'file'.startsWith(key)) break;
       if ('command'.startsWith(key) || 'encodedcommand'.startsWith(key)
           || ['ec', 'cwa', 'commandwithargs'].includes(key)) return i;
-      if (['ep', 'if', 'of', 'wd'].includes(key) || key !== 'i' &&
+      // -i and -in can mean Interactive. Only consume an actual input format.
+      if ((key === 'i' || key === 'in') && !/^(?:text|xml)$/i.test(args[i+1])) continue;
+      if (['ep', 'if', 'of', 'wd'].includes(key) ||
           ['executionpolicy', 'inputformat', 'outputformat', 'workingdirectory', 'windowstyle'].some(option => option.startsWith(key))) i++;
       continue;
     }
