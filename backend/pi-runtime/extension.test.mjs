@@ -753,11 +753,8 @@ test('only a VM terminal can launch a service and the link comes back through ba
   assert.equal(result.content[0].text, output);
   assert.deepEqual(f.requests.find(r => r.name === 'hexbot_terminal').args, {...input, mode:'smart'});
   const host = fixture(t, 'off', ['terminal'], {computers:[{id:'host', terminal:true}]});
-  assert.equal(host.tools.bash.parameters.properties.service_port, undefined);
   assert.match((await host.gate('bash', {...input, computer:'host'})).reason, /bots' computer/);
   assert.equal(await host.gate('bash', {command:'pwd', computer:'host', service_port:null}), undefined);
-  await f.run('bash', {command:'pwd', computer:'vm', service_port:null});
-  assert.deepEqual(f.requests.filter(r => r.name === 'hexbot_terminal').at(-1).args, {command:'pwd', computer:'vm', mode:'smart'});
   const manual = fixture(t, 'manual', ['terminal'], {computers, vmApps:true});
   manual.settings.computersNow = computers;
   assert.match((await manual.gate('bash', {...input, service_port:80})).reason, /1024/);

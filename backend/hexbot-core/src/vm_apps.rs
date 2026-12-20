@@ -461,7 +461,7 @@ async fn proxy(
                 )
                     .into_response());
             }
-            if url.path().strip_suffix('/') == Some(base.path()) {
+            if url.path() != "/" && url.path().ends_with('/') {
                 let query = url
                     .query()
                     .map_or_else(|| DIRECTORY.to_owned(), |q| format!("{DIRECTORY}&{q}"));
@@ -542,7 +542,7 @@ mod tests {
             while !input.ends_with(b"\r\n\r\nhello") {
                 input.push(guest.read_u8().await.unwrap());
             }
-            guest.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /api/hello/?x=a%20b\r\nSet-Cookie: forged=yes\r\nContent-Length: 4\r\n\r\nnext").await.unwrap();
+            guest.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: dashboard/?x=a%20b\r\nSet-Cookie: forged=yes\r\nContent-Length: 4\r\n\r\nnext").await.unwrap();
             String::from_utf8(input).unwrap()
         });
         let request = Request::builder()
@@ -561,11 +561,11 @@ mod tests {
         assert!(input.contains("127.0.0.1:3000"));
         assert!(!input.contains("private") && !input.contains("daemon"));
         let location = response.headers()["location"].to_str().unwrap();
-        assert!(location.starts_with("/hexbot/apps/key/api/hello/?"));
+        assert!(location.starts_with("/hexbot/apps/key/api/dashboard/?"));
         for url in [location.to_owned(), location.replace("/?", "?")] {
             assert_eq!(
                 guest_path(&url.parse().unwrap(), "/hexbot/apps/key").unwrap(),
-                "/api/hello/?x=a%20b"
+                "/api/dashboard/?x=a%20b"
             );
         }
         assert!(!response.headers().contains_key("set-cookie"));
