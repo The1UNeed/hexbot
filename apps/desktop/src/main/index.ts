@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -29,6 +30,7 @@ import {
   installAppProtocol,
   registerAppScheme
 } from './app-protocol'
+import { forwardApp } from './app-tunnel'
 import { bootstrap, type BootstrapProgress } from './backend/bootstrap'
 import { DaemonManager } from './backend/manager'
 import { hexbotHome } from './backend/paths'
@@ -380,6 +382,57 @@ function registerIpc(): void {
       return listener(event, ...args)
     })
   }
+  handle('hexbot:open-app', async (event, endpoint: string) => {
+    const tunnel = await forwardApp(validString(endpoint, 'app link', 4096))
+    // Guest code never shares Hexbot's cookies, permissions or preload.
+    let preview: BrowserWindow
+    try {
+      preview = new BrowserWindow({
+        width: 1080,
+        height: 760,
+        title: tunnel.origin,
+        webPreferences: {
+          partition: randomUUID(),
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      })
+    } catch (error) {
+      tunnel.close()
+      throw error
+    }
+    const owner = event.sender
+    const close = () => preview.destroy()
+    const expires = setTimeout(close, 60 * 60_000)
+    owner.once('destroyed', close)
+    preview.once('closed', () => {
+      clearTimeout(expires)
+      owner.off('destroyed', close)
+      tunnel.close()
+    })
+    const contents = preview.webContents
+    contents.session.setPermissionCheckHandler(() => false)
+    contents.session.setPermissionRequestHandler((_from, _permission, callback) => callback(false))
+    contents.session.on('will-download', event => event.preventDefault())
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    const stayInApp = (event: Electron.Event, url: string) => {
+      if (!url.startsWith(tunnel.origin + '/')) event.preventDefault()
+    }
+    contents.on('will-navigate', stayInApp)
+    contents.on('will-redirect', stayInApp)
+    preview.on('page-title-updated', (event, title) => {
+      event.preventDefault()
+      preview.setTitle(title + ' — ' + tunnel.origin)
+    })
+    try {
+      await preview.loadURL(tunnel.origin)
+    } catch {
+      if (preview.isDestroyed()) return
+      close()
+      throw new Error('Could not open the app. Ask the bot to check that it is running.')
+    }
+  })
   handle('hexbot:http-fetch', async (_event, rawUrl: unknown, rawInit: unknown) => {
     // The renderer runs on hexbot-app://, which the daemon's CORS policy does
     // not admit; the main process performs its HTTP calls instead.

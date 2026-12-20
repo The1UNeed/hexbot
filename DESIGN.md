@@ -204,6 +204,15 @@ the same on both apps.
   access requires the Computer Use plugin. Ask before enabling it for
   a bot with other assigned screens. Phones
   and tablets never offer a screen or terminal.
+- **VM apps.** A bot with terminal access to the bots' computer can start
+  a web service on its loopback interface under the usual command approvals.
+  The chat keeps a link to that launch. Only opening it creates a tunnel,
+  using the client's current route to the daemon. Desktop opens an isolated
+  window on a temporary local port. Browsers and phones open a sandboxed
+  page through the daemon. Never forward the daemon's credentials to an app.
+  App access expires after one hour and depends on the client's sign-in
+  and the bot's terminal grant. Reopen the chat link for another hour.
+  Closing a preview leaves the service running until stopped in the VM.
 - In a private chat, a bot with Computer Use can ask for a screenshot or
   window list from a named paired computer already sharing its screen.
   Ask even in Bypass. Allow once covers just that read. Always allow

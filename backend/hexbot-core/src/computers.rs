@@ -729,7 +729,7 @@ pub(crate) struct Output {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
-fn cua_command(
+pub(crate) fn cua_command(
     cfg: &Value,
     env: &BTreeMap<String, String>,
     args: &[&str],

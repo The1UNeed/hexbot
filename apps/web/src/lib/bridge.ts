@@ -142,6 +142,7 @@ export interface HexbotBridge {
     silent?: boolean
     title: string
   }): Promise<boolean> | void
+  openApp?(url: string): Promise<void>
   openExternal(url: string): Promise<void> | void
   /**
    * Google's return to 127.0.0.1 on this computer, for a daemon elsewhere:

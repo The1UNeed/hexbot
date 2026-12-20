@@ -6995,20 +6995,34 @@ impl Runtime {
                     }
                     still_stop()
                 };
-                tokio::select! {
+                let launch = args
+                    .get("service_port")
+                    .map(|port| crate::vm_apps::launch(computer, &s.bot, command, port))
+                    .transpose()?;
+                let mut answer = tokio::select! {
                     result = crate::machines::terminal_checked(
                         &self.home,
                         &s.owner,
                         &s.bot,
                         room_id.as_deref(),
                         computer,
-                        command,
+                        launch.as_ref().map_or(command, |app| app.command.as_str()),
                         args["timeout"].as_f64().map(|t| t.max(1.) as u64),
                         check_policy,
                         Some(still_stop.clone()),
                     ) => result,
                     _ = stopped => Err(Error::new(5201, "The command was stopped.")),
+                }?;
+                if let Some(app) = launch
+                    && answer["exit_code"] == 0
+                {
+                    answer["output"] = json!(format!(
+                        "{}\nShare this link in your reply: [Open app]({})",
+                        answer["output"].as_str().unwrap_or_default(),
+                        app.href
+                    ));
                 }
+                Ok(answer)
             }
             "computer_use" => self.computer_tool(s, args).await,
             // Threads started before chats replaced sections still offer it;

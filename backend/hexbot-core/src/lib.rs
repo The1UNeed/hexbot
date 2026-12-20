@@ -62,6 +62,7 @@ pub mod update_trial;
 pub mod usage;
 pub mod vault;
 pub mod vault_icons;
+mod vm_apps;
 pub mod voice;
 pub mod voice_worker;
 

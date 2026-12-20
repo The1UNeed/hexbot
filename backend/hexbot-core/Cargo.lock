@@ -1239,6 +1239,8 @@ dependencies = [
  "futures-util",
  "htmd",
  "http-range-header",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "image",
  "jsonschema",

@@ -738,6 +738,27 @@ test('bash gains the escalation fields in every mode without changing its schema
   assert.match(tools[0].description, /full_access/);
 });
 
+test('only a VM terminal can launch a service and the link comes back through bash', async t => {
+  const computers = [{id:'vm', terminal:true}, {id:'host', terminal:true}];
+  const f = fixture(t, 'smart', ['terminal'], {computers});
+  f.settings.computersNow = computers;
+  assert.equal(f.tools.bash.parameters.properties.service_port.minimum, 1024);
+  const output = 'Share [Open app](hexbot:app/3000/' + 'a'.repeat(32) + ')';
+  f.ctx.toolReplies = {hexbot_terminal:{output, exit_code:0}};
+  const input = {computer:'vm', command:'node app.js', service_port:3000};
+  const result = await f.run('bash', input);
+  assert.equal(result.content[0].text, output);
+  assert.deepEqual(f.requests.find(r => r.name === 'hexbot_terminal').args, {...input, mode:'smart'});
+  const host = fixture(t, 'off', ['terminal'], {computers:[{id:'host', terminal:true}]});
+  assert.equal(host.tools.bash.parameters.properties.service_port, undefined);
+  assert.match((await host.gate('bash', {...input, computer:'host'})).reason, /bots' computer/);
+  const manual = fixture(t, 'manual', ['terminal'], {computers});
+  manual.settings.computersNow = computers;
+  manual.ctx.choice = 'once';
+  await assert.rejects(manual.swap('bash', input, {...input, service_port:3001}), /app port changed/);
+  assert.match(manual.choices[0].reason, /3000.*keeps running/);
+});
+
 test('bash runs on the computer it names, else the first frozen one with a terminal', () => {
   const computers = [{id:'vm', terminal:false, desktop:true}, {id:'host', terminal:true}, {id:'device:a', terminal:true}];
   assert.equal(terminalComputer({}, computers), 'host');

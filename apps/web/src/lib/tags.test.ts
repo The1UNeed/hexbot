@@ -26,6 +26,18 @@ describe('tagOf', () => {
     expect(tagOf('hexbot:file/out%2Fplan.md')).toMatchObject({ name: 'plan.md', path: 'out/plan.md' })
   })
 
+  it('accepts a VM launch ID and port without a host, credentials or extra path', () => {
+    const id = 'a'.repeat(32)
+
+    expect(tagOf(`hexbot:app/3000/${id}`)).toEqual({ id, kind: 'app', port: 3000 })
+
+    for (const target of ['80', '0', '65536', 'localhost:3000', '3000/other']) {
+      expect(tagOf(`hexbot:app/${target}/${id}`)).toBeNull()
+    }
+
+    expect(tagOf('hexbot:app/3000/unknown')).toBeNull()
+  })
+
   it('reads the places in Hexbot', () => {
     expect(tagOf('hexbot:bot/biology')).toEqual({ handle: 'biology', kind: 'bot' })
     expect(tagOf('@Biology')).toEqual({ handle: 'biology', kind: 'bot' })

@@ -26,6 +26,7 @@ import { router, usePathname } from 'expo-router'
 import * as ExpoLinking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
+import { openAppLink } from '../web/src/lib/app-link'
 import { composerTools } from '../web/src/lib/composer-tools'
 import type { SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
@@ -1837,6 +1838,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
     (tag, speaker) => {
       const open = (kind: Panel['kind']) => ({ onPress: () => setPanels([{ kind }]) })
       switch (tag.kind) {
+        case 'app':
+          return speaker
+            ? {
+                onPress: () =>
+                  act(() =>
+                    openAppLink(
+                      () => mobileRef.current.appTunnel(speaker, tag.id, tag.port),
+                      Platform.OS === 'web' ? undefined : url => Linking.openURL(url)
+                    )
+                  )
+              }
+            : null
         case 'bot': {
           const named = mobile.bots.find(b => b.name === tag.handle)
           if (!named) return null

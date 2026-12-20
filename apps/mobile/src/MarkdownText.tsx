@@ -26,6 +26,7 @@ export type ResolveTag = (
 
 /** The glyph a tag leads with; a bot's name stands in its colour instead. */
 const GLYPHS: Record<Exclude<Tag['kind'], 'bot'>, keyof typeof Ionicons.glyphMap> = {
+  app: 'browsers-outline',
   file: 'document-text-outline',
   jobs: 'time-outline',
   link: 'globe-outline',

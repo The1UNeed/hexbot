@@ -2510,6 +2510,13 @@ export function useMobile() {
       setComputer(current => ({ ...current, ...result }) as ComputerStatus)
       return result
     },
+    appTunnel: async (bot: string, id: string, port: number) => {
+      const current = session.current
+      const { path } = await rpc<{ path: string }>('hexbot.computer.tunnel', { bot, id, port })
+      if (!current || session.current !== current)
+        throw new Error('The selected daemon changed. Open the app again.')
+      return { origin: current.client.httpOrigin ?? active?.origin, path }
+    },
     /** A link, relative to the daemon, to the computer's screen; with `control` it takes touches. */
     computerView: (control: boolean, quality: ComputerQuality = 'auto') =>
       rpc<{ path: string; control: boolean; expires_at: number }>('hexbot.computer.view', {
