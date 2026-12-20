@@ -24,6 +24,7 @@ vi.mock('expo', () => ({
     })
   })
 }))
+vi.mock('expo-constants', () => ({ default: { deviceName: 'June’s phone' } }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -164,7 +165,7 @@ describe('what this phone shares', () => {
     expect(await loadShares()).toEqual(on)
     await offerPhone(rpc, on)
     expect(rpc).toHaveBeenCalledWith('hexbot.computers.attach', {
-      name: '',
+      name: 'June’s phone',
       os: 'iOS',
       phone_calendar: false,
       phone_location: true

@@ -32,6 +32,7 @@ const appState = vi.hoisted(() => ({
     for (const cb of [...appState.listeners]) cb(next)
   }
 }))
+vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', () => ({ AppState: appState }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'message' }))
 vi.mock('./storage', () => ({

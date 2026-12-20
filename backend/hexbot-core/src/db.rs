@@ -198,6 +198,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("devices", "push_platform", "TEXT"),
     ("devices", "sign_in", "TEXT"),
     ("devices", "push_sounds", "TEXT"),
+    ("devices", "hostname", "TEXT"),
+    ("devices", "os", "TEXT"),
     (
         "chat_pushes",
         "notification",

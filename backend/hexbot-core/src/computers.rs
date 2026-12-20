@@ -2098,14 +2098,16 @@ pub fn descriptor() -> Value {
                 "computer": { "type": "string", "description": "Computer ID such as vm, host or device:<id>" },
                 "action": {
                     "type": "string",
-                    "enum": ["screenshot", "click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "type", "key", "open", "launch", "windows", "shell", "wait"]
+                    "enum": ["screenshot", "click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "type", "key", "open", "launch", "windows", "raise_window", "move_window", "shell", "wait"]
                 },
+                "window_id": { "type": "integer", "minimum": 1, "description": "Mac window from windows. Use for screenshot, then repeat the ID for background click, type or scroll at a window screenshot coordinate, raise_window, or move_window (coordinate is the new top left in global screen points)." },
+                "display_id": { "type": "integer", "minimum": 1, "description": "Mac display from windows. Use for screenshot, then repeat for pointer actions in that screenshot." },
                 "coordinate": point,
                 "to_coordinate": point,
                 "text": { "type": "string", "description": "Text to type" },
                 "keys": { "type": "string", "description": "A key such as enter, or a shortcut such as ctrl+l" },
                 "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
-                "amount": { "type": "integer", "minimum": 1, "maximum": 50 },
+                "amount": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Scroll lines. Omit for window_id, which scrolls one page." },
                 "url": { "type": "string", "description": "URL or file path for open" },
                 "app": { "type": "string", "description": "Application for launch, such as firefox" },
                 "command": { "type": "string", "description": "Shell command for shell; runs on that computer, 30 s limit; start longer jobs in the background" },
@@ -2205,6 +2207,45 @@ pub(crate) fn translate(args: &Value) -> Result<(&str, &'static str, Value)> {
         "list_apps" | "list_windows" => "windows",
         action => action,
     };
+    let window = !args["window_id"].is_null();
+    let display = !args["display_id"].is_null();
+    for key in ["window_id", "display_id"] {
+        if !args[key].is_null()
+            && !args[key]
+                .as_u64()
+                .is_some_and(|n| (1..=u32::MAX as u64).contains(&n))
+        {
+            return Err(Error::new(
+                4202,
+                format!("Use a positive {key} from windows."),
+            ));
+        }
+    }
+    if (window && display)
+        || (window
+            && !matches!(
+                action,
+                "screenshot" | "click" | "type" | "scroll" | "raise_window" | "move_window"
+            ))
+        || (display
+            && !matches!(
+                action,
+                "screenshot"
+                    | "click"
+                    | "double_click"
+                    | "right_click"
+                    | "middle_click"
+                    | "scroll"
+                    | "move"
+                    | "drag"
+            ))
+        || (!window && matches!(action, "raise_window" | "move_window"))
+    {
+        return Err(Error::new(
+            4202,
+            "Choose one supported Mac window or display for this action.",
+        ));
+    }
     if action == "wait" {
         let seconds = args["seconds"].as_f64().unwrap_or(1.);
         if !(0. ..=30.).contains(&seconds) {
@@ -2212,7 +2253,8 @@ pub(crate) fn translate(args: &Value) -> Result<(&str, &'static str, Value)> {
         }
         return Ok((action, "", json!({"seconds": seconds})));
     }
-    let (tool, params) = match action {
+    let (tool, mut params) = match action {
+        "raise_window" | "move_window" => ("computer_target", json!({})),
         "screenshot" => ("computer_screenshot", json!({})),
         "click" | "right_click" | "middle_click" => {
             let (x, y) = point(args, "coordinate")?;
@@ -2285,6 +2327,28 @@ pub(crate) fn translate(args: &Value) -> Result<(&str, &'static str, Value)> {
             ));
         }
     };
+    // A distinct tool makes old clients reject the request instead of
+    // dropping the selector and sending input to the foreground.
+    if window || display {
+        if window && action == "scroll" {
+            if !args["amount"].is_null() && args["amount"] != 1 {
+                return Err(Error::new(
+                    4202,
+                    "A background scroll moves one page. Omit amount.",
+                ));
+            }
+            params["amount"] = json!(1);
+        }
+        if matches!(action, "type" | "scroll" | "move_window") {
+            let (x, y) = point(args, "coordinate")?;
+            params["x"] = json!(x);
+            params["y"] = json!(y);
+        }
+        params["action"] = json!(action);
+        let key = if window { "window_id" } else { "display_id" };
+        params[key] = args[key].clone();
+        return Ok((action, "computer_target", params));
+    }
     Ok((action, tool, params))
 }
 
@@ -2307,6 +2371,12 @@ pub async fn act_checked(
     still_stop: Check,
 ) -> Result<Value> {
     let (action, tool, params) = translate(args)?;
+    if tool == "computer_target" {
+        return Err(Error::new(
+            4202,
+            "Window and display targeting needs a Mac.",
+        ));
+    }
     still_stop()?;
     if action == "wait" {
         tokio::time::sleep(Duration::from_secs_f64(

@@ -98,6 +98,7 @@ export interface HexbotBridge {
   }
   /** This computer as one of the user's computers; apps from before computers leave it out. */
   computer?: {
+    cursor?(face: unknown): Promise<void>
     /** Turn the terminal or desktop on (asks first) or off. */
     folders?(token: string): Promise<{ id: string; name: string }[]>
     pickFolder?(token: string): Promise<string | undefined>
@@ -175,6 +176,7 @@ export interface HexbotBridge {
     init?: { method?: string; headers?: Record<string, string>; body?: string }
   ): Promise<BridgeHttpResponse>
   pickFiles(): Promise<PickedFile[]>
+  hostname?: string
   platform: string
   service: {
     install(): Promise<ServiceStatus>
@@ -318,7 +320,7 @@ export function defaultDeviceName(): string {
   const names: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }
 
   return bridge
-    ? `Hexbot on ${names[bridge.platform] ?? bridge.platform}`
+    ? bridge.hostname?.trim() || `Hexbot on ${names[bridge.platform] ?? bridge.platform}`
     : `Hexbot web on ${guessBrowserPlatform()}`
 }
 

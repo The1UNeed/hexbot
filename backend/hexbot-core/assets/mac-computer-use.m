@@ -8,7 +8,24 @@
 #import <mach-o/getsect.h>
 #import <mach-o/ldsyms.h>
 #import <spawn.h>
+#import <signal.h>
 #import <unistd.h>
+
+// The paired app sends SIGTERM on Stop. While the mouse is down, let
+// the script release it at the last point before the helper exits.
+static volatile sig_atomic_t stopping;
+static void cancelDrag(int signalNumber) { stopping = 1; }
+
+@interface HexbotDrag : NSObject
+@end
+@implementation HexbotDrag
++ (void)beginDrag { signal(SIGTERM, cancelDrag); }
++ (BOOL)cancelled { return stopping != 0; }
++ (void)endDrag {
+    signal(SIGTERM, SIG_DFL);
+    if (stopping) _exit(0);
+}
+@end
 
 // libSystem exports these but does not declare them in the public SDK.
 // Fail closed if unavailable: never silently use the parent's permissions.

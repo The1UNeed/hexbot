@@ -412,7 +412,6 @@ export function useMobile() {
     if (current !== session.current || loading !== phoneLoaded.current) return
     phoneSharesRef.current = shares
     setPhoneShares(shares)
-    if (!Object.values(shares).some(Boolean)) return
     await offerPhone(rpc, shares).catch(() => undefined)
   }
   const setPhoneShare = useCallback(

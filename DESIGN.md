@@ -164,7 +164,10 @@ the same on both apps.
   returns to the test.
 - **Devices** shows the daemon computer, the bots’ shared Linux desktop
   and every paired client, including those sharing nothing. Map and List
-  show the same devices. Signing in again with the same verified key
+  show the same devices. Desktop apps report their hostname at each
+  connection, even with all sharing off. Phones use the name their OS
+  makes available. Keep a custom label and show the hostname beside it.
+  Signing in again with the same verified key
   and address keeps that sign-in and its grants. A LAN pairing and a
   Hex Connect sign-in remain independently revocable. Two operating systems on one
   laptop have separate identities. Group offline browsers and older
@@ -265,6 +268,12 @@ the same on both apps.
   On a Headless Mac, `hexbot devices permissions` prints the helper path
   for the running service. Window screenshots you attach yourself still
   use the desktop app’s own Screen Recording permission.
+- During Computer Use on a personal desktop, show the bot’s colored
+  pointer and face at the action. It ignores clicks and fades when idle.
+  On a Mac, let a bot choose a display or a window. A covered window
+  can accept supported Accessibility actions without taking focus. Check
+  the window and app again before acting. If a control is unavailable,
+  stop. Bringing a window forward or moving it is a separate action.
 
 ## 4. Bots
 

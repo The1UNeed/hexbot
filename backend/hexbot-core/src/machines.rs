@@ -1237,6 +1237,29 @@ pub fn attach(
         .as_str()
         .map(|os| os.chars().take(40).collect::<String>())
         .unwrap_or_default();
+    // Pairing names are editable. Follow OS renames only for automatic
+    // labels, including the defaults used by older desktop and phone apps.
+    if let Some(hostname) = p["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && n.chars().count() <= 128 && !n.chars().any(char::is_control))
+        && matches!(
+            os.as_str(),
+            "macOS" | "Windows" | "Linux" | "iOS" | "iPadOS" | "Android"
+        )
+    {
+        db::open(home)?.execute(
+            "UPDATE devices SET hostname=?1, os=?2,
+                name=CASE WHEN name IS NULL OR name=hostname OR name IN
+                  ('', 'Unnamed device', 'Hexbot on darwin', 'Hexbot on win32', 'Hexbot on linux',
+                   'Hexbot on macOS', 'Hexbot on Windows', 'Hexbot on Linux',
+                   'Hexbot on iPhone', 'Hexbot on Android')
+                  THEN ?1 ELSE name END
+             WHERE id=?3 AND owner_id=?4 AND platform<>'local' AND revoked_at IS NULL
+               AND (hostname IS NOT ?1 OR os IS NOT ?2)",
+            rusqlite::params![hostname, os, device, owner],
+        )?;
+    }
     // Older clients sent stale app names after disabling their terminal.
     let mac = crate::apple::is_mac_os(&os);
     let mut shares: Vec<String> = if (terminal || p["independent_mac_apps"] == true) && mac {
@@ -3237,7 +3260,7 @@ fn looks_only(action: &str) -> bool {
 }
 /// The apps an action reaches, by what it actually does: the app it
 /// launches, the window under each point of a click, scroll or drag, and the
-/// focused window for typing and keys, which ignore coordinates. An action
+/// focused window for unscoped typing and keys, or the selected Mac window. An action
 /// whose app can't be told is refused, never approved under another name.
 #[allow(clippy::too_many_arguments)]
 async fn target_apps(
@@ -3391,7 +3414,10 @@ async fn target_apps(
                 "Typed text can't include line breaks here: type the text, then press Return with a key action.",
             ));
         }
-        "type" | "key" if args.get("coordinate").is_some_and(|c| !c.is_null()) => {
+        "type" | "key"
+            if args["window_id"].is_null()
+                && args.get("coordinate").is_some_and(|c| !c.is_null()) =>
+        {
             return Err(Error::new(
                 4202,
                 "Typing and keys go to the focused window, not to a point. Click the field first, then type without a coordinate.",
@@ -3399,8 +3425,22 @@ async fn target_apps(
         }
         _ => {}
     }
+    let target = if !args["window_id"].is_null() || !args["display_id"].is_null() {
+        Some(target_shot(home, computer, bot, args)?)
+    } else {
+        if matches!(action, "type" | "key")
+            && matches!(last_shot(home, computer), Some(Shot::Target { bot: actor, info })
+                if actor == bot && !info["window_id"].is_null())
+        {
+            return Err(Error::new(
+                4302,
+                "Repeat the window ID for background typing. Take a display screenshot before using the focused window.",
+            ));
+        }
+        None
+    };
     let points = match action {
-        "type" | "key" => vec![None],
+        "type" | "key" | "raise_window" => vec![None],
         // The start is `from_coordinate` only when `coordinate` is absent, as
         // `translate` decides; a malformed `coordinate` is refused, never
         // swapped for another point.
@@ -3422,32 +3462,57 @@ async fn target_apps(
             )
         })?)],
     };
-    let list = desktop_call(
-        home,
-        owner,
-        bot,
-        room,
-        computer,
-        "computer_window_list",
-        json!({}),
-    )
-    .await?;
-    let windows = list["content"]
+    // For a display, approve only the stack the helper saw at capture.
+    // A different app may briefly cover the point during this lookup.
+    let (tool, params) = if let Some(shot) = &target
+        && !shot["display_id"].is_null()
+    {
+        let (_, tool, mut params) = crate::computers::translate(args)?;
+        params["action"] = json!("check");
+        params["expected"] = shot.clone();
+        (tool, params)
+    } else {
+        ("computer_window_list", json!({}))
+    };
+    let list = desktop_call(home, owner, bot, room, computer, tool, params).await?;
+    let list = list["content"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|c| c["text"].as_str())
         .filter_map(|t| serde_json::from_str::<Value>(t).ok())
-        .find_map(|v| v["windows"].as_array().cloned())
-        .unwrap_or_default();
-    let scale = if points.iter().any(Option::is_some) {
-        screen_scale(home, owner, bot, room, computer).await?
+        .find(|v| v["windows"].is_array())
+        .ok_or_else(changed_under)?;
+    let windows = list["windows"].as_array().ok_or_else(changed_under)?;
+    let (ox, oy, scale) = if let Some(shot) = target {
+        if !shot["window_id"].is_null() {
+            // Accessibility acts on the selected window alone, even when
+            // another app covers it. The helper checks the same identity.
+            let app = windows
+                .iter()
+                .find(|w| w["window_id"] == shot["window_id"])
+                .filter(|w| {
+                    ["pid", "app", "title", "size", "position"]
+                        .iter()
+                        .all(|k| w[*k] == shot[*k])
+                })
+                .and_then(window_app)
+                .ok_or_else(changed_under)?;
+            return Ok(vec![app]);
+        }
+        display_transform(&list, &shot)?
+    } else if points.iter().any(Option::is_some) {
+        (
+            0.,
+            0.,
+            screen_scale(home, owner, bot, room, computer).await?,
+        )
     } else {
-        1.
+        (0., 0., 1.)
     };
     let mut apps = vec![];
     for at in points {
-        let here = apps_at(&windows, at.map(|(x, y)| (x * scale, y * scale)));
+        let here = apps_at(windows, at.map(|(x, y)| (ox + x * scale, oy + y * scale)));
         if here.is_empty() {
             return Err(Error::new(
                 4302,
@@ -3462,34 +3527,34 @@ async fn target_apps(
     }
     Ok(apps)
 }
+// A window showing Hexbot, such as its web app in a browser, counts as
+// Hexbot, which never takes a bot's input: a bot can't answer its own cards.
+fn window_app(w: &Value) -> Option<String> {
+    let name = w["app"].as_str().filter(|a| !a.is_empty())?;
+    let title = w["title"].as_str().unwrap_or("").to_lowercase();
+    Some(
+        // Hex Connect's pages (signing an app in, approving a daemon)
+        // reach the owner's daemons too.
+        if (title.contains("hexbot") || title.contains("hex connect"))
+            && !name.to_lowercase().contains("hexbot")
+        {
+            format!("Hexbot in {name}")
+        } else if DEVTOOLS
+            .iter()
+            .any(|d| title.starts_with(d) || title.contains(d))
+        {
+            // A browser's script console runs code in whatever page it
+            // inspects, Hexbot's included, whatever its title says.
+            format!("DevTools in {name}")
+        } else {
+            name.to_owned()
+        },
+    )
+}
 /// The apps a point can reach: every app with a window under it, since Cua
 /// doesn't say which is in front. Without a point, the focused window's app.
 /// Empty when nothing listed is there, which the caller refuses.
 fn apps_at(windows: &[Value], point: Option<(f64, f64)>) -> Vec<String> {
-    // A window showing Hexbot, such as its web app in a browser, counts as
-    // Hexbot, which never takes a bot's input: a bot can't answer its own cards.
-    let app = |w: &Value| {
-        let name = w["app"].as_str().filter(|a| !a.is_empty())?;
-        let title = w["title"].as_str().unwrap_or("").to_lowercase();
-        Some(
-            // Hex Connect's pages (signing an app in, approving a daemon)
-            // reach the owner's daemons too.
-            if (title.contains("hexbot") || title.contains("hex connect"))
-                && !name.to_lowercase().contains("hexbot")
-            {
-                format!("Hexbot in {name}")
-            } else if DEVTOOLS
-                .iter()
-                .any(|d| title.starts_with(d) || title.contains(d))
-            {
-                // A browser's script console runs code in whatever page it
-                // inspects, Hexbot's included, whatever its title says.
-                format!("DevTools in {name}")
-            } else {
-                name.to_owned()
-            },
-        )
-    };
     let mut found: Vec<String> = vec![];
     let mut add = |name: Option<String>| {
         if let Some(name) = name
@@ -3515,7 +3580,9 @@ fn apps_at(windows: &[Value], point: Option<(f64, f64)>) -> Vec<String> {
                 };
                 if here {
                     // One that can't be named makes the whole point unknown.
-                    let Some(name) = app(w) else { return vec![] };
+                    let Some(name) = window_app(w) else {
+                        return vec![];
+                    };
                     add(Some(name));
                 }
             }
@@ -3524,7 +3591,9 @@ fn apps_at(windows: &[Value], point: Option<(f64, f64)>) -> Vec<String> {
         // pass, and one that can't be named makes the target unknown.
         None => {
             for w in windows.iter().filter(|w| w["focused"] == true) {
-                let Some(name) = app(w) else { return vec![] };
+                let Some(name) = window_app(w) else {
+                    return vec![];
+                };
                 add(Some(name));
             }
         }
@@ -3547,13 +3616,9 @@ async fn screen_scale(
             "Take a screenshot of that computer first, so where this lands can be checked.",
         )
     };
-    let shot = SHOTS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(home.to_owned(), computer.to_owned()))
-        .copied();
-    let (width, then) = shot.ok_or_else(unknown)?;
+    let Some(Shot::Screen(width, then)) = last_shot(home, computer) else {
+        return Err(unknown());
+    };
     // The screen the bot saw must be the screen now: a display that changed
     // since then makes the screenshot's coordinates mean something else.
     // Cua maps screenshot pixels to points by the screen's size in points
@@ -3608,10 +3673,61 @@ async fn screen_points(
             Some((width, height))
         })
 }
-/// The last screenshot of each computer: its width in pixels and the
-/// screen's size in points when it was taken.
-type Shots = Mutex<HashMap<(PathBuf, String), (f64, (f64, f64))>>;
+/// The last screenshot's coordinate space on each computer. A window or
+/// display selection belongs only to the bot that took the screenshot.
+#[derive(Clone)]
+enum Shot {
+    Screen(f64, (f64, f64)),
+    Target { bot: String, info: Value },
+}
+type Shots = Mutex<HashMap<(PathBuf, String), Shot>>;
 static SHOTS: OnceLock<Shots> = OnceLock::new();
+
+fn last_shot(home: &Path, computer: &str) -> Option<Shot> {
+    SHOTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(home.to_owned(), computer.to_owned()))
+        .cloned()
+}
+
+fn target_shot(home: &Path, computer: &str, bot: &str, args: &Value) -> Result<Value> {
+    if let Some(Shot::Target { bot: actor, info }) = last_shot(home, computer)
+        && actor == bot
+        && info["window_id"] == args["window_id"]
+        && info["display_id"] == args["display_id"]
+    {
+        return Ok(info);
+    }
+    Err(Error::new(
+        4302,
+        "Take a screenshot of that window or display first and repeat its ID.",
+    ))
+}
+
+/// Convert display screenshot pixels to global Mac points, including
+/// displays to the left of or above the main display.
+fn display_transform(list: &Value, shot: &Value) -> Result<(f64, f64, f64)> {
+    if !list["displays"].as_array().is_some_and(|displays| {
+        displays.iter().any(|d| {
+            ["display_id", "position", "size", "main", "name"]
+                .iter()
+                .all(|key| d[*key] == shot[*key])
+        })
+    }) {
+        return Err(changed_under());
+    }
+    let width = shot["size"][0]
+        .as_f64()
+        .filter(|w| *w > 0.)
+        .ok_or_else(changed_under)?;
+    Ok((
+        shot["position"][0].as_f64().ok_or_else(changed_under)?,
+        shot["position"][1].as_f64().ok_or_else(changed_under)?,
+        width / width.min(1200.),
+    ))
+}
 /// Apps allowed for one section until the daemon restarts: (home, bot, computer, app) by section.
 type SessionApps = Mutex<HashMap<(PathBuf, String, String, String), HashSet<String>>>;
 fn session_apps() -> &'static SessionApps {
@@ -3936,13 +4052,33 @@ pub async fn act_checked(
             .await
             .map_err(|_| Error::new(4209, "Another bot kept that computer busy. Try again."))?,
     );
-    let (action, tool, params) = crate::computers::translate(args)?;
+    let (action, tool, mut params) = crate::computers::translate(args)?;
+    let targeted = tool == "computer_target";
     // Find the desktop target first so nothing waits on it later.
     let target = if computer == HOST {
         Some(host_target(home).await?)
     } else {
         None
     };
+    let mac = target.as_deref() == Some(MAC_DESKTOP)
+        || device_id(computer)
+            .and_then(|device| online(home, device))
+            .is_some_and(|e| crate::apple::is_mac_os(&e.3));
+    if targeted {
+        if !mac {
+            return Err(Error::new(
+                4202,
+                "Window and display targeting needs Hexbot Computer Use on a Mac.",
+            ));
+        }
+        if action != "screenshot" {
+            params["expected"] = target_shot(home, computer, bot, args)?;
+        }
+    }
+    let show_cursor = !matches!(action, "windows" | "wait" | "screenshot" | "launch");
+    if show_cursor && (mac || computer != HOST) {
+        params["cursor"] = crate::catalog::cursor_face(home, bot);
+    }
     // Cua's session on this computer or the user's starts here, before the
     // last check, so sending the action waits on nothing else.
     if computer != VM {
@@ -3966,6 +4102,7 @@ pub async fn act_checked(
     const MAX_DISPATCH_RETRIES: usize = 4;
     // A scroll moves the pointer over its point before it is checked.
     if action == "scroll"
+        && !targeted
         && let Some(point) = args["coordinate"].as_array()
     {
         let mut attempt = 0;
@@ -4135,6 +4272,20 @@ pub async fn act_checked(
             }
         }
     };
+    // On a Cua host the local app draws at its own system pointer. No
+    // coordinates, window details or images go into the event log.
+    if show_cursor
+        && computer == HOST
+        && !mac
+        && let Some(events) = hubs().lock().unwrap_or_else(|e| e.into_inner()).get(home)
+    {
+        events.emit(
+            owner,
+            None,
+            "hexbot.computers.cursor",
+            json!({"bot":bot,"at":common::now()}),
+        );
+    }
     // Remembers the screenshot's width with the screen's width then; without
     // both, no scale is kept and the next pointed action asks for another.
     let look = |result: Value, points: Option<(f64, f64)>| {
@@ -4144,8 +4295,17 @@ pub async fn act_checked(
             .unwrap_or_else(|e| e.into_inner());
         let key = (home.to_owned(), computer.to_owned());
         match (png_size(&result), points) {
-            (Some((width, _)), Some(points)) => {
-                shots.insert(key, (width, points));
+            (Some(_), _) if targeted && result["target"].is_object() => {
+                shots.insert(
+                    key,
+                    Shot::Target {
+                        bot: bot.to_owned(),
+                        info: result["target"].clone(),
+                    },
+                );
+            }
+            (Some((width, _)), Some(points)) if !targeted => {
+                shots.insert(key, Shot::Screen(width, points));
             }
             _ => {
                 shots.remove(&key);
@@ -4155,7 +4315,11 @@ pub async fn act_checked(
         crate::native_tools::save_capture(home, bot, result)
     };
     if action == "screenshot" {
-        let points = screen_points(home, owner, bot, room.as_deref(), computer).await;
+        let points = if targeted {
+            None
+        } else {
+            screen_points(home, owner, bot, room.as_deref(), computer).await
+        };
         return look(result, points);
     }
     if args["capture_after"] == true {
@@ -4171,8 +4335,8 @@ pub async fn act_checked(
             room.as_deref(),
             computer,
             target.as_deref(),
-            "computer_screenshot",
-            json!({}),
+            if targeted { "computer_target" } else { "computer_screenshot" },
+            if targeted { json!({"action":"screenshot", "window_id":args["window_id"], "display_id":args["display_id"]}) } else { json!({}) },
             None,
             None,
             still_stop.clone(),
@@ -4180,7 +4344,11 @@ pub async fn act_checked(
             false,
         )
         .await?;
-        let points = screen_points(home, owner, bot, room.as_deref(), computer).await;
+        let points = if targeted {
+            None
+        } else {
+            screen_points(home, owner, bot, room.as_deref(), computer).await
+        };
         let capture = look(shot, points)?;
         let mut content = result["content"].as_array().cloned().unwrap_or_default();
         content.extend(capture["content"].as_array().cloned().unwrap_or_default());

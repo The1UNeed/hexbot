@@ -7,6 +7,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Platform } from 'react-native'
+import { phoneName } from './phone-name'
 
 import {
   CalendarError,
@@ -132,7 +133,7 @@ export async function setShare(
 export async function offerPhone(rpc: Rpc, shares: PhoneShares): Promise<void> {
   if (!canShare()) return
   await rpc('hexbot.computers.attach', {
-    name: '',
+    name: phoneName(),
     os: Platform.OS === 'ios' ? 'iOS' : 'Android',
     ...(Platform.OS === 'ios'
       ? Object.fromEntries(healthKeys.filter(key => shares[key]).map(key => [key, true]))

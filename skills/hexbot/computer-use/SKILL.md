@@ -30,8 +30,9 @@ On the user's own computers (`host`, or `device:…`) the screen is theirs:
 - Terminal apps and Hexbot never take your input, and `shell` and `open`
   are refused there. Run commands with bash and `computer` set to that
   computer instead; launch an app by name rather than opening a file.
-- Clicks, scrolls and drags need a `coordinate`; typing and keys go to the
-  focused window and take none, so click the field first. Apps with a
+- Clicks, scrolls and drags need a `coordinate`. Without a window ID,
+  typing and keys go to the focused window and take no coordinate.
+  Click the field first. Apps with a
   terminal of their own such as Docker Desktop, editors and IDEs such as
   VS Code, coding agents such as Claude or Codex, script and automation
   apps such as Script Editor or Automator, launchers, remote desktops and
@@ -50,7 +51,26 @@ On the user's own computers (`host`, or `device:…`) the screen is theirs:
 - Leave their windows as you found them, and never type a password you were
   not given.
 
-Everything below about sharing and taking turns is about the bots' computer.
+## Windows and displays on a Mac
+
+Use `windows` on the chosen Mac to find window and display IDs and their
+positions. Take a `screenshot` with one ID and repeat that ID on each
+action. After a change, take a fresh screenshot or use `capture_after=true`.
+
+- With `window_id`, a covered window stays in the background. Use
+  `coordinate` in its screenshot to `click` a button, `type` at a text
+  field's selection or `scroll` one page, where Accessibility supports it.
+  Never send unscoped keys or clicks as a fallback. If the user wants to
+  keep working in front, ask before raising the window.
+- Use `raise_window` with `window_id` to bring it forward. To reposition it,
+  use `move_window` with `window_id` and the new top left in `coordinate`.
+  Only this action uses global screen points from `windows`. Displays to
+  the left or above the main one can have negative positions.
+- With `display_id`, use pointer actions in that display's screenshot.
+  To drag a visible window, start `drag` on a clear part of its title bar
+  and set `to_coordinate` on the same display. Check the result.
+
+## The bots' computer
 
 Every bot shares it with the others and with the user, and it keeps
 whatever anyone left open: Firefox tabs, windows, selected text, a page

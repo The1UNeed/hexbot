@@ -42,7 +42,8 @@ import { pair, pairingReply, pairWithGrant, type GrantPairOptions, type PairOpti
 import { installService, serviceStatus, uninstallService } from './service'
 import { installScreenTools } from './screen'
 import { computerUseBinary, computerUseBundle } from './mac-computer-use'
-import { ThisComputer, type ComputerShare } from './computer'
+import { showComputerCursor, hideComputerCursor, suspendComputerCursor } from './computer-cursor'
+import { ThisComputer, computerName, type ComputerShare } from './computer'
 import { createTray, setComputerActivity } from './tray'
 import { crashReportsAvailable, setCrashReports, startCrashReports } from './crash-reports'
 import { readDesktopState, updateDesktopState } from './desktop-state'
@@ -131,6 +132,11 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
     setComputerActivity({
       allowed: share.terminal || share.desktop || share.macApps.length > 0 || !!share.sharingFolders
     })
+  },
+  suspendCursor: suspendComputerCursor,
+  cursor(face) {
+    if (face) void showComputerCursor(face).catch(() => {})
+    else hideComputerCursor()
   },
   acting(active: boolean) {
     setComputerActivity({ active })
@@ -407,6 +413,7 @@ function registerIpc(): void {
     }
     event.returnValue = {
       e2eTarget: process.env.HEXBOT_E2E_TARGET,
+      hostname: computerName(),
       platform: process.platform,
       version: app.getVersion(),
       isPackaged: app.isPackaged,
@@ -475,6 +482,10 @@ function registerIpc(): void {
   handle('hexbot:computer:remove-folder', (_event, token: string, id: string) =>
     thisComputer.removeFolder(token, id)
   )
+  handle('hexbot:computer:cursor', (_event, face: unknown) => {
+    requireRuntime('Showing the local bot cursor')
+    return showComputerCursor(face)
+  })
   handle('hexbot:computer:state', () => thisComputer.state())
   handle('hexbot:computer:allow', (_event, value: unknown) =>
     thisComputer.allow(value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
@@ -639,6 +650,7 @@ else {
 }
 app.on('before-quit', () => {
   lifecycle.beginQuit()
+  hideComputerCursor()
   oauthReturns.closeAll()
   // Nothing bots started on this computer outlives the app: Cua is killed
   // at once, since the app may exit before a gentler stop would finish.

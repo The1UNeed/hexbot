@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useBots } from '../stores/bots'
 import { useConnection } from '../stores/connection'
 
+import { defaultDeviceName } from './bridge'
 import {
   canOfferComputer,
   connectionClosed,
   handleComputerRequest,
   offerThisComputer
 } from './computer-endpoint'
+import { deviceCaption, deviceDirectory, findDevices } from './device-directory'
+import { routeEvent } from './events'
 import { setActiveRpc } from './rpc'
+import type { Bot, Device } from './types'
 
 const bridge = (computer: Record<string, unknown>) => {
   ;(window as unknown as { hexbot: unknown }).hexbot = { computer }
@@ -20,6 +25,50 @@ afterEach(() => {
 })
 
 describe('this computer as one of the user computers', () => {
+  it('shows the hostname beside a custom label and finds it with sharing off', () => {
+    const [entry] = deviceDirectory(
+      [],
+      [
+        {
+          id: 'laptop',
+          platform: 'connect',
+          name: 'Desk',
+          hostname: 'Studio',
+          os: 'macOS'
+        } as Device
+      ],
+      []
+    )
+
+    expect(entry?.name).toBe('Desk')
+    expect(deviceCaption(entry!)).toContain('Studio · macOS')
+    expect(findDevices([entry!], 'studio')).toEqual([entry])
+  })
+
+  it('draws only current cursor events on the computer hosting the daemon', () => {
+    const cursor = vi.fn(async () => {})
+    const face = { color: 'teal', shape: 'cat' }
+    bridge({ cursor })
+    useBots.setState({ byName: { owl: { name: 'owl', face } as Bot } })
+
+    const event = (at: number) =>
+      routeEvent({
+        type: 'hexbot.computers.cursor',
+        payload: { bot: 'owl', at }
+      } as Parameters<typeof routeEvent>[0])
+
+    const now = Date.now() / 1000
+    useConnection.setState({
+      target: { deviceToken: 't', host: 'studio', kind: 'remote', port: 9119, tls: false }
+    })
+    event(now)
+    useConnection.setState({ target: { kind: 'local' } })
+    event(now - 10)
+    expect(cursor).not.toHaveBeenCalled()
+    event(now)
+    expect(cursor).toHaveBeenCalledExactlyOnceWith(face)
+  })
+
   it('is offered only by the desktop app connected to another computer', () => {
     expect(canOfferComputer()).toBe(false)
     bridge({ run: vi.fn() })
@@ -29,6 +78,37 @@ describe('this computer as one of the user computers', () => {
       target: { deviceToken: 't', host: 'studio', kind: 'remote', port: 9119, tls: false }
     })
     expect(canOfferComputer()).toBe(true)
+  })
+
+  it('names a paired client on every connect, even without sharing', async () => {
+    const call = vi.fn().mockResolvedValue({ attached: false })
+    setActiveRpc({ call } as never)
+
+    const share = {
+      desktop: false,
+      desktopReady: false,
+      name: 'Studio',
+      os: 'macOS',
+      terminal: false
+    }
+
+    bridge({ state: vi.fn(async () => share) })
+    Object.assign(window.hexbot!, { hostname: share.name, platform: 'darwin' })
+    expect(defaultDeviceName()).toBe('Studio')
+    useConnection.setState({
+      status: 'connected',
+      target: { deviceToken: 't', host: 'daemon', kind: 'remote', port: 9119, tls: false }
+    })
+    await offerThisComputer()
+    expect(call).toHaveBeenCalledWith(
+      'hexbot.computers.attach',
+      expect.objectContaining({
+        name: 'Studio',
+        os: 'macOS',
+        desktop: false,
+        terminal: false
+      })
+    )
   })
 
   it('stops what bots started here when the connection ends', () => {
@@ -99,7 +179,9 @@ describe('this computer as one of the user computers', () => {
     let release: (value: unknown) => void = () => {}
 
     const call = vi.fn((_method: string, params: Record<string, unknown>) =>
-      params.terminal ? new Promise(resolve => (release = resolve)) : Promise.resolve({ attached: false })
+      params.terminal
+        ? new Promise(resolve => (release = resolve))
+        : Promise.resolve({ attached: false })
     )
 
     setActiveRpc({ call } as never)
@@ -146,6 +228,9 @@ describe('this computer as one of the user computers', () => {
     bridge({ release })
     await handleComputerRequest({ kind: 'release', request_id: 'x' })
     expect(release).toHaveBeenCalledOnce()
-    expect(call).toHaveBeenCalledWith('hexbot.computers.reply', { request_id: 'x', result: { released: true } })
+    expect(call).toHaveBeenCalledWith('hexbot.computers.reply', {
+      request_id: 'x',
+      result: { released: true }
+    })
   })
 })

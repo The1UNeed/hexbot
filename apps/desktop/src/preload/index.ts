@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 const panel = process.argv.includes('--hexbot-screen-panel')
 const metadata = panel ? null : ipcRenderer.sendSync('hexbot:metadata') as {
   e2eTarget?: string
+  hostname: string
   platform: NodeJS.Platform
   version: string
   isPackaged: boolean
@@ -60,6 +61,7 @@ const hexbot = Object.freeze({
     pickFolder: (token: string) => ipcRenderer.invoke('hexbot:computer:pick-folder', token),
     removeFolder: (token: string, id: string) =>
       ipcRenderer.invoke('hexbot:computer:remove-folder', token, id),
+    cursor: (face: unknown) => ipcRenderer.invoke('hexbot:computer:cursor', face),
     state: () => ipcRenderer.invoke('hexbot:computer:state'),
     allow: (change: { desktop?: boolean; mac_apps?: string[]; terminal?: boolean }) =>
       ipcRenderer.invoke('hexbot:computer:allow', change),

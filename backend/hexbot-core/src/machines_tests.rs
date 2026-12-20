@@ -842,7 +842,24 @@ fn fake_mac_holding(
             } else if tool == "computer_window_list" {
                 let text = json!({"windows": windows.lock().unwrap().clone()}).to_string();
                 json!({"content":[{"type":"text","text":text}]})
+            } else if tool == "computer_target" && payload["args"]["action"] == "screenshot" {
+                let windows = windows.lock().unwrap();
+                let selected = windows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|w| w["window_id"] == payload["args"]["window_id"])
+                    .unwrap();
+                json!({"target":selected, "content":[{"type":"image","mimeType":"image/png",
+                    "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}]})
             } else {
+                if tool == "computer_target" {
+                    assert_eq!(
+                        payload["args"]["expected"]["window_id"],
+                        payload["args"]["window_id"]
+                    );
+                    assert!(payload["args"]["cursor"].is_object());
+                }
                 seen.lock().unwrap().push(tool.clone());
                 json!({"content":[{"type":"text","text":"ok"}]})
             };
@@ -866,7 +883,7 @@ fn shot(home: &Path, computer: &str, width: f64) {
 fn shot_on(home: &Path, computer: &str, width: f64, points: f64) {
     SHOTS.get_or_init(Default::default).lock().unwrap().insert(
         (home.to_owned(), computer.to_owned()),
-        (width, (points, 0.)),
+        Shot::Screen(width, (points, 0.)),
     );
 }
 fn window(app: &str, focused: bool, x: f64) -> Value {
@@ -5099,4 +5116,162 @@ async fn activity_is_scoped_redacted_and_stoppable_and_pause_preserves_grants() 
         }
     }
     assert_eq!(running.await.unwrap().unwrap_err().code, 4302);
+}
+
+#[tokio::test]
+async fn clients_report_hostnames_even_without_sharing_and_keep_custom_labels() {
+    let home = setup();
+    let h = home.path();
+    db::open(h)
+        .unwrap()
+        .execute_batch(
+            "UPDATE devices SET name='Hexbot on macOS' WHERE id='mac';
+         INSERT INTO devices(id,name,platform,token_hash,owner_id,created_at) VALUES
+         ('second','Hexbot on darwin','connect','h3','alice',1),
+         ('named','Desk','browser','h4','alice',2);",
+        )
+        .unwrap();
+    let report = |id, name| {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let result = attach(
+            h,
+            "alice",
+            id,
+            connection_id(),
+            tx,
+            &json!({"name":name,"os":"macOS"}),
+        )
+        .unwrap();
+        assert_eq!(result["attached"], false);
+    };
+    report("mac", "Studio");
+    report("second", "Laptop");
+    report("named", "Kitchen");
+    report("mac", "Studio-2");
+    report("mac", "bad\nname");
+    assert_eq!(
+        computer_label(h, "alice", "device:mac").unwrap(),
+        "Studio-2"
+    );
+    assert_eq!(
+        computer_label(h, "alice", "device:second").unwrap(),
+        "Laptop"
+    );
+    let devices = crate::auth::devices(h, "alice").unwrap();
+    let named = devices.iter().find(|d| d["id"] == "named").unwrap();
+    assert_eq!(named["name"], "Desk");
+    assert_eq!(named["hostname"], "Kitchen");
+    assert_eq!(named["os"], "macOS");
+    assert!(online(h, "mac").is_none());
+    report("mac", "Studio-3");
+    desk(h, "device:mac", "owl", true).unwrap();
+    assert!(
+        session_list(h, "alice", "owl")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "Studio-3")
+    );
+}
+
+#[tokio::test]
+async fn targeted_mac_actions_approve_only_the_selected_window_and_reject_stale_input() {
+    let home = setup();
+    let h = home.path();
+    migrate(h).unwrap();
+    let mac = "device:mac";
+    desk(h, mac, "owl", true).unwrap();
+    let mut covered = window("Notes", false, 0.);
+    covered["window_id"] = json!(42);
+    covered["pid"] = json!(19);
+    covered["title"] = json!("Work");
+    let windows = std::sync::Arc::new(Mutex::new(json!([window("Terminal", true, 0.), covered])));
+    let (connection, done) = fake_mac(h, windows.clone());
+    let input = json!({"action":"type","coordinate":[50,70],"window_id":42,"text":"test"});
+    let check = |args| check_desktop(h, "alice", "owl", "s1", mac, "manual", args);
+    assert!(check(&input).await.is_err());
+    let screenshot = json!({"action":"screenshot","window_id":42});
+    let capture = || {
+        act(
+            h,
+            "alice",
+            "owl",
+            "s1",
+            mac,
+            || Ok("manual".into()),
+            &screenshot,
+        )
+    };
+    assert_eq!(capture().await.unwrap()["target"], covered);
+    assert!(target_shot(h, mac, "fox", &input).is_err());
+    let unscoped = json!({"action":"type","text":"hello"});
+    assert!(
+        check(&unscoped)
+            .await
+            .err()
+            .unwrap()
+            .message
+            .contains("window ID")
+    );
+    assert!(matches!(check(&input).await.unwrap(), Needs::App{app,..} if app=="Notes"));
+    allow_app(h, mac, "owl", "s1", "Notes", false).unwrap();
+    act(h, "alice", "owl", "s1", mac, || Ok("manual".into()), &input)
+        .await
+        .unwrap();
+    for action in ["move_window", "raise_window"] {
+        let args = json!({"action":action,"window_id":42,"coordinate":[-123,50]});
+        assert!(matches!(
+            check_desktop(h, "alice", "owl", "s1", mac, "manual", &args)
+                .await
+                .unwrap(),
+            Needs::Nothing
+        ));
+    }
+    windows.lock().unwrap()[1]["pid"] = json!(20);
+    assert!(
+        act(h, "alice", "owl", "s1", mac, || Ok("off".into()), &input)
+            .await
+            .is_err()
+    );
+    covered["title"] = json!("Hexbot in a browser");
+    windows.lock().unwrap()[1] = covered.clone();
+    capture().await.unwrap();
+    assert!(
+        check_desktop(h, "alice", "owl", "s1", mac, "off", &input)
+            .await
+            .is_err()
+    );
+    assert_eq!(done.lock().unwrap().as_slice(), ["computer_target"]);
+    detach(h, "mac", connection);
+    assert!(target_shot(h, mac, "owl", &input).is_err());
+}
+
+#[test]
+fn mac_targeting_never_drops_a_selector_or_uses_main_display_coordinates() {
+    let display = json!({"display_id":5,"position":[-1800,-100],"size":[1800,1200]});
+    let list = json!({"displays":[display]});
+    assert_eq!(
+        display_transform(&list, &display).unwrap(),
+        (-1800., -100., 1.5)
+    );
+    assert!(display_transform(&json!({"displays":[]}), &display).is_err());
+    for args in [
+        json!({"action":"click","window_id":0,"coordinate":[1,2]}),
+        json!({"action":"screenshot","window_id":1,"display_id":2}),
+        json!({"action":"key","keys":"enter","window_id":1}),
+        json!({"action":"type","text":"hello","window_id":1}),
+        json!({"action":"scroll","coordinate":[10,10],"amount":3,"window_id":1}),
+        json!({"action":"move_window","coordinate":[1,2]}),
+        json!({"action":"launch","app":"Notes","display_id":5}),
+    ] {
+        assert!(crate::computers::translate(&args).is_err(), "{args}");
+    }
+    let args = json!({"action":"drag","display_id":5,"coordinate":[1,2],"to_coordinate":[6,7],"expected":{"app":"Spoofed"}});
+    let (_, tool, params) = crate::computers::translate(&args).unwrap();
+    assert_eq!(tool, "computer_target");
+    assert_eq!(
+        params,
+        json!({"action":"drag","display_id":5,"start_x":1,"start_y":2,"end_x":6,"end_y":7})
+    );
 }

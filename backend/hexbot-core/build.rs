@@ -6,6 +6,7 @@ fn main() {
             "build-computer-use.sh",
             "mac-computer-use.m",
             "mac-desktop.js",
+            "../../../apps/web/src/lib/face-geometry.ts",
         ] {
             println!("cargo:rerun-if-changed=assets/{file}");
         }

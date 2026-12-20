@@ -4,6 +4,7 @@ import { utf8ToBytes } from '@noble/hashes/utils'
 import { DeviceProofError, type JsonRpcGatewayClient } from '@hermes/shared'
 import { base64url, decodeBase64url, thumbprint } from './proof'
 import { connectGrant, openGateway, pair, request, RevokedError } from './transport'
+vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 vi.mock('expo-crypto', () => ({
   randomUUID: () => 'fresh-request',
@@ -33,10 +34,12 @@ describe('mobile authentication boundary', () => {
     ).rejects.toBeInstanceOf(RevokedError)
   })
   it('reports a refused pairing code as a wrong code, not a revoked device', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ error: 'invalid code' }, 401)))
+    const fetcher = vi.fn().mockResolvedValue(json({ error: 'invalid code' }, 401))
+    vi.stubGlobal('fetch', fetcher)
     await expect(pair('http://owl.local:9119', '123456')).rejects.toThrow(
       'That pairing code is wrong or expired.'
     )
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).device_name).toBe('Studio phone')
   })
   it('binds a Connect grant to the app key and verifies the daemon before presenting it', async () => {
     const privateKey = new Uint8Array(32).fill(7)
@@ -80,7 +83,10 @@ describe('mobile authentication boundary', () => {
       htm: 'POST',
       htu: calls[2].url
     })
-    expect(JSON.parse(String(calls[2].init.body)).password).toBe('cg_signed-grant')
+    expect(JSON.parse(String(calls[2].init.body))).toMatchObject({
+      username: 'Studio phone',
+      password: 'cg_signed-grant'
+    })
   })
   it('stops on an identity mismatch without sending the grant to that address', async () => {
     const fetcher = vi
