@@ -4,12 +4,12 @@ import {
   phaseLabel,
   questionFor,
   stepLabel,
-  stepMood,
   type WorkLabel,
   workspaceLabel
 } from '../../lib/work-label'
 import { useBots } from '../../stores/bots'
 import { useConnectors } from '../../stores/connectors'
+import { type LiveMood, liveMood, type SessionActivity } from '../../stores/transcripts'
 
 /** Present and past phrasing per built-in tool; unknown tools fall back to their name. */
 const VERBS: Record<string, [live: string, done: string]> = {
@@ -316,50 +316,11 @@ export function activityLabel(call: ToolCall, name: string): string {
   return `${name} ${ACTIVITY[call.name] ?? `is using ${humanize(call.name)}`}`
 }
 
-/**
- * The face a bot wears while it works: thinking, searching, reading, writing,
- * listening for someone's answer, working, or on the computer.
- */
-export type LiveMood =
-  'computer' | 'listening' | 'reading' | 'searching' | 'thinking' | 'working' | 'writing'
+export { type LiveMood, liveMood }
 
 /** The step the status line and the face follow; an ask in progress has its own row. */
 const runningStep = (message: Message) =>
   message.toolCalls.findLast(call => call.status === 'running' && call.name !== ASKING_TOOL)
-
-/**
- * The face a bot wears over a message while it streams: thinking before
- * anything happens; while a step runs, the face of that step (peering while
- * it searches, eyes down the page while it reads, a pencil while it writes,
- * a pointer on the computer); writing while its words stream. None once the
- * message is done.
- */
-export function liveMood(message: Message): LiveMood | undefined {
-  if (!message.streaming) {
-    return undefined
-  }
-
-  const running = runningStep(message)
-
-  if (running && !message.checking) {
-    return stepMood(running)
-  }
-
-  if (message.checking || message.activity) {
-    return 'working'
-  }
-
-  if (message.text) {
-    return 'writing'
-  }
-
-  if (message.thinking) {
-    return 'thinking'
-  }
-
-  // Nothing has happened yet: the bot thinks until it does, whatever the model shows.
-  return message.toolCalls.length ? 'working' : 'thinking'
-}
 
 /**
  * The live status line's words: the running step ("Opening" "Taobao"), else
@@ -418,6 +379,21 @@ export function liveMoodsOf(
 
     if (sectionId && mood) {
       moods[sectionId] = mood
+    }
+  }
+
+  return moods
+}
+
+/** Same per-section live moods derived from `useTranscripts`'s low-frequency `sessionActivity`. */
+export function liveMoodsFromActivity(
+  sessionActivity: Record<string, SessionActivity>
+): Record<string, LiveMood> {
+  const moods: Record<string, LiveMood> = {}
+
+  for (const activity of Object.values(sessionActivity)) {
+    if (activity.sectionId && activity.mood) {
+      moods[activity.sectionId] = activity.mood
     }
   }
 

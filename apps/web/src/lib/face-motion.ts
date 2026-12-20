@@ -251,13 +251,8 @@ function ambient(mood: FaceMood, t: number, side: number, since: number): Head {
 
   switch (mood) {
     case 'idle':
-      return {
-        r: 1.8 * wave(0.47) + 0.7 * wave(0.19, 2),
-        sx: 1,
-        sy: 1 + 0.012 * wave(1.05, 0.6),
-        x: 0.8 * wave(0.31),
-        y: 1.2 * wave(1.05)
-      }
+      // Rest upright so settled idle faces can sleep between blinks and glances.
+      return STILL_HEAD
 
     case 'listening':
       return { r: 6 * side, sx: 1, sy: 1 + 0.015 * wave(1.6), x: side, y: 1.5 + wave(1.6) }
@@ -590,6 +585,9 @@ export function restFrame(mood: FaceMood, look?: FaceLook | null): FaceFrame {
   }
 }
 
+const SETTLE_POS = 0.03
+const SETTLE_VEL = 0.15
+
 class Spring {
   value: number
   target: number
@@ -605,9 +603,19 @@ class Spring {
   }
 
   step(dt: number) {
+    if (this.velocity === 0 && this.value === this.target) {
+      return
+    }
+
     const force = this.stiffness * (this.target - this.value) - this.damping * this.velocity
     this.velocity += force * dt
     this.value += this.velocity * dt
+  }
+
+  settled(): boolean {
+    return (
+      Math.abs(this.target - this.value) <= SETTLE_POS && Math.abs(this.velocity) <= SETTLE_VEL
+    )
   }
 
   snap() {
@@ -627,22 +635,30 @@ function springs<T extends object>(start: T, stiffness: number, damping: number)
   ) as Springs<T>
 }
 
-function aim<T extends object>(group: Springs<T>, target: T) {
-  for (const key in target) {
-    group[key].target = target[key] as number
-  }
+function collectSprings(group: Springs<object>): Spring[] {
+  return Object.values(group) as Spring[]
 }
 
-function read<T extends object>(group: Springs<T>): T {
-  return Object.fromEntries(
-    Object.entries(group).map(([key, spring]) => [key, (spring as Spring).value])
-  ) as T
+function aimHead(group: Springs<Head>, target: Head) {
+  group.r.target = target.r
+  group.sx.target = target.sx
+  group.sy.target = target.sy
+  group.x.target = target.x
+  group.y.target = target.y
 }
 
-function each(group: Springs<object>, act: (spring: Spring) => void) {
-  for (const spring of Object.values(group)) {
-    act(spring as Spring)
-  }
+function aimEye(group: Springs<Eye>, target: Eye) {
+  group.lean.target = target.lean
+  group.size.target = target.size
+  group.squash.target = target.squash
+  group.turn.target = target.turn
+  group.x.target = target.x
+  group.y.target = target.y
+}
+
+function aimPair(group: Springs<{ x: number; y: number }>, x: number, y: number) {
+  group.x.target = x
+  group.y.target = y
 }
 
 const between = ([low, high]: readonly [number, number]) => low + Math.random() * (high - low)
@@ -724,17 +740,175 @@ export interface FaceState {
   mood: FaceMood
 }
 
+interface SleepEntry {
+  delayMs: number
+  sleptAt: number
+  wakeAt: number
+}
+
 const running = new Set<FaceMotion>()
+const sleeping = new Map<FaceMotion, SleepEntry>()
 let frame = 0
 let last = 0
+let wakeTimer: ReturnType<typeof setTimeout> | null = null
+let wakeScheduledAt = Infinity
+let visibilityBound = false
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.hidden
+}
+
+function clearWakeTimer() {
+  if (wakeTimer !== null) {
+    clearTimeout(wakeTimer)
+    wakeTimer = null
+    wakeScheduledAt = Infinity
+  }
+}
+
+function ensureFrame() {
+  if (!frame && running.size && !isDocumentHidden() && typeof requestAnimationFrame === 'function') {
+    last = -1
+    frame = requestAnimationFrame(tick)
+  }
+}
+
+function scheduleWake() {
+  if (!sleeping.size || isDocumentHidden()) {
+    clearWakeTimer()
+
+    return
+  }
+
+  const now = Date.now()
+  let earliest = Infinity
+
+  for (const entry of sleeping.values()) {
+    if (entry.wakeAt < earliest) {
+      earliest = entry.wakeAt
+    }
+  }
+
+  if (!Number.isFinite(earliest)) {
+    clearWakeTimer()
+
+    return
+  }
+
+  if (wakeTimer !== null && wakeScheduledAt <= earliest) {
+    return
+  }
+
+  clearWakeTimer()
+  wakeScheduledAt = earliest
+  const delay = Math.max(0, earliest - now)
+  wakeTimer = setTimeout(() => {
+    wakeTimer = null
+    wakeScheduledAt = Infinity
+    flushSleeping()
+  }, delay)
+}
+
+function flushSleeping() {
+  if (isDocumentHidden()) {
+    return
+  }
+
+  const now = Date.now()
+
+  for (const [face, entry] of [...sleeping]) {
+    if (entry.wakeAt <= now + 8) {
+      sleeping.delete(face)
+      const elapsed = Math.max(entry.delayMs / 1000, Math.max(0, (now - entry.sleptAt) / 1000))
+      face.advanceClock(elapsed)
+      running.add(face)
+    }
+  }
+
+  ensureFrame()
+  scheduleWake()
+}
+
+function putToSleep(face: FaceMotion) {
+  const delayMs = face.nextWakeDelayMs()
+
+  if (!Number.isFinite(delayMs)) {
+    sleeping.set(face, { delayMs: Infinity, sleptAt: Date.now(), wakeAt: Infinity })
+
+    return
+  }
+
+  const now = Date.now()
+  sleeping.set(face, { delayMs, sleptAt: now, wakeAt: now + delayMs })
+  scheduleWake()
+}
+
+function popSleeping(face: FaceMotion): boolean {
+  const entry = sleeping.get(face)
+
+  if (!entry) {
+    return false
+  }
+
+  sleeping.delete(face)
+  const elapsed = Math.max(0, (Date.now() - entry.sleptAt) / 1000)
+  face.advanceClock(elapsed)
+
+  if (!sleeping.size) {
+    clearWakeTimer()
+  }
+
+  return true
+}
+
+function wakeFace(face: FaceMotion) {
+  if (!popSleeping(face)) {
+    return
+  }
+
+  running.add(face)
+  ensureFrame()
+}
+
+function bindVisibility() {
+  if (visibilityBound || typeof document === 'undefined') {
+    return
+  }
+
+  visibilityBound = true
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (frame) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+
+      clearWakeTimer()
+    } else {
+      flushSleeping()
+    }
+  })
+}
 
 function tick(now: number) {
+  if (isDocumentHidden()) {
+    frame = 0
+
+    return
+  }
+
   // Frame times only, so a face's clock is the frame clock; a long gap is one short step.
   const dt = last < 0 ? 0 : Math.min(Math.max((now - last) / 1000, 0), 1 / 15)
   last = now
 
-  for (const face of running) {
+  for (const face of [...running]) {
     face.advance(dt)
+
+    if (face.canSleep()) {
+      face.snapToTargets()
+      running.delete(face)
+      putToSleep(face)
+    }
   }
 
   frame = running.size ? requestAnimationFrame(tick) : 0
@@ -755,6 +929,7 @@ export class FaceMotion {
   private ride = new Spring(0, 150, 16)
   /** Where the riding face is: it follows the pointer a beat behind. */
   private trail = springs({ x: 0, y: 0 }, 90, 13)
+  private readonly allSprings: Spring[]
 
   private side = 1
   private pose = 0
@@ -780,14 +955,30 @@ export class FaceMotion {
     this.fold.value = this.fold.target = this.morph ? 0 : 1
     this.ride.value = this.ride.target = state.mood === 'computer' ? 1 : 0
     const { x, y } = cursorMove(0)
-    aim(this.trail, { x, y })
-    each(this.trail, spring => spring.snap())
+    aimPair(this.trail, x, y)
     this.eyes = BEHAVIOUR[state.mood].poses[0]!.map(eye => springs(eye, 240, 20))
+    this.allSprings = [
+      ...collectSprings(this.head),
+      ...collectSprings(this.squash),
+      ...collectSprings(this.gaze),
+      ...this.eyes.flatMap(collectSprings),
+      this.fold,
+      this.ride,
+      ...collectSprings(this.trail)
+    ]
+    this.aim(true)
+    this.snapAllSprings()
     this.schedule()
+  }
+
+  private get active(): boolean {
+    return running.has(this) || sleeping.has(this)
   }
 
   /** Takes a new mood, look or shape; a face that is not moving settles at once. */
   set(state: FaceState) {
+    // Advance clock before recording transition timestamps so waking from sleep never skips gestures.
+    const wasSleeping = popSleeping(this)
     const before = this.state
     this.state = state
     this.forget()
@@ -800,8 +991,18 @@ export class FaceMotion {
       this.schedule()
     }
 
-    if (running.has(this)) {
+    if (running.has(this) || wasSleeping) {
       this.aim()
+
+      if (wasSleeping) {
+        if (this.canSleep()) {
+          putToSleep(this)
+        } else {
+          running.add(this)
+          ensureFrame()
+        }
+      }
+
       this.draw()
     } else {
       this.settle()
@@ -907,6 +1108,10 @@ export class FaceMotion {
    */
   follow(point: { x: number; y: number } | null) {
     this.followed = point
+
+    if (sleeping.has(this)) {
+      wakeFace(this)
+    }
   }
 
   /** Draws into one more face too, from the next frame; see `joinFaceMotion`. */
@@ -914,7 +1119,7 @@ export class FaceMotion {
     const view = { parts: parts(svg), writer: new Writer() }
     this.views.set(svg, view)
 
-    if (running.has(this)) {
+    if (this.active) {
       this.drawView(view)
     }
   }
@@ -929,29 +1134,98 @@ export class FaceMotion {
   }
 
   start() {
-    if (running.has(this)) {
+    bindVisibility()
+
+    if (this.active) {
+      return
+    }
+
+    if (this.canSleep()) {
+      putToSleep(this)
+
       return
     }
 
     running.add(this)
-
-    if (!frame && typeof requestAnimationFrame === 'function') {
-      last = -1
-      frame = requestAnimationFrame(tick)
-    }
+    ensureFrame()
   }
 
   /** Stops moving where it is; `settle` also returns it to rest. */
   stop(settle = false) {
     running.delete(this)
+    const wasSleeping = sleeping.delete(this)
 
     if (!running.size && frame) {
       cancelAnimationFrame(frame)
       frame = 0
     }
 
+    if (wasSleeping && !sleeping.size) {
+      clearWakeTimer()
+    }
+
     if (settle) {
       this.settle()
+    }
+  }
+
+  /** Advances the internal clock after sleeping between idle gestures. */
+  advanceClock(seconds: number) {
+    this.t += seconds
+  }
+
+  /** True when an idle face has settled all springs and finished any transient gesture. */
+  canSleep(): boolean {
+    if (this.state.mood !== 'idle') {
+      return false
+    }
+
+    if (
+      this.morph !== null ||
+      this.waking ||
+      (this.blinkAt >= 0 && this.t - this.blinkAt < BLINK) ||
+      (this.spinAt >= 0 && this.t - this.spinAt <= SPIN) ||
+      (this.sparkAt >= 0 && this.t - this.sparkAt < SPARK_LIFE)
+    ) {
+      return false
+    }
+
+    if (this.t >= this.nextBlink || (!this.followed && this.t >= this.nextGlance)) {
+      return false
+    }
+
+    for (let i = 0; i < this.allSprings.length; i++) {
+      if (!this.allSprings[i]!.settled()) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  /** Milliseconds until this sleeping face's next blink or glance. */
+  nextWakeDelayMs(): number {
+    const { blinks, glance } = this.behaviour
+    const nextBlink = blinks ? this.nextBlink : Infinity
+    const nextGlance = glance && !this.followed ? this.nextGlance : Infinity
+    const nextAt = Math.min(nextBlink, nextGlance)
+
+    if (!Number.isFinite(nextAt)) {
+      return Infinity
+    }
+
+    return Math.max(16, Math.ceil((nextAt - this.t) * 1000))
+  }
+
+  /** Snaps micro-residuals on settled springs and draws once before sleeping. */
+  snapToTargets() {
+    this.snapAllSprings()
+    this.draw()
+  }
+
+  private snapAllSprings() {
+    for (let i = 0; i < this.allSprings.length; i++) {
+      this.allSprings[i]!.snap()
     }
   }
 
@@ -967,13 +1241,7 @@ export class FaceMotion {
     this.morph = MORPHS[this.state.mood] ?? null
     this.morphAt = this.t
     this.aim(true)
-    each(this.head, spring => spring.snap())
-    each(this.squash, spring => spring.snap())
-    each(this.gaze, spring => spring.snap())
-    this.eyes.forEach(eye => each(eye, spring => spring.snap()))
-    this.fold.snap()
-    this.ride.snap()
-    each(this.trail, spring => spring.snap())
+    this.snapAllSprings()
     this.draw()
   }
 
@@ -982,15 +1250,14 @@ export class FaceMotion {
     this.react()
     this.aim()
 
+    const list = this.allSprings
+
     for (let left = dt; left > 0; left -= 1 / 120) {
       const step = Math.min(left, 1 / 120)
-      each(this.head, spring => spring.step(step))
-      each(this.squash, spring => spring.step(step))
-      each(this.gaze, spring => spring.step(step))
-      this.eyes.forEach(eye => each(eye, spring => spring.step(step)))
-      this.fold.step(step)
-      this.ride.step(step)
-      each(this.trail, spring => spring.step(step))
+
+      for (let i = 0; i < list.length; i++) {
+        list[i]!.step(step)
+      }
     }
 
     this.draw()
@@ -1041,6 +1308,18 @@ export class FaceMotion {
       this.gazeTarget = { x: 0, y: 0 }
     }
 
+    if (this.blinkAt >= 0 && t - this.blinkAt >= BLINK) {
+      this.blinkAt = -1
+    }
+
+    if (this.wokeAt >= 0 && t - this.wokeAt >= WAKE) {
+      this.wokeAt = -1
+    }
+
+    if (this.sparkAt >= 0 && t - this.sparkAt >= SPARK_LIFE) {
+      this.sparkAt = -1
+    }
+
     if (blinks && t >= this.nextBlink && this.spinAt < 0) {
       this.blinkAt = t
       this.nextBlink = t + (Math.random() < 0.2 ? 0.28 : 2.2 + Math.random() * 3.4)
@@ -1072,12 +1351,14 @@ export class FaceMotion {
       ? restHead(mood)
       : ambient(mood, this.t, this.side, this.t - this.enteredAt)
 
-    aim(this.head, turned(head, side))
-    aim(this.squash, { sx: head.sx, sy: head.sy })
-    aim(this.gaze, { x: this.gazeTarget.x + 4 * side, y: this.gazeTarget.y })
+    aimHead(this.head, turned(head, side))
+    this.squash.sx.target = head.sx
+    this.squash.sy.target = head.sy
+    aimPair(this.gaze, this.gazeTarget.x + 4 * side, this.gazeTarget.y)
 
     const pose = this.waking ? WIDE : (this.behaviour.poses[this.pose] ?? this.behaviour.poses[0]!)
-    this.eyes.forEach((eye, index) => aim(eye, pose[index]!))
+    aimEye(this.eyes[0]!, pose[0]!)
+    aimEye(this.eyes[1]!, pose[1]!)
 
     // A face folds into a morph while the morph grows out of it; leaving one,
     // the face unfolds first and the next morph, if any, follows.
@@ -1093,20 +1374,29 @@ export class FaceMotion {
 
     this.fold.target = this.morph !== null && this.morph === wanted ? 0 : 1
 
-    const move = cursorMove(resting ? 0 : this.t - this.enteredAt)
     this.ride.target = mood === 'computer' ? 1 : 0
-    aim(this.trail, { x: move.x, y: move.y })
+
+    if (mood === 'computer' || this.ride.value > 0.001) {
+      const move = cursorMove(resting ? 0 : this.t - this.enteredAt)
+      aimPair(this.trail, move.x, move.y)
+    } else if (this.trail.x.velocity !== 0 || this.trail.y.velocity !== 0) {
+      const move = cursorMove(0)
+      aimPair(this.trail, move.x, move.y)
+      this.trail.x.snap()
+      this.trail.y.snap()
+    }
   }
 
   private draw() {
+    if (!this.views.size) {
+      return
+    }
+
     this.views.forEach(view => this.drawView(view))
   }
 
   private drawView({ parts, writer }: View) {
     const t = this.t
-    const head = read(this.head)
-    const squash = read(this.squash)
-    const gaze = read(this.gaze)
 
     // A turn: the eyes travel round the ball and come back from the other side.
     const spinning = this.spinAt >= 0 ? (t - this.spinAt) / SPIN : -1
@@ -1115,10 +1405,21 @@ export class FaceMotion {
     writer.set(
       parts.head,
       'transform',
-      headTransform({ ...head, sx: squash.sx * (1 - 0.05 * Math.sin(turn / 2)), sy: squash.sy }),
+      headTransform({
+        r: this.head.r.value,
+        sx: this.squash.sx.value * (1 - 0.05 * Math.sin(turn / 2)),
+        sy: this.squash.sy.value,
+        x: this.head.x.value,
+        y: this.head.y.value
+      }),
       'head'
     )
-    writer.set(parts.gaze, 'transform', `translate(${round(gaze.x)} ${round(gaze.y)})`, 'gaze')
+    writer.set(
+      parts.gaze,
+      'transform',
+      `translate(${round(this.gaze.x.value)} ${round(this.gaze.y.value)})`,
+      'gaze'
+    )
 
     const blink = this.blinkAt >= 0 ? (t - this.blinkAt) / BLINK : 1
     const open = blink < 1 ? 1 - 0.88 * Math.sin(Math.PI * blink) : 1
@@ -1129,24 +1430,36 @@ export class FaceMotion {
     const focusing = this.state.mood === 'working' && !this.waking && running.has(this)
     const focus = focusing && beat < 0.5 ? Math.sin(Math.PI * beat * 2) : 0
 
-    this.eyes.forEach((springsOf, index) => {
-      const eye = read(springsOf)
+    for (let index = 0; index < this.eyes.length; index++) {
+      const springsOf = this.eyes[index]!
+      let x = springsOf.x.value
       let width = 1
 
       if (turn) {
-        const home = Math.asin(Math.max(-1, Math.min(1, eye.x / SPIN_RADIUS)))
+        const home = Math.asin(Math.max(-1, Math.min(1, x / SPIN_RADIUS)))
         const angle = home + turn
-        eye.x = SPIN_RADIUS * Math.sin(angle)
+        x = SPIN_RADIUS * Math.sin(angle)
         width = Math.max(0, Math.cos(angle)) / Math.cos(home)
       }
 
       writer.set(
         parts.eyes[index],
         'transform',
-        eyeTransform(eye, width, open * (1 - 0.3 * focus)),
+        eyeTransform(
+          {
+            lean: springsOf.lean.value,
+            size: springsOf.size.value,
+            squash: springsOf.squash.value,
+            turn: springsOf.turn.value,
+            x,
+            y: springsOf.y.value
+          },
+          width,
+          open * (1 - 0.3 * focus)
+        ),
         `eye${index}`
       )
-    })
+    }
 
     this.drawTrail({ parts, writer }, spinning)
 
@@ -1156,7 +1469,9 @@ export class FaceMotion {
     writer.set(
       parts.body,
       'transform',
-      ride > 0.001 ? riderTransform(ride, fold, read(this.trail)) : coreTransform(fold),
+      ride > 0.001
+        ? riderTransform(ride, fold, { x: this.trail.x.value, y: this.trail.y.value })
+        : coreTransform(fold),
       'body'
     )
     writer.set(parts.pointer, 'display', ride > 0.02 ? 'inline' : 'none', 'pointer-display')
@@ -1250,6 +1565,47 @@ export class FaceMotion {
       )
     })
   }
+}
+
+/** Returns a face SVG to its mood's rest pose without creating a motion instance. */
+export function settleFace(svg: SVGSVGElement, state: FaceState): void {
+  const rest = restFrame(state.mood, state.look)
+  const faceParts = parts(svg)
+
+  faceParts.head?.setAttribute('transform', rest.head)
+  faceParts.gaze?.setAttribute('transform', rest.gaze)
+  faceParts.eyes.forEach((eye, index) => eye.setAttribute('transform', rest.eyes[index]!))
+  faceParts.body?.setAttribute('transform', rest.body)
+  faceParts.body?.setAttribute('display', rest.bodyShown ? 'inline' : 'none')
+  faceParts.pointer?.setAttribute('display', rest.pointer ? 'inline' : 'none')
+
+  if (rest.pointer) {
+    faceParts.pointer?.setAttribute('transform', rest.pointer)
+  }
+
+  for (const [kind, element] of faceParts.morphs) {
+    const shown = rest.morph === kind
+    element.setAttribute('display', shown ? 'inline' : 'none')
+
+    if (shown) {
+      element.setAttribute('transform', rest.morphScale)
+    }
+  }
+
+  if (rest.morph === 'dots') {
+    faceParts.dots.forEach((dot, index) => {
+      const lift = dotLift(index, 0)
+      dot.setAttribute('transform', dotTransform(index, lift))
+      dot.setAttribute('opacity', String(round(0.45 + 0.55 * lift)))
+    })
+  } else if (rest.morph === 'pencil') {
+    faceParts.pencil?.setAttribute('transform', pencilTransform(0))
+  } else if (rest.morph === 'whirl') {
+    faceParts.whirl.forEach(band => band.setAttribute('stroke-dashoffset', '0'))
+  }
+
+  faceParts.trail?.setAttribute('display', 'none')
+  faceParts.sparksGroup?.setAttribute('display', 'none')
 }
 
 /** Moving faces that share a key, and the one motion they all wear. */

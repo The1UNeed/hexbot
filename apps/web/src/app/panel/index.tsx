@@ -27,7 +27,7 @@ import type { Attachment, Bot } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { searchActions, useSearch } from '../../stores/search'
 import { useLiveSessionId } from '../../stores/sections'
-import { type TranscriptMessage, useTranscript } from '../../stores/transcripts'
+import { type TranscriptMessage, useSessionActivity, useTranscript } from '../../stores/transcripts'
 import { type PanelTab, useUi } from '../../stores/ui'
 import { visualsActions } from '../../stores/visuals'
 import { type BotSettingsTab, rememberedTab } from '../bot-settings'
@@ -154,16 +154,16 @@ function DetailsTab({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
 
 /** Every visual the bot drew, image and file shared in the section, newest first. */
 function LibraryTab({
-  messages,
   name,
   sectionId,
   sessionId
 }: {
-  messages: TranscriptMessage[]
   name: string
   sectionId: null | string
   sessionId: null | string
 }) {
+  const messages = useTranscript(sessionId)?.messages ?? NO_MESSAGES
+
   const items = useMemo(
     () => messages.flatMap(message => message.attachments).reverse(),
     [messages]
@@ -320,15 +320,6 @@ function PanelActions({
   )
 }
 
-/** Memory steps the bot finished in the chat: each one means its memory changed. */
-const memoryWrites = (messages: TranscriptMessage[]) =>
-  messages.reduce(
-    (count, message) =>
-      count +
-      message.toolCalls.filter(call => call.name === 'memory' && call.status === 'ok').length,
-    0
-  )
-
 /**
  * The side panel, opened from the name pill above the chat: the bot's face,
  * name and label, then four tabs. Details holds the description, the model,
@@ -348,13 +339,13 @@ export function ProfilePanel(): React.JSX.Element {
   const tab = useUi(state => state.panelTab)
   const setTab = useUi(state => state.setPanelTab)
   const liveId = useLiveSessionId(selected?.section ?? null)
-  const transcript = useTranscript(liveId)
-  const [error, setError] = useState<string | null>(null)
-  const messages = transcript?.messages ?? NO_MESSAGES
-  const streaming = Boolean(transcript?.streamingMessageId)
-
-  const running = messages.at(-1)?.toolCalls.findLast(call => call.status === 'running')
+  const activity = useSessionActivity(liveId)
   const searching = useSearch(state => state.open)
+  const searchTranscript = useTranscript(searching ? liveId : null)
+  const [error, setError] = useState<string | null>(null)
+  const streaming = Boolean(activity?.streaming)
+  const running = activity?.runningTool ?? undefined
+  const writes = activity?.memoryWrites ?? 0
   const section = selected?.section ?? null
   useWholeChat(section, searching || tab === 'library')
   // The open file, and the bot it belongs to: opening another bot's chat closes it.
@@ -364,17 +355,17 @@ export function ProfilePanel(): React.JSX.Element {
   const setEditing = (file: FingerprintFile | null) =>
     setOpened(file && bot ? { bot: bot.name, file } : null)
 
-  const writes = useMemo(() => memoryWrites(messages), [messages])
-
   const [memory, setMemory] = useBotMemory(
     bot?.name ?? '',
     Boolean(bot) && (tab === 'fingerprint' || searching || editing === 'memory'),
     writes
   )
 
+  const searchMessages = searchTranscript?.messages ?? NO_MESSAGES
+
   const entries = useMemo(
-    () => (searching ? chatEntries(messages, { bot: bot?.display_name ?? 'Bot' }) : []),
-    [bot?.display_name, messages, searching]
+    () => (searching ? chatEntries(searchMessages, { bot: bot?.display_name ?? 'Bot' }) : []),
+    [bot?.display_name, searchMessages, searching]
   )
 
   const documents = useMemo<SearchDocument[]>(
@@ -533,7 +524,6 @@ export function ProfilePanel(): React.JSX.Element {
               {tab === 'details' ? <DetailsTab bot={bot} onSave={save} /> : null}
               {tab === 'library' ? (
                 <LibraryTab
-                  messages={messages}
                   name={bot.display_name}
                   sectionId={selected?.section ?? null}
                   sessionId={liveId}

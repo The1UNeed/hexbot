@@ -13,13 +13,13 @@ import { useEmotion } from '../stores/emotions'
 import {
   botStatusWithLive,
   type LiveSections,
-  liveSectionsOf,
+  liveSectionsFromActivity,
   useSections
 } from '../stores/sections'
 import { useTranscripts } from '../stores/transcripts'
 import { useUi } from '../stores/ui'
 
-import { type LiveMood, liveMoodsOf } from './conversation/steps'
+import { type LiveMood, liveMoodsFromActivity } from './conversation/steps'
 
 export interface BotRowState {
   /** The live store's sections, then the bot's recent ones it does not have yet. */
@@ -117,10 +117,9 @@ export function useBotMood(bot: Bot): FaceMood {
     useShallow(state => Object.values(state.byId).filter(section => section.bot === bot.name))
   )
 
-  // Records of words compared by value: a streamed token re-renders this face
-  // only when a status or a work face changes.
-  const live = useTranscripts(useShallow(state => liveSectionsOf(state.bySession)))
-  const moods = useTranscripts(useShallow(state => liveMoodsOf(state.bySession)))
+  // Derived from `sessionActivity`: stays completely quiet during streamed text deltas.
+  const live = useTranscripts(useShallow(state => liveSectionsFromActivity(state.sessionActivity)))
+  const moods = useTranscripts(useShallow(state => liveMoodsFromActivity(state.sessionActivity)))
 
   return botRowState(bot, sections, live, moods, active, emotion).mood
 }

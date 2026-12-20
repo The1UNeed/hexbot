@@ -627,4 +627,52 @@ describe('transcript reducer', () => {
       { args: { to: 'biology' }, status: 'running', summary: 'biology', toolId: 'call_0' }
     ])
   })
+
+  it('keeps sessionActivity referentially stable across streaming deltas and updates on real transitions', () => {
+    const actions = useTranscripts.getState()
+    actions.open('live-1', 'sec-1', [])
+    actions.messageStart('live-1')
+
+    const afterStart = useTranscripts.getState().sessionActivity
+    expect(afterStart['live-1']).toMatchObject({
+      memoryWrites: 0,
+      mood: 'thinking',
+      needsAnswer: false,
+      runningTool: null,
+      sectionId: 'sec-1',
+      streaming: true
+    })
+
+    // Reasoning deltas do not change status, mood, tools, or memory writes.
+    actions.reasoningDelta('live-1', 'thinking step 1 ')
+    actions.reasoningDelta('live-1', 'thinking step 2 ')
+    expect(useTranscripts.getState().sessionActivity).toBe(afterStart)
+
+    // The first text token transitions mood from thinking -> writing once.
+    actions.messageDelta('live-1', 'Hello')
+    const afterFirstText = useTranscripts.getState().sessionActivity
+    expect(afterFirstText).not.toBe(afterStart)
+    expect(afterFirstText['live-1']?.mood).toBe('writing')
+
+    // Subsequent text deltas keep sessionActivity referentially identical.
+    actions.messageDelta('live-1', ' world')
+    actions.messageDelta('live-1', '!')
+    expect(useTranscripts.getState().sessionActivity).toBe(afterFirstText)
+
+    // Tool transitions and memory completions update sessionActivity.
+    actions.toolStart('live-1', { name: 'memory', tool_id: 'm1' })
+    expect(useTranscripts.getState().sessionActivity['live-1']?.runningTool?.name).toBe('memory')
+
+    actions.toolComplete('live-1', { name: 'memory', result: 'ok', tool_id: 'm1' })
+    expect(useTranscripts.getState().sessionActivity['live-1']).toMatchObject({
+      memoryWrites: 1,
+      runningTool: null
+    })
+
+    actions.messageComplete('live-1', { text: 'Hello world!' })
+    expect(useTranscripts.getState().sessionActivity['live-1']).toMatchObject({
+      mood: undefined,
+      streaming: false
+    })
+  })
 })
