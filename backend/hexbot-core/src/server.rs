@@ -52,6 +52,7 @@ pub struct App {
     /// Answers kept for a client that lost its socket and asks again.
     replies: Arc<link::Replies>,
     media: media::Links,
+    tunnels: crate::vm_apps::Tunnels,
     proofs: Arc<dpop::Proofs>,
     route_key: Arc<ring::signature::Ed25519KeyPair>,
     logins: Mutex<HashMap<String, BrowserLogin>>,
@@ -170,6 +171,7 @@ impl App {
             route_key: services::route_key()?,
             replies: Arc::default(),
             media: Default::default(),
+            tunnels: Default::default(),
             proofs: Arc::new(dpop::Proofs::default()),
             logins: Mutex::new(HashMap::new()),
             address,
@@ -205,6 +207,7 @@ impl App {
             tickets: Mutex::new(std::mem::take(&mut *self.tickets.lock().unwrap())),
             replies: self.replies.clone(),
             media: Default::default(),
+            tunnels: Default::default(),
             proofs: self.proofs.clone(),
             route_key: self.route_key.clone(),
             logins: Mutex::new(std::mem::take(&mut *self.logins.lock().unwrap())),
@@ -1778,6 +1781,13 @@ async fn origin_guard(
         );
         return response;
     }
+    // Sandboxed VM pages have an opaque origin. Only their own capability
+    // URLs can be used from that origin, never the daemon API.
+    if request.uri().path().starts_with("/hexbot/apps/")
+        && request.headers().get("origin").is_some_and(|v| v == "null")
+    {
+        return crate::vm_apps::opaque_request(request, next).await;
+    }
     if !valid_origin(&app, request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -2967,6 +2977,10 @@ async fn handle_request(
         Err(Error::new(4302, "device revoked"))
     } else if !params.is_object() {
         Err(Error::new(-32602, "params must be an object"))
+    } else if method == "hexbot.computer.tunnel" {
+        app.tunnels
+            .open(&app.home, &owner, &token, &params, app.stop.subscribe())
+            .await
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.devices.set_push_sounds" {
@@ -3086,6 +3100,22 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     tx.commit()?;
     Ok(json!({"ok":true}))
 }
+async fn app_tunnel(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    app.tunnels.socket(&app.home, &key, ws).await
+}
+
+async fn app_page(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(params): axum::extract::Path<HashMap<String, String>>,
+    request: axum::extract::Request,
+) -> Response {
+    app.tunnels.page(&app.home, &params["key"], request).await
+}
+
 /// A bot's computer screen, from the link `hexbot.computer.view` gave out.
 async fn computer_view(
     axum::extract::Path((token, _rest)): axum::extract::Path<(String, String)>,
@@ -3128,7 +3158,11 @@ async fn frame_policy(request: axum::extract::Request, next: axum::middleware::N
     headers
         .entry(axum::http::header::CONTENT_SECURITY_POLICY)
         .or_insert(HeaderValue::from_static("frame-src 'self' blob:"));
-    let extra = if path == "/visual-frame.html" {
+    let extra = if path.starts_with("/hexbot/apps/") {
+        Some(
+            "sandbox allow-scripts allow-forms; frame-ancestors 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'",
+        )
+    } else if path == "/visual-frame.html" {
         Some("sandbox allow-scripts")
     } else if app_page {
         Some("frame-ancestors 'self'")
@@ -3186,6 +3220,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/oauth/google", get(google_return))
         .route("/api/ws", get(upgrade))
         .route("/api/media/{key}", get(media::serve))
+        .route("/api/app-tunnel/{key}", get(app_tunnel))
+        .route("/hexbot/apps/{key}", any(app_page))
+        .route("/hexbot/apps/{key}/", any(app_page))
+        .route("/hexbot/apps/{key}/{*rest}", any(app_page))
         .route("/auth/password-login", post(login))
         .route("/api/auth/ws-ticket", post(ticket))
         .route("/hexbot/pair", post(pair))

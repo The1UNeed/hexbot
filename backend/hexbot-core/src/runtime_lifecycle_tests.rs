@@ -7558,6 +7558,33 @@ async fn a_discord_room_session_files_notes_as_proposals() {
 }
 
 #[tokio::test]
+async fn a_chat_with_a_vm_terminal_picks_up_app_links_once() {
+    let (home, runtime, _) = setup();
+    let h = home.path();
+    common::update_config(h, |c| {
+        c["computer_use"]["command"] = json!(std::env::current_exe().unwrap());
+        Ok(())
+    })
+    .unwrap();
+    crate::machines::set(h, "vm", "terminal", "owl", true).unwrap();
+    open(&runtime).await;
+    let stale = || runtime.tools_stale("alice", "owl", "first").unwrap();
+    assert!(!stale());
+    // A chat from before the update already had this same VM terminal.
+    store::open(h).unwrap().execute(
+        "UPDATE native_sessions SET options=json_remove(options,'$.vmApps') WHERE stored_id='first'",
+        [],
+    ).unwrap();
+    assert!(stale());
+    runtime
+        .open_for_input("alice", "owl", "first")
+        .await
+        .unwrap();
+    assert!(!stale());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn without_cua_a_chat_lists_only_the_computers_it_can_reach() {
     let (home, runtime, _) = setup();
     let h = home.path();

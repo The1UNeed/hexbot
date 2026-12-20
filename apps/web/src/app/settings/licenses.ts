@@ -86,6 +86,12 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
       },
       {
         license: 'MIT',
+        name: 'ws',
+        packages: ['ws'],
+        repository: 'https://github.com/websockets/ws'
+      },
+      {
+        license: 'MIT',
         name: 'React',
         packages: ['react', 'react-dom'],
         repository: 'https://github.com/facebook/react'
@@ -212,6 +218,18 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
         name: 'axum',
         packages: ['axum'],
         repository: 'https://github.com/tokio-rs/axum'
+      },
+      {
+        license: 'MIT',
+        name: 'hyper',
+        packages: ['hyper'],
+        repository: 'https://github.com/hyperium/hyper'
+      },
+      {
+        license: 'MIT',
+        name: 'hyper-util',
+        packages: ['hyper-util'],
+        repository: 'https://github.com/hyperium/hyper-util'
       },
       {
         license: 'MIT',

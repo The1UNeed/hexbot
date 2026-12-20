@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Api from '../../lib/api'
-import { sectionsThread } from '../../lib/api'
+import { appTunnel, sectionsThread } from '../../lib/api'
 import type { Bot, Room, Section } from '../../lib/types'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
@@ -21,6 +21,7 @@ const routerState = { location: { pathname: '/b/hexbot/s/chat' } }
 
 vi.mock('../../lib/api', async original => ({
   ...(await original<typeof Api>()),
+  appTunnel: vi.fn(),
   sectionsThread: vi.fn()
 }))
 
@@ -51,6 +52,27 @@ describe('tags in a message', () => {
     useRooms.setState({ byId: {} })
     useUi.setState({ thread: null })
     usePlugins.setState({ sought: null })
+  })
+
+  it('only requests a private link on click and resolves it on the active route', async () => {
+    const id = 'a'.repeat(32)
+    const path = '/hexbot/apps/' + 'b'.repeat(32) + '/'
+    const tab = { location: { replace: vi.fn() }, opener: window }
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+
+    try {
+      vi.mocked(appTunnel).mockResolvedValue({ origin: 'https://remote.test', path })
+      said(`[Open report](hexbot:app/4000/${id})`)
+      expect(appTunnel).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Open report' }))
+      expect(appTunnel).toHaveBeenCalledWith('hexbot', id, 4000, false)
+      expect(tab.opener).toBeNull()
+      await waitFor(() =>
+        expect(tab.location.replace).toHaveBeenCalledWith('https://remote.test' + path)
+      )
+    } finally {
+      open.mockRestore()
+    }
   })
 
   it('draws a bot by its face and name, and opens its conversation with the speaker', async () => {

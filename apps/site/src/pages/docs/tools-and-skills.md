@@ -93,6 +93,15 @@ Open the side panel's Computer tab to watch the screen live; on the phone, tap t
 
 The **Working directory** is the bot's workspace. Choose a project folder outside `~/.hexbot`; the daemon refuses its own data directory as a workspace. [Approvals](/docs/approvals/) explains sandbox access, network requests, and credential protection.
 
+### Open a web app running on the bots’ computer
+
+Ask a bot with **Terminal** access to the bots’ computer to host a web app. For example, “Build a status page, run it on your VM and send me a private link.” Open the link in its reply from any signed-in client. Away from home, connect to the daemon with [Hex Connect](/docs/connect/) or [Tailscale](/docs/tailscale/). You don't need to open a port on your router.
+
+- The desktop app opens a separate window. Its title shows a temporary address on this computer that local HTTP tools can use while the window is open. Closing the window closes that port.
+- A browser or phone opens a sandboxed page. Keep the browser address private. Anyone with that temporary address can reach the app while the link is valid. Ask the bot to use relative links for files, API calls and WebSockets. Use desktop for apps that need custom request headers, cookies, browser storage or paths starting with `/`.
+
+Previews block downloads and pop-ups. Save your work before closing the window or reaching the one-hour limit. Open the chat link again for a fresh connection. The service keeps running when you close the page. Ask the bot to stop it when you're done. If it restarts, use the new link.
+
 ## Connect outside services
 
 Connectors are the services Hexbot supports: web search, Google's and Microsoft's services, Notion, GitHub, and X search. Google and Microsoft have a connector for each service, such as Gmail, Google Calendar, Word or OneDrive, and you connect the ones you want by signing in rather than with a key; see [Google and Microsoft](/docs/google-and-microsoft/). Anything else connects as an MCP server. The [tool catalog](/tools/) lists the capabilities.

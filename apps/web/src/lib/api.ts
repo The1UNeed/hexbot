@@ -808,6 +808,19 @@ export const computerStep = (step: 'reset' | 'restart' | 'start' | 'stop') =>
 /** Pause the bots (`user`) or resume them (`bot`); the screen takes the user's input either way. */
 export const computerControl = (holder: 'bot' | 'user') =>
   rpcCall<ComputerStatus>('hexbot.computer.control', { holder })
+
+export async function appTunnel(bot: string, id: string, port: number, raw: boolean) {
+  const client = activeRpc()
+  const target = useConnection.getState().target
+  const { path } = await rpcCall<{ path: string }>('hexbot.computer.tunnel', { bot, id, port, raw }, 0)
+
+  if (client !== activeRpc() || target !== useConnection.getState().target) {
+    throw new Error('The selected daemon changed. Open the app again.')
+  }
+
+  return { origin: client?.httpOrigin ?? targetOrigin(target ?? { kind: 'local' }), path }
+}
+
 /** A link, relative to the daemon, to the computer's screen; with `control` it takes clicks and keys. */
 export const computerView = (control: boolean, quality: ComputerQuality = 'auto') =>
   rpcCall<{ control: boolean; expires_at: number; path: string }>('hexbot.computer.view', {

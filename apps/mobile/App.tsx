@@ -26,6 +26,7 @@ import { router, usePathname } from 'expo-router'
 import * as ExpoLinking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
+import { openAppLink } from '../web/src/lib/app-link'
 import { composerTools } from '../web/src/lib/composer-tools'
 import type { SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
@@ -1832,11 +1833,27 @@ function MobileApp({ children }: { children?: ReactNode }) {
     [act]
   )
   const canOpenTagFile = Boolean(liveChat && route?.kind === 'section' && !route.section.peer_bot)
+  const [openingApp, setOpeningApp] = useState<string | null>(null)
   // What a tag in a message opens on this phone, for the bot that wrote it.
   const resolveTag = useCallback<ResolveTag>(
     (tag, speaker) => {
       const open = (kind: Panel['kind']) => ({ onPress: () => setPanels([{ kind }]) })
       switch (tag.kind) {
+        case 'app':
+          if (!speaker) return null
+          return {
+            label: openingApp === tag.id ? 'Opening…' : undefined,
+            onPress: () => {
+              if (openingApp) return
+              setOpeningApp(tag.id)
+              act(() =>
+                openAppLink(
+                  () => mobileRef.current.appTunnel(speaker, tag.id, tag.port),
+                  Platform.OS === 'web' ? undefined : url => Linking.openURL(url)
+                ).finally(() => setOpeningApp(null))
+              )
+            }
+          }
         case 'bot': {
           const named = mobile.bots.find(b => b.name === tag.handle)
           if (!named) return null
@@ -1906,7 +1923,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           }
       }
     },
-    [act, canOpenTagFile, mobile.bots, mobile.rooms, openThread, theme.text]
+    [act, canOpenTagFile, mobile.bots, mobile.rooms, openingApp, openThread, theme.text]
   )
   const renderMessageText = useCallback<NonNullable<ChatScreenProps['renderMessageText']>>(
     item =>

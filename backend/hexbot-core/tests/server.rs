@@ -1836,6 +1836,29 @@ async fn pages_only_frame_the_daemon_itself() {
         policy(&visual),
         ["frame-src 'self' blob:", "sandbox allow-scripts"]
     );
+    // A sandboxed VM app can call its own URL, never the daemon API.
+    let app = client
+        .get(format!("{}/hexbot/apps/expired/file.js", fixture.base))
+        .header("origin", "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app.status(), 404);
+    assert_eq!(app.headers()["access-control-allow-origin"], "null");
+    assert_eq!(
+        policy(&app),
+        [
+            "frame-src 'self' blob:",
+            "sandbox allow-scripts allow-forms; frame-ancestors 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'",
+        ]
+    );
+    let api = client
+        .get(format!("{}/api/connect/status", fixture.base))
+        .header("origin", "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api.status(), 403);
     fixture.shutdown().await;
 }
 

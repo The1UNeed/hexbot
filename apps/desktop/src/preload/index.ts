@@ -116,6 +116,7 @@ const hexbot = Object.freeze({
   // The number on the app's icon (src/main/badge.ts).
   setBadge: (count: number, overlay?: string) => ipcRenderer.invoke('hexbot:badge', count, overlay),
   openNotificationSettings: () => ipcRenderer.invoke('hexbot:notifications:settings'),
+  openApp: (url: string) => ipcRenderer.invoke('hexbot:open-app', url),
   openExternal: (url: string) => ipcRenderer.invoke('hexbot:open-external', url),
   pickFiles: () => ipcRenderer.invoke('hexbot:pick-files'),
   // Google's return to 127.0.0.1 on this computer (src/main/oauth-return.ts).

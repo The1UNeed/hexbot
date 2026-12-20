@@ -278,7 +278,7 @@ export default function hexbot(pi: any) {
     return workspaceRoots().some(root => under(target, canonicalPath(root, process.cwd())));
   };
   type Level = 'none' | 'base' | 'confined';
-  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, vault?: Record<string, unknown>, connector?: {name: string, input: string}};
+  type AllowedCall = {mode: string, cwd: string, level: Level, target?: string, overwrites?: boolean, computer?: string, servicePort?: number, vault?: Record<string, unknown>, connector?: {name: string, input: string}};
   const levelFor = (input: any): Level => live.approvalMode === 'off' ? 'none' : input?.full_access === true ? 'base' : 'confined';
   // What the gate allowed for each call: the mode it decided under, how bash
   // runs, and the file it checked. Pi may gate several calls before running
@@ -298,7 +298,7 @@ export default function hexbot(pi: any) {
       return {block: true, reason: `Call ${event.toolName} yourself, not from code: ${where}.`};
     }
     const allowed: AllowedCall = {mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input),
-      ...(event.toolName === 'bash' ? {computer: computerOf(event.input)} : {})};
+      ...(event.toolName === 'bash' ? {computer: computerOf(event.input), servicePort: event.input.service_port ?? undefined} : {})};
     const denial = await check(event, ctx, call => Object.assign(allowed, call));
     if (!denial && event.toolCallId && (wrapped.has(event.toolName) || allowed.connector)) allowedCalls.set(event.toolCallId, allowed);
     return denial;
@@ -420,6 +420,13 @@ export default function hexbot(pi: any) {
         vaultAsk = {key: 'vault:review', command: event.input.command, reason: `This command gets your ${listed(titles)} from your vault. It never shows in the output, but the command itself can use it.`,
           input: {...event.input, vault: titles}, ...(live.approvalMode === 'manual' ? {once: true} : {})};
       }
+      const servicePort = event.toolName === 'bash' ? event.input.service_port ?? undefined : undefined;
+      if (servicePort !== undefined) {
+        if (computer !== 'vm') return {block: true, reason: "Apps can only run on the bots' computer (vm)."};
+        if (config.vmApps !== true) return {block: true, reason: "Apps aren't available in this conversation."};
+        if (!Number.isInteger(servicePort) || servicePort < 1024 || servicePort > 65535)
+          return {block: true, reason: 'Choose an app port between 1024 and 65535.'};
+      }
       const remote = computer !== undefined && computer !== 'host';
       if (remote && event.input?.full_access === true) return {block: true, reason: `full_access is only for this computer's sandbox. Run the command on ${computer} without it.`};
       if (live.approvalMode === 'off') return;
@@ -427,7 +434,12 @@ export default function hexbot(pi: any) {
         const name = live.computersNow?.find((item: any) => item?.id === computer)?.name ?? computer;
         let remoteAsk: {key: string, command: string, reason: string, once?: boolean} | undefined;
         if (computer === 'vm') {
-          if (live.approvalMode !== 'smart') remoteAsk = {key: 'computer:vm', command: event.input.command, reason: "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."};
+          if (live.approvalMode !== 'smart') {
+            const reason = servicePort === undefined
+              ? "Manual mode asks before commands on the bots' computer; Allow for now lets the rest of this conversation's run."
+              : `This starts an app on port ${servicePort} on the bots' computer. It keeps running until stopped.`;
+            remoteAsk = {key: 'computer:vm', command: event.input.command, reason};
+          }
         } else {
           // The user's own computer has no sandbox: each command asks, and
           // Allow for now never covers the next one.
@@ -551,6 +563,9 @@ export default function hexbot(pi: any) {
         command: {type: 'string', description: 'Shell command to execute'},
         timeout: {type: 'number', description: 'Timeout in seconds. On this computer there is no default; on other computers it is 120 by default and at most 1800, so start longer jobs in the background.'},
         computer: {type: 'string', description: 'Which computer to run on, by its id in your Computers list. Leave it out for the first one listed with a terminal.'},
+        ...(config.vmApps === true ? {
+          service_port: {type: 'integer', minimum: 1024, maximum: 65535, description: "To host a web app, set computer to vm and service_port to a free port. Run a foreground server on 127.0.0.1 at this port ($HOST and $PORT are set). Use a single listener that preserves its environment, such as Node or Python. nginx is unsupported. Use relative URLs. On phones and browsers avoid custom headers, cookies and browser storage. Hexbot backgrounds the app and returns a private Markdown link. Include that exact target in your reply. To stop it, send TERM to its process group on vm."}
+        } : {}),
         full_access: {type: 'boolean', description: "On this computer (host): run outside the sandbox, with internet access and writes outside the workspace. The user may be asked first."},
         reason: {type: 'string', description: 'With full_access: one short sentence, shown to the user, saying why the command needs it.'},
         // Only where the vault is offered, so rooms, threads and delegates keep the schema they started with.
@@ -568,6 +583,7 @@ export default function hexbot(pi: any) {
       const cwd = live.cwd ?? config.cwd;
       if (name === 'bash') {
         const computer = terminalComputer(args, config.computers);
+        if ((args.service_port ?? undefined) !== allowed.servicePort) throw new Error('The app port changed before this ran. Try again.');
         if (computer !== allowed.computer) throw new Error('The computer changed before this ran. Try again.');
         if (!frozenTerminal(computer, config.computers) || (Array.isArray(live.computersNow) && !live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true)))
           throw new Error(`You can't use the terminal of ${computer} any more.`);
@@ -575,7 +591,7 @@ export default function hexbot(pi: any) {
           // The daemon runs it on the bots' computer or the user's computer.
           // The mode the gate decided under goes with it: the daemon refuses
           // the command if the mode changed before it could run.
-          const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {}), ...(vaultIds(args).length ? {vault: vaultIds(args)} : {})});
+          const result = await bridge(ctx, 'hexbot_terminal', {computer, command: args.command, mode: allowed.mode, ...(allowed.servicePort !== undefined ? {service_port: allowed.servicePort} : {}), ...(typeof args.timeout === 'number' ? {timeout: args.timeout} : {}), ...(vaultIds(args).length ? {vault: vaultIds(args)} : {})});
           const text = String(result?.output ?? '') || '(no output)';
           if (result?.exit_code !== 0) throw new Error(text);
           return {content: [{type: 'text', text}], details: {computer}};

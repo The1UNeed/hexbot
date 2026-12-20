@@ -1,5 +1,6 @@
 import { useRouter } from '@tanstack/react-router'
 import {
+  AppWindow,
   Clock,
   FileText,
   Globe,
@@ -19,8 +20,10 @@ import {
 } from 'react'
 
 import { Avatar, useFaceColor } from '../../components/ui/avatar'
-import { sectionsThread } from '../../lib/api'
+import { appTunnel, sectionsThread } from '../../lib/api'
+import { openAppLink } from '../../lib/app-link'
 import { botFace } from '../../lib/avatar-builder'
+import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { mimeOf } from '../../lib/media'
 import {
@@ -159,7 +162,7 @@ const wordsClass =
 const tagClass =
   'group/tag hex-focus inline cursor-pointer rounded-[4px] text-left text-inherit [font:inherit]'
 
-const GLYPHS: Record<Exclude<Tag['kind'], 'bot' | 'link'>, LucideIcon> = {
+const GLYPHS: Record<Exclude<Tag['kind'], 'app' | 'bot' | 'link'>, LucideIcon> = {
   file: FileText,
   jobs: Clock,
   plugin: Puzzle,
@@ -299,6 +302,58 @@ export function BotTag({
   )
 }
 
+function AppTag({
+  bot,
+  children,
+  tag
+}: {
+  bot: string
+  children: ReactNode
+  tag: Extract<Tag, { kind: 'app' }>
+}) {
+  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState('')
+
+  const open = async () => {
+    const desktop = getBridge()?.openApp
+    const raw = Boolean(desktop)
+
+    setOpening(true)
+    setError('')
+
+    try {
+      await openAppLink(() => appTunnel(bot, tag.id, tag.port, raw), desktop, raw)
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Could not open this app.'
+      setError(message.replace(/^Error invoking remote method 'hexbot:open-app': Error: /, ''))
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  return (
+    <>
+      <button
+        className={tagClass}
+        data-tag="app"
+        disabled={opening}
+        onClick={() => void open()}
+        title={tagHint(tag)}
+        type="button"
+      >
+        <AppWindow aria-hidden className={glyphClass} />
+        <span className={wordsClass}>{opening ? 'Opening…' : children}</span>
+      </button>
+      {error ? (
+        <span className="text-danger" role="alert">
+          {' '}
+          {error}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
 /**
  * A link in a message. One that names something Hexbot knows is a tag: an
  * icon and underlined words that open it. A web page shows its site's icon
@@ -338,6 +393,16 @@ export function MessageLink({
       >
         {children}
       </a>
+    )
+  }
+
+  if (tag.kind === 'app') {
+    return scope.speaker ? (
+      <AppTag bot={scope.speaker} tag={tag}>
+        {children}
+      </AppTag>
+    ) : (
+      <>{children}</>
     )
   }
 

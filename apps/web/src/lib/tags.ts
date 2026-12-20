@@ -8,6 +8,7 @@
  * that does not know tags. Its target says what it is:
  *
  * - `https://…` a web page
+ * - `hexbot:app/<port>/<id>` an app running on the bots’ computer
  * - `@handle`, or `hexbot:bot/<handle>`, a bot
  * - an absolute path, `file://…` or `hexbot:file/<path>`, a file
  * - `hexbot:room/<name or id>` a room
@@ -22,6 +23,7 @@
 import { baseName } from './media'
 
 export type Tag =
+  | { id: string; kind: 'app'; port: number }
   | { handle: string; kind: 'bot' }
   | { kind: 'file'; name: string; path: string }
   /** `bot` is null for the bot that is speaking. */
@@ -193,6 +195,13 @@ export function tagOf(href: string | null | undefined): null | Tag {
   const value = decode(rest.join('/')).trim()
 
   switch (kind.toLowerCase()) {
+    case 'app': {
+      const match = /^([1-9]\d{3,4})\/([a-f0-9]{32})$/.exec(rest.join('/'))
+      const port = Number(match?.[1])
+
+      return match && port >= 1024 && port <= 65535 ? { id: match[2]!, kind: 'app', port } : null
+    }
+
     case 'bot': {
       const handle = value.replace(/^@/, '').toLowerCase()
 
@@ -289,6 +298,9 @@ export function linkLabel(label: string, url: string): string {
 /** What a tag does when clicked, for a tooltip and a screen reader. */
 export function tagHint(tag: Tag): string {
   switch (tag.kind) {
+    case 'app':
+      return `Open app on the bots' computer, port ${tag.port}`
+
     case 'bot':
       return 'Open the conversation'
 

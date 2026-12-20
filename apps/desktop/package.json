@@ -20,13 +20,15 @@
   },
   "dependencies": {
     "electron-updater": "6.8.9",
-    "semver": "7.7.4"
+    "semver": "7.7.4",
+    "ws": "8.22.0"
   },
   "devDependencies": {
     "@hermes/shared": "workspace:*",
     "@playwright/test": "1.62.1",
     "@types/node": "22.20.1",
     "@types/semver": "7.8.0",
+    "@types/ws": "8.18.1",
     "electron": "42.11.16",
     "electron-builder": "26.16.1",
     "electron-vite": "5.0.0",
