@@ -932,6 +932,8 @@ fn global_git_configs() -> Vec<PathBuf> {
 #[derive(Default)]
 struct GitConfigs {
     roots: Vec<PathBuf>,
+    file_write: bool,
+    markers: HashSet<PathBuf>,
     files: HashMap<PathBuf, Vec<(String, String)>>,
     includes: HashSet<PathBuf>,
     steps: usize,
@@ -1048,6 +1050,9 @@ fn git_hooks(
                 ));
             }
             let hooks_path = key == "core.hookspath";
+            if dirs.is_empty() && hooks_path && !Path::new(&value).is_absolute() {
+                continue;
+            }
             let base = if hooks_path {
                 worktree
             } else {
@@ -1077,7 +1082,7 @@ fn git_hooks(
                 }
                 configs.includes.insert(target.clone());
             }
-            if !user || within(&target, &configs.roots) {
+            if configs.file_write || !user || within(&target, &configs.roots) {
                 add_path(&mut protected.git, &target)?;
                 if !hooks_path {
                     protected.files.insert(target.clone());
@@ -1165,13 +1170,31 @@ fn record_metadata(
     path: &Path,
     worktree: &Path,
 ) {
-    if git_metadata(protected, configs, path, worktree).is_err() {
+    if configs.markers.insert(path.to_owned())
+        && git_metadata(protected, configs, path, worktree).is_err()
+    {
         protected.failure = true;
     }
 }
+fn git_ancestors(protected: &mut WorkspaceProtected, configs: &mut GitConfigs, dir: &Path) {
+    for parent in dir.ancestors().filter(|p| p.parent().is_some()) {
+        let marker = parent.join(".git");
+        if marker.exists() {
+            record_metadata(protected, configs, &marker, parent);
+        }
+    }
+}
 fn workspace_protected(roots: &[PathBuf], limit: usize) -> Result<WorkspaceProtected> {
+    scan_workspace(roots, limit, &[])
+}
+fn scan_workspace(
+    roots: &[PathBuf],
+    limit: usize,
+    file_paths: &[&Path],
+) -> Result<WorkspaceProtected> {
     let mut protected = WorkspaceProtected::default();
     let mut configs = GitConfigs {
+        file_write: !file_paths.is_empty(),
         roots: roots
             .iter()
             .filter_map(|root| real_root(root).ok())
@@ -1180,6 +1203,11 @@ fn workspace_protected(roots: &[PathBuf], limit: usize) -> Result<WorkspaceProte
     };
     let mut queue = VecDeque::new();
     let mut seen = HashSet::new();
+    // An outside write may be in a different repository. Only visit its
+    // ancestors, so a missing directory or large sibling tree is harmless.
+    for dir in file_paths.iter().filter_map(|path| path.parent()) {
+        git_ancestors(&mut protected, &mut configs, dir);
+    }
     for root in roots
         .iter()
         .filter(|root| *root != Path::new("/tmp") && **root != std::env::temp_dir())
@@ -1194,12 +1222,7 @@ fn workspace_protected(roots: &[PathBuf], limit: usize) -> Result<WorkspaceProte
         if bare_repository(&dir) {
             record_metadata(&mut protected, &mut configs, &dir, &dir);
         }
-        for parent in dir.ancestors().filter(|p| p.parent().is_some()) {
-            let marker = parent.join(".git");
-            if marker.exists() {
-                record_metadata(&mut protected, &mut configs, &marker, parent);
-            }
-        }
+        git_ancestors(&mut protected, &mut configs, &dir);
         queue.push_back((dir, 0));
     }
     let mut entries_left = limit * WORKSPACE_ENTRIES;
@@ -1267,6 +1290,12 @@ fn workspace_protected(roots: &[PathBuf], limit: usize) -> Result<WorkspaceProte
             }
         }
     }
+    if let Some(dir) = file_paths.first().and_then(|path| path.parent())
+        && configs.files.is_empty()
+        && git_hooks(&mut protected, &mut configs, &[], dir).is_err()
+    {
+        protected.failure = true;
+    }
     Ok(protected)
 }
 fn because(scan: &WorkspaceProtected) -> String {
@@ -1275,12 +1304,12 @@ fn because(scan: &WorkspaceProtected) -> String {
         .map(|cause| format!(" because {cause}"))
         .unwrap_or_default()
 }
-pub(crate) fn git_write_protected(path: &Path, roots: &[PathBuf]) -> Result<bool> {
+pub(crate) fn git_write_protected(paths: &[&Path], roots: &[PathBuf]) -> Result<bool> {
     require_supported_execution()?;
-    if path.ancestors().any(git_directory) {
+    if paths.iter().any(|path| path.ancestors().any(git_directory)) {
         return Ok(true);
     }
-    let scan = workspace_protected(roots, WORKSPACE_DIRS)?;
+    let scan = scan_workspace(roots, WORKSPACE_DIRS, paths)?;
     // A repository config can name any folder as its hooks path. One that holds
     // a writable root (hooksPath = / or the home) would refuse every write, so it
     // is ignored here as it is in the sandboxes; the folders it can name outside
@@ -1299,7 +1328,11 @@ pub(crate) fn git_write_protected(path: &Path, roots: &[PathBuf]) -> Result<bool
                 .iter()
                 .any(|root| under(root, target) && folded(root) != folded(target))
         })
-        .any(|root| under(path, root) || under(root, path))
+        .any(|root| {
+            paths
+                .iter()
+                .any(|path| under(path, root) || under(root, path))
+        })
     {
         return Ok(true);
     }
@@ -2455,15 +2488,17 @@ mod tests {
         ] {
             let path = work.join(local);
             assert!(scan.git.contains(&path), "{}", path.display());
-            assert!(git_write_protected(&path, std::slice::from_ref(&work)).unwrap());
+            assert!(git_write_protected(&[&path], std::slice::from_ref(&work)).unwrap());
             assert!(
                 args.windows(3)
                     .any(|w| w[0] == "--ro-bind" && w[1] == path && w[2] == path)
             );
         }
-        assert!(git_write_protected(&work, std::slice::from_ref(&work)).unwrap());
+        assert!(git_write_protected(&[&work], std::slice::from_ref(&work)).unwrap());
         for local in ["notes.git", "ordinary.git/notes", "notes"] {
-            assert!(!git_write_protected(&work.join(local), std::slice::from_ref(&work)).unwrap());
+            assert!(
+                !git_write_protected(&[&work.join(local)], std::slice::from_ref(&work)).unwrap()
+            );
         }
         // Real macOS reproduction, using only dummy files.
         if cfg!(target_os = "macos") {
@@ -2493,7 +2528,7 @@ mod tests {
         assert!(partial.confine.as_ref().unwrap().protected.exhausted);
         assert!(bwrap_arguments(&partial).is_err());
         assert!(
-            git_write_protected(&work.join("notes.git"), std::slice::from_ref(&work))
+            git_write_protected(&[&work.join("notes.git")], std::slice::from_ref(&work))
                 .unwrap_err()
                 .message
                 .contains("directory budget")
@@ -2673,11 +2708,11 @@ mod tests {
             }
             assert!(masks_last(&args), "{}", target.display());
             assert!(
-                !git_write_protected(&work.join("notes"), std::slice::from_ref(&work)).unwrap()
+                !git_write_protected(&[&work.join("notes")], std::slice::from_ref(&work)).unwrap()
             );
             assert!(
                 git_write_protected(
-                    &work.join(".git/hooks/pre-commit"),
+                    &[&work.join(".git/hooks/pre-commit")],
                     std::slice::from_ref(&work)
                 )
                 .unwrap()
@@ -2723,7 +2758,7 @@ mod tests {
         );
         let error = bwrap_arguments(&linked).unwrap_err().to_string();
         assert!(error.contains("symbolic link"), "{error}");
-        assert!(!git_write_protected(&work.join("notes"), std::slice::from_ref(&work)).unwrap());
+        assert!(!git_write_protected(&[&work.join("notes")], std::slice::from_ref(&work)).unwrap());
         let profile = sandbox_profile(&linked);
         assert!(profile.contains(&format!("(subpath {})", quoted(link.to_string_lossy()))));
         assert!(!profile.contains("(subpath \"/\")"));
@@ -2757,7 +2792,7 @@ mod tests {
         );
         assert!(masks_last(&args));
         assert!(
-            git_write_protected(&hooks.join("pre-commit"), std::slice::from_ref(&work)).unwrap()
+            git_write_protected(&[&hooks.join("pre-commit")], std::slice::from_ref(&work)).unwrap()
         );
     }
 
@@ -2902,13 +2937,13 @@ mod tests {
         assert!(!scan.git.contains(&base.join("outside-hooks")));
         assert!(
             git_write_protected(
-                &work.join("app/.githooks/pre-commit"),
+                &[&work.join("app/.githooks/pre-commit")],
                 std::slice::from_ref(&work)
             )
             .unwrap()
         );
         assert!(
-            !git_write_protected(&work.join("app/notes"), std::slice::from_ref(&work)).unwrap()
+            !git_write_protected(&[&work.join("app/notes")], std::slice::from_ref(&work)).unwrap()
         );
         let confined = layout(&home, &[], Some(std::slice::from_ref(&work))).unwrap();
         assert!(sandbox_profile(&confined).contains(&format!(
@@ -3413,7 +3448,7 @@ mod tests {
         assert!(fits.git.contains(&work.join("p69/.gitconfig")));
         // A whole scan reads at most 256.
         repos(260);
-        let error = git_write_protected(&work.join("notes"), std::slice::from_ref(&work))
+        let error = git_write_protected(&[&work.join("notes")], std::slice::from_ref(&work))
             .unwrap_err()
             .to_string();
         assert!(

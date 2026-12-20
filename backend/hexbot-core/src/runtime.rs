@@ -6150,6 +6150,21 @@ impl Runtime {
             {
                 return Err(Error::new(4302, "This file path is protected."));
             }
+            // Git settings can change between edit_open and edit_commit.
+            // Approval for an incomplete scan never overrides a known lock.
+            if request.operation != "edit_open" {
+                let mut roots = output;
+                roots.push(cwd);
+                let named = snapshot["namedPath"]
+                    .as_str()
+                    .map(Path::new)
+                    .unwrap_or(path);
+                match crate::credentials::git_write_protected(&[path, named], &roots) {
+                    Ok(true) => return Err(Error::new(4302, "Git metadata is read-only.")),
+                    Err(error) if snapshot["scanApproved"] != true => return Err(error),
+                    _ => {}
+                }
+            }
             // Synchronous through rename: cancel_dialogs aborts and joins this
             // request task before acknowledging Stop. No detached write exists.
             pi_files::perform(&request, event["id"].as_str().unwrap_or(""))
@@ -11695,7 +11710,7 @@ fn guarded_file_path(
         ));
     }
     let git_check = if write {
-        crate::credentials::git_write_protected(&target, writable)
+        crate::credentials::git_write_protected(&[&target, path], writable)
     } else {
         Ok(false)
     };
@@ -11848,8 +11863,15 @@ mod file_bridge_tests {
         fs::write(work.join("bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(work.join(".git"), "gitdir: ../metadata\n").unwrap();
         fs::write(root.join("metadata/commondir"), "../common\n").unwrap();
+        fs::create_dir_all(root.join("other/.git")).unwrap();
+        fs::write(
+            root.join("other/.git/config"),
+            "[core]\n hooksPath = .husky\n",
+        )
+        .unwrap();
         for mode in ["manual", "smart"] {
             for path in [
+                root.join("other/.husky/pre-commit"),
                 root.join("metadata/hooks/pre-commit"),
                 root.join("common/config"),
                 work.join("bare.git/config"),

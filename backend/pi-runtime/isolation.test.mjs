@@ -72,6 +72,15 @@ test('Linux interactive commands protect sibling repositories and absent login f
   ]) assert.throws(() => run(command), /Read-only file system/, command);
   for (const path of ['.bash_profile', '.config/autostart', 'projects/other/.git/hooks/hidden'])
     assert(!existsSync(join(user, path)), path);
+  // A cache marker isn't a repository. The user's hooks still apply.
+  mkdirSync(join(work, '.pytest_cache'));
+  writeFileSync(join(work, '.pytest_cache/.git'), '');
+  mkdirSync(join(user, 'hooks'));
+  const config = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = join(user, '.gitconfig');
+  t.after(() => { process.env.GIT_CONFIG_GLOBAL = config; });
+  writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[core]\n hooksPath = ~/hooks\n');
+  assert.throws(() => run('cp message ~/hooks/pre-commit'), /Read-only file system/);
   run('cp message ~/.bash_profile', true);
   assert.equal(readFileSync(join(user, '.bash_profile'), 'utf8'), 'fixture');
 });

@@ -260,6 +260,7 @@ test('private Pi file requests enforce the exact encoded record budget before an
     mkdirSync(output,{recursive:true}); f.settings.outputDirs = [output]; f.settings.fileWorkdir = '';
     const content = 'x'.repeat(785000), callId = 'boundary';
     const args = {operation:'write',path:canonicalPath(path,f.home),callId,snapshot:{approvalMode:'smart',cwd:f.home,outputDirs:[output],fileWorkdir:''},content:Buffer.from(content).toString('base64')};
+    if (args.path !== path) args.snapshot.namedPath = path;
     const title = fileRequestTitle(args);
     const size = Buffer.byteLength(JSON.stringify({type:'extension_ui_request',id:'00000000-0000-0000-0000-000000000000',method:'input',title}));
     f.settings.fileWorkdir = 'p'.repeat(FILE_TRANSPORT_LIMIT-size+extra);
@@ -1435,6 +1436,23 @@ test('execution refuses a call whose mode or file changed after the gate allowed
   assert.equal(await f.gate('write', input, 'pending'), undefined);
   writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[core]\n hooksPath = ' + outside + '\n');
   await assert.rejects(f.tools.write.execute('pending', input, undefined, undefined, f.ctx), /Git metadata/);
+  assert.equal(f.choices.length, 0);
+});
+
+test('file tools check the destination repository and recheck its hooks before writing', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-sibling-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const cwd = join(base, 'work'), other = join(base, 'other');
+  mkdirSync(cwd);
+  gitInit(other);
+  const f = fixture(t, 'manual', ['file'], {cwd});
+  const path = '../other/.husky/pre-commit', write = {path, content:'changed'};
+  await f.run('write', {path, content:'original'});
+  assert.equal(await f.gate('write', write, 'pending'), undefined);
+  gitConfig(other, 'core.hooksPath', '.husky');
+  await assert.rejects(f.tools.write.execute('pending', write, undefined, undefined, f.ctx), /Git metadata/);
+  assert.match((await f.gate('edit', {path})).reason, /Git metadata/);
+  assert.equal(readFileSync(join(cwd, path), 'utf8'), 'original');
   assert.equal(f.choices.length, 0);
 });
 

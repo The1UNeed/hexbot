@@ -441,7 +441,9 @@ the same on both apps.
   agent. macOS blocks local service sockets except for DNS and a leased
   agent. Linux starts with a read-only host. It opens the workspace and
   output folders, plus the individual folders named by ordinary command
-  paths after checking their Git metadata. Parents of protected startup
+  paths after checking their Git metadata. For large trees it retries with
+  existing subfolders read-only. File tools also check the repository
+  around each named and resolved destination. Parents of protected startup
   files stay read-only even when the files are absent. File tools can
   still write ordinary files directly in the user's home folder.
   Linux keeps drives in `/run/media` available, hides other host

@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, lstatSync, readlinkSync, statSync, existsSy
 import { resolve, dirname, basename, relative, sep, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createBashTool, createReadTool, createWriteTool, createEditTool, createGrepTool, createFindTool, createLsTool, createLocalBashOperations } from '@earendil-works/pi-coding-agent';
-import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, lockedGit, scanFailureReason} from './isolation.ts';
+import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, type WorkspaceScan, lockedGit, scanFailureReason} from './isolation.ts';
 import {commandPolicy} from './command-policy.ts';
 import { registerAcp } from './acp.ts';
 import { lazyStream } from '@earendil-works/pi-ai';
@@ -291,7 +291,6 @@ export default function hexbot(pi: any) {
   const computerOf = (input: any) => terminalComputer(input, config.computers);
   const terminalAllowed = (computer: string) => frozenTerminal(computer, config.computers)
     && (!Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true));
-  const fileScan = (cwd: string) => workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
   // The vault's tool is frozen with the conversation's tools, like every daemon tool.
   const vaultOffered = Array.isArray(config.tools) && config.tools.some((tool: any) => tool?.name === 'hexbot_vault');
   const gate = async (event: any, ctx: any) => {
@@ -501,7 +500,7 @@ export default function hexbot(pi: any) {
         checked({target: path});
         if (credentialPath(resolve(cwd, input), live.home) || credentialPath(path, live.home)) return {block: true, reason: 'Credential files are private.'};
         if (write) {
-          const scan = fileScan(cwd);
+          const scan = fileScan(input, path, cwd, live.outputDirs);
           const denial = writeDenial(input, cwd, live.home, live.outputDirs, scan);
           if (denial) return {block: true, reason: denial};
           if (instructionFile(input, path)) ask = instructionApproval(path);
@@ -672,17 +671,19 @@ export default function hexbot(pi: any) {
       if (bypass()) return factory(cwd, options()).execute(id, write && process.platform !== 'win32' ? {...args, path} : args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
       if (credentialPath(resolve(cwd, args.path ?? '.'), live.home) || credentialPath(path, live.home)) throw new Error('Credential files are private.');
       if (write) {
-        const scan = fileScan(cwd);
+        const scan = fileScan(args.path ?? '.', path, cwd, live.outputDirs);
         if ((scan.failure || scan.exhausted) && !allowed.scanApproved) throw new Error('The file safety scan could not finish. Try again for approval.');
         const denial = writeDenial(args.path ?? '.', cwd, live.home, live.outputDirs, scan);
         if (denial) throw new Error(denial);
       }
+      const named = write ? resolve(cwd, expandHome(args.path ?? '.')) : path;
       args = {...args, path};
       // Reuse the same read-deny roots for every candidate and the output filter.
       const denied = readDenied();
       // Avoid streaming unfiltered search output.
       const operations = write ? {operations:fileOperations(ctx, id, name, path, {
-        approvalMode:live.approvalMode, cwd, outputDirs:live.outputDirs ?? [], fileWorkdir:live.fileWorkdir, fileEpoch:live.fileEpoch,
+        approvalMode:live.approvalMode, cwd, outputDirs:live.outputDirs ?? [], fileWorkdir:live.fileWorkdir, fileEpoch:live.fileEpoch, scanApproved:allowed.scanApproved,
+        namedPath:named !== path ? named : undefined,
       })} : options();
       const result = await factory(cwd, operations).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
       if (['grep', 'find', 'ls'].includes(name)) {
@@ -1195,9 +1196,14 @@ export function hostWriteTier(input: string, cwd: string, fileTool = false): 'de
     }
   }
 }
+// A configured hook directory may be a symlink out of the destination repository.
+function fileScan(input: string, path: string, cwd: string, outputs: string[] = []) {
+  return workspaceProtected([cwd, ...outputs], undefined, true, {filePaths:[resolve(cwd, expandHome(input)), path]});
+}
 // Inside the home only the daemon-chosen output folders are writable, never the cwd.
-export function writeDenial(input: string, cwd: string, home: string, outputs: string[] = [], scan = workspaceProtected([cwd, ...outputs])): string | undefined {
+export function writeDenial(input: string, cwd: string, home: string, outputs: string[] = [], scan?: WorkspaceScan): string | undefined {
   const path = canonicalPath(input, cwd);
+  scan ??= fileScan(input, path, cwd, outputs);
   for (let parent = path; dirname(parent) !== parent; parent = dirname(parent)) {
     if (gitDirectory(parent)) return 'Git metadata is read-only. Use an approved full_access command.';
   }
