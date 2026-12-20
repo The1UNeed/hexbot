@@ -30,7 +30,6 @@ import {
   installAppProtocol,
   registerAppScheme
 } from './app-protocol'
-import { forwardApp } from './app-tunnel'
 import { bootstrap, type BootstrapProgress } from './backend/bootstrap'
 import { DaemonManager } from './backend/manager'
 import { hexbotHome } from './backend/paths'
@@ -383,6 +382,7 @@ function registerIpc(): void {
     })
   }
   handle('hexbot:open-app', async (event, endpoint: string) => {
+    const { forwardApp } = await import('./app-tunnel')
     const tunnel = await forwardApp(validString(endpoint, 'app link', 4096))
     // Guest code never shares Hexbot's cookies, permissions or preload.
     let preview: BrowserWindow
