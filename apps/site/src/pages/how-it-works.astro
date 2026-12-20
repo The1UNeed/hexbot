@@ -95,7 +95,7 @@ const steps: Step[] = [
   {
     title: 'You approve what matters',
     text: [
-      'On the bots\' own computer, commands and shared vault fills run freely in Auto. On the daemon\'s computer, bots work freely inside a sandboxed workspace, and a step outside it, such as a command that needs the internet or a file change elsewhere, is checked by the bot\'s model first: routine steps run, and risky ones wait for you. That check is a judgment, not a sandbox. Manual asks before every change; Bypass asks nothing.',
+      'In chats and rooms, bots can use the internet and change ordinary files outside the workspace on the daemon computer. Auto reviews flagged actions. Manual asks you about them directly. Bypass removes the sandbox and skips routine approvals. All three modes block recognized commands to wipe a disk or restart the computer.',
     ],
     link: ['Approvals', '/docs/approvals/'],
   },

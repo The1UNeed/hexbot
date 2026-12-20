@@ -901,13 +901,13 @@ describe('ComputersStep', () => {
     expect(screen.queryByRole('switch', { name: 'Computer Use on studio' })).toBeNull()
     // The row's words flip its switch, and flip it back.
     const terminal = screen.getByRole('switch', { name: 'studio, where Hexbot runs' })
-    fireEvent.click(screen.getByText(/Bots run commands on studio/))
+    fireEvent.click(screen.getByText(/change files outside their working folder on studio/))
     expect(terminal).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('switch', { name: 'Computer Use on studio' })).toHaveAttribute(
       'aria-checked',
       'false'
     )
-    fireEvent.click(screen.getByText(/Bots run commands on studio/))
+    fireEvent.click(screen.getByText(/change files outside their working folder on studio/))
     expect(terminal).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(screen.getByTestId('onboarding-computers-continue'))
     await waitFor(() => expect(onContinue).toHaveBeenCalledOnce())

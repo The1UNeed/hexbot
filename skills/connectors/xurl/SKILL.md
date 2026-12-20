@@ -20,7 +20,7 @@ command -v xurl && xurl auth status
 ```
 
 - No `xurl`, or no signed-in app: tell the user these actions need `xurl` installed and signed in by them on the daemon's computer, where your shell runs, outside Hexbot (see Installation and One-Time User Setup below), and that searching works without it. Don't install or sign it in yourself.
-- Signed in: use the commands below. The sandbox blocks the internet, so run each with `full_access` and a reason; Auto reviews it and Manual asks the user. Show the user the exact text and ask before you post, reply or send a DM, unless they already told you to in this conversation.
+- Signed in: use the commands below. In chats and rooms, network access needs no extra permissions. Show the user the exact text and ask before you post, reply or send a DM, unless they already told you to in this conversation.
 
 The rest of this skill is the `xurl` reference.
 

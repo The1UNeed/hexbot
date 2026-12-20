@@ -1,10 +1,12 @@
 import { approvalModes } from '../../lib/approval-modes'
 import type { Bot } from '../../lib/types'
+import { useConnection } from '../../stores/connection'
 import { useMe } from '../../stores/me'
 
 import { ChoiceRow, dividerClass, Group, Heading, type SaveBot } from './shared'
 
 export function ApprovalsTab({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
+  const interactive = useConnection(state => state.daemon?.interactive_approvals)
   const role = useMe(state => state.me?.role)
   const current = bot.approval_mode ?? 'inherit'
 
@@ -14,7 +16,7 @@ export function ApprovalsTab({ bot, onSave }: { bot: Bot; onSave: SaveBot }) {
       label: 'Inherit',
       value: 'inherit' as const
     },
-    ...approvalModes(role, current)
+    ...approvalModes(role, current, interactive)
   ]
 
   return (

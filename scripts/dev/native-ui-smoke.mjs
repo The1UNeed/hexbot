@@ -373,6 +373,18 @@ try {
   await page.getByRole('button', { name: 'Shuffle', exact: true }).click()
   await expect.poll(async () => JSON.stringify((await rpc('hexbot.bots.get', { name: 'owl' })).bot.face)).not.toBe(JSON.stringify({ color: 'yellow', shape: 'star' }))
   assert.notDeepEqual((await rpc('hexbot.bots.get', { name: 'owl' })).bot.face, (await rpc('hexbot.bots.get', { name: 'fox' })).bot.face)
+  await visit('/settings/approvals')
+  const modes = page.getByRole('radiogroup', { name: 'Approval mode' })
+  await expect(modes).toContainText('outside the workspace')
+  for (const [label, value] of [['Manual', 'manual'], ['Auto', 'smart'], ['Bypass', 'off']]) {
+    await modes.getByRole('radio').filter({ hasText: label }).click()
+    await expect.poll(async () => (await rpc('hexbot.settings.get')).approval_mode).toBe(value)
+    if (value === 'smart') {
+      await visit('/settings/approvals')
+      await expect(modes.getByRole('radio').filter({ hasText: label })).toHaveAttribute('aria-checked', 'true')
+      await page.screenshot({ animations: 'disabled', path: path.join(artifacts, 'approvals.png') })
+    }
+  }
   await visit('/settings/notifications')
   const soundPicker = page.getByRole('button', { name: 'New message sound, Velvet' })
   await expect(soundPicker).toBeVisible()
@@ -413,7 +425,7 @@ try {
   }
   assert.deepEqual(errors, [], 'No uncaught browser or local model errors')
   assert(requests.length >= 4, 'The real Pi process must call the local streaming model')
-  console.log(JSON.stringify({ passed: true, client: desktop ? 'electron' : 'browser', edition: desktop ? edition : undefined, scenarios: ['cold room deep link and reload', 'warm room navigation', 'chat', ...(desktop ? ['native alerts when closed and minimized'] : []), 'quiet in the current chat and alerts from another bot', 'sound preview and saved preference', 'multi-agent room and @user', 'per-bot memory', 'soul editing', 'face page', 'About you', 'one chat per bot and history'], modelRequests: requests.length, artifacts }, null, 2))
+  console.log(JSON.stringify({ passed: true, client: desktop ? 'electron' : 'browser', edition: desktop ? edition : undefined, scenarios: ['cold room deep link and reload', 'warm room navigation', 'chat', ...(desktop ? ['native alerts when closed and minimized'] : []), 'quiet in the current chat and alerts from another bot', 'approval modes', 'sound preview and saved preference', 'multi-agent room and @user', 'per-bot memory', 'soul editing', 'face page', 'About you', 'one chat per bot and history'], modelRequests: requests.length, artifacts }, null, 2))
 } catch (error) {
   await writeFile(path.join(artifacts, 'model-requests.json'), JSON.stringify(requests, null, 2))
   if (electronApp)

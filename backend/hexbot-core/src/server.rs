@@ -518,6 +518,7 @@ impl App {
                 "sandbox": crate::credentials::sandbox(),
                 // Clients describe Manual, Auto and Bypass only to a daemon that has them.
                 "approvals": "sandbox",
+                "interactive_approvals": true,
                 // `hexbot.approvals.rules.*`: persistent Always allow and Ask first rules.
                 "approval_rules": true,
                 // `hexbot.sections.create` returns the bot's one chat; an older

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync} from 'node:fs';
+import {mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createInterface} from 'node:readline';
@@ -23,6 +23,132 @@ const gitConfig = (dir, key, value) => execFileSync('/usr/bin/git', ['-C', dir, 
 // CI installs it; Ubuntu 24.04 needs the AppArmor profile from the install docs.
 const bubblewrap = process.platform === 'linux' && !!probeIsolation();
 const needsBubblewrap = {skip: !bubblewrap && 'needs a working bubblewrap on Linux'};
+
+test('Linux interactive commands keep credential masks and can write and use the network', t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-local-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), work = join(base, 'work'), secret = join(work, '.env');
+  mkdirSync(home); mkdirSync(work); writeFileSync(secret, 'private');
+  const local = bwrapArguments(home, [], 'local', [work]);
+  assert(!local.includes('--unshare-net'));
+  assert(local.includes('--new-session'));
+  assert.deepEqual(local.slice(local.indexOf('--ro-bind'), local.indexOf('--ro-bind')+3), ['--ro-bind', '/', '/']);
+  assert.equal(local[local.indexOf('--bind')+1], work);
+  assert(local.includes(secret));
+  assert(bwrapArguments(home, [], [work]).includes('--unshare-net'));
+  if (bubblewrap) {
+    const command = isolatedCommand('echo ok > ../note && test ! -s .env', home, [], 'local', [work]);
+    execFileSync('/bin/bash', ['-c', command], {cwd:work});
+    assert.equal(readFileSync(join(base, 'note'), 'utf8'), 'ok\n');
+  }
+});
+
+test('Linux interactive commands protect sibling repositories and absent login files', needsBubblewrap, t => {
+  const user = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-linux-user-')));
+  t.after(() => rmSync(user, {recursive:true, force:true}));
+  const home = join(user, 'daemon'), work = join(user, 'projects/work'), other = join(user, 'projects/other');
+  for (const dir of [home, work, join(user, '.config')]) mkdirSync(dir, {recursive:true});
+  // Husky creates the configured subfolder after dependencies are installed.
+  gitInit(other, [['core.hooksPath', '.husky/_']]);
+  mkdirSync(join(other, '.husky'));
+  mkdirSync(join(other, 'build'));
+  writeFileSync(join(work, 'message'), 'fixture');
+  // An unnamed destination inside a script must get the same protection.
+  writeFileSync(join(work, 'script'), 'cp message ../other/.git/hooks/hidden');
+  const previous = process.env.HOME;
+  process.env.HOME = user;
+  t.after(() => { process.env.HOME = previous; });
+  const run = (command, fullAccess = false) =>
+    execFileSync('/bin/bash', ['-c', isolatedCommand(command, home, [], fullAccess ? undefined : 'local', [work])], {cwd:work, stdio:'pipe'});
+  run('cp message ../note && cd ../other && cp ../note build/report');
+  assert.equal(readFileSync(join(other, 'build/report'), 'utf8'), 'fixture');
+  for (const command of [
+    'echo example > ../other/.git/hooks/pre-commit',
+    'cp message ../other/report && echo example > ../other/.git/config',
+    'cp message ../note && bash script',
+    'mkdir -p ../other/.husky/_',
+    'cp message ~/.bash_profile',
+    'mkdir -p ~/.config/autostart',
+  ]) assert.throws(() => run(command), /Read-only file system/, command);
+  for (const path of ['.bash_profile', '.config/autostart', 'projects/other/.git/hooks/hidden'])
+    assert(!existsSync(join(user, path)), path);
+  // A cache marker isn't a repository. The user's hooks still apply.
+  mkdirSync(join(work, '.pytest_cache'));
+  writeFileSync(join(work, '.pytest_cache/.git'), '');
+  mkdirSync(join(user, 'hooks'));
+  const config = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = join(user, '.gitconfig');
+  t.after(() => { process.env.GIT_CONFIG_GLOBAL = config; });
+  writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[core]\n hooksPath = ~/hooks\n');
+  assert.throws(() => run('cp message ~/hooks/pre-commit'), /Read-only file system/);
+  run('cp message ~/.bash_profile', true);
+  assert.equal(readFileSync(join(user, '.bash_profile'), 'utf8'), 'fixture');
+});
+
+test('local commands keep SSH settings read-only when reading a public key', {skip:process.platform !== 'darwin' && !bubblewrap}, t => {
+  const user = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-local-ssh-')));
+  const previous = process.env.HOME;
+  t.after(() => { process.env.HOME = previous; rmSync(user, {recursive:true, force:true}); });
+  process.env.HOME = user;
+  const home = join(user, 'daemon'), work = join(user, 'work'), ssh = join(user, bubblewrap ? 'keys' : '.ssh');
+  for (const dir of [home, work, ssh]) mkdirSync(dir);
+  // Bubblewrap must mount the real folder and mask the private key there.
+  if (bubblewrap) symlinkSync(ssh, join(user, '.ssh'));
+  writeFileSync(join(ssh, 'id_private'), 'private');
+  writeFileSync(join(ssh, 'key.pub'), 'public');
+  writeFileSync(join(ssh, 'authorized_keys'), 'original');
+  writeFileSync(join(work, 'script'), 'echo changed > ~/.ssh/authorized_keys');
+  const command = isolatedCommand('cat ~/.ssh/key.pub && bash script', home, [], 'local', [work]);
+  assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe', encoding:'utf8'}),
+    {status:1, stdout:'public'});
+  assert.equal(readFileSync(join(ssh, 'authorized_keys'), 'utf8'), 'original');
+  if (bubblewrap) {
+    const check = isolatedCommand('test ! -s ~/.ssh/id_private && test ! -s ~/keys/id_private', home, [], 'local', [work]);
+    execFileSync('/bin/bash', ['-c', check], {cwd:work, stdio:'pipe'});
+  }
+});
+
+test('local commands can connect only to the leased agent among existing socket files', {skip:process.platform !== 'darwin' && !bubblewrap}, async t => {
+  const {createServer} = await import('node:net');
+  const {once} = await import('node:events');
+  const base = realpathSync(mkdtempSync('/tmp/hexbot-agents-'));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), socket = join(base, 'agent.sock');
+  mkdirSync(home);
+  const agent = createServer(client => client.end()).listen(socket);
+  await once(agent, 'listening');
+  t.after(() => agent.close());
+  const command = `"${process.execPath}" -e 'require("node:net").connect("agent.sock").on("connect", () => process.exit(0)).on("error", () => process.exit(1))'`;
+  const run = lease => execFileSync('/bin/bash', ['-c', isolatedCommand(command, home, [], 'local', [base], lease)], {cwd:base, stdio:'pipe'});
+  assert.throws(() => run(), {status:1});
+  run(socket);
+});
+
+test('local commands cannot change external hooks or a linked Git directory', t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-external-git-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), work = join(base, 'work'), metadata = join(base, 'metadata'), hooks = join(base, 'custom-hooks');
+  for (const dir of [home, work, metadata, hooks]) mkdirSync(dir);
+  writeFileSync(join(work, '.git'), 'gitdir: ../metadata\n');
+  writeFileSync(join(metadata, 'config'), '[core]\n  hooksPath = ../custom-hooks\n');
+  const args = bwrapArguments(home, [], 'local', [work]);
+  for (const path of [metadata, hooks]) {
+    assert.equal(args[args.indexOf(path)-1], '--ro-bind');
+    if (process.platform === 'darwin' || bubblewrap) {
+      const command = isolatedCommand(`echo blocked > "${path}/test"`, home, [], 'local', [work]);
+      assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe'}));
+    }
+  }
+  const link = join(base, 'linked-hooks');
+  symlinkSync(hooks, link);
+  writeFileSync(join(metadata, 'config'), '[core]\n  hooksPath = ../linked-hooks\n');
+  assert.throws(() => bwrapArguments(home, [], 'local', [work]), /symbolic link.*linked-hooks/);
+  if (process.platform === 'darwin') {
+    const move = isolatedCommand('mv ../linked-hooks ../moved', home, [], 'local', [work]);
+    assert.throws(() => execFileSync('/bin/bash', ['-c', move], {cwd:work, stdio:'pipe'}));
+    assert.equal(realpathSync(link), hooks);
+  }
+});
 
 test('uv cache hardlinks do not require dependency tree walks to launch', t => {
   const root = mkdtempSync(join(tmpdir(),'hexbot-uv-workspace-'));
@@ -759,6 +885,16 @@ test('a global core.hooksPath is protected in each worktree inside the workspace
     assert.ok(!args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === lib));
     if (cwd === work) assert.ok(args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === join(work, 'app/.githooks')));
   }
+  // The missing external include applies only in lib. It must not block
+  // ordinary commands in the sibling checkout.
+  writeFileSync(join(xdg, 'git/config'), `[includeIf "gitdir:${lib}/"]\n\tpath = optional.conf\n`);
+  const local = attempt.replace('[work]', '"local", [work]');
+  assert.ok(run(local, join(work, 'app')).args);
+  assert.match(run(local, lib).error, /optional\.conf.*does not exist yet/);
+  writeFileSync(join(xdg, 'git/config'), '[include]\n\tpath = optional.conf\n');
+  assert.ok(run(local, lib).args);
+  gitConfig(lib, 'include.path', join(xdg, 'git/optional.conf'));
+  assert.match(run(local, lib).error, /optional\.conf.*does not exist yet/);
 });
 
 test('Git configuration files follow GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and GIT_CONFIG_NOSYSTEM', async () => {

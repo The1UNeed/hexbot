@@ -116,7 +116,9 @@ const model = createServer(async (req, res) => {
               }
             }
           : !toolAnswered && prompt.includes('Ask for approval')
-            ? { name: 'write', args: { path: 'mobile-approval.txt', content: 'approved' } }
+            ? { name: 'write', args: { path: 'approval/AGENTS.md', content: 'approved' } }
+            : !toolAnswered && prompt.includes('Write an ordinary note')
+              ? { name: 'write', args: { path: 'mobile-approval.txt', content: 'ordinary' } }
             : !toolAnswered && prompt.includes('Sign in to the school site')
               ? {
                   name: 'hexbot_vault',
@@ -144,7 +146,9 @@ const model = createServer(async (req, res) => {
                 : null
     // Long enough for the phone to show the heartbeat running.
     if (tool?.name === 'hexbot_notify') await new Promise(resolve => setTimeout(resolve, 1500))
-    const answer = prompt.startsWith('# Heartbeat')
+    const answer = prompt.includes('Write an ordinary note')
+    ? 'Your ordinary note is ready.'
+    : prompt.startsWith('# Heartbeat')
     ? 'Told them BA 286 is late.'
     : prompt.startsWith('Room: ')
       ? 'The mobile room is working. @user your team is ready.'
@@ -736,17 +740,21 @@ try {
       2
     ) + '\n'
   )
+  await page.getByTestId('chat-input').fill('Write an ordinary note')
+  await page.getByTestId('chat-send').click()
+  await expect(message('Your ordinary note is ready.', { exact: true })).toBeVisible({ timeout: 30000 })
+  assert.equal(await readFile(path.join(workspace, 'mobile-approval.txt'), 'utf8'), 'ordinary')
   await page.getByTestId('chat-input').fill('Ask for approval')
   await page.getByTestId('chat-send').click()
   const allowOnce = page.locator('[data-testid^="approval-"][data-testid$="-once"]')
   await expect(allowOnce).toBeVisible({ timeout: 30000 })
-  await assert.rejects(access(path.join(workspace, 'mobile-approval.txt')))
+  await assert.rejects(access(path.join(workspace, 'approval/AGENTS.md')))
   await page.screenshot({ path: path.join(artifacts, 'approval.png') })
   await allowOnce.click()
   await expect(message('The mobile approval reached Pi.', { exact: true })).toBeVisible({
     timeout: 30000
   })
-  assert.equal(await readFile(path.join(workspace, 'mobile-approval.txt'), 'utf8'), 'approved')
+  assert.equal(await readFile(path.join(workspace, 'approval/AGENTS.md'), 'utf8'), 'approved')
   await expect(page.locator('[data-testid^="chat-tool"]')).toHaveCount(0)
   await shot('chat-approved')
   // With Computer Use, the bot asks for a sign-in on a card. What is typed

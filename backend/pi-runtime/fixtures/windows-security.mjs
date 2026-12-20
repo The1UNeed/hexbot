@@ -119,6 +119,8 @@ try {
     // Bypass retains the upstream tool but a mode change before execution closes
     // the grant. The user-bash hook must recheck too.
     settings.approvalMode = 'off';
+    assert.equal(await handlers.tool_call({toolName:'write',input:{path:'ordinary.txt',content:'ok'},toolCallId:'write-off'},ctx),undefined);
+    assert.equal((await handlers.tool_call({toolName:'bash',input:{command:'shutdown.exe /s'},toolCallId:'power-off'},ctx)).block,true);
     assert.equal(await handlers.tool_call({toolName:'bash',input:{command:'echo x'},toolCallId:'bypass'},ctx),undefined);
     const user = await handlers.user_bash({command:'echo x'},ctx);
     assert.equal(typeof user.operations.exec,'function');
@@ -138,12 +140,14 @@ try {
   assert.equal(fs.existsSync(marker),false);
   assert.equal(fs.existsSync(join(cwd,'ordinary.txt')),false);
   assert.equal(fs.readFileSync(nativePath,'utf8'),'private');
+  settings.approvalMode = 'off';
+  await tools.write.execute('write-off',{path:'ordinary.txt',content:'ok'},undefined,undefined,ctx);
+  assert.equal(fs.readFileSync(join(cwd,'ordinary.txt'),'utf8'),'ok');
   if (!simulated) {
     // Bypass is explicitly uncontained. Exercise Pi's actual Bash dialect and
     // its honest missing-shell failure, after restoring safe fixture homes.
     const user = join(root,'bypass-home'); fs.mkdirSync(user);
     process.env.HOME = user; process.env.USERPROFILE = user;
-    settings.approvalMode = 'off';
     const command = `printf '%s' 'a "quoted" value'`;
     assert.equal(await handlers.tool_call({toolName:'bash',input:{command},toolCallId:'quoted'},ctx),undefined);
     const result = await tools.bash.execute('quoted',{command,timeout:10},undefined,undefined,ctx);

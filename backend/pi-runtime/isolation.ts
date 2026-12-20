@@ -1,11 +1,12 @@
 // Child-process isolation for Pi's bash tool. credentials.rs builds the same
 // profile for Python and scheduled scripts from the same credential-policy.json;
 // a parity test there compares the two outputs.
-import {readdirSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {accessSync, readdirSync, readFileSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
 import {join, relative, resolve, dirname, basename, isAbsolute} from 'node:path';
 import {homedir, tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {commandPolicy} from './command-policy.ts';
 import credentialPolicy from './credential-policy.json' with { type: 'json' };
 export {credentialPolicy};
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
@@ -208,19 +209,33 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
   if (!noSystem || /^(0|false|no|off)$/i.test(noSystem)) files.push(...set('GIT_CONFIG_SYSTEM') ? [set('GIT_CONFIG_SYSTEM')!] : SYSTEM_GIT_CONFIGS);
   return files.filter(file => file.startsWith('/'));
 }
+// A global include for a different checkout should not force a full-access
+// retry when its file is absent. Only rule out a definite directory mismatch.
+// Keep protecting existing files, unanchored patterns and other conditions.
+function unrelatedGitDir(key: string, file: string, gitDir: string, worktree: string) {
+  const match = /^includeif\.gitdir(?:\/i)?:(.+)\.path$/i.exec(key);
+  if (!match) return false;
+  const pattern = match[1]!.replace(/^~\//, homedir() + '/').replace(/^\.\//, dirname(file) + '/');
+  if (!isAbsolute(pattern)) return false;
+  const prefix = pattern.split(/[*?\[\\]/, 1)[0]!.toLowerCase();
+  return ![gitDir, realRoot(gitDir), join(worktree, '.git')].some(dir => (dir.toLowerCase() + '/').startsWith(prefix));
+}
 // git: Git metadata, config files and configured folders, as named and as real
 // paths. worktrees: the folders their repositories belong to. files: targets Git
-// reads as files (includes). links: symbolic links inside the scanned roots on
+// reads as files (includes). links: symbolic links in writable locations on
 // the way to any of them. cause: why Git configuration could not be scanned,
-// when a limit stopped it.
-export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
-export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): WorkspaceScan {
+// when a limit stopped it. sealed: unscanned directories to keep read-only
+// under each additional destination, in parent-first mount order.
+export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], sealed: Map<string, string[]>, exhausted: boolean, failure?: string, cause?: string};
+export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false,
+  {destinations = [], shallow, filePaths}: {destinations?: string[], shallow?: boolean, filePaths?: string[]} = {}): WorkspaceScan {
   requireSupportedExecution();
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
   const add = (set: Set<string>, path: string) => { set.add(path); set.add(realRoot(path)); };
-  const scanned = roots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
-  // A command could replace a link inside the workspace and so swap the metadata
+  const allRoots = [...roots, ...destinations];
+  const scanned = allRoots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
+  // A command could replace a writable link and so swap the metadata
   // a later ordinary git command trusts. The path is walked as the kernel walks
   // it, so a `..` after a link leaves the link's target, not the link's folder.
   // Links inside locked Git metadata (exempt) are locked with it.
@@ -235,7 +250,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
       let link: string | undefined;
       try { if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next); } catch { /* Not there yet. */ }
       if (link === undefined || ++hops > LINK_HOPS) { dir = next; continue; }
-      if (within(next, scanned) && !scanned.some(root => fold(root) === fold(next)) && !within(next, exempt)) links.add(next);
+      if ((local || within(next, scanned)) && !scanned.some(root => fold(root) === fold(next)) && !within(next, exempt)) links.add(next);
       if (link.startsWith('/')) dir = '/';
       parts.push(...link.split('/').reverse());
     }
@@ -259,8 +274,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     }
     return {real, found};
   };
-  // Settings from the user's own configuration matter only where they name a
-  // folder inside the scanned roots; the rest is outside the sandbox already.
+  // Interactive commands can reach hooks configured outside the workspace.
   const hooks = (dirs: string[], worktree: string) => {
     const queue = [...dirs.flatMap(dir => [join(dir, 'config'), join(dir, 'config.worktree')]).map(file => ({file, depth: 0, user: false})), ...globalGitConfigs().map(file => ({file, depth: 0, user: true}))];
     const visited = new Set<string>(), own = new Set<string>();
@@ -273,14 +287,20 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
         if (!value) continue;
         if (++steps > GIT_CONFIG_STEPS) throw stop(`Git configuration in the workspace has more than ${GIT_CONFIG_STEPS} settings`);
         const hooksPath = key === 'core.hookspath';
+        if (!dirs.length && hooksPath && !isAbsolute(value)) continue;
         const target = pointerTarget(hooksPath ? worktree : dirname(file), value);
+        if (!dirs.length && !filePaths && !within(target, scanned) && !existsSync(target)) continue;
+        // Git ignores absent optional user includes. Bubblewrap can't bind
+        // a nonexistent external file without creating it on the host.
+        if (local === 'bubblewrap' && user && !hooksPath && !within(target, scanned) && !existsSync(target)
+            && (key === 'include.path' || unrelatedGitDir(key, file, dirs[dirs.length - 1]!, worktree))) continue;
         if (!hooksPath && !own.has(target)) {
           if (own.size >= GIT_INCLUDES) throw stop(`Git configuration for ${quote(worktree)} includes more than ${GIT_INCLUDES} files`);
           own.add(target);
           if (!includes.has(target) && includes.size >= GIT_SCAN_INCLUDES) throw stop(`Git configuration in the workspace includes more than ${GIT_SCAN_INCLUDES} files`);
           includes.add(target);
         }
-        if (!user || within(target, scanned)) {
+        if (local || !user || within(target, scanned)) {
           add(git, target);
           if (!hooksPath) files.add(target);
         }
@@ -318,26 +338,36 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     }
     hooks(dirs, worktree);
   };
+  const markers = new Set<string>();
   const recordMetadata = (path: string, worktree?: string) => {
+    if (markers.has(path)) return;
+    markers.add(path);
     try { metadata(path, worktree); } catch { failure = `Git metadata or hook configuration could not be scanned${cause ? ` because ${cause}` : ''}. Approve this file change only if you trust its destination.`; }
   };
-  const queue: {dir: string, depth: number}[] = [];
-  const seen = new Set<string>();
-  for (const root of roots) {
-    if (root === '/tmp' || root === tmpdir()) continue;
-    let dir: string;
-    try { dir = realRoot(root); } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
-    if (bareRepository(dir)) recordMetadata(dir, dir);
-    queue.push({dir, depth: 0});
-    // A section can use a subdirectory of a linked worktree as its cwd.
+  const ancestors = (dir: string) => {
     for (let parent = dir; dirname(parent) !== parent; parent = dirname(parent)) {
       const marker = join(parent, '.git');
       if (existsSync(marker)) recordMetadata(marker);
     }
+  };
+  // Check the file's own worktree even outside the workspace. Its parent
+  // may not exist yet and its unrelated siblings need no recursive scan.
+  for (const path of new Set(filePaths)) ancestors(dirname(path));
+  const queue: {dir: string, depth: number, outside?: string}[] = [];
+  const sealed = new Map<string, string[]>(destinations.map(dir => [dir, []]));
+  const seen = new Set<string>();
+  for (const root of allRoots) {
+    if ((root === '/tmp' || root === tmpdir()) && !sealed.has(root)) continue;
+    let dir: string;
+    try { dir = realRoot(root); } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
+    if (bareRepository(dir)) recordMetadata(dir, dir);
+    queue.push({dir, depth: 0, outside: sealed.has(dir) ? dir : undefined});
+    // A section can use a subdirectory of a linked worktree as its cwd.
+    ancestors(dir);
   }
   let entriesLeft = limit * WORKSPACE_ENTRIES;
   for (let i = 0; i < queue.length && !exhausted; i++) {
-    const {dir, depth} = queue[i]!;
+    const {dir, depth, outside} = queue[i]!;
     if (seen.has(dir)) continue;
     if (seen.size >= limit) { exhausted = true; break; }
     seen.add(dir);
@@ -351,7 +381,14 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
           list.push(entry);
         }
       } finally { handle.closeSync(); }
-    } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
+    } catch {
+      if (local === true && outside && dir !== outside) {
+        sealed.get(outside)!.push(dir);
+        continue;
+      }
+      failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.';
+      continue;
+    }
     if (exhausted) break;
     entriesLeft -= list.length;
     for (const entry of list.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
@@ -367,19 +404,30 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
         secrets.add(path);
         try { secrets.add(realRoot(path)); } catch { /* Nothing to read through it. */ }
       }
-      else if (entry.isDirectory() && depth < WORKSPACE_DEPTH && !credentialPolicy.skip.includes(fold(entry.name))) queue.push({dir: path, depth: depth + 1});
+      else if (entry.isDirectory()) {
+        // Scan existing output trees for recursive copies and builds. Keep
+        // skipped subtrees and unrelated shared-temp folders read-only.
+        if ((outside ? !shallow : depth < WORKSPACE_DEPTH) && dir !== '/tmp' && dir !== tmpdir() && !credentialPolicy.skip.includes(fold(entry.name)))
+          queue.push({dir: path, depth: depth + 1, outside});
+        else if (outside) sealed.get(outside)!.push(path);
+      }
     }
   }
-  return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], exhausted, failure, cause};
+  // An empty .git cache marker is locked without reading any Git config.
+  // Always check absolute global hooks if no repository loaded the settings.
+  if (local && !configs.size) {
+    try { hooks([], scanned[0] ?? homedir()); }
+    catch { failure = 'Git hook configuration could not be scanned. Approve this file change only if you trust its destination.'; }
+  }
+  return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], sealed, exhausted, failure, cause};
 }
 export function scanFailureReason(scan: Pick<WorkspaceScan, 'cause'>): string {
   return `The workspace safety scan could not finish${scan.cause ? ` because ${scan.cause}` : ''}. Retry with full_access and a reason.`;
 }
 // Repository files a command can write choose some Git targets (gitdir:,
-// commondir, core.hooksPath, include.path), so only real paths inside a writable
-// root are locked: anything else is read-only already, and binding or locking it
-// could cover a mask (hooksPath = ~/.config/google-chrome) or the whole file
-// system (hooksPath = /). On Linux a missing target is pinned at its nearest
+// commondir, core.hooksPath, include.path). Lock real paths inside writable
+// roots, including known external targets for local commands. Never let
+// hooksPath = / lock the entire host. On Linux a missing target is pinned at its nearest
 // existing parent inside the writable root. A folder inside a repository is fine
 // (.husky for a missing .husky/_), and so is one already locked, but pinning a
 // repository's own folder, a writable root or a folder holding one would make
@@ -396,17 +444,32 @@ export function missingGitReason(missing: {path: string, file: boolean}[], appro
   return `Git is set to load hooks or settings from ${missing.map(m => quote(m.path)).join(', ')}, which ${one ? 'does' : 'do'} not exist yet. The sandbox could keep ${one ? 'it' : 'them'} read-only only by making a whole repository or the workspace read-only, so ${approval.action}. Once ${one ? 'it exists' : 'they exist'} (${create}), ${approval.after}.`;
 }
 export function linkedGitReason(links: string[], approval = COMMAND_APPROVAL): string {
-  return `Git metadata in the workspace is reached through ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) that a command could replace, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
+  return `Git uses ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) to reach metadata, settings or hooks. A command could replace the link, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
 }
-export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links'>, roots: string[], pin = false): string[] {
+export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links' | 'sealed'>, workspace: string[], pin = false, local = false): string[] {
   const locked = new Set<string>(), missing: {path: string, file: boolean}[] = [];
+  // A local command may write outside the scanned roots. Protect discovered
+  // targets there too, without letting a project pin a host or workspace root.
+  // Additional Linux destinations can pin missing targets in their own
+  // subfolders. They must not exempt Git metadata above a named destination.
+  const roots = [...workspace, ...scan.sealed.keys()];
+  const protectedRoots = local ? [...workspace, homedir(), realRoot(homedir()), '/tmp', realRoot(tmpdir())] : [];
+  const external = (path: string) => local && !within(path, roots)
+    && !protectedRoots.some(root => within(root, [path]))
+    && !within(path, ['/dev', '/proc', '/sys']);
   // Only targets that are themselves locked can hold a pinned folder.
-  const holders = [...roots, ...scan.worktrees], present = scan.git.flatMap(path => {
-    try { const real = realRoot(path); return existsSync(real) && within(real, roots) ? [real] : []; } catch { return []; }
+  const holders = [...workspace, ...scan.worktrees], present = scan.git.flatMap(path => {
+    try { const real = realRoot(path); return existsSync(real) && (within(real, roots) || external(real)) ? [real] : []; } catch { return []; }
   });
   for (const path of scan.git) {
     let real: string;
     try { real = realRoot(path); } catch { continue; }
+    if (external(real)) {
+      if (!pin || existsSync(real)) locked.add(real);
+      else if (!within(real, present) && !missing.some(m => m.path === real))
+        missing.push({path:real, file:scan.files.includes(real)});
+      continue;
+    }
     const target = real;
     if (pin) while (!existsSync(real) && within(dirname(real), roots)) real = dirname(real);
     if (pin && real !== target && within(real, roots) && holders.some(holder => within(holder, [real])) && !within(real, present)) {
@@ -415,7 +478,8 @@ export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files
     }
     if (within(real, roots) && (!pin || existsSync(real))) locked.add(real);
   }
-  const links = scan.links.filter(link => within(link, roots) && !roots.some(root => fold(root) === fold(link)));
+  const links = scan.links.filter(link => (within(link, roots) && !roots.some(root => fold(root) === fold(link)))
+    || (external(link) && dirname(link) !== '/'));
   if (pin && missing.length) throw new Error(missingGitReason(missing));
   if (pin && links.length) throw new Error(linkedGitReason(links));
   for (const link of links) locked.add(link);
@@ -486,25 +550,25 @@ function layout(home: string, outputs: string[] = []) {
     .filter(p => !managed.some(root => within(p, [root]) || within(root, [p])));
   return {roots, paths: secretPaths(home), writable, denied: deniedWrites()};
 }
-// Codex's workspace sandbox, for a session's own commands in Manual and Auto:
-// no network, no host Unix sockets (a user service manager or Docker would
-// start programs outside it), no signals to processes outside it, and writes
-// only inside `workspace` (empty in Manual, so read-only) and to a few device
-// files. Credential stores are unreadable, not just unwritable. Output folders stay writable only inside it. Shell profiles and login
-// items stay read-only even inside it. On Linux /run and /tmp, where host
-// sockets live, are private. A command the user lets out of it runs with the
-// base layer alone.
+// Local interactive commands keep the credential, Git and startup-file
+// protections, but may use the network and write to named destinations.
+// An array confines unattended work to those roots. An approved full_access
+// command (undefined) gets just the base protections.
+type Access = string[] | 'local';
 const DEVICES = ['/dev/null', '/dev/zero', '/dev/stdout', '/dev/stderr', '/dev/dtracehelper'];
-function confined(workspace: string[]) {
-  const writable = [...new Set(workspace.filter(p => existsSync(p)).map(p => realpathSync(p)))];
+function confined(workspace: Access, searchRoots: string[]) {
+  const roots = workspace === 'local' ? searchRoots : workspace;
+  const writable = [...new Set(roots.filter(p => existsSync(p)).map(p => realpathSync(p)))];
   const config: string[] = [];
-  for (const entry of credentialPolicy.write.ask as string[]) {
+  // Reading a public key must not open SSH settings for sibling writes.
+  const settings = workspace === 'local' ? [...credentialPolicy.write.ask, '.ssh'] : credentialPolicy.write.ask;
+  for (const entry of settings) {
     const root = policyRoot(entry);
     for (const path of [root, realRoot(root)]) if (!config.includes(path)) config.push(path);
   }
   return {writable, config};
 }
-export function sandboxProfile(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function sandboxProfile(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = '', scratch?: string): string {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const patterns = roots.flatMap(root => ['^' + regexEscape(root) + '/(.*/)?' + credentialPolicy.basename.slice(1), '^' + regexEscape(root) + '/' + credentialPolicy.home.slice(1)]);
   const ssh = join(homedir(), '.ssh');
@@ -518,11 +582,46 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   const ancestors = pinned.map(p => `(literal ${JSON.stringify(p)})`).join(' ');
   let confine = '';
   if (workspace) {
-    const {writable: open, config} = confined(workspace);
-    const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(p => `(subpath ${JSON.stringify(p)})`)].join(' ');
-    const protectedPaths = workspaceProtected(searchRoots);
+    const {writable: open, config} = confined(workspace, searchRoots);
+    const subpath = (p: string) => `(subpath ${JSON.stringify(p)})`;
+    const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(subpath)];
+    const protectedPaths = workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local');
     const browserRoots = readDenied();
-    const git = lockedGit(protectedPaths, open);
+    const git = lockedGit(protectedPaths, open, false, workspace === 'local');
+    if (workspace === 'local') {
+      const addFolder = (filter: string, excluded: string[]) => {
+        const rule = excluded.length ? `(require-all ${filter} (require-not (require-any ${excluded.map(subpath).join(' ')})))` : filter;
+        if (Buffer.byteLength(rule) < 64 * 1024) inside.push(rule);
+      };
+      if (scratch) {
+        inside.push(subpath(scratch));
+        // Apple's mktemp uses the system temp directory even with TMPDIR
+        // set. Allow new prefix.XXXXXXXXXX trees, never existing ones.
+        const temp = dirname(scratch);
+        try {
+          const old = readdirSync(temp).filter(name => /\.[a-zA-Z0-9]{10}$/.test(name));
+          const pattern = '^' + regexEscape(temp) + '/[^/]+\\.' + '[a-zA-Z0-9]'.repeat(10) + '(/|$)';
+          addFolder(`(regex ${JSON.stringify(pattern)})`, old.map(name => join(temp, name)));
+        } catch { /* The private TMPDIR is still available. */ }
+      }
+      // Scan outside folders separately so a large workspace never exhausts
+      // the budget before we check a named destination's own repository.
+      const local = localFolders(command, searchRoots[0] ?? home, open, [...config, ...denied, ...credentialPolicy.write.fileDeny], true);
+      const options = {destinations: local.extra, filePaths: local.named};
+      let outside = workspaceProtected([], WORKSPACE_DIRS, true, options);
+      if (outside.exhausted) outside = workspaceProtected([], WORKSPACE_DIRS, true, {...options, shallow: true});
+      if (outside.failure) throw new Error(scanFailureReason(outside));
+      git.push(...lockedGit(outside, open, false, true));
+      protectedPaths.secrets.push(...outside.secrets);
+      inside.push(...local.direct.map(subpath));
+      // Editors, archives and databases create siblings for atomic writes
+      // and journals. This does not open any existing subdirectories.
+      for (const parent of local.parents) {
+        const files = '^' + regexEscape(parent) + '/[^/]+$';
+        inside.push(`(require-all (vnode-type REGULAR-FILE) (regex ${JSON.stringify(files)}))`);
+      }
+      if (!outside.exhausted) for (const [dir, children] of outside.sealed) addFolder(subpath(dir), children);
+    }
     const secretPaths = protectedPaths.secrets.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
     const locked = git.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
     const pinnedParents = pathAncestors([...browserRoots, ...git, ...protectedPaths.secrets]);
@@ -530,29 +629,161 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
     const parents = pinnedParents.map(p => `(literal ${JSON.stringify(p)})`).join(' ');
     const browsers = browserRoots.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)}) (regex ${JSON.stringify(sandboxRegex("^" + regexEscape(p) + "(/|$)"))})`).join(' ');
     const secret = `(require-all (vnode-type REGULAR-FILE) (regex ${JSON.stringify(sandboxRegex('/' + credentialPolicy.secretFile.slice(1)))}) (require-not (regex ${JSON.stringify(sandboxRegex(credentialPolicy.secretFileExample))})))`;
-    confine = `(deny network-inbound)(deny network-outbound (remote ip))(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})(deny file-write* (require-not (require-any ${inside})))(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
+    const network = workspace === 'local' ? '' : '(deny network-inbound)(deny network-outbound (remote ip))';
+    const writes = `(deny file-write* (require-not (require-any ${inside.join(' ')})))`;
+    confine = `${network}(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})${writes}(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
+  }
+  if (workspace === 'local') {
+    // uv writes an empty .git marker in its disposable source cache.
+    if (scratch) {
+      const marker = '^' + regexEscape(scratch) + '/uv/sdists-v[0-9]+/\\.git$';
+      confine += `(allow file-write* (regex ${JSON.stringify(marker)}))`;
+    }
+    // macOS resolves hostnames over a Unix socket. Keep other sockets closed
+    // except for the one supplied by a verified Vault lease.
+    confine += '(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))';
+    if (sshSocket)
+      confine += `(allow network-outbound (remote unix-socket (literal ${JSON.stringify(realpathSync(sshSocket))})))`;
   }
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
-export function bwrapArguments(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string[] {
+// Removable drives under /run/media keep their host mounts.
+const privateRun = (path: string) => within(path, ['/run']) && !within(path, ['/run/media']);
+// Keep ordinary files in /tmp writable. Mask live filesystem sockets outside
+// the private /run, including other bots' temporary agents. A shared network
+// namespace can still reach abstract sockets.
+function localSockets(args: string[], sshSocket?: string) {
+  const lease = sshSocket && realpathSync(sshSocket);
+  const dns = existsSync('/etc/resolv.conf') && realpathSync('/etc/resolv.conf');
+  for (const path of [dns, lease]) {
+    if (path && privateRun(path)) args.push('--ro-bind', path, path);
+  }
+  const sockets = new Set<string>();
+  if (process.env.SSH_AUTH_SOCK) sockets.add(process.env.SSH_AUTH_SOCK);
+  if (process.platform === 'linux') {
+    for (const row of readFileSync('/proc/net/unix', 'utf8').split('\n')) {
+      const path = /^(?:\S+\s+){7}(\/.*)$/.exec(row)?.[1];
+      if (path && !privateRun(path)) sockets.add(path);
+    }
+  }
+  for (const path of sockets) {
+    // An entry may belong to another mount namespace or have already closed.
+    let real: string;
+    try { real = realpathSync(path); } catch { continue; }
+    if (real !== lease && !privateRun(real) && statSync(real, {throwIfNoEntry:false})?.isSocket())
+      args.push('--ro-bind', '/dev/null', real);
+  }
+}
+// Path discovery is only a convenience: an unrecognized path stays read-only.
+// Bubblewrap needs a folder to bind. Seatbelt can also grant a single path.
+function localFolders(command: string, cwd: string, workspace: string[], protectedPaths: string[], seatbelt = false) {
+  const pinned = new Set(pathAncestors(protectedPaths));
+  const allowed = (dir: string) => {
+    if (dir === '/' || privateRun(dir) || pinned.has(dir)
+        || within(dir, ['/dev', '/proc', '/sys', ...protectedPaths])) return false;
+    for (let parent = dir; parent !== '/'; parent = dirname(parent)) {
+      if (basename(parent) === '.git' || bareRepository(parent)) return false;
+    }
+    return true;
+  };
+  const writable = workspace.filter(dir => dir !== '/tmp' && dir !== tmpdir() && allowed(dir));
+  const paths = new Set<string>(), extra = new Set<string>();
+  const direct = new Set<string>(), named = new Set<string>(), parents = new Set<string>();
+  const sharedTemp = seatbelt ? ['/tmp', '/var/tmp', tmpdir()].map(path => realRoot(path)) : [];
+  commandPolicy(command, cwd, 0, paths);
+  if (paths.size > WORKSPACE_DIRS) throw new Error(SCAN_REASON);
+  for (const word of paths) {
+    const path = word.replace(/^(?:~|\$HOME|\$\{HOME\})\//, homedir() + '/');
+    if (path.length > 4096 || path.includes('$') || path.split('/').length > 128) continue;
+    if (!seatbelt && !isAbsolute(path) && !path.startsWith('.') && !path.includes('/../')) continue;
+    try {
+      const input = isAbsolute(path) ? path : cwd + '/' + path;
+      let dir = realRoot(input);
+      if (seatbelt) {
+        const requested = resolve(input);
+        if (!within(requested, workspace)) named.add(requested);
+        if (within(dir, workspace)) continue;
+        named.add(dir);
+        // Grant the first missing component for mkdir -p, or the existing
+        // file itself. Existing directories need a recursive Git scan.
+        const target = dir;
+        while (!existsSync(dir) && !existsSync(dirname(dir))) dir = dirname(dir);
+        if (!statSync(dir, {throwIfNoEntry: false})?.isDirectory()) {
+          if (allowed(dir)) {
+            direct.add(dir);
+            // A newly created subtree already covers files beside the target.
+            if (dir !== target) continue;
+            const parent = dirname(dir);
+            if (!sharedTemp.includes(parent) && allowed(parent)) parents.add(parent);
+          }
+          continue;
+        }
+      }
+      while (!existsSync(dir)) dir = dirname(dir);
+      if (!statSync(dir).isDirectory()) dir = dirname(dir);
+      if (within(dir, writable) || extra.has(dir) || !allowed(dir)) continue;
+      accessSync(dir, constants.W_OK);
+      extra.add(dir);
+    } catch { /* An inaccessible directory stays read-only. */ }
+  }
+  return {writable, extra: [...extra].sort(), direct: [...direct], named: [...named], parents};
+}
+export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = '', shallow = false): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
-  const confine = workspace && confined(workspace);
-  const args = confine ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
-  if (confine) for (const path of confine.writable) if (path !== '/tmp') args.push('--bind', path, path);
-  if (confine) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
-    if (!confine.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
+  const confine = workspace && confined(workspace, searchRoots);
+  const restricted = workspace !== 'local' && confine;
+  // --bind mounts the host nodev. Even an approved ssh-add needs /dev/null.
+  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', workspace ? '--ro-bind' : '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
+  const local = workspace === 'local' && confine && localFolders(command, searchRoots[0] ?? home, confine.writable, [...confine.config, ...denied, ...credentialPolicy.write.fileDeny]);
+  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local' && 'bubblewrap', {destinations: local ? local.extra : [], shallow});
+  // Large trees can still accept a report at the top level. Retry with
+  // child directories sealed, then leave extra paths read-only as a last resort.
+  const retry = () => bwrapArguments(home, outputs, workspace, searchRoots, sshSocket, shallow ? '' : command, true);
+  // Pi launches the quoted command as one argument to bash. Leave room
+  // below Linux's 128 KiB single-argument limit for the command itself.
+  const tooLarge = (parts: string[]) => Buffer.byteLength(parts.map(quote).join(' ')) > 64 * 1024;
+  if (local && local.extra.length && (scan?.exhausted || scan?.failure)) return retry();
+  if (scan?.exhausted) throw new Error(SCAN_REASON);
+  if (scan?.failure) throw new Error(scanFailureReason(scan));
+  if (local && scan) {
+    // Restore drives before applying Git locks and credential masks. Refuse
+    // a hidden working directory instead of letting bwrap fall back to HOME.
+    args.push('--new-session', '--tmpfs', '/run', '--ro-bind-try', '/run/media', '/run/media',
+      '--tmpfs', '/run/hexbot-tmp', '--setenv', 'TMPDIR', '/run/hexbot-tmp',
+      '--setenv', 'PIP_CACHE_DIR', '/run/hexbot-tmp/pip', '--setenv', 'npm_config_cache', '/run/hexbot-tmp/npm',
+      // The cache and workspace are separate mounts, so uv cannot hard-link packages.
+      '--setenv', 'UV_CACHE_DIR', '/run/hexbot-tmp/uv', '--setenv', 'UV_LINK_MODE', 'copy');
+    if (searchRoots[0]) args.push('--chdir', searchRoots[0]);
+    for (const [dir, children] of scan.sealed) {
+      const start = args.length;
+      args.push('--bind', dir, dir);
+      for (const path of children) args.push('--ro-bind', path, path);
+      // Leave a very wide source tree read-only without dropping smaller destinations.
+      if (shallow && tooLarge(args.slice(start))) args.length = start;
+    }
+    for (const dir of local.writable) args.push('--bind', dir, dir);
+  }
+  if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
+  if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
+    if (!restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
   }
   for (const root of roots) args.push('--ro-bind', root, root);
-  for (const path of writable) if (!confine || confine.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
-  // Host binds come before every mask, so a later bind can never uncover one.
-  const scan = confine && workspaceProtected(searchRoots);
+  for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
+  // An absolute ~/.ssh link points outside bubblewrap's staging root.
+  // Pin the resolved folder and mask the keys at their real destinations.
+  const ssh = join(homedir(), '.ssh');
+  const linkedSsh = existsSync(ssh) && lstatSync(ssh).isSymbolicLink();
+  const mounts = (names: string[]) => new Set(names.filter(existsSync).map(path =>
+    linkedSsh && within(path, [ssh]) ? realpathSync(path) : path));
   if (scan) {
-    if (scan.exhausted) throw new Error(SCAN_REASON);
-    if (scan.failure) throw new Error(scanFailureReason(scan));
-    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true)) args.push('--ro-bind', path, path);
-    for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
+    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) {
+      if (workspace !== 'local' || !privateRun(path)) args.push('--ro-bind', path, path);
+    }
+    for (const path of mounts(confine.config)) args.push('--ro-bind', path, path);
   }
+  // Host binds come before every mask, so a later bind can never uncover one.
+  if (workspace === 'local') localSockets(args, sshSocket);
   // A store that does not exist yet cannot be bound (bubblewrap would create the
   // mount point on the host).
   for (const path of denied) if (existsSync(path)) args.push(...!confine ? ['--ro-bind', path, path] : statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]);
@@ -561,7 +792,10 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
     // A dangling link has nothing to read yet, and bubblewrap would create its target.
     for (const path of scan.secrets) if (existsSync(path)) args.push('--ro-bind', '/dev/null', path);
   }
-  for (const path of paths) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
+  for (const path of mounts(paths)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
+  // Writes to the private mount would disappear when the command exits.
+  if (workspace === 'local') args.push('--remount-ro', '/run');
+  if (local && local.extra.length && tooLarge(args)) return retry();
   return args;
 }
 // Neither sandbox caps process creation, so a workspace command may start at
@@ -572,7 +806,7 @@ export function processLimit(): number | undefined {
   const listed = spawnSync('ps', [...process.platform === 'linux' ? ['-L'] : [], '-U', String(process.getuid?.() ?? ''), '-o', 'pid='], {encoding: 'utf8', timeout: 5000});
   return listed.status === 0 ? listed.stdout.split('\n').filter(Boolean).length + PROCESS_HEADROOM : undefined;
 }
-export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string): string {
   // Approval/full_access cannot turn missing Windows containment into execution.
   requireSupportedExecution();
   // A command that cannot be capped does not run.
@@ -580,8 +814,26 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
     const limit = processLimit();
     command = limit ? `ulimit -u ${limit} || exit 126\n${command}` : "echo 'Hexbot could not cap processes for the sandbox.' >&2; exit 126";
   }
-  if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots))} /bin/bash --noprofile --norc -c ${quote(command)}`;
+  if (process.platform === 'darwin') {
+    const scratch = workspace === 'local' ? join(realRoot(tmpdir()), 'hexbot-' + randomUUID()) : undefined;
+    const profile = sandboxProfile(home, outputs, workspace, searchRoots, sshSocket, command, scratch);
+    if (scratch) {
+      // Keep exec and user traps inside a subshell. A background job can
+      // outlive that shell and still needs its private temporary directory.
+      const dir = quote(scratch);
+      // Bash keeps the last background PID after disown removes it from jobs.
+      const keep = 'set +u; if [ -n "$(jobs -p)" ] || { [ -n "$!" ] && kill -0 "$!" 2>/dev/null; }; then /bin/mkdir ' + dir + '/.jobs; fi';
+      command = `/bin/mkdir -m 700 ${dir} || exit 126
+trap ${quote('[ -d ' + dir + '/.jobs ] || /bin/rm -rf ' + dir)} EXIT
+export TMPDIR=${dir}/ PIP_CACHE_DIR=${dir}/pip UV_CACHE_DIR=${dir}/uv npm_config_cache=${dir}/npm
+(
+trap ${quote(keep)} EXIT
+${command}
+)`;
+    }
+    return `/usr/bin/sandbox-exec -p ${quote(profile)} /bin/bash --noprofile --norc -c ${quote(command)}`;
+  }
   const executable = probeIsolation();
-  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
+  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots, sshSocket, command), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
   return command;
 }

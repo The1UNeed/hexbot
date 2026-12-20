@@ -607,6 +607,7 @@ describe('settings', () => {
     unmount()
     vi.mocked(daemonInfo).mockResolvedValueOnce({
       approvals: 'sandbox',
+      interactive_approvals: true,
       sandbox: 'bubblewrap',
       version: '0.1.5'
     } as DaemonInfo)
@@ -615,7 +616,16 @@ describe('settings', () => {
       await vi.mocked(daemonInfo).mock.results.at(-1)?.value
     })
     expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByText(/Ordinary file changes and internet access/)).toBeVisible()
     second.unmount()
+    vi.mocked(daemonInfo).mockResolvedValueOnce({
+      approvals: 'sandbox',
+      sandbox: 'sandbox-exec'
+    } as DaemonInfo)
+    const previous = render(<ApprovalsSettings />)
+    expect(await screen.findByRole('status')).toHaveTextContent(/older than the app/)
+    expect(screen.getByText(/Ask before file changes/)).toBeVisible()
+    previous.unmount()
     // A daemon from before sandboxed approvals is told apart from one without a sandbox.
     vi.mocked(daemonInfo).mockResolvedValueOnce({
       sandbox: 'sandbox-exec',

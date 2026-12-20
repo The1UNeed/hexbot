@@ -842,6 +842,8 @@ export interface DaemonInfo {
   sandbox?: 'bubblewrap' | 'sandbox-exec' | null
   /** `sandbox` once the daemon has sandboxed approvals; absent on older daemons. */
   approvals?: 'sandbox'
+  /** Interactive local commands can use the network and write outside the workspace. */
+  interactive_approvals?: true
   /** True once `hexbot.approvals.rules.*` remembers Always allow and Ask first rules. */
   approval_rules?: true
   /**

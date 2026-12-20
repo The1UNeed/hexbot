@@ -1773,6 +1773,10 @@ impl Runtime {
         common::atomic_write(&dir.join("config.json"), options.to_string().as_bytes())?;
         for (name, bytes) in [
             (
+                "command-policy.ts",
+                include_bytes!("../../pi-runtime/command-policy.ts").as_slice(),
+            ),
+            (
                 "isolation.ts",
                 include_bytes!("../../pi-runtime/isolation.ts").as_slice(),
             ),
@@ -6146,6 +6150,21 @@ impl Runtime {
             {
                 return Err(Error::new(4302, "This file path is protected."));
             }
+            // Git settings can change between edit_open and edit_commit.
+            // Approval for an incomplete scan never overrides a known lock.
+            if request.operation != "edit_open" {
+                let mut roots = output;
+                roots.push(cwd);
+                let named = snapshot["namedPath"]
+                    .as_str()
+                    .map(Path::new)
+                    .unwrap_or(path);
+                match crate::credentials::git_write_protected(&[path, named], &roots) {
+                    Ok(true) => return Err(Error::new(4302, "Git metadata is read-only.")),
+                    Err(error) if snapshot["scanApproved"] != true => return Err(error),
+                    _ => {}
+                }
+            }
             // Synchronous through rename: cancel_dialogs aborts and joins this
             // request task before acknowledging Stop. No detached write exists.
             pi_files::perform(&request, event["id"].as_str().unwrap_or(""))
@@ -6213,7 +6232,7 @@ impl Runtime {
                             )
                         };
                         let checked = check(&live)?;
-                        if checked.1 && !runtime.native_approval(&session, json!({"tool":name,"toolCall":{"title":checked.0.to_string_lossy()},"input":args,"reason":checked.2})).await? {
+                        if checked.1 && !runtime.ask_approval(&session, json!({"tool":name,"toolCall":{"title":checked.0.to_string_lossy()},"input":args,"reason":checked.2}), true).await? {
                             return Err(Error::new(4302, "The user denied this action."));
                         }
                         // Approval does not authorize a different mode, working
@@ -6335,7 +6354,7 @@ impl Runtime {
             [&s.bot],
             |r| r.get(0),
         )?;
-        // Code runs in the sandbox the section's commands get: read-only in
+        // Generated Python stays in the workspace sandbox: read-only in
         // Manual, the workspace in Auto, none in Bypass. Auto runs it without
         // asking; Manual asks first, and so does Auto when there is no sandbox.
         let mut code_sandbox = None;
@@ -11617,9 +11636,6 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
     }
 }
 
-/// The checked target and whether a write needs approval: every write in Manual;
-/// in Auto, writes outside `writable` and host configuration files from
-/// credential-policy.json. Bypass checks nothing.
 fn require_builtin_capability(options: &Value, toolset: &str, tool: &str) -> Result<()> {
     let allowed = options["restricted"].as_array();
     if !allowed.map_or_else(
@@ -11675,9 +11691,13 @@ fn guarded_file_path(
         Ok(resolved)
     }
     let target = resolve(path)?;
-    // Bypass is Pi's own behaviour: no checks.
+    let instruction = write
+        && (crate::credentials::instruction_file(path)
+            || crate::credentials::instruction_file(&target));
+    let instruction_reason = instruction
+        .then(|| "This file can change the instructions bots follow in future chats.".to_owned());
     if mode == "off" {
-        return Ok((target, false, None));
+        return Ok((target, instruction, instruction_reason));
     }
     let root = resolve(home)?;
     if write
@@ -11690,18 +11710,22 @@ fn guarded_file_path(
         ));
     }
     let git_check = if write {
-        crate::credentials::git_write_protected(&target, writable)
+        crate::credentials::git_write_protected(&[&target, path], writable)
     } else {
         Ok(false)
     };
-    let reason = git_check.as_ref().err().map(ToString::to_string);
+    let reason = git_check
+        .as_ref()
+        .err()
+        .map(ToString::to_string)
+        .or(instruction_reason);
     if matches!(git_check, Ok(true)) {
         return Err(Error::new(
             4302,
             "Git metadata is read-only. Use an approved full_access command.",
         ));
     }
-    // Manual asks before every change, Auto before one outside the workspace.
+    // The Python bridge keeps its own policy even in an interactive chat.
     let mut ask = write
         && (reason.is_some()
             || mode == "manual"
@@ -11839,8 +11863,15 @@ mod file_bridge_tests {
         fs::write(work.join("bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(work.join(".git"), "gitdir: ../metadata\n").unwrap();
         fs::write(root.join("metadata/commondir"), "../common\n").unwrap();
+        fs::create_dir_all(root.join("other/.git")).unwrap();
+        fs::write(
+            root.join("other/.git/config"),
+            "[core]\n hooksPath = .husky\n",
+        )
+        .unwrap();
         for mode in ["manual", "smart"] {
             for path in [
+                root.join("other/.husky/pre-commit"),
                 root.join("metadata/hooks/pre-commit"),
                 root.join("common/config"),
                 work.join("bare.git/config"),
@@ -11989,10 +12020,13 @@ mod file_bridge_tests {
                 .unwrap()
                 .1
         };
-        // Manual asks before every change, Auto only outside the workspace.
         assert!(ask(&workspace.join("notes.txt"), "manual"));
         assert!(!ask(&workspace.join("notes.txt"), "smart"));
         assert!(ask(&outside.join("notes.txt"), "smart"));
+        assert!(!ask(&outside.join("notes.txt"), "off"));
+        for mode in ["manual", "smart", "off"] {
+            assert!(ask(&workspace.join("AGENTS.md"), mode));
+        }
         // Examples are ordinary files to write; secrets are not.
         for name in [".env.example", ".env.sample", ".env.template", ".env.dist"] {
             assert!(!ask(&workspace.join(name), "smart"), "{name}");

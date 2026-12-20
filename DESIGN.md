@@ -429,13 +429,35 @@ the same on both apps.
 ## 6. Security and privacy
 
 - **Approval modes:** Auto (default, `smart`), Manual, Bypass (`off`), per
-  bot and per room. The operating system's sandbox is the boundary, not
-  pattern matching. In Auto, shell commands on this computer run sandboxed
-  with no network and writes only inside the workspace; a step outside it
-  is reviewed by a model first, and risky or unreviewable steps ask the
-  user. That review is a judgment, not containment: the text it judges can
-  carry injected instructions. Manual asks for every such step. Bypass has
-  no sandbox and no prompts.
+  bot and per room. On the daemon computer, chats and rooms can write
+  ordinary files outside the workspace and use the network in all modes.
+  Check local commands for dangerous operations before running them.
+  Auto has a model review flagged steps and asks on risk or uncertainty.
+  Manual asks the owner directly. Bypass skips ordinary checks and removes
+  the OS sandbox. All modes block recognized catastrophic commands and ask
+  before file tools change agent instructions. Command detection and model
+  review can miss harmful actions. Auto and Manual keep OS protections for
+  credentials and Git metadata. Ordinary commands keep `~/.ssh` read-only
+  and do not inherit an SSH agent. macOS blocks local service sockets
+  except for DNS and a leased agent. On macOS and Linux, commands can
+  write in the workspace, output folders and temporary storage. Outside
+  those folders, the sandbox checks Git settings before opening destinations
+  named in the command. On macOS, naming a file in an existing folder
+  also allows writes to ordinary files beside it for temporary copies and
+  journals. Protected folders and shared temporary directories are exempt.
+  Linux opens the containing folder. For large trees the sandbox retries
+  with existing subfolders read-only. This retry skips Git settings inside
+  those subfolders, so hooks or settings they reference elsewhere can
+  remain writable. File tools also check the repository
+  around each named and resolved destination. On Linux, parents of startup
+  files stay read-only even when the files are absent. File tools can
+  still write ordinary files directly in the user's home folder.
+  Linux keeps drives in `/run/media` available, hides other host
+  services in `/run` and masks existing filesystem sockets it can identify
+  at launch, except for the leased agent. Abstract sockets and services
+  listening on network ports can remain reachable.
+  Unattended jobs, delegates and the Python tool keep their workspace
+  restrictions.
 - **Connector approvals.** Bots use enabled connectors directly. X search
   and Notion reads need no card. Auto routes Notion searches and
   queries through the read tool even when a bot calls the write tool.

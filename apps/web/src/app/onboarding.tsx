@@ -1591,7 +1591,7 @@ export function ComputersStep({
           `${host.name}, where Hexbot runs`,
           `${host.name}, where Hexbot runs`,
           host.terminal.sandboxed
-            ? `Bots run commands on ${host.name} in a restricted terminal in Auto and Manual. With the virtual machine off, each bot starts in its own folder under ~/Hexbot.`
+            ? `Depending on the approval mode, bots can use the internet and change files outside their working folder on ${host.name}. With the virtual machine off, each bot starts in its own folder under ~/Hexbot.`
             : `Bots run commands on ${host.name}. Hexbot has no sandbox on Windows yet, so this works only in Bypass.`,
           terminal,
           setTerminal

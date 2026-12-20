@@ -74,7 +74,7 @@ async fn request(request: reqwest::RequestBuilder) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| failure("tool service returned invalid JSON"))
 }
 tokio::task_local! { static SECTION_CWD: PathBuf; }
-// How the section's code runs: in the sandbox its commands get (read-only in
+// Generated Python runs in the workspace sandbox (read-only in
 // Manual, the workspace in Auto), with no sandbox (Bypass, `None`), or with the
 // base layer when the caller does not say; and the live working directory,
 // which a bot or section can change.
