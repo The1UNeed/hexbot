@@ -36,7 +36,7 @@ function inlineOption(name: string, args: string[]) {
   const powershell = name === 'pwsh' || name === 'powershell';
   const unixShell = shell.test(name) && !powershell && name !== 'cmd';
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = args[i]!;
     if (arg === '--' || arg === '-m' && name.startsWith('python')) break;
     if (powershell) {
       // PowerShell accepts prefixes of Command and EncodedCommand, plus
@@ -46,7 +46,7 @@ function inlineOption(name: string, args: string[]) {
       if ('command'.startsWith(key) || 'encodedcommand'.startsWith(key)
           || ['ec', 'cwa', 'commandwithargs'].includes(key)) return i;
       // -i and -in can mean Interactive. Only consume an actual input format.
-      if ((key === 'i' || key === 'in') && !/^(?:text|xml)$/i.test(args[i+1])) continue;
+      if ((key === 'i' || key === 'in') && !/^(?:text|xml)$/i.test(args[i+1] ?? '')) continue;
       if (['ep', 'if', 'of', 'wd'].includes(key) ||
           ['executionpolicy', 'inputformat', 'outputformat', 'workingdirectory', 'windowstyle'].some(option => option.startsWith(key))) i++;
       continue;
@@ -68,7 +68,7 @@ function inlineOption(name: string, args: string[]) {
 function xargsProgram(args: string[]) {
   let i = 0;
   while (args[i]?.startsWith('-')) {
-    const opt = args[i++];
+    const opt = args[i++]!;
     if (opt === '--') break;
     if (/^-(?:[0rtpx]*[IJLnPsdaERS]|-(?:max-args|max-procs|max-chars|delimiter|arg-file|process-slot-var))$/.test(opt)) i++;
   }
@@ -81,7 +81,7 @@ type HereDoc = {delimiter: string, strip: boolean, expand: boolean, shellInput: 
 function hereDoc(source: string, at: number): HereDoc | undefined {
   if (source[at-1] === '<' || source[at+1] !== '<') return;
   const match = /^<<(-?)[ \t]*(?:(['"])([\w.-]+)\2|(\\?)([\w.-]+))(?=[\s;|&<>)]|$)/.exec(source.slice(at));
-  if (match) return {delimiter: match[3] ?? match[5], strip: !!match[1], expand: !match[2] && !match[4], shellInput: false, length: match[0].length};
+  if (match) return {delimiter: match[3] ?? match[5]!, strip: !!match[1], expand: !match[2] && !match[4], shellInput: false, length: match[0].length};
 }
 
 function documentEnd(source: string, newline: number, doc: HereDoc) {
@@ -128,21 +128,23 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
     if (nesting > 8) return unreadable;
     let i = 0;
     while (i < args.length) {
-      if (/^(?:[a-zA-Z_]\w*=|(?:if|then|else|elif|while|until|do|!|\{)$)/.test(args[i])) { i++; continue; }
-      const name = verb(args[i]);
+      const token = args[i]!;
+      if (/^(?:[a-zA-Z_]\w*=|(?:if|then|else|elif|while|until|do|!|\{)$)/.test(token)) { i++; continue; }
+      const name = verb(token);
       if (!wrapper.test(name)) break;
       if (name === 'sudo' || name === 'doas') note('This command asks for elevated permissions.');
       i++;
       while (args[i]?.startsWith('-')) {
-        const option = args[i++];
+        const option = args[i++]!;
         if (option === '--') break;
         if (/^(?:-u|-g|-h|-p|-C|--user|--group|--chdir)$/.test(option) || name === 'nice' && option === '-n'
             || name === 'timeout' && /^(?:-s|-k|--signal|--kill-after)$/.test(option)) i++;
       }
       if (name === 'timeout') i++;
     }
-    if (i >= args.length) return;
-    const name = verb(args[i]);
+    const program = args[i];
+    if (program === undefined) return;
+    const name = verb(program);
     const tail = args.slice(i + 1);
     const text = tail.join(' ');
     const recursive = tail.some(a => /^-[a-z]*r|^--recur|^\/s$|^-recurse/i.test(a));
@@ -151,7 +153,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       note('This command deletes a folder and its contents.');
     }
     if (/^(?:shutdown|poweroff|halt|reboot|stop-computer|restart-computer)$/.test(name)
-        || (/^(?:init|telinit)$/.test(name) && /^[06]$/.test(tail[0]))
+        || (/^(?:init|telinit)$/.test(name) && /^[06]$/.test(tail[0] ?? ''))
         || (name === 'systemctl' && tail.some(a => /^(?:reboot|poweroff|halt|kexec)$/.test(a))))
       return stop('Turning off or restarting the computer is blocked.');
     if (/^(?:mkfs(?:\..*)?|format-volume|clear-disk)$/.test(name) || (name === 'format' && /^[a-z]:/i.test(text))
@@ -162,7 +164,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       return stop('Formatting or overwriting a disk is blocked.');
     if (name === 'kill' && (tail.at(-1) === '-1' || tail.slice(1).includes('-1'))) return stop('Stopping all processes is blocked.');
     const jsonPipe = piped && name.startsWith('python') && tail[0] === '-m' && tail[1] === 'json.tool';
-    if ((downloaded || executable) && (args[i].startsWith('./') || shell.test(name) || interpreter.test(name) && !jsonPipe))
+    if ((downloaded || executable) && (program.startsWith('./') || shell.test(name) || interpreter.test(name) && !jsonPipe))
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
@@ -170,11 +172,11 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       const payload = name === 'eval' ? text : tail[option + 1];
       // A single literal output or status builtin passed to -c doesn't read
       // stdin. Keep checking inherited input when the payload can run a shell.
-      const literal = /^-[elux]*c$/.test(tail[0]) && /^[ \t]*(?:true|false|:|pwd|echo|printf)(?:[ \t]+[\w .%/-]*)?[ \t]*$/.test(payload ?? '');
+      const literal = /^-[elux]*c$/.test(tail[0] ?? '') && /^[ \t]*(?:true|false|:|pwd|echo|printf)(?:[ \t]+[\w .%/-]*)?[ \t]*$/.test(payload ?? '');
       if (!literal) {
         for (const group of groups)
-          while (group.first < group.end) documents[group.first++].shellInput = true;
-        while (firstInput < documents.length) documents[firstInput++].shellInput = true;
+          while (group.first < group.end) documents[group.first++]!.shellInput = true;
+        while (firstInput < documents.length) documents[firstInput++]!.shellInput = true;
       }
       if (name === 'eval' || option >= 0) {
         const block = nested(payload ?? '');
@@ -190,9 +192,10 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       const index = name === 'find' ? tail.findIndex(a => /^-exec(dir)?$/.test(a)) + 1 : xargsProgram(tail);
       if ((name === 'xargs' || index > 0) && index < tail.length) {
         const action = tail.slice(index);
-        if (verb(action[0] ?? '') === 'rm') note('This can remove many files.');
+        const target = verb(action[0]!);
+        if (target === 'rm') note('This can remove many files.');
         // With PIDs supplied by xargs, -1 selects SIGHUP.
-        if (name === 'xargs' && verb(action[0]) === 'kill' && action.length === 2 && action[1] === '-1') return;
+        if (name === 'xargs' && target === 'kill' && action.length === 2 && action[1] === '-1') return;
         const block = inspect(action, nesting + 1);
         if (block) return block;
       }
@@ -250,7 +253,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
   const source = command.replace(/\\\r?\n/g, '');
   const lastNewline = source.lastIndexOf('\n');
   for (let i = 0; i <= source.length; i++) {
-    const c = source[i];
+    const c = source.charAt(i);
     if (i === source.length && quote) return unreadable;
     if (c === '\\' && quote !== "'") {
       if (++i === source.length) return unreadable;
