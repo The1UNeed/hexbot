@@ -442,9 +442,10 @@ the same on both apps.
   agent. On macOS and Linux, commands can write in the workspace,
   output folders and temporary storage. Outside those folders, the
   sandbox checks Git settings before opening destinations named in the
-  command. macOS can open individual files. Linux opens folders.
-  For large trees the sandbox retries with
-  existing subfolders read-only. This retry skips Git settings inside
+  command. macOS allows ordinary files beside a named file for temporary
+  copies and journals, except in protected or shared temporary folders.
+  Linux opens the containing folder. For large trees the sandbox retries
+  with existing subfolders read-only. This retry skips Git settings inside
   those subfolders, so hooks or settings they reference elsewhere can
   remain writable. File tools also check the repository
   around each named and resolved destination. On Linux, parents of startup

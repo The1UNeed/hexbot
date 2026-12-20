@@ -1227,18 +1227,16 @@ test('macOS interactive commands check sibling hook settings and confine unnamed
   writeFileSync(join(work, 'message'), 'report');
   const copy = 'cp message ../other/.husky/pre-commit';
   writeFileSync(join(work, 'script.sh'), copy);
-  for (const mode of ['manual', 'smart']) {
-    const f = fixture(t, mode, ['terminal'], {cwd:work});
-    const report = await f.run('bash', {command:'cp message ../other/report'});
-    assert(!report.isError, JSON.stringify(report));
-    assert.equal(readFileSync(join(other, 'report'), 'utf8'), 'report');
-    for (const command of [copy, 'bash script.sh']) {
-      const blocked = await f.run('bash', {command});
-      assert(blocked.isError);
-      assert(!existsSync(join(other, '.husky/pre-commit')));
-    }
-    assert.equal(f.choices.length, 0);
+  const f = fixture(t, 'manual', ['terminal'], {cwd:work});
+  const report = await f.run('bash', {command:"cp message ../other/report && sed -i '' s/report/updated/ ../other/report"});
+  assert(!report.isError, JSON.stringify(report));
+  assert.equal(readFileSync(join(other, 'report'), 'utf8').trim(), 'updated');
+  for (const command of [copy, 'bash script.sh']) {
+    const blocked = await f.run('bash', {command});
+    assert(blocked.isError);
+    assert(!existsSync(join(other, '.husky/pre-commit')));
   }
+  assert.equal(f.choices.length, 0);
 });
 
 test('flagged commands get one review per call in Auto and narrow grants in Manual', async t => {

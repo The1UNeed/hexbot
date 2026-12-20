@@ -381,7 +381,14 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
           list.push(entry);
         }
       } finally { handle.closeSync(); }
-    } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
+    } catch {
+      if (local === true && outside && dir !== outside) {
+        sealed.get(outside)!.push(dir);
+        continue;
+      }
+      failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.';
+      continue;
+    }
     if (exhausted) break;
     entriesLeft -= list.length;
     for (const entry of list.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
@@ -579,14 +586,21 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
     const browserRoots = readDenied();
     const git = lockedGit(protectedPaths, open, false, workspace === 'local');
     if (workspace === 'local') {
+      const addFolder = (filter: string, excluded: string[]) => {
+        const rule = excluded.length ? `(require-all ${filter} (require-not (require-any ${excluded.map(subpath).join(' ')})))` : filter;
+        if (Buffer.byteLength(rule) < 64 * 1024) inside.push(rule);
+      };
       if (scratch) {
         inside.push(subpath(scratch));
-        // Apple's mktemp without a template ignores TMPDIR. Allow its
-        // top-level files, without opening any existing temporary tree.
-        const tempFile = '^' + regexEscape(dirname(scratch)) + '/tmp\\.' + '[a-zA-Z0-9]'.repeat(10) + '$';
-        inside.push(`(regex ${JSON.stringify(tempFile)})`);
+        // Apple's mktemp uses the system temp directory even with TMPDIR
+        // set. Allow new prefix.XXXXXXXXXX trees, never existing ones.
+        const temp = dirname(scratch);
+        try {
+          const old = readdirSync(temp).filter(name => /\.[a-zA-Z0-9]{10}$/.test(name));
+          const pattern = '^' + regexEscape(temp) + '/[^/]+\\.' + '[a-zA-Z0-9]'.repeat(10) + '(/|$)';
+          addFolder(`(regex ${JSON.stringify(pattern)})`, old.map(name => join(temp, name)));
+        } catch { /* The private TMPDIR is still available. */ }
       }
-      // Seatbelt can grant an individual file without opening its parent.
       // Scan outside folders separately so a large workspace never exhausts
       // the budget before we check a named destination's own repository.
       const local = localFolders(command, searchRoots[0] ?? home, open, [...config, ...denied, ...credentialPolicy.write.fileDeny], true);
@@ -597,10 +611,13 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
       git.push(...lockedGit(outside, open, false, true));
       protectedPaths.secrets.push(...outside.secrets);
       inside.push(...local.direct.map(subpath));
-      if (!outside.exhausted) for (const [dir, children] of outside.sealed) {
-        const rule = children.length ? `(require-all ${subpath(dir)} (require-not (require-any ${children.map(subpath).join(' ')})))` : subpath(dir);
-        if (Buffer.byteLength(rule) < 64 * 1024) inside.push(rule);
+      // Editors, archives and databases create siblings for atomic writes
+      // and journals. This does not open any existing subdirectories.
+      for (const parent of local.parents) {
+        const files = '^' + regexEscape(parent) + '/[^/]+$';
+        inside.push(`(require-all (vnode-type REGULAR-FILE) (regex ${JSON.stringify(files)}))`);
       }
+      if (!outside.exhausted) for (const [dir, children] of outside.sealed) addFolder(subpath(dir), children);
     }
     const secretPaths = protectedPaths.secrets.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
     const locked = git.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
@@ -669,7 +686,7 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
   };
   const writable = workspace.filter(dir => dir !== '/tmp' && dir !== tmpdir() && allowed(dir));
   const paths = new Set<string>(), extra = new Set<string>();
-  const direct = new Set<string>(), named = new Set<string>();
+  const direct = new Set<string>(), named = new Set<string>(), parents = new Set<string>();
   commandPolicy(command, cwd, 0, paths);
   if (paths.size > WORKSPACE_DIRS) throw new Error(SCAN_REASON);
   for (const word of paths) {
@@ -688,7 +705,11 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
         // file itself. Existing directories need a recursive Git scan.
         while (!existsSync(dir) && !existsSync(dirname(dir))) dir = dirname(dir);
         if (!statSync(dir, {throwIfNoEntry: false})?.isDirectory()) {
-          if (allowed(dir)) direct.add(dir);
+          if (allowed(dir)) {
+            direct.add(dir);
+            const parent = dirname(dir);
+            if (parent !== realRoot('/tmp') && parent !== realRoot(tmpdir()) && allowed(parent)) parents.add(parent);
+          }
           continue;
         }
       }
@@ -699,7 +720,7 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
       extra.add(dir);
     } catch { /* An inaccessible directory stays read-only. */ }
   }
-  return {writable, extra: [...extra].sort(), direct: [...direct], named: [...named]};
+  return {writable, extra: [...extra].sort(), direct: [...direct], named: [...named], parents};
 }
 export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = '', shallow = false): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
@@ -784,13 +805,14 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
     const scratch = workspace === 'local' ? join(realRoot(tmpdir()), 'hexbot-' + randomUUID()) : undefined;
     const profile = sandboxProfile(home, outputs, workspace, searchRoots, sshSocket, command, scratch);
     if (scratch) {
-      // Keep exec and user traps inside a subshell so the outer shell can
-      // clean up its private directory when the command ends.
+      // Keep exec and user traps inside a subshell. A background job can
+      // outlive that shell and still needs its private temporary directory.
       const dir = quote(scratch);
       command = `/bin/mkdir -m 700 ${dir} || exit 126
-trap ${quote('/bin/rm -rf ' + dir)} EXIT
+trap ${quote('[ -d ' + dir + '/.jobs ] || /bin/rm -rf ' + dir)} EXIT
 export TMPDIR=${dir}/ PIP_CACHE_DIR=${dir}/pip UV_CACHE_DIR=${dir}/uv npm_config_cache=${dir}/npm
 (
+trap ${quote('if [ -n "$(jobs -p)" ]; then /bin/mkdir ' + dir + '/.jobs; fi')} EXIT
 ${command}
 )`;
     }

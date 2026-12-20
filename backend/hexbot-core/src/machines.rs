@@ -791,7 +791,7 @@ pub fn prompt_block(list: &Value) -> String {
                     .to_owned()
             }
             Some("host") => {
-                "The computer Hexbot runs on. In chats and rooms, ordinary commands can use the internet and write outside the workspace. Request full_access for protected files, Git metadata or a local socket such as Docker or a database. On macOS it also lets you stop programs started earlier. Unattended work stays in the workspace without internet access. The user allows each app on its desktop the first time."
+                "The computer Hexbot runs on. In chats and rooms, ordinary commands can use the internet and write outside the workspace. Request full_access for protected files, Git metadata, installs that need to write to system or user folders, or local sockets such as Docker or a database. On macOS it also lets you stop programs started earlier. Unattended work stays in the workspace without internet access. The user allows each app on its desktop the first time."
                     .to_owned()
             }
             _ => format!(
