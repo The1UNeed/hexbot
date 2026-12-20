@@ -556,10 +556,13 @@ function layout(home: string, outputs: string[] = []) {
 // command (undefined) gets just the base protections.
 type Access = string[] | 'local';
 const DEVICES = ['/dev/null', '/dev/zero', '/dev/stdout', '/dev/stderr', '/dev/dtracehelper'];
-function confined(workspace: string[]) {
-  const writable = [...new Set(workspace.filter(p => existsSync(p)).map(p => realpathSync(p)))];
+function confined(workspace: Access, searchRoots: string[]) {
+  const roots = workspace === 'local' ? searchRoots : workspace;
+  const writable = [...new Set(roots.filter(p => existsSync(p)).map(p => realpathSync(p)))];
   const config: string[] = [];
-  for (const entry of credentialPolicy.write.ask as string[]) {
+  // Reading a public key must not open SSH settings for sibling writes.
+  const settings = workspace === 'local' ? [...credentialPolicy.write.ask, '.ssh'] : credentialPolicy.write.ask;
+  for (const entry of settings) {
     const root = policyRoot(entry);
     for (const path of [root, realRoot(root)]) if (!config.includes(path)) config.push(path);
   }
@@ -579,7 +582,7 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   const ancestors = pinned.map(p => `(literal ${JSON.stringify(p)})`).join(' ');
   let confine = '';
   if (workspace) {
-    const {writable: open, config} = confined(workspace === 'local' ? searchRoots : workspace);
+    const {writable: open, config} = confined(workspace, searchRoots);
     const subpath = (p: string) => `(subpath ${JSON.stringify(p)})`;
     const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(subpath)];
     const protectedPaths = workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local');
@@ -687,6 +690,7 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
   const writable = workspace.filter(dir => dir !== '/tmp' && dir !== tmpdir() && allowed(dir));
   const paths = new Set<string>(), extra = new Set<string>();
   const direct = new Set<string>(), named = new Set<string>(), parents = new Set<string>();
+  const sharedTemp = seatbelt ? ['/tmp', '/var/tmp', tmpdir()].map(path => realRoot(path)) : [];
   commandPolicy(command, cwd, 0, paths);
   if (paths.size > WORKSPACE_DIRS) throw new Error(SCAN_REASON);
   for (const word of paths) {
@@ -703,12 +707,15 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
         named.add(dir);
         // Grant the first missing component for mkdir -p, or the existing
         // file itself. Existing directories need a recursive Git scan.
+        const target = dir;
         while (!existsSync(dir) && !existsSync(dirname(dir))) dir = dirname(dir);
         if (!statSync(dir, {throwIfNoEntry: false})?.isDirectory()) {
           if (allowed(dir)) {
             direct.add(dir);
+            // A newly created subtree already covers files beside the target.
+            if (dir !== target) continue;
             const parent = dirname(dir);
-            if (parent !== realRoot('/tmp') && parent !== realRoot(tmpdir()) && allowed(parent)) parents.add(parent);
+            if (!sharedTemp.includes(parent) && allowed(parent)) parents.add(parent);
           }
           continue;
         }
@@ -724,7 +731,7 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
 }
 export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = '', shallow = false): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
-  const confine = workspace && confined(workspace === 'local' ? searchRoots : workspace);
+  const confine = workspace && confined(workspace, searchRoots);
   const restricted = workspace !== 'local' && confine;
   // --bind mounts the host nodev. Even an approved ssh-add needs /dev/null.
   const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', workspace ? '--ro-bind' : '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
@@ -808,11 +815,13 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
       // Keep exec and user traps inside a subshell. A background job can
       // outlive that shell and still needs its private temporary directory.
       const dir = quote(scratch);
+      // Bash keeps the last background PID after disown removes it from jobs.
+      const keep = 'set +u; if [ -n "$(jobs -p)" ] || { [ -n "$!" ] && kill -0 "$!" 2>/dev/null; }; then /bin/mkdir ' + dir + '/.jobs; fi';
       command = `/bin/mkdir -m 700 ${dir} || exit 126
 trap ${quote('[ -d ' + dir + '/.jobs ] || /bin/rm -rf ' + dir)} EXIT
 export TMPDIR=${dir}/ PIP_CACHE_DIR=${dir}/pip UV_CACHE_DIR=${dir}/uv npm_config_cache=${dir}/npm
 (
-trap ${quote('if [ -n "$(jobs -p)" ]; then /bin/mkdir ' + dir + '/.jobs; fi')} EXIT
+trap ${quote(keep)} EXIT
 ${command}
 )`;
     }

@@ -85,6 +85,22 @@ test('Linux interactive commands protect sibling repositories and absent login f
   assert.equal(readFileSync(join(user, '.bash_profile'), 'utf8'), 'fixture');
 });
 
+test('local commands keep SSH settings read-only when reading a public key', {skip:process.platform !== 'darwin' && !bubblewrap}, t => {
+  const user = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-local-ssh-')));
+  const previous = process.env.HOME;
+  t.after(() => { process.env.HOME = previous; rmSync(user, {recursive:true, force:true}); });
+  process.env.HOME = user;
+  const home = join(user, 'daemon'), work = join(user, 'work'), ssh = join(user, '.ssh');
+  for (const dir of [home, work, ssh]) mkdirSync(dir);
+  writeFileSync(join(ssh, 'key.pub'), 'public');
+  writeFileSync(join(ssh, 'authorized_keys'), 'original');
+  writeFileSync(join(work, 'script'), 'echo changed > ~/.ssh/authorized_keys');
+  const command = isolatedCommand('cat ~/.ssh/key.pub && bash script', home, [], 'local', [work]);
+  assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe', encoding:'utf8'}),
+    {status:1, stdout:'public'});
+  assert.equal(readFileSync(join(ssh, 'authorized_keys'), 'utf8'), 'original');
+});
+
 test('local commands can connect only to the leased agent among existing socket files', {skip:process.platform !== 'darwin' && !bubblewrap}, async t => {
   const {createServer} = await import('node:net');
   const {once} = await import('node:events');

@@ -437,13 +437,14 @@ the same on both apps.
   the OS sandbox. All modes block recognized catastrophic commands and ask
   before file tools change agent instructions. Command detection and model
   review can miss harmful actions. Auto and Manual keep OS protections for
-  credentials and Git metadata. Ordinary commands do not inherit an SSH
-  agent. macOS blocks local service sockets except for DNS and a leased
-  agent. On macOS and Linux, commands can write in the workspace,
-  output folders and temporary storage. Outside those folders, the
-  sandbox checks Git settings before opening destinations named in the
-  command. macOS allows ordinary files beside a named file for temporary
-  copies and journals, except in protected or shared temporary folders.
+  credentials and Git metadata. Ordinary commands keep `~/.ssh` read-only
+  and do not inherit an SSH agent. macOS blocks local service sockets
+  except for DNS and a leased agent. On macOS and Linux, commands can
+  write in the workspace, output folders and temporary storage. Outside
+  those folders, the sandbox checks Git settings before opening destinations
+  named in the command. On macOS, naming a file in an existing folder
+  also allows writes to ordinary files beside it for temporary copies and
+  journals. Protected folders and shared temporary directories are exempt.
   Linux opens the containing folder. For large trees the sandbox retries
   with existing subfolders read-only. This retry skips Git settings inside
   those subfolders, so hooks or settings they reference elsewhere can
