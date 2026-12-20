@@ -23,6 +23,26 @@ function criticalTarget(word: string, cwd: string) {
   return system.test(target) || target === homedir();
 }
 
+// A here-document starts after the entire command line. Its delimiter
+// controls tab stripping and whether the producing shell expands its body.
+type HereDoc = {delimiter: string, strip: boolean, expand: boolean, shellInput: boolean, length: number};
+function hereDoc(source: string, at: number): HereDoc | undefined {
+  if (source[at-1] === '<' || source[at+1] !== '<') return;
+  const match = /^<<(-?)[ \t]*(?:(['"])([\w.-]+)\2|(\\?)([\w.-]+))(?=[\s;|&<>)]|$)/.exec(source.slice(at));
+  if (match) return {delimiter: match[3] ?? match[5], strip: !!match[1], expand: !match[2] && !match[4], shellInput: false, length: match[0].length};
+}
+
+function documentEnd(source: string, newline: number, doc: HereDoc) {
+  for (let start = newline + 1; start <= source.length;) {
+    const next = source.indexOf('\n', start);
+    const end = next < 0 ? source.length : next;
+    const line = source.slice(start, end);
+    if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.delimiter)
+      return {body: source.slice(newline + 1, start), end};
+    start = end + 1;
+  }
+}
+
 // Keep quoted data (e.g. git commit messages) separate from commands. Inspect
 // literal nested shells, substitutions and every pipeline stage before deciding.
 export function commandPolicy(command: string, cwd: string, depth = 0): Finding | undefined {
@@ -34,10 +54,16 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (result?.block) return result;
     if (result) risk ??= result;
   };
+  const substitution = (source: string, at: number) => {
+    const parens = source[at] === '$';
+    const start = at + (parens ? 2 : 1);
+    const end = parens ? closingParen(source, start) : source.indexOf('`', start);
+    return {end, block: end < 0 ? unreadable : nested(source.slice(start, end))};
+  };
   const words: string[] = [];
   // Mark only documents upstream of a shell. A group can pipe its combined
   // output to a later stage even when its inner commands end with semicolons.
-  const documents: {delimiter: string, shellInput: boolean}[] = [];
+  const documents: HereDoc[] = [];
   const groups: {first: number, end: number}[] = [];
   let firstInput = 0;
   const openGroup = () => {
@@ -161,6 +187,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (config.test(value)) note('This can change a configuration file.');
   };
   const source = command.replace(/\\\r?\n/g, '');
+  const lastNewline = source.lastIndexOf('\n');
   for (let i = 0; i <= source.length; i++) {
     const c = source[i];
     if (i === source.length && quote) return unreadable;
@@ -170,10 +197,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     } else if (quote && c === quote) quote = '';
     else if (!quote && (c === '"' || c === "'")) quote = c;
     else if (quote !== "'" && (c === '`' || c === '$' && source[i+1] === '(')) {
-      const start = i + (c === '$' ? 2 : 1);
-      const end = c === '$' ? closingParen(source, start) : source.indexOf('`', start);
-      if (end < 0) return unreadable;
-      const block = nested(source.slice(start, end));
+      const {end, block} = substitution(source, i);
       if (block) return block;
       word += '$()';
       i = end;
@@ -188,13 +212,11 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if ((c === '>' || c === '<') && /^\d+$/.test(word)) word = '';
       const block = flush();
       if (block) return block;
-      // The literal body starts after the whole pipeline, not at the
-      // delimiter. Check the remaining commands and redirects on this line.
-      if (c === '<' && source[i+1] === '<' && source[i-1] !== '<') {
-        const doc = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&<>])/.exec(source.slice(i));
+      if (c === '<' && i < lastNewline) {
+        const doc = hereDoc(source, i);
         if (doc) {
-          documents.push({delimiter: doc[2], shellInput: false});
-          i += doc[0].length - 1;
+          documents.push(doc);
+          i += doc.length - 1;
           continue;
         }
       }
@@ -207,16 +229,25 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         const decision = inspect(words.splice(0));
         if (decision) return decision;
         if (c === '\n' && documents.length) {
-          for (const {delimiter, shellInput} of documents.splice(0)) {
-            const end = new RegExp('\\n' + delimiter + '(?=\\n|$)', 'g');
-            end.lastIndex = i;
-            const match = end.exec(source);
-            if (!match) return unreadable;
-            if (shellInput) {
-              const block = nested(source.slice(i + 1, match.index));
+          for (const doc of documents.splice(0)) {
+            const part = documentEnd(source, i, doc);
+            if (!part) return unreadable;
+            const {body} = part;
+            // Quotes in data are literal. Only command substitutions run in
+            // an expanding document, unless the body itself feeds a shell.
+            if (doc.expand) for (let j = 0; j < body.length; j++) {
+              if (body[j] === '\\') { j++; continue; }
+              if (body[j] === '`' || body.startsWith('$(', j)) {
+                const {end, block} = substitution(body, j);
+                if (block) return block;
+                j = end;
+              }
+            }
+            if (doc.shellInput) {
+              const block = nested(body);
               if (block) return block;
             }
-            i = end.lastIndex;
+            i = part.end;
           }
           for (const group of groups) group.first = group.end = 0;
         }
@@ -235,12 +266,22 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
 
 function closingParen(source: string, start: number) {
   let quote = '', depth = 1;
+  const documents: HereDoc[] = [];
   for (let i = start; i < source.length; i++) {
     const c = source[i];
     if (c === '\\' && quote !== "'") i++;
     else if (quote === c) quote = '';
     else if (!quote && (c === '"' || c === "'")) quote = c;
-    else if (!quote && c === '(') depth++;
+    else if (!quote && c === '<' && source[start] !== '(') {
+      const doc = hereDoc(source, i);
+      if (doc) { documents.push(doc); i += doc.length - 1; }
+    } else if (!quote && c === '\n' && documents.length) {
+      for (const doc of documents.splice(0)) {
+        const part = documentEnd(source, i, doc);
+        if (!part) return -1;
+        i = part.end;
+      }
+    } else if (!quote && c === '(') depth++;
     else if (!quote && c === ')' && --depth === 0) return i;
   }
   return -1;

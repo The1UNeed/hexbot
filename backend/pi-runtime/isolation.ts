@@ -554,10 +554,13 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
     const writes = workspace === 'local' ? '' : `(deny file-write* (require-not (require-any ${inside})))`;
     confine = `${network}(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})${writes}(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
   }
-  // Only the per-command socket supplied by a verified Vault lease. Never
-  // grant an exception for a socket from the inherited shell environment.
-  if (workspace === 'local' && sshSocket)
-    confine += `(allow network-outbound (remote unix-socket (literal ${JSON.stringify(realpathSync(sshSocket))})))`;
+  if (workspace === 'local') {
+    // macOS resolves hostnames over a Unix socket. Keep other sockets closed
+    // except for the one supplied by a verified Vault lease.
+    confine += '(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))';
+    if (sshSocket)
+      confine += `(allow network-outbound (remote unix-socket (literal ${JSON.stringify(realpathSync(sshSocket))})))`;
+  }
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }

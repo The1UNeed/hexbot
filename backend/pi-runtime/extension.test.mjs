@@ -1199,9 +1199,11 @@ test('interactive host tools write beyond the workspace and reach a real HTTP se
     unlinkSync(join(base,'network.txt'));
     assert.equal(f.choices.length,0);
     if (mode === 'off') continue;
-    const helper = await f.handlers.user_bash({command, excludeFromContext:true}, f.ctx);
-    const blocked = await helper.operations.exec(command, work, {onData() {}});
+    const helperCommand = `bash -c '${command}'`;
+    const helper = await f.handlers.user_bash({command:helperCommand, excludeFromContext:true}, f.ctx);
+    const blocked = await helper.operations.exec(helperCommand, work, {onData() {}});
     assert.notEqual(blocked.exitCode, 0);
+    assert.equal(f.choices.length,0);
     assert(!existsSync(join(base,'network.txt')), 'the Python terminal helper remains confined');
     writeFileSync(join(work,'.env'),'hidden-marker');
     const hidden = await f.run('bash',{command:'cat .env'});
@@ -1585,7 +1587,8 @@ test('jobs and delegates deny file, shell and browser approvals without opening 
         assert.match(denied.reason, /needs approval.*visible section/, name);
       }
       assert.equal(f.choices.length, 0);
-      assert.equal(await f.gate('bash', {command:'echo confined'}), undefined);
+      assert.equal(await f.gate('bash', {command:"bash -c 'echo confined'"}), undefined);
+      assert.equal((await f.gate('bash', {command:'reboot'})).block, true);
       assert.equal(await f.gate('read', {path:join(f.settings.cwd, 'note.txt')}), undefined);
       if (mode === 'smart') assert.equal(await f.gate('write', {path:join(f.settings.cwd, 'note.txt'), content:'Allowed'}), undefined);
     }
@@ -1655,9 +1658,7 @@ test('a job capped at Auto protects memory and soul even with frozen Bypass', {s
       assert.match(denied.reason, /protected/);
     }
     const result = await f.run('bash', {command:`printf Changed > '${path}'`});
-    // The instruction-file check can refuse before the sandbox runs.
-    if (file.endsWith('SOUL.md')) assert.match(result.reason, /needs approval/);
-    else assert.equal(result.isError, true);
+    assert.equal(result.isError, true);
     assert.equal(readFileSync(path, 'utf8'), 'Original');
   }
 });

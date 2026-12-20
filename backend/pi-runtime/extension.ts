@@ -401,6 +401,7 @@ export default function hexbot(pi: any) {
       }
       // The local hard blocks run before Bypass, saved grants or any review.
       const cwd = live.cwd ?? config.cwd;
+      const local = interactive() && !event.fromCode;
       const finding = computer === 'host' ? commandPolicy(event.input.command, cwd) : undefined;
       if (finding?.block) return {block:true, reason:finding.reason};
       // Saved keys a command asks for: checked even in Bypass, asked or
@@ -519,7 +520,7 @@ export default function hexbot(pi: any) {
           const why = typeof event.input.reason === 'string' && event.input.reason.trim() ? event.input.reason.trim() : 'No reason given.';
           ask = {key: 'shell:full-access', command: event.input.command, reason: 'Run with fewer file and credential protections. ' + why};
         }
-        if (finding) {
+        if (local && finding) {
           // Remember a flagged command only for this exact command, working
           // folder and access level. An earlier broad grant cannot cover it.
           const key = createHash('sha256').update(JSON.stringify([cwd, event.input.command, levelFor(event.input)])).digest('hex');
@@ -535,11 +536,11 @@ export default function hexbot(pi: any) {
       }
       if (process.platform === 'linux' && event.toolName === 'bash' && ['confined', 'local'].includes(levelFor(event.input)) && isolationAvailable()) {
         try {
-          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, local);
           if (scan.exhausted || scan.failure) return {block: true, reason: scan.exhausted ? SCAN_REASON : scanFailureReason(scan)};
           // A missing hooks folder that would pin a whole repository read-only, or a
           // replaceable link to Git metadata, asks instead.
-          lockedGit(scan, (interactive() ? [cwd, ...live.outputDirs ?? []] : workspace()).filter(existsSync).map(root => realpathSync(root)).filter(root => root !== '/tmp'), true, interactive());
+          lockedGit(scan, (local ? [cwd, ...live.outputDirs ?? []] : workspace()).filter(existsSync).map(root => realpathSync(root)).filter(root => root !== '/tmp'), true, local);
         }
         catch (error: any) { return {block: true, reason: error.message}; }
       }
@@ -687,7 +688,7 @@ export default function hexbot(pi: any) {
     // excludeFromContext. It never gets broader interactive permissions.
     const approvedCommand = event.command;
     const fromCode = event.excludeFromContext === true;
-    const denial = await gate({toolName: 'bash', input: {command: approvedCommand, computer: 'host'}}, ctx);
+    const denial = await gate({toolName: 'bash', fromCode, input: {command: approvedCommand, computer: 'host'}}, ctx);
     if (denial) return {result: {output: denial.reason, exitCode: 1, cancelled: false, truncated: false}};
     const level = levelFor({});
     const approvedCwd = live.cwd ?? config.cwd;

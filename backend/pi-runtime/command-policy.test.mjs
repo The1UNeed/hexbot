@@ -16,6 +16,10 @@ test('ordinary writes, network use and quoted examples need no review', () => {
     "cat <<'END' > ../notes.txt\nDon't reboot.\nshutdown\nEND", 'cp /etc/hosts ./copy',
     'find . -name "*.txt" -exec cat {} \\;', 'npm install',
     'diskutil list', 'diskutil info /dev/disk0', 'diskutil apfs list', "cat <<'END' | wc -c\nIt's just data\nEND",
+    "cat > notes.md <<EOF\nDon't forget to\nreboot the router\nEOF",
+    "cat <<\\EOF\nIt's $(reboot)\nEOF", "cat <<-'EOF'\n\tIt's data\n\tEOF",
+    "git commit -m \"$(cat <<'EOF'\nDon't discard the ) character\nEOF\n)\"",
+    'echo $((1 << 2))',
   ]) assert.equal(check(command), undefined, command);
 });
 
@@ -56,6 +60,8 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     "cat <<'END' | (bash -c 'true'; sh)\nreboot\nEND",
     "cat <<'END' | shutdown\nIt's just data\nEND", "cat <<'END' | sh\nreboot\nEND",
     "cat <<'END' | wc -c\nIt's just data\nEND\nreboot",
+    "cat <<END\nDon't $(reboot)\nEND", "cat <<END\n'`reboot`'\nEND",
+    "cat <<-EOF | sh\n\treboot\n\tEOF", "cat <<EOF\nIt's data\nEOF\nreboot",
   ]) assert.equal(check(command)?.block, true, command);
 });
 
