@@ -679,7 +679,9 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
     // a hidden working directory instead of letting bwrap fall back to HOME.
     args.push('--new-session', '--tmpfs', '/run', '--ro-bind-try', '/run/media', '/run/media',
       '--tmpfs', '/run/hexbot-tmp', '--setenv', 'TMPDIR', '/run/hexbot-tmp',
-      '--setenv', 'PIP_CACHE_DIR', '/run/hexbot-tmp/pip', '--setenv', 'npm_config_cache', '/run/hexbot-tmp/npm');
+      '--setenv', 'PIP_CACHE_DIR', '/run/hexbot-tmp/pip', '--setenv', 'npm_config_cache', '/run/hexbot-tmp/npm',
+      // The cache and workspace are separate mounts, so uv cannot hard-link packages.
+      '--setenv', 'UV_CACHE_DIR', '/run/hexbot-tmp/uv', '--setenv', 'UV_LINK_MODE', 'copy');
     if (searchRoots[0]) args.push('--chdir', searchRoots[0]);
     for (const [dir, children] of scan.sealed) {
       const start = args.length;
