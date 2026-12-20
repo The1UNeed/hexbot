@@ -6998,14 +6998,14 @@ impl Runtime {
                     }
                     still_stop()
                 };
-                if args.get("service_port").is_some() && options["vmApps"] != true {
+                let service_port = args.get("service_port").filter(|v| !v.is_null());
+                if service_port.is_some() && options["vmApps"] != true {
                     return Err(Error::new(
                         4302,
                         "Apps aren't available in this conversation.",
                     ));
                 }
-                let launch = args
-                    .get("service_port")
+                let launch = service_port
                     .map(|port| crate::vm_apps::launch(computer, &s.bot, command, port))
                     .transpose()?;
                 let mut answer = tokio::select! {

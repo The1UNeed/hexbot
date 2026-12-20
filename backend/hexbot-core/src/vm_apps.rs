@@ -73,11 +73,13 @@ struct Grant {
     token: String,
     raw: bool,
     expires: Instant,
+    stop: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Grant {
     fn allowed(&self, home: &Path) -> bool {
-        self.expires > Instant::now()
+        !*self.stop.borrow()
+            && self.expires > Instant::now()
             && machines::has(home, &self.bot, machines::VM, machines::TERMINAL).unwrap_or(false)
             && matches!(auth::verify_token(home, &self.token), Ok(Some(_)))
     }
@@ -140,10 +142,12 @@ impl Grant {
         }
         let (client, mut relay) = tokio::io::duplex(65536);
         let home = home.to_owned();
+        let mut stop = self.stop.clone();
         tokio::spawn(async move {
             let (_permit, _child) = (permit, child);
             let (mut read, mut write) = tokio::io::split(&mut relay);
             tokio::select! {
+                _ = stop.wait_for(|&stopped| stopped) => {}
                 _ = tokio::io::copy(&mut read, &mut input) => {}
                 _ = tokio::io::copy(&mut output, &mut write) => {}
                 _ = async {
@@ -164,7 +168,14 @@ impl Grant {
 pub(crate) struct Tunnels(Mutex<HashMap<String, Grant>>);
 
 impl Tunnels {
-    pub async fn open(&self, home: &Path, owner: &str, token: &str, p: &Value) -> Result<Value> {
+    pub async fn open(
+        &self,
+        home: &Path,
+        owner: &str,
+        token: &str,
+        p: &Value,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Value> {
         let bot = common::required(p, "bot")?;
         let id = common::required(p, "id")?;
         let port = port(&p["port"])?;
@@ -180,6 +191,7 @@ impl Tunnels {
             raw,
             token: token.into(),
             expires: Instant::now() + TTL,
+            stop,
         };
         if !grant.allowed(home) {
             return Err(Error::new(
@@ -191,6 +203,7 @@ impl Tunnels {
             .try_acquire()
             .map_err(|_| Error::new(4209, "Too many app connections. Try again in a moment."))?;
         let mut cmd = grant.command(home, "check")?;
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
         if !matches!(tokio::time::timeout(Duration::from_secs(10), cmd.status()).await,
             Ok(Ok(status)) if status.success())
         {
@@ -433,14 +446,21 @@ async fn proxy(
                 "content-encoding",
             ],
         );
-        if let Some(location) = reply
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
+        if reply.status().is_redirection()
+            && let Some(location) = reply
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
             && let Ok(base) = url::Url::parse(&format!("http://127.0.0.1:{port}{}", path))
             && let Ok(mut url) = base.join(location)
-            && url.origin() == base.origin()
         {
+            if url.origin() != base.origin() {
+                return Ok((
+                    StatusCode::FORBIDDEN,
+                    "This web app tried to redirect outside its tunnel.",
+                )
+                    .into_response());
+            }
             if url.path().strip_suffix('/') == Some(base.path()) {
                 let query = url
                     .query()
@@ -494,6 +514,7 @@ mod tests {
             token: "test".into(),
             raw: false,
             expires: Instant::now() + TTL,
+            stop: tokio::sync::watch::channel(false).1,
         };
         tunnels
             .0

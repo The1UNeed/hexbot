@@ -67,7 +67,9 @@ describe('tags in a message', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Open report' }))
       expect(appTunnel).toHaveBeenCalledWith('hexbot', id, 4000, false)
       expect(tab.opener).toBeNull()
-      await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith('https://remote.test' + path))
+      await waitFor(() =>
+        expect(tab.location.replace).toHaveBeenCalledWith('https://remote.test' + path)
+      )
     } finally {
       open.mockRestore()
     }

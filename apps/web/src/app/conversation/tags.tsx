@@ -324,7 +324,8 @@ function AppTag({
     try {
       await openAppLink(() => appTunnel(bot, tag.id, tag.port, raw), desktop, raw)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not open this app.')
+      const message = reason instanceof Error ? reason.message : 'Could not open this app.'
+      setError(message.replace(/^Error invoking remote method 'hexbot:open-app': Error: /, ''))
     } finally {
       setOpening(false)
     }
@@ -343,7 +344,12 @@ function AppTag({
         <AppWindow aria-hidden className={glyphClass} />
         <span className={wordsClass}>{opening ? 'Opening…' : children}</span>
       </button>
-      {error ? <span role="alert"> {error}</span> : null}
+      {error ? (
+        <span className="text-danger" role="alert">
+          {' '}
+          {error}
+        </span>
+      ) : null}
     </>
   )
 }

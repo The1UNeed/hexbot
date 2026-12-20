@@ -2978,7 +2978,9 @@ async fn handle_request(
     } else if !params.is_object() {
         Err(Error::new(-32602, "params must be an object"))
     } else if method == "hexbot.computer.tunnel" {
-        app.tunnels.open(&app.home, &owner, &token, &params).await
+        app.tunnels
+            .open(&app.home, &owner, &token, &params, app.stop.subscribe())
+            .await
     } else if method == "hexbot.devices.set_push" {
         set_push(&app.home, &owner, &device_id, &params)
     } else if method == "hexbot.devices.set_push_sounds" {

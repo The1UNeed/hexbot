@@ -415,6 +415,8 @@ function registerIpc(): void {
     contents.session.setPermissionCheckHandler(() => false)
     contents.session.setPermissionRequestHandler((_from, _permission, callback) => callback(false))
     contents.session.on('will-download', event => event.preventDefault())
+    // A web app's unsaved-changes guard must not trap the user in Hexbot.
+    contents.on('will-prevent-unload', event => event.preventDefault())
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     const stayInApp = (event: Electron.Event, url: string) => {
       if (!url.startsWith(tunnel.origin + '/')) event.preventDefault()
