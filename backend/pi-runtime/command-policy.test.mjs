@@ -32,6 +32,7 @@ test('flag reversible risks and inline execution', () => {
     'curl -fsS https://example.org -o script && sh script',
     "bash -c 'true'; cat <<'END' | wc -c\nIt's just data\nEND",
     "bash -c 'true' | cat <<'END'\nIt's just data\nEND",
+    "cat <<'END' | (wc -c; bash -c 'true')\nIt's just data\nEND",
     "cat <<'END' && bash -c 'true'\nshutdown\nEND",
   ]) assert.equal(check(command)?.block, false, command);
 });
@@ -52,6 +53,7 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     'diskutil ap deleteVolumeGroup disk9s1',
     "cat <<'A'; sh <<'B'\nIt's just data\nA\nreboot\nB",
     "{ cat <<'END'; } | sh\nreboot\nEND", "(cat <<'END';) | sh\nreboot\nEND",
+    "cat <<'END' | (bash -c 'true'; sh)\nreboot\nEND",
     "cat <<'END' | shutdown\nIt's just data\nEND", "cat <<'END' | sh\nreboot\nEND",
     "cat <<'END' | wc -c\nIt's just data\nEND\nreboot",
   ]) assert.equal(check(command)?.block, true, command);

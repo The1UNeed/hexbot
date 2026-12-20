@@ -85,12 +85,16 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
-      // A shell inside a group can also read the input piped to that group.
-      for (const group of groups)
-        while (group.first < group.end) documents[group.first++].shellInput = true;
-      while (firstInput < documents.length) documents[firstInput++].shellInput = true;
       const option = tail.findIndex(a => /^-[a-z]*c|^--?command$|^\/c$/i.test(a));
       const payload = name === 'eval' ? text : tail[option + 1];
+      // A single literal output or status builtin passed to -c doesn't read
+      // stdin. Keep checking inherited input when the payload can run a shell.
+      const literal = /^-[elux]*c$/.test(tail[0]) && /^[ \t]*(?:true|false|:|pwd|echo|printf)(?:[ \t]+[\w .%/-]*)?[ \t]*$/.test(payload ?? '');
+      if (!literal) {
+        for (const group of groups)
+          while (group.first < group.end) documents[group.first++].shellInput = true;
+        while (firstInput < documents.length) documents[firstInput++].shellInput = true;
+      }
       if (name === 'eval' || option >= 0) {
         const block = nested(payload ?? '');
         if (block) return block;
