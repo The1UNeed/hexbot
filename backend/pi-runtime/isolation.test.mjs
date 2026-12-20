@@ -90,8 +90,11 @@ test('local commands keep SSH settings read-only when reading a public key', {sk
   const previous = process.env.HOME;
   t.after(() => { process.env.HOME = previous; rmSync(user, {recursive:true, force:true}); });
   process.env.HOME = user;
-  const home = join(user, 'daemon'), work = join(user, 'work'), ssh = join(user, '.ssh');
+  const home = join(user, 'daemon'), work = join(user, 'work'), ssh = join(user, bubblewrap ? 'keys' : '.ssh');
   for (const dir of [home, work, ssh]) mkdirSync(dir);
+  // Bubblewrap must mount the real folder and mask the private key there.
+  if (bubblewrap) symlinkSync(ssh, join(user, '.ssh'));
+  writeFileSync(join(ssh, 'id_private'), 'private');
   writeFileSync(join(ssh, 'key.pub'), 'public');
   writeFileSync(join(ssh, 'authorized_keys'), 'original');
   writeFileSync(join(work, 'script'), 'echo changed > ~/.ssh/authorized_keys');
@@ -99,6 +102,10 @@ test('local commands keep SSH settings read-only when reading a public key', {sk
   assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe', encoding:'utf8'}),
     {status:1, stdout:'public'});
   assert.equal(readFileSync(join(ssh, 'authorized_keys'), 'utf8'), 'original');
+  if (bubblewrap) {
+    const check = isolatedCommand('test ! -s ~/.ssh/id_private && test ! -s ~/keys/id_private', home, [], 'local', [work]);
+    execFileSync('/bin/bash', ['-c', check], {cwd:work, stdio:'pipe'});
+  }
 });
 
 test('local commands can connect only to the leased agent among existing socket files', {skip:process.platform !== 'darwin' && !bubblewrap}, async t => {

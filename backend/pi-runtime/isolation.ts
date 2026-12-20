@@ -770,11 +770,17 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   }
   for (const root of roots) args.push('--ro-bind', root, root);
   for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
+  // An absolute ~/.ssh link points outside bubblewrap's staging root.
+  // Pin the resolved folder and mask the keys at their real destinations.
+  const ssh = join(homedir(), '.ssh');
+  const linkedSsh = existsSync(ssh) && lstatSync(ssh).isSymbolicLink();
+  const mounts = (names: string[]) => new Set(names.filter(existsSync).map(path =>
+    linkedSsh && within(path, [ssh]) ? realpathSync(path) : path));
   if (scan) {
     for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) {
       if (workspace !== 'local' || !privateRun(path)) args.push('--ro-bind', path, path);
     }
-    for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
+    for (const path of mounts(confine.config)) args.push('--ro-bind', path, path);
   }
   // Host binds come before every mask, so a later bind can never uncover one.
   if (workspace === 'local') localSockets(args, sshSocket);
@@ -786,7 +792,7 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
     // A dangling link has nothing to read yet, and bubblewrap would create its target.
     for (const path of scan.secrets) if (existsSync(path)) args.push('--ro-bind', '/dev/null', path);
   }
-  for (const path of paths) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
+  for (const path of mounts(paths)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
   // Writes to the private mount would disappear when the command exits.
   if (workspace === 'local') args.push('--remount-ro', '/run');
   if (local && local.extra.length && tooLarge(args)) return retry();
