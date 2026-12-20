@@ -24,8 +24,14 @@ import { connectionRead } from './connection'
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export interface VaultState {
+  provider?: string
   error: null | string
-  generate: (input: { host?: string; notes?: string; title: string }) => Promise<VaultItem>
+  generate: (input: {
+    provider?: string
+    host?: string
+    notes?: string
+    title: string
+  }) => Promise<VaultItem>
   /** Site icons as `data:` URLs, by the icon id an item names. */
   icons: Record<string, string>
   items: VaultItem[]
@@ -88,7 +94,7 @@ export const useVault = create<VaultState>((set, get) => {
           return
         }
 
-        set({ items: list.items, store: list.store })
+        set({ items: list.items, store: list.store, provider: list.provider })
 
         // Icons only decorate the list: one that fails to load leaves letters.
         if (list.items.some(item => item.icon && !get().icons[item.icon])) {
@@ -101,7 +107,7 @@ export const useVault = create<VaultState>((set, get) => {
         }
       } catch (error) {
         if (current() && mine === latest) {
-          set({ error: errorText(error) })
+          set({ error: errorText(error), items: [], provider: undefined, store: null })
         }
       } finally {
         if (mine === latest) {
@@ -117,7 +123,15 @@ export const useVault = create<VaultState>((set, get) => {
 
     reset() {
       latest++
-      set({ error: null, icons: {}, items: [], loaded: false, loading: false, store: null })
+      set({
+        provider: undefined,
+        error: null,
+        icons: {},
+        items: [],
+        loaded: false,
+        loading: false,
+        store: null
+      })
     },
 
     async save(input) {

@@ -4,7 +4,8 @@
  * shares it (`apps/mobile/src/Management.tsx`).
  */
 
-import type { IdentityField, VaultItem, VaultItemType } from './types'
+import categories from './onepassword.json'
+import type { IdentityField, VaultDetail, VaultItem, VaultItemType } from './types'
 
 /** Types in the order Add offers them, with their names. */
 export const VAULT_TYPES: { label: string; plural: string; type: VaultItemType }[] = [
@@ -14,8 +15,53 @@ export const VAULT_TYPES: { label: string; plural: string; type: VaultItemType }
   { label: 'Identity', plural: 'Identities', type: 'identity' }
 ]
 
+export const ONEPASSWORD_TYPES = Object.entries(categories).map(([type, spec]) => ({
+  type: type as VaultItemType,
+  label: String(spec[1]),
+  plural: String(spec[2])
+}))
+
+export const vaultTypes = (remote: boolean) => (remote ? ONEPASSWORD_TYPES : VAULT_TYPES)
+export const onePasswordMatches = (query: string) =>
+  '1password one password vault passwords'.includes(query.trim().toLowerCase())
+export const ONEPASSWORD_SETUP =
+  'Create a vault named Hexbot in 1Password. Give a service account read and write access to that vault alone. Keep the token outside the Hexbot vault.'
+export const ONEPASSWORD_FILL =
+  'In Auto and Bypass, Hexbot can type shared fields without asking. Manual asks first. A bot can see typed text in screenshots of the shared desktop.'
+export const ONEPASSWORD_ACCESS =
+  'Connecting makes this the default Vault. Every bot can use its items unless you restrict access per item. Your local vault stays on the daemon’s computer.'
+export const ONEPASSWORD_DISCONNECT =
+  'Hexbot will use your local vault again. Items in 1Password stay there.'
+export const extendedType = (type: VaultItemType) => !VAULT_TYPES.some(t => t.type === type)
+
+export function detailFields(type: VaultItemType, item?: VaultItem): VaultDetail[] {
+  const spec = type === 'unsupported' ? [] : (categories[type][3] as string[][])
+  const details = item?.details ?? []
+
+  return [
+    ...spec.map(
+      ([key, label, kind]) =>
+        details.find(d => d.key === key) ?? {
+          key: key!,
+          label: label!,
+          kind: kind ?? 'Text',
+          editable: true
+        }
+    ),
+    ...details.filter(d => !spec.some(([key]) => key === d.key))
+  ]
+}
+
+export function cardFields(type: VaultItemType) {
+  const entries = type === 'identity' ? IDENTITY_FIELDS : detailFields(type)
+
+  return [...entries, { key: 'notes', label: type === 'secure_note' ? 'Note' : 'Notes' }]
+}
+
 export const typeLabel = (type: VaultItemType): string =>
-  VAULT_TYPES.find(item => item.type === type)?.label ?? 'Item'
+  VAULT_TYPES.find(item => item.type === type)?.label ??
+  ONEPASSWORD_TYPES.find(item => item.type === type)?.label ??
+  '1Password item'
 
 /** An identity's fields in the order a form asks for them, as the daemon keeps them. */
 export const IDENTITY_FIELDS: { autoComplete: string; key: IdentityField; label: string }[] = [
@@ -51,7 +97,9 @@ export function itemSubtitle(item: VaultItem): string {
       return item.name || ''
 
     default:
-      return [item.site, item.username].filter(Boolean).join(' · ')
+      return extendedType(item.type)
+        ? typeLabel(item.type)
+        : [item.site, item.username].filter(Boolean).join(' · ')
   }
 }
 

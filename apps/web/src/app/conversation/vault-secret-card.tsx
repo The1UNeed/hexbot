@@ -1,19 +1,18 @@
-import { KeySquare, SquareTerminal } from 'lucide-react'
+import { IdCard, KeySquare, Notebook, SquareTerminal } from 'lucide-react'
 import { type FormEvent, useId, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { Textarea } from '../../components/ui/textarea'
 import { approvalRespond } from '../../lib/api'
 import type { ApprovalRequest, VaultSecretForm } from '../../lib/types'
+import { cardFields, typeLabel } from '../../lib/vault'
 import { transcriptActions } from '../../stores/transcripts'
 
 import { CardField, CardStatus, ConnectCard } from './connect-card'
 
 /**
- * The key card a bot shows with `hexbot_vault` when a command needs an API
- * key or an SSH key. The form folds behind Add key; what the user pastes
- * goes to the daemon with the answer, which saves it in the vault for every
- * bot. The bot never sees it, and nothing pasted is kept in the transcript.
+ * A bot asks for a key or a 1Password item. Only the daemon gets the
+ * entered values. The transcript keeps the card title and decision.
  */
 export function VaultSecretCard({
   approval,
@@ -29,7 +28,15 @@ export function VaultSecretCard({
   const [busy, setBusy] = useState<'cancel' | 'submit' | null>(null)
   const [error, setError] = useState<null | string>(null)
   const id = useId()
-  const noun = ssh ? 'SSH key' : 'API key'
+  const noun = typeLabel(form.type)
+  const record = !ssh && form.type !== 'api_key'
+  const [values, setValues] = useState<Record<string, string>>({})
+
+  const ready = record
+    ? form.type === 'password'
+      ? values.password?.trim()
+      : Object.values(values).some(v => v.trim())
+    : secret.trim()
 
   const answer = async (choice: 'deny' | 'once') => {
     setBusy(choice === 'once' ? 'submit' : 'cancel')
@@ -40,9 +47,12 @@ export function VaultSecretCard({
         approval.sessionId,
         approval.requestId,
         choice,
-        choice === 'once' ? { passphrase, secret } : undefined
+        choice === 'once'
+          ? { passphrase, secret: record ? JSON.stringify(values) : secret }
+          : undefined
       )
       setSecret('')
+      setValues({})
       setPassphrase('')
       transcriptActions().resolveApproval(approval.sessionId, approval.requestId, choice)
     } catch (failure) {
@@ -55,13 +65,20 @@ export function VaultSecretCard({
   const submit = (event: FormEvent) => {
     event.preventDefault()
 
-    if (secret.trim() && !busy) {
+    if (ready && !busy) {
       void answer('once')
     }
   }
 
   const where = ssh ? form.host : form.variable ? `$${form.variable}` : form.site
-  const Icon = ssh ? SquareTerminal : KeySquare
+
+  const Icon = ssh
+    ? SquareTerminal
+    : form.type === 'secure_note'
+      ? Notebook
+      : form.type === 'identity'
+        ? IdCard
+        : KeySquare
 
   return (
     <ConnectCard
@@ -73,7 +90,7 @@ export function VaultSecretCard({
             size="sm"
             variant="primary"
           >
-            Add key
+            {record ? 'Add details' : 'Add key'}
           </Button>
         )
       }
@@ -97,7 +114,34 @@ export function VaultSecretCard({
     >
       {approval.decision || !open ? null : (
         <form className="mt-2.5 grid gap-2" onSubmit={submit}>
-          {ssh ? (
+          {record ? (
+            cardFields(form.type).map(({ key, label }) => {
+              const onChange = (value: string) =>
+                setValues(current => ({ ...current, [key]: value }))
+
+              return key === 'notes' ? (
+                <label className="grid gap-1" key={key}>
+                  <span className="text-[length:var(--text-meta)] text-muted">{label}</span>
+                  <Textarea
+                    autoComplete="off"
+                    onChange={e => onChange(e.target.value)}
+                    rows={4}
+                    spellCheck={false}
+                    value={values[key] ?? ''}
+                  />
+                </label>
+              ) : (
+                <CardField
+                  id={id + '-' + key}
+                  key={key}
+                  label={label}
+                  onChange={onChange}
+                  secret
+                  value={values[key] ?? ''}
+                />
+              )
+            })
+          ) : ssh ? (
             <label className="grid gap-1" htmlFor={`${id}-key`}>
               <span className="text-[length:var(--text-meta)] text-muted">Private key</span>
               <Textarea
@@ -132,9 +176,11 @@ export function VaultSecretCard({
             />
           ) : null}
           <p className="text-[length:var(--text-meta)] text-muted">
-            {form.update
-              ? 'Saved in your vault; the bots that had it keep it. The bot never sees it.'
-              : 'Saved in your vault for all your bots. The bot never sees it.'}
+            {record
+              ? 'Saved for every bot. What you enter here stays out of chat.'
+              : form.update
+                ? 'Saved in your vault; the bots that had it keep it. The bot never sees it.'
+                : 'Saved in your vault for all your bots. The bot never sees it.'}
           </p>
           {error ? (
             <p className="text-[length:var(--text-secondary)] text-danger" role="alert">
@@ -144,7 +190,7 @@ export function VaultSecretCard({
           <div className="flex flex-wrap gap-2">
             <Button
               busy={busy === 'submit'}
-              disabled={!secret.trim() || busy !== null}
+              disabled={!ready || busy !== null}
               size="sm"
               type="submit"
               variant="primary"

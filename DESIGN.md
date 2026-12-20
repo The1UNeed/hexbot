@@ -438,9 +438,15 @@ the same on both apps.
   actions on this computer and the user's computers ask once per app.
   Terminals, editors, coding agents, remote desktops and Hexbot itself never
   take a bot's input.
-- **Secrets:** the Vault (one KeePass file per user) never returns a secret
-  to a bot; the daemon types logins and passes keys to one command at a
-  time. Connector grants and keys live where bots' shells cannot read them,
+- **Secrets:** Vault uses one KeePass file per user by default. Connecting
+  1Password in Plugins switches that user's Vault to a single dedicated
+  vault named Hexbot. Items start shared with every bot. Access changes
+  belong on the item in Vault, including for items added in 1Password.
+  Disconnecting restores the local vault. Switching never copies items,
+  and an unavailable provider must never cause a silent switch.
+  The vault tool never returns a secret to a bot. The daemon types fields
+  and passes keys to one command at a time. Connector grants and keys live
+  where bots' shells cannot read them,
   except in Bypass. The model never sees an OAuth token. An OpenAI-compatible
   server's key stays in the daemon's `.env`.
 - **Windows daemons** have no tool sandbox yet, so Manual and Auto refuse

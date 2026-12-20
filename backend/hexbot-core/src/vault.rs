@@ -1,4 +1,4 @@
-//! Vault: one KeePass (KDBX 4) file per user, `users/<id>/vault/vault.kdbx`,
+//! Vault: a dedicated 1Password vault when connected, otherwise one KeePass (KDBX 4) file per user, `users/<id>/vault/vault.kdbx`,
 //! holding logins, API keys, SSH keys and identities. Its key is a random
 //! 256-bit secret kept in the OS keychain (the macOS Keychain, or the Secret
 //! Service on Linux), or, where there is none, in `users/<id>/vault/vault.key`,
@@ -24,12 +24,16 @@
 //!
 //! Vaults made before the rename live in `users/<id>/passwords/` with their
 //! key in the `hexbot-passwords` keychain item; the first use moves both.
+mod onepassword;
 use crate::{Error, Result, common, db};
 use keepass::{
     Database, DatabaseKey,
     config::{DatabaseConfig, KdfConfig},
     db::{CustomDataItem, CustomDataValue, EntryId, Icon, fields},
 };
+use onepassword::Remote;
+pub(crate) use onepassword::provider;
+pub(crate) use onepassword::types as remote_types;
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -206,8 +210,19 @@ pub struct FileStamp {
     ctime_nsec: i64,
 }
 pub fn file_stamp(home: &Path, owner: &str) -> Result<Option<FileStamp>> {
-    let path = vault_path(home, owner)?;
-    match std::fs::metadata(&path) {
+    stamp(&vault_path(home, owner)?)
+}
+pub(crate) fn fill_stamp(
+    home: &Path,
+    owner: &str,
+) -> Result<(Option<FileStamp>, Option<FileStamp>)> {
+    Ok((
+        file_stamp(home, owner)?,
+        stamp(&onepassword::path(home, owner)?)?,
+    ))
+}
+fn stamp(path: &Path) -> Result<Option<FileStamp>> {
+    match std::fs::metadata(path) {
         Ok(meta) => {
             #[cfg(unix)]
             let (dev, ino, ctime, ctime_nsec) = {
@@ -821,7 +836,7 @@ fn finish_staged(
     bump_id: Option<&str>,
     granted_bots: &[(String, u64)],
     gate: Option<&tokio::sync::Mutex<()>>,
-    check_stop: Option<&dyn Fn() -> Result<()>>,
+    check_stop: Option<crate::computers::Check>,
 ) -> Result<()> {
     #[cfg(test)]
     if gate.is_some() {
@@ -1078,6 +1093,9 @@ fn replace_refusal(entry: &keepass::db::EntryRef<'_>) -> Option<Error> {
 /// secret changed elsewhere is refused rather than undoing that change.
 pub fn as_card_saw(home: &Path, owner: &str, id: &str) -> Result<Value> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return Ok(remote.get(id, false)?["item"].take());
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
     let entry = vault.db.entry(id).ok_or_else(not_found)?;
@@ -1090,6 +1108,10 @@ pub fn as_card_saw(home: &Path, owner: &str, id: &str) -> Result<Value> {
 /// here would make the user paste a key for nothing.
 pub fn replaceable(home: &Path, owner: &str, id: &str) -> Result<()> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        remote.get(id, false)?;
+        return Ok(());
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
     let entry = vault.db.entry(id).ok_or_else(not_found)?;
@@ -1344,6 +1366,13 @@ fn rows(db: &Database, bot: Option<&str>) -> Vec<Value> {
 /// Every item the user saved, or those a bot may use.
 pub fn list(home: &Path, owner: &str, bot: Option<&str>) -> Result<Vec<Value>> {
     let _lock = lock(home, owner)?;
+    list_locked(home, owner, bot)
+}
+
+fn list_locked(home: &Path, owner: &str, bot: Option<&str>) -> Result<Vec<Value>> {
+    if let Some(remote) = Remote::open(home, owner)? {
+        return remote.list(bot);
+    }
     Ok(load(home, owner)?
         .map(|vault| rows(&vault.db, bot))
         .unwrap_or_default())
@@ -1351,6 +1380,9 @@ pub fn list(home: &Path, owner: &str, bot: Option<&str>) -> Result<Vec<Value>> {
 
 pub fn find(home: &Path, owner: &str, id: &str) -> Result<Value> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return Ok(remote.get(id, false)?["item"].take());
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
     let entry = vault.db.entry(id).ok_or_else(not_found)?;
@@ -1594,6 +1626,44 @@ fn check_private_key(text: &str, passphrase: Option<&str>) -> Result<(ssh_key::P
     Ok((key, false))
 }
 
+pub(crate) fn card_type(kind: &str) -> bool {
+    !matches!(kind, "ssh_key" | "api_key" | "login" | "document")
+        && remote_types().get(kind).is_some()
+}
+pub(crate) fn card_fields(kind: &str, secret: &str) -> Result<Value> {
+    let invalid = || Error::new(4202, "Fill in at least one field.");
+    let values: Value = serde_json::from_str(secret).map_err(|_| invalid())?;
+    let fields = values.as_object().ok_or_else(invalid)?;
+    if !fields
+        .values()
+        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+    {
+        return Err(invalid());
+    }
+    for key in fields.keys() {
+        if key != "notes"
+            && !(if kind == "identity" {
+                IDENTITY.iter().any(|(id, _, _)| key == id)
+            } else {
+                remote_types()[kind][3]
+                    .as_array()
+                    .is_some_and(|fs| fs.iter().any(|f| f[0] == *key))
+            })
+        {
+            return Err(invalid());
+        }
+        text_up_to(
+            &values,
+            key,
+            if key == "notes" { MAX_KEY } else { MAX_FIELD },
+        )?;
+    }
+    if kind == "password" && text(&values, "password")?.is_none_or(str::is_empty) {
+        return Err(invalid());
+    }
+    Ok(values)
+}
+
 /// What a key card sends, checked before the card settles, so a wrong key
 /// or passphrase keeps the card open for another try.
 pub fn check_card_secret(kind: &str, secret: &str, passphrase: &str) -> Result<()> {
@@ -1604,6 +1674,7 @@ pub fn check_card_secret(kind: &str, secret: &str, passphrase: &str) -> Result<(
         return Err(Error::new(4202, "That key is too long."));
     }
     match kind {
+        kind if card_type(kind) => card_fields(kind, secret).map(|_| ()),
         "ssh_key" => match check_private_key(secret, Some(passphrase))? {
             // A passphrase given for a key that has none would be dropped.
             (_, false) if !passphrase.is_empty() => Err(Error::new(
@@ -1676,7 +1747,7 @@ pub async fn save_async_checked(
     tokio::task::spawn_blocking(move || {
         check_stop()?;
         let gate = crate::computers::dispatch_gate(&home);
-        let saved = save_inner(&home, &owner, &p, Some(&gate), Some(check_stop.as_ref()))?;
+        let saved = save_inner(&home, &owner, &p, Some(&gate), Some(check_stop))?;
         on_commit();
         Ok(saved)
     })
@@ -1689,7 +1760,7 @@ fn save_inner(
     owner: &str,
     p: &Value,
     gate: Option<&tokio::sync::Mutex<()>>,
-    check_stop: Option<&dyn Fn() -> Result<()>>,
+    check_stop: Option<crate::computers::Check>,
 ) -> Result<Value> {
     let (bots, bot_epochs) = bots_param(home, owner, p)?;
     let url = text(p, "url")?.map(str::trim);
@@ -1713,6 +1784,14 @@ fn save_inner(
         .filter(|k| !k.is_empty());
     let passphrase = text(p, "passphrase")?;
     let _lock = lock(home, owner)?;
+    if let Some(expected) = p["provider"].as_str()
+        && expected != provider(home, owner)?
+    {
+        return Err(changed_elsewhere());
+    }
+    if let Some(mut remote) = Remote::open(home, owner)? {
+        return remote.save(p, (bots, bot_epochs), gate, check_stop);
+    }
     let mut vault = load_or_new(home, owner)?;
     let (id, kind) = match text(p, "id")? {
         Some(id) => {
@@ -2078,7 +2157,7 @@ pub async fn delete_async_checked(
     tokio::task::spawn_blocking(move || {
         check_stop()?;
         let gate = crate::computers::dispatch_gate(&home);
-        delete_inner(&home, &owner, &id, Some(&gate), Some(check_stop.as_ref()))?;
+        delete_inner(&home, &owner, &id, Some(&gate), Some(check_stop))?;
         on_commit();
         Ok(())
     })
@@ -2091,10 +2170,13 @@ fn delete_inner(
     owner: &str,
     id: &str,
     gate: Option<&tokio::sync::Mutex<()>>,
-    check_stop: Option<&dyn Fn() -> Result<()>>,
+    check_stop: Option<crate::computers::Check>,
 ) -> Result<()> {
     let raw_id = id;
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return remote.delete(id, gate, check_stop);
+    }
     let mut vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
     // An icon Hexbot fetched for it goes with its last item.
@@ -2154,6 +2236,7 @@ fn lock_dispatch_gate_sync(home: &Path) -> tokio::sync::OwnedMutexGuard<()> {
 }
 fn forget_in(home: &Path, owner: &str, bot: &str) -> Result<()> {
     let _lock = lock(home, owner)?;
+    onepassword::forget(home, owner, bot)?;
     let Some(mut vault) = load(home, owner)? else {
         return Ok(());
     };
@@ -2273,6 +2356,9 @@ pub fn fill_values(
     names: &[&str],
 ) -> Result<FillRead> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return remote.fill(id, bot, names);
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let entry = vault
         .db
@@ -2381,6 +2467,9 @@ pub fn command_items(
     secrets: bool,
 ) -> Result<Vec<CommandItem>> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return remote.commands(ids, bot, secrets);
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let mut variables = std::collections::HashSet::new();
     ids.iter()
@@ -2539,6 +2628,9 @@ fn salted(parts: &[&str]) -> String {
 /// Everything about one item, for its owner in Settings.
 fn reveal(home: &Path, owner: &str, id: &str) -> Result<Value> {
     let _lock = lock(home, owner)?;
+    if let Some(remote) = Remote::open(home, owner)? {
+        return remote.get(id, true);
+    }
     let vault = load(home, owner)?.ok_or_else(not_found)?;
     let id = active_id(&vault.db, id)?;
     let entry = vault.db.entry(id).ok_or_else(not_found)?;
@@ -2574,8 +2666,7 @@ fn reveal(home: &Path, owner: &str, id: &str) -> Result<Value> {
 
 /// Where the vault's key is kept, for Settings: keychain, secret_service,
 /// file, or null before the first item.
-fn store(home: &Path, owner: &str) -> Result<Value> {
-    let _lock = lock(home, owner)?;
+fn local_store(home: &Path, owner: &str) -> Result<Value> {
     if !vault_path(home, owner)?.exists() {
         return Ok(Value::Null);
     }
@@ -2591,6 +2682,9 @@ fn store(home: &Path, owner: &str) -> Result<Value> {
 pub fn icons(home: &Path, owner: &str) -> Result<serde_json::Map<String, Value>> {
     use base64::Engine;
     let _lock = lock(home, owner)?;
+    if provider(home, owner)? != "local" {
+        return Ok(Default::default());
+    }
     let Some(vault) = load(home, owner)? else {
         return Ok(Default::default());
     };
@@ -2623,6 +2717,9 @@ pub fn icons(home: &Path, owner: &str) -> Result<serde_json::Map<String, Value>>
 /// url)`. An icon set in a KeePass app stays.
 pub fn icons_wanted(home: &Path, owner: &str, retry_after: i64) -> Result<Vec<(String, String)>> {
     let _lock = lock(home, owner)?;
+    if provider(home, owner)? != "local" {
+        return Ok(vec![]);
+    }
     let Some(vault) = load(home, owner)? else {
         return Ok(vec![]);
     };
@@ -2747,6 +2844,7 @@ pub fn changed(events: &crate::events::EventHub, owner: &str) {
 }
 
 pub const CHANGES: &[&str] = &[
+    "hexbot.vault.onepassword",
     "hexbot.vault.save",
     "hexbot.vault.generate",
     "hexbot.vault.delete",
@@ -2822,6 +2920,9 @@ async fn call_async_inner(
             if res.is_ok()
                 && let Some(events) = events
             {
+                if method == "hexbot.vault.onepassword" {
+                    events.emit(&owner, None, "hexbot.connectors.changed", json!({}));
+                }
                 if CHANGES.contains(&method.as_str()) {
                     changed(&events, &owner);
                 }
@@ -2856,6 +2957,11 @@ fn call_inner(
     Some((|| {
         common::user(home, owner)?;
         match method {
+            ("onepassword", false) => onepassword::configure(home, owner, p, gate),
+            ("file", false) => {
+                let _lock = lock(home, owner)?;
+                Remote::open(home, owner)?.ok_or_else(not_found)?.file(p)
+            }
             ("list", legacy) => {
                 let bots = common::rows(
                     &db::open(home)?,
@@ -2865,8 +2971,15 @@ fn call_inner(
                 .into_iter()
                 .filter_map(|r| r["name"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>();
-                let items = list(home, owner, None)?;
-                let store = store(home, owner)?;
+                // One snapshot even if a paired app switches the provider.
+                let _lock = lock(home, owner)?;
+                let active = provider(home, owner)?;
+                let items = list_locked(home, owner, None)?;
+                let store = if active == "local" {
+                    local_store(home, owner)?
+                } else {
+                    json!("onepassword")
+                };
                 if legacy {
                     let logins = items
                         .into_iter()
@@ -2875,7 +2988,7 @@ fn call_inner(
                         .collect::<Vec<_>>();
                     return Ok(json!({"logins": logins, "bots": bots, "store": store}));
                 }
-                Ok(json!({"items": items, "bots": bots, "store": store}))
+                Ok(json!({"items": items, "bots": bots, "store": store, "provider":active}))
             }
             ("save", legacy) => {
                 if legacy {
@@ -2906,6 +3019,9 @@ fn call_inner(
                     "host": text(p, "host")?.unwrap_or(""),
                     "notes": text(p, "notes")?.unwrap_or(""),
                 });
+                if let Some(provider) = p.get("provider") {
+                    fields["provider"] = provider.clone();
+                }
                 if let Some(bots) = p.get("bots") {
                     fields["bots"] = bots.clone();
                 }
@@ -2976,7 +3092,7 @@ mod tests {
             .unwrap()
     }
 
-    fn home() -> tempfile::TempDir {
+    pub(super) fn home() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         crate::db::migrate(home.path()).unwrap();
         crate::db::open(home.path())

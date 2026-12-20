@@ -6,6 +6,7 @@ import {
   asksOf,
   askTarget
 } from '../../../web/src/lib/asks'
+import { ONEPASSWORD_TYPES } from '../../../web/src/lib/vault'
 import { splitAttached } from '../../../web/src/lib/media'
 import { sharedPaths } from '../../../web/src/lib/recent-files'
 import { agreedThenFailed } from '../../../web/src/lib/settled-cards'
@@ -110,7 +111,7 @@ const isVaultSecret = (value: unknown): value is VaultSecretForm =>
   typeof value === 'object' &&
   value !== null &&
   (value as VaultSecretForm).kind === 'vault_secret' &&
-  ['api_key', 'ssh_key'].includes((value as VaultSecretForm).type) &&
+  ONEPASSWORD_TYPES.some(t => t.type === (value as VaultSecretForm).type) &&
   typeof (value as VaultSecretForm).title === 'string'
 
 /** A plugin card's fields, from an `approval.request`. */

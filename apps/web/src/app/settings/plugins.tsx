@@ -28,6 +28,7 @@ import {
 } from '../../lib/plugin-rows'
 import { skillContent, skillFileName } from '../../lib/skill-file'
 import type { Bot, Plugin } from '../../lib/types'
+import { onePasswordMatches } from '../../lib/vault'
 import { useBots } from '../../stores/bots'
 import { useComputers } from '../../stores/computers'
 import { useConnection } from '../../stores/connection'
@@ -35,6 +36,7 @@ import { usePlugins } from '../../stores/plugins'
 import { useUi } from '../../stores/ui'
 import { cardClass, errorText, fieldLabel, Group, Heading } from '../bot-settings/shared'
 
+import { OnePassword } from './onepassword'
 import { PluginMarket } from './plugin-market'
 import { PluginSheet, useDiscordSwitch } from './plugin-sheet'
 import { PluginsAccess } from './plugins-access'
@@ -189,9 +191,16 @@ function PluginsToday(): React.JSX.Element {
     )
   }, [category, groups, query, directory])
 
+  const provider = usePlugins(state => state.vaultProvider)
+
+  const showVault =
+    provider &&
+    (provider === 'local' ? category === 'discover' : category === 'mine') &&
+    onePasswordMatches(query)
+
   const showVoice = category === 'mine' && !focused && voiceMatches(query)
 
-  const discoverCount = groups.discover.length + market.total
+  const discoverCount = groups.discover.length + market.total + (provider === 'local' ? 1 : 0)
 
   const installed = (key: string) => {
     setAdding(null)
@@ -258,7 +267,9 @@ function PluginsToday(): React.JSX.Element {
               {item.label}
               {plugins.length ? (
                 <span className="text-[length:var(--text-meta)] font-normal text-muted tabular-nums">
-                  {item.id === 'mine' ? groups.mine.length : discoverCount}
+                  {item.id === 'mine'
+                    ? groups.mine.length + (provider?.startsWith('op:') ? 1 : 0)
+                    : discoverCount}
                 </span>
               ) : null}
             </button>
@@ -338,6 +349,12 @@ function PluginsToday(): React.JSX.Element {
       {loading && !plugins.length ? <SkeletonLines label="Loading plugins" /> : null}
       {plugins.length || (loaded && !loading && !loadError) ? (
         <div className="space-y-8" id="plugins-panel" role="tabpanel">
+          {showVault ? (
+            <OnePassword
+              key={epoch}
+              onChanged={connected => setCategory(connected ? 'mine' : 'discover')}
+            />
+          ) : null}
           {category === 'mine' ? (
             <>
               {(['servers', 'skills'] as const).map(kind => {
@@ -428,7 +445,7 @@ function PluginsToday(): React.JSX.Element {
               })}
             </>
           ) : null}
-          {!visible.length && !showVoice && (category === 'mine' || !market.count) ? (
+          {!visible.length && !showVault && !showVoice && (category === 'mine' || !market.count) ? (
             <p className="px-1 text-[length:var(--text-secondary)] text-muted">
               {query.trim() ? current.empty : 'Nothing here yet.'}
             </p>

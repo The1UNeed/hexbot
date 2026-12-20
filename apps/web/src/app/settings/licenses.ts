@@ -29,6 +29,12 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
         packages: ['@earendil-works/pi-coding-agent'],
         repository: 'https://github.com/earendil-works/pi'
       },
+      {
+        license: 'MIT',
+        name: '1Password SDK',
+        packages: ['@1password/sdk', '@1password/sdk-core'],
+        repository: 'https://github.com/1Password/onepassword-sdk-js'
+      },
       { license: 'MIT', name: 'Node.js', repository: 'https://github.com/nodejs/node' },
       {
         license: 'MIT OR Unlicense',

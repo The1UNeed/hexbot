@@ -1,4 +1,4 @@
-import { IdCard, KeySquare, SquareTerminal } from 'lucide-react'
+import { CreditCard, FileText, IdCard, KeySquare, Notebook, SquareTerminal } from 'lucide-react'
 import { type CSSProperties, useState } from 'react'
 
 import { cn } from '../lib/cn'
@@ -51,7 +51,17 @@ export function VaultIcon({
   }
 
   const Glyph =
-    item.type === 'identity' ? IdCard : item.type === 'ssh_key' ? SquareTerminal : KeySquare
+    item.type === 'identity' || item.type === 'person'
+      ? IdCard
+      : item.type === 'ssh_key'
+        ? SquareTerminal
+        : item.type === 'secure_note'
+          ? Notebook
+          : item.type === 'credit_card'
+            ? CreditCard
+            : item.type === 'password'
+              ? KeySquare
+              : FileText
 
   return (
     <span aria-hidden className={cn(box, 'bg-foreground/[0.07] text-muted')}>

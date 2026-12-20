@@ -478,6 +478,7 @@ export function connectorsRemoveMcp(name: string): Promise<{ removed: boolean }>
 export type { VaultRevealed }
 
 export interface VaultList {
+  provider?: string
   bots: string[]
   items: VaultItem[]
   store: VaultKeyStore
@@ -489,6 +490,10 @@ export interface VaultList {
  * field clears it.
  */
 export interface VaultInput {
+  provider?: string
+  version?: number
+  values?: Record<string, string>
+  document?: { name: string; base64: string }
   bots?: null | string[]
   code?: string
   fields?: Partial<Record<IdentityField, string>>
@@ -528,6 +533,22 @@ async function vaultCall<T>(
   }
 }
 
+export function connectOnePassword(provider: string, token?: string) {
+  return vaultCall<{ provider: string }>(
+    'hexbot.vault.onepassword',
+    token === undefined ? { provider, disconnect: true } : { provider, token },
+    0
+  )
+}
+
+export function vaultFile(id: string, fileId: string) {
+  return vaultCall<{ name: string; base64: string }>(
+    'hexbot.vault.file',
+    { id, file_id: fileId },
+    0
+  )
+}
+
 export function vaultList(): Promise<VaultList> {
   return vaultCall<VaultList>('hexbot.vault.list', {})
 }
@@ -539,6 +560,7 @@ export function vaultSave(input: VaultInput): Promise<{ item: VaultItem }> {
 
 /** A new Ed25519 SSH key, made and kept by the daemon. */
 export function vaultGenerate(input: {
+  provider?: string
   bots?: null | string[]
   host?: string
   notes?: string

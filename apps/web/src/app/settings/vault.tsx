@@ -8,10 +8,19 @@ import { Menu } from '../../components/ui/menu'
 import { SkeletonLines } from '../../components/ui/skeleton'
 import { Textarea } from '../../components/ui/textarea'
 import { VaultIcon } from '../../components/vault-icon'
-import { type VaultInput, vaultReveal, type VaultRevealed } from '../../lib/api'
+import { vaultFile, type VaultInput, vaultReveal, type VaultRevealed } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import type { IdentityField, VaultItem, VaultItemType, VaultKeyStore } from '../../lib/types'
-import { IDENTITY_FIELDS, itemSubtitle, typeLabel, variableFor, VAULT_TYPES } from '../../lib/vault'
+import {
+  detailFields,
+  extendedType,
+  IDENTITY_FIELDS,
+  itemSubtitle,
+  ONEPASSWORD_FILL,
+  typeLabel,
+  variableFor,
+  vaultTypes
+} from '../../lib/vault'
 import { useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { useVault } from '../../stores/vault'
@@ -24,6 +33,7 @@ interface VaultBot {
 }
 
 const STORE_TEXT: Record<Exclude<VaultKeyStore, null>, string> = {
+  onepassword: 'Stored in the Hexbot vault in 1Password. Manage the connection in Plugins.',
   file: "The vault's key is in a file on the daemon's computer that only you can read.",
   keychain: "The vault's key is in the keychain of the daemon's computer.",
   locked:
@@ -32,7 +42,7 @@ const STORE_TEXT: Record<Exclude<VaultKeyStore, null>, string> = {
 }
 
 /** What a bot does with each type, under its form. */
-const USE_TEXT: Record<VaultItemType, string> = {
+const USE_TEXT: Partial<Record<VaultItemType, string>> = {
   api_key:
     'A bot runs a command with it as an environment variable on this computer. The key never shows in the bot’s chat or the command’s output.',
   identity:
@@ -66,7 +76,7 @@ type Filter = 'all' | VaultItemType
 
 /** A type as "New …" names it: "New login", "New API key". */
 const newName = (type: VaultItemType) =>
-  type === 'login' || type === 'identity' ? typeLabel(type).toLowerCase() : typeLabel(type)
+  type !== 'api_key' && type !== 'ssh_key' ? typeLabel(type).toLowerCase() : typeLabel(type)
 
 export function VaultSettings(): React.JSX.Element {
   const byName = useBots(state => state.byName)
@@ -88,11 +98,17 @@ export function VaultSettings(): React.JSX.Element {
   const loading = useVault(state => state.loading)
   const loadError = useVault(state => state.error)
   const store = useVault(state => state.store)
+  const provider = useVault(state => state.provider)
+  const types = vaultTypes(store === 'onepassword')
   const refresh = useVault(state => state.refresh)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [expanded, setExpanded] = useState<null | string>(null)
   const [adding, setAdding] = useState<null | VaultItemType>(null)
+  useEffect(() => {
+    setAdding(null)
+    setExpanded(null)
+  }, [provider])
   // Load again after any reconnect or a switch to another daemon.
   const target = useConnection(state => state.target)
   const epoch = useConnection(state => state.epoch)
@@ -128,7 +144,7 @@ export function VaultSettings(): React.JSX.Element {
   }, [items, query, filter])
 
   // Only the types there are, once there is more than one.
-  const filters = VAULT_TYPES.filter(type => counts[type.type])
+  const filters = types.filter(type => counts[type.type])
 
   // A type whose last item went shows everything again, All included.
   useEffect(() => {
@@ -139,7 +155,13 @@ export function VaultSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Logins, keys and details your bots use for you. The vault tool never returns a secret to the bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots). Everything is kept in a KeePass vault on this daemon.">
+      <Heading
+        description={
+          store === 'onepassword'
+            ? '1Password · Hexbot. New items are available to every bot. Open an item to change access.'
+            : 'Logins, keys and details your bots use for you. Hexbot types fields into a page or hands keys to a command. Fields on the shared desktop can appear in screenshots.'
+        }
+      >
         Vault
       </Heading>
       <div className="mb-4 flex gap-2">
@@ -157,7 +179,7 @@ export function VaultSettings(): React.JSX.Element {
           />
         </label>
         <Menu
-          items={VAULT_TYPES.map(type => ({
+          items={types.map(type => ({
             'data-testid': `vault-add-${type.type}`,
             label: type.label,
             onSelect: () => {
@@ -166,7 +188,11 @@ export function VaultSettings(): React.JSX.Element {
             }
           }))}
           trigger={
-            <Button icon={<Plus size={16} />} variant="primary">
+            <Button
+              disabled={Boolean(loadError || (loading && !items.length))}
+              icon={<Plus size={16} />}
+              variant="primary"
+            >
               Add
             </Button>
           }
@@ -289,10 +315,10 @@ function ItemRow({
         <div className="hex-fade grid gap-4 px-4 pt-1 pb-4 pl-[60px] text-[length:var(--text-secondary)]">
           {editing ? (
             <ItemForm
-              item={item}
+              item={editing.item}
               onDone={() => setEditing(null)}
               revealed={editing}
-              type={item.type}
+              type={editing.item.type}
             />
           ) : (
             <ItemDetails bots={bots} item={item} onEdit={setEditing} />
@@ -315,7 +341,7 @@ function Detail({ children, label }: { children: ReactNode; label: string }) {
 
 function ItemDetails({
   bots,
-  item,
+  item: listed,
   onEdit
 }: {
   bots: VaultBot[]
@@ -325,6 +351,8 @@ function ItemDetails({
   const setBots = useVault(state => state.setBots)
   const remove = useVault(state => state.remove)
   const [secret, setSecret] = useState<null | VaultRevealed>(null)
+  // Custom field keys refer to positions within a single item version.
+  const item = secret?.item ?? listed
   const [codeFor, setCodeFor] = useState(0)
   const [error, setError] = useState<null | string>(null)
   const [copied, setCopied] = useState<null | string>(null)
@@ -345,7 +373,7 @@ function ItemDetails({
   const choose = (next: null | string[]) => {
     setError(null)
     setSharing(true)
-    void setBots(item.id, next, item.bots)
+    void setBots(listed.id, next, listed.bots)
       .catch(cause => setError(errorText(cause)))
       .finally(() => setSharing(false))
   }
@@ -369,7 +397,7 @@ function ItemDetails({
 
   const edit = async () => {
     // An identity's form starts from what it holds; the others never show a secret there.
-    if (item.type === 'identity') {
+    if (item.type === 'identity' || item.details) {
       const shown = secret ?? (await reveal())
 
       if (shown) {
@@ -446,6 +474,11 @@ function ItemDetails({
               </Detail>
             ) : null}
           </>
+        ) : null}
+        {item.type === 'password' && item.url ? (
+          <Detail label="Site">
+            <span className="truncate">{item.url}</span>
+          </Detail>
         ) : null}
         {item.type === 'api_key' ? (
           <>
@@ -526,6 +559,43 @@ function ItemDetails({
             </Detail>
           )
         ) : null}
+        {item.details?.map(detail => (
+          <div className="contents" key={detail.key}>
+            {hidden(detail.key, detail.label, secret?.values?.[detail.key], false)}
+          </div>
+        ))}
+        {item.has_notes ? (
+          <Detail label={item.type === 'secure_note' ? 'Note' : 'Notes'}>
+            <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+              {secret ? secret.notes : '••••••••'}
+            </span>
+            <ShowButton
+              label="notes"
+              onToggle={() => (secret ? setSecret(null) : void reveal())}
+              shown={Boolean(secret)}
+            />
+            {secret?.notes ? copyButton('notes', secret.notes, 'Copy notes') : null}
+          </Detail>
+        ) : null}
+        {listed.files?.map(file => (
+          <Detail key={file.id} label="File">
+            <Button
+              onClick={() =>
+                void vaultFile(listed.id, file.id)
+                  .then(result => {
+                    const link = document.createElement('a')
+                    link.href = 'data:application/octet-stream;base64,' + result.base64
+                    link.download = result.name
+                    link.click()
+                  })
+                  .catch(cause => setError(errorText(cause)))
+              }
+              size="sm"
+            >
+              {file.name}
+            </Button>
+          </Detail>
+        ))}
         {item.notes ? (
           <Detail label="Notes">
             <span className="whitespace-pre-wrap">{item.notes}</span>
@@ -540,20 +610,22 @@ function ItemDetails({
       {bots.length ? (
         <BotPicker
           bots={bots}
-          chosen={item.bots}
+          chosen={listed.bots}
           disabled={sharing}
           name={item.title}
           onChange={choose}
         />
       ) : null}
-      <p className="text-[length:var(--text-meta)] text-muted">{USE_TEXT[item.type]}</p>
+      <p className="text-[length:var(--text-meta)] text-muted">
+        {USE_TEXT[item.type] ?? ONEPASSWORD_FILL}
+      </p>
       {error ? (
         <p className="text-danger" role="alert">
           {error}
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => void edit()} size="sm">
+        <Button disabled={item.type === 'unsupported'} onClick={() => void edit()} size="sm">
           Edit
         </Button>
         <Button onClick={() => void deleteItem()} size="sm" variant="ghost">
@@ -715,6 +787,11 @@ function ItemForm({
   // The item as the form opened: a refresh while it is open changes `item`,
   // and an edit sends only what changed from this.
   const [opened] = useState(item)
+  const active = useVault(state => state.provider)
+  const [provider] = useState(active)
+  const [values, setValues] = useState<Record<string, string>>(revealed?.values ?? {})
+  const [file, setFile] = useState<File>()
+  const details = detailFields(type, item)
   const [title, setTitle] = useState(item?.title ?? '')
   const [url, setUrl] = useState(item?.url ?? '')
   const [username, setUsername] = useState(item?.username ?? '')
@@ -733,7 +810,7 @@ function ItemForm({
     revealed?.fields ?? {}
   )
 
-  const [notes, setNotes] = useState(item?.notes ?? '')
+  const [notes, setNotes] = useState(revealed?.notes ?? item?.notes ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
 
@@ -756,13 +833,44 @@ function ItemForm({
 
     try {
       if (type === 'ssh_key' && !item && !paste) {
-        await generate({ host: host.trim(), notes, title: title.trim() })
+        await generate({ provider, host: host.trim(), notes, title: title.trim() })
         onDone()
 
         return
       }
 
-      const input: VaultInput = item ? { id: item.id } : { type }
+      const input: VaultInput = item
+        ? { id: item.id, version: revealed?.item.version }
+        : { type, provider }
+
+      if (file) {
+        if (!file.size || file.size > 10 * 1024 * 1024) {
+          throw new Error('Choose a nonempty file up to 10 MB.')
+        }
+
+        const reader = new FileReader()
+
+        const base64 = await new Promise<string>((resolve, reject) => {
+          reader.onload = () => resolve(String(reader.result).split(',')[1]!)
+          reader.onerror = () => reject(new Error('Could not read the file.'))
+          reader.readAsDataURL(file)
+        })
+
+        input.document = { name: file.name, base64 }
+      }
+
+      if (details.length) {
+        input.values = Object.fromEntries(
+          details
+            .filter(
+              d =>
+                d.editable &&
+                values[d.key] !== undefined &&
+                values[d.key] !== revealed?.values?.[d.key]
+            )
+            .map(d => [d.key, values[d.key]!])
+        )
+      }
 
       // An edit sends only what changed here, so a change made elsewhere
       // since this opened stays; a new item sends everything.
@@ -777,7 +885,7 @@ function ItemForm({
       }
 
       put('title', title, opened?.title)
-      put('notes', notes, opened?.notes)
+      put('notes', notes, revealed?.notes ?? opened?.notes)
 
       if (type === 'login') {
         put('url', url.trim(), opened?.url?.trim())
@@ -792,6 +900,8 @@ function ItemForm({
         } else if (dropCode) {
           input.code = ''
         }
+      } else if (type === 'password') {
+        put('url', url.trim(), opened?.url?.trim())
       } else if (type === 'api_key') {
         put('url', url.trim(), opened?.url?.trim())
 
@@ -813,7 +923,7 @@ function ItemForm({
         if (passphrase) {
           input.passphrase = passphrase
         }
-      } else {
+      } else if (type === 'identity') {
         // Only what changed here, so an edit made elsewhere since stays;
         // an emptied field is sent empty, which clears it.
         input.fields = Object.fromEntries(
@@ -1032,8 +1142,51 @@ function ItemForm({
           </div>
         </>
       ) : null}
-      <Field label="Notes">
-        <Textarea onChange={event => setNotes(event.target.value)} rows={2} value={notes} />
+      {extendedType(type) ? (
+        <Field label="Name">
+          <Input
+            autoComplete="off"
+            onChange={event => setTitle(event.target.value)}
+            value={title}
+          />
+        </Field>
+      ) : null}
+      {type === 'password' ? (
+        <Field label="Site (optional)">
+          <Input autoComplete="off" onChange={event => setUrl(event.target.value)} value={url} />
+        </Field>
+      ) : null}
+      {type === 'document' && !item ? (
+        <Field hint="Up to 10 MB" label="Document">
+          <input onChange={event => setFile(event.target.files?.[0])} type="file" />
+        </Field>
+      ) : null}
+      {details
+        .filter(d => d.editable)
+        .map(d => (
+          <Field key={d.key} label={d.label}>
+            <Input
+              autoComplete="off"
+              onChange={event => setValues({ ...values, [d.key]: event.target.value })}
+              spellCheck={false}
+              type={['Concealed', 'CreditCardNumber'].includes(d.kind) ? 'password' : 'text'}
+              value={values[d.key] ?? ''}
+            />
+          </Field>
+        ))}
+      {provider?.startsWith('op:') && type === 'ssh_key' && (paste || item) ? (
+        <p className="text-muted">
+          Hexbot uses the passphrase to unlock an imported key. 1Password stores the unlocked key in
+          its encrypted vault.
+        </p>
+      ) : null}
+      <Field label={type === 'secure_note' ? 'Note' : 'Notes'}>
+        <Textarea
+          onChange={event => setNotes(event.target.value)}
+          rows={type === 'secure_note' ? 6 : 2}
+          spellCheck={false}
+          value={notes}
+        />
       </Field>
       {error ? (
         <p className="text-[length:var(--text-secondary)] text-danger" role="alert">

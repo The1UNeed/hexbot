@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "dependencies": {
+    "@1password/sdk": "0.6.0",
     "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "devDependencies": {
