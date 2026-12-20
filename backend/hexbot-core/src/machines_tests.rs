@@ -424,6 +424,23 @@ async fn a_mac_can_use_its_own_desktop_tools_without_installing_a_driver() {
     }
     let (width, height) = screen_points(h, "alice", "owl", None, HOST).await.unwrap();
     assert!(width > 0. && height > 0.);
+    // A second bot uses the same helper (and cursor panel), with its own
+    // grants. A final send cannot start a second worker.
+    fs::write(h.join("profiles/fox/.env"), "FOX_ONLY=1\n").unwrap();
+    desk(h, HOST, "fox", true).unwrap();
+    desktop_send_until(
+        h,
+        "alice",
+        "fox",
+        HOST,
+        None,
+        "computer_get_screen_size",
+        json!({}),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
     desk(h, HOST, "owl", false).unwrap();
     assert!(screen_points(h, "alice", "owl", None, HOST).await.is_none());
 }

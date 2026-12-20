@@ -2799,7 +2799,9 @@ async fn desktop_send_checked(
         // are still valid under dispatch_gate.
         crate::connectors::mcp_call_config_checked_fresh(
             home,
-            bot,
+            // One Mac helper owns the cursor panel, so the next bot can
+            // exclude it from captures and window checks. Grants stay per bot.
+            (target != MAC_DESKTOP).then_some(bot),
             "hexbot-this-computer",
             &server,
             tool,

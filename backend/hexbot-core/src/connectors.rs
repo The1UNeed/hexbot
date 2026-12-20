@@ -2796,7 +2796,7 @@ async fn session(home: &Path, bot: &str, server: &str) -> Result<Arc<Mutex<McpSe
     let entry = servers
         .get(server)
         .ok_or_else(|| Error::new(4213, format!("MCP server is not enabled: {server}")))?;
-    configured_session(home, bot, server, entry).await
+    configured_session(home, Some(bot), server, entry, false).await
 }
 fn session_key(home: &Path, bot: &str, server: &str) -> String {
     format!("{}\0{bot}\0{server}", home.display())
@@ -2822,12 +2822,18 @@ pub(crate) async fn config_session_ready(
 }
 async fn configured_session(
     home: &Path,
-    bot: &str,
+    bot: Option<&str>,
     server: &str,
     entry: &Value,
+    expect_ready: bool,
 ) -> Result<Arc<Mutex<McpSession>>> {
-    let env = credentials(home, bot)?;
-    let key = session_key(home, bot, server);
+    // A computer-wide helper has no bot credentials. The empty cache
+    // namespace cannot collide with a bot name (see identifier).
+    let env = bot
+        .map(|name| credentials(home, name))
+        .transpose()?
+        .unwrap_or_default();
+    let key = session_key(home, bot.unwrap_or_default(), server);
     let fingerprint = format!(
         "{entry}{}",
         serde_json::to_string(&env).map_err(transport_error)?
@@ -2836,6 +2842,12 @@ async fn configured_session(
         && previous == &fingerprint
     {
         return Ok(session.clone());
+    }
+    if expect_ready {
+        return Err(Error::new(
+            4209,
+            "The connection to that computer changed before this ran. Take a screenshot and try again.",
+        ));
     }
     let session = Arc::new(Mutex::new(McpSession::connect(entry, &env).await?));
     let mut cache = sessions().lock().await;
@@ -2866,7 +2878,7 @@ pub async fn mcp_call_config(
     tool: &str,
     args: Value,
 ) -> Result<Value> {
-    let session = configured_session(home, bot, server, config).await?;
+    let session = configured_session(home, Some(bot), server, config, false).await?;
     call_on(home, bot, server, session, tool, args).await
 }
 /// Internal sentinel returned when a desktop action had to wait on a contended
@@ -2901,7 +2913,7 @@ pub async fn mcp_call_config_checked(
 ) -> Result<Value> {
     mcp_call_config_checked_inner(
         home,
-        bot,
+        Some(bot),
         server,
         config,
         tool,
@@ -2920,7 +2932,7 @@ pub async fn mcp_call_config_checked(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn mcp_call_config_checked_fresh(
     home: &Path,
-    bot: &str,
+    bot: Option<&str>,
     server: &str,
     config: &Value,
     tool: &str,
@@ -2947,7 +2959,7 @@ pub(crate) async fn mcp_call_config_checked_fresh(
 #[allow(clippy::too_many_arguments)]
 async fn mcp_call_config_checked_inner(
     home: &Path,
-    bot: &str,
+    bot: Option<&str>,
     server: &str,
     config: &Value,
     tool: &str,
@@ -2957,29 +2969,7 @@ async fn mcp_call_config_checked_inner(
     check_policy: impl Fn() -> Result<()>,
     check_stop: impl Fn() -> Result<()>,
 ) -> Result<Value> {
-    let session = if expect_ready {
-        // The session already up for exactly this config and these
-        // credentials, taken in one step; never a new connection.
-        let env = credentials(home, bot)?;
-        let fingerprint = format!(
-            "{config}{}",
-            serde_json::to_string(&env).map_err(transport_error)?
-        );
-        sessions()
-            .lock()
-            .await
-            .get(&session_key(home, bot, server))
-            .filter(|(previous, _)| previous == &fingerprint)
-            .map(|(_, session)| session.clone())
-            .ok_or_else(|| {
-                Error::new(
-                    4209,
-                    "The connection to that computer changed before this ran. Take a screenshot and try again.",
-                )
-            })?
-    } else {
-        configured_session(home, bot, server, config).await?
-    };
+    let session = configured_session(home, bot, server, config, expect_ready).await?;
     let mut held = session.lock().await;
     let gate = crate::computers::dispatch_gate(home);
     let (result, evict_session) = held
@@ -2995,7 +2985,7 @@ async fn mcp_call_config_checked_inner(
         .await;
     drop(held);
     if evict_session && result.is_err() {
-        close_config(home, bot, server).await;
+        close_config(home, bot.unwrap_or_default(), server).await;
     }
     result
 }

@@ -5,6 +5,7 @@
 ObjC.import('AppKit')
 ObjC.import('ApplicationServices')
 ObjC.import('CoreGraphics')
+ObjC.import('QuartzCore')
 ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []])
 ObjC.bindFunction('CGPreflightPostEventAccess', ['bool', []])
 // JXA does not marshal JS arrays as UniChar pointers. Pass the bytes of
@@ -54,6 +55,7 @@ function makePointer() {
   const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     frame, $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false)
   panel.opaque = false
+  panel.animationBehavior = $.NSWindowAnimationBehaviorNone
   panel.backgroundColor = $.NSColor.clearColor
   panel.ignoresMouseEvents = true
   panel.hidesOnDeactivate = false
@@ -436,7 +438,11 @@ function call(tool, args) {
     // Window captures exclude the panel already. Hide it for display
     // captures, then finish the animation even with capture_after.
     const hide = target.display_id && pointer && pointer.panel.isVisible
-    if (hide) pointer.panel.orderOut(null)
+    if (hide) {
+      pointer.panel.orderOut(null)
+      // Commit the hide before reading the display in this same run loop.
+      $.CATransaction.flush
+    }
     captured = null
     try {
       const snapshot = targeted && (target.window_id
