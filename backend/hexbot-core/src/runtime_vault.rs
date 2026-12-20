@@ -27,8 +27,12 @@ pub(super) fn descriptor() -> Value {
         .iter()
         .map(|(key, _, _)| *key)
         .collect::<Vec<_>>();
-    let mut fields = vec!["username", "password", "code"];
-    fields.extend(identity.iter().copied());
+    let types = vault::remote_types()
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| *k != "document")
+        .collect::<Vec<_>>();
     let fill_policy = if cfg!(unix) {
         "It runs automatically in Auto and Bypass, and asks the user first in Manual."
     } else {
@@ -37,13 +41,13 @@ pub(super) fn descriptor() -> Value {
     json!({
         "name": NAME,
         "label": "Vault",
-        "description": format!("The user's vault: logins, API keys, SSH keys and identities, kept for their bots. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
+        "description": format!("The user's vault stores logins, API keys, SSH keys and identities. With 1Password it also supports Secure Notes and other categories. Use ask with a type and title to request a new item privately. To fill additional 1Password fields use keys from details, or notes for a Secure Note. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. A command that reaches the network, as SSH and most API calls do, also needs full_access. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["list", "ask", "fill", "generate", "share", "update", "delete"] },
                 "id": { "type": "string", "description": "The item's id from list" },
-                "type": { "type": "string", "enum": ["login", "api_key", "ssh_key"], "description": "With ask: what to ask the user for. login by default" },
+                "type": { "type": "string", "enum": types, "description": "For ask, default login. With 1Password, use secure_note, identity or another listed category to let the user enter details privately. Never ask for them in chat." },
                 "title": { "type": "string", "description": "With ask, generate or update: the name people know it by, such as Schoology or OpenAI" },
                 "url": { "type": "string", "description": "With ask or update: a login's sign-in page, or an API key's service" },
                 "username": { "type": "string", "description": "With ask: a username to suggest; with update: the new username" },
@@ -55,7 +59,7 @@ pub(super) fn descriptor() -> Value {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "field": { "type": "string", "enum": fields },
+                            "field": { "type": "string", "description": "username, password, code, or a field key from list. For a secure note use notes." },
                             "coordinate": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "The field's point in the latest screenshot of the bots' computer" }
                         },
                         "required": ["field", "coordinate"]
@@ -107,6 +111,12 @@ fn listed(item: &Value, primary: bool) -> Value {
             row["public_key"] = item["public_key"].clone();
         }
         _ => row["fields"] = item["fields"].clone(),
+    }
+    if item["details"].is_array() && !matches!(item["type"].as_str(), Some("ssh_key" | "api_key")) {
+        row["details"] = item["details"].clone();
+        if item["type"] == "secure_note" {
+            row["fields"] = json!(["notes"]);
+        }
     }
     if primary {
         row["bots"] = item["bots"].clone();
@@ -294,6 +304,9 @@ impl Runtime {
                         .collect::<Vec<_>>();
                 let empty = items.is_empty();
                 let mut out = json!({"items": items});
+                if vault::provider(&self.home, owner)? != "local" {
+                    out["provider"] = json!("1Password");
+                }
                 if empty {
                     out["note"] = json!(
                         "Nothing saved yet. To sign in or use a key, call ask with its type now: the user types it into a secure card. Don't ask for it in the chat."
@@ -341,9 +354,48 @@ impl Runtime {
                     "api_key" | "ssh_key" => {
                         self.vault_ask_key(s, args, &kind, existing, primary).await
                     }
-                    "identity" => Err(Error::new(
+                    kind if vault::card_type(kind) && existing.is_none() => {
+                        let provider = vault::provider(&self.home, owner)?;
+                        if provider == "local" {
+                            return Err(Error::new(
+                                4202,
+                                if kind == "identity" {
+                                    "Identities are added by the user in Settings, Vault. Tell them what you need."
+                                } else {
+                                    "Additional categories require 1Password."
+                                },
+                            ));
+                        }
+                        let title = required(args, "title")?;
+                        let label = &vault::remote_types()[kind][1];
+                        let request = json!({"tool":NAME,"toolCall":{"title":format!("Add {title} to your vault")},
+                            "reason":"Enter the details in this card. The bot sees only the item name and field labels.",
+                            "form":{"kind":"vault_secret","type":kind,"title":title,"category":label}});
+                        let answer = self
+                            .ask_native(s, request, true)
+                            .await?
+                            .ok_or_else(|| Error::new(4302, "The user closed the vault card."))?;
+                        let typed: Value = serde_json::from_str(&answer).map_err(|_| {
+                            after_agreeing(Error::new(4202, "The card sent no details."))
+                        })?;
+                        let mut values =
+                            vault::card_fields(kind, typed["secret"].as_str().unwrap_or(""))
+                                .map_err(after_agreeing)?;
+                        let mut fields = json!({"provider":provider,"title":title,"type":kind,"notes":values.as_object_mut().unwrap().remove("notes").unwrap_or(json!(""))});
+                        fields[if kind == "identity" {
+                            "fields"
+                        } else {
+                            "values"
+                        }] = values;
+                        let item = vault::save_async(&self.home, owner, &fields)
+                            .await
+                            .map_err(after_agreeing)?;
+                        self.vault_changed(owner);
+                        Ok(listed(&item, false))
+                    }
+                    kind if vault::remote_types().get(kind).is_some() => Err(Error::new(
                         4202,
-                        "Identities are added by the user in Settings, Vault. Tell them what you need.",
+                        "Ask the user to manage this item in Settings, Vault. Additional categories require 1Password.",
                     )),
                     other => Err(Error::new(4202, format!("unknown type: {other}"))),
                 }
@@ -527,6 +579,7 @@ impl Runtime {
         };
         let existing = seen.as_ref().map(|seen| seen["seen"].clone()).or(existing);
         let url = text_or(args, "url", existing.as_ref()).unwrap_or_default();
+        let provider = vault::provider(&self.home, owner)?;
         let site = vault::host(&url).ok_or_else(|| {
             Error::new(4202, "url must be the sign-in page's http or https address")
         })?;
@@ -567,6 +620,7 @@ impl Runtime {
                 fields.as_object_mut().unwrap().extend(seen.clone());
             }
         }
+        fields["provider"] = json!(provider);
         let login = vault::save_async(&self.home, owner, &fields)
             .await
             .map_err(after_agreeing)?;
@@ -630,6 +684,7 @@ impl Runtime {
             let (home, owner_owned, id_owned) = (self.home.clone(), s.owner.clone(), id.to_owned());
             vault_blocking(move || vault::replaceable(&home, &owner_owned, &id_owned)).await?;
         }
+        let provider = vault::provider(&self.home, owner)?;
         let noun = if api { "API key" } else { "SSH key" };
         let request = json!({
             "tool": NAME,
@@ -680,6 +735,7 @@ impl Runtime {
             }
         }
         // The failure names the key, so the apps bring back this card, not a sign-in card.
+        fields["provider"] = json!(provider);
         let item = vault::save_async(&self.home, owner, &fields)
             .await
             .map_err(|mut error| {
@@ -726,7 +782,9 @@ impl Runtime {
                     None,
                 )
             });
-        let identity = item["type"] == "identity";
+        let identity = item["type"] == "identity"
+            || (item["details"].is_array()
+                && !matches!(item["type"].as_str(), Some("login" | "ssh_key" | "api_key")));
         if !identity && item["type"] != "login" {
             return Err(Error::new(
                 4202,
@@ -852,7 +910,8 @@ impl Runtime {
         // unrelated bots, while recording the vault file's metadata stamp so
         // `still_allowed` can recheck for external KeePassXC saves under
         // dispatch_gate in microseconds without touching the OS keyring.
-        let verified_stamp: Arc<Mutex<Option<vault::FileStamp>>> = Arc::default();
+        let verified_stamp: Arc<Mutex<(Option<vault::FileStamp>, Option<vault::FileStamp>)>> =
+            Arc::default();
         let before_gate: crate::computers::Check = {
             let (home, owner) = (self.home.clone(), s.owner.clone());
             let (id, bot, asked_about) =
@@ -861,7 +920,7 @@ impl Runtime {
             Arc::new(move || {
                 // Capture metadata before reading so a concurrent KeePassXC
                 // write during decryption leaves a mismatch at dispatch_gate.
-                let stamp = vault::file_stamp(&home, &owner)?;
+                let stamp = vault::fill_stamp(&home, &owner)?;
                 let now = vault::fill_values(&home, &owner, &id, bot.as_deref(), &[])?;
                 if now.revision != asked_about {
                     return Err(Error::new(
@@ -913,8 +972,8 @@ impl Runtime {
                 // before the write loop, so an external KeePassXC save during
                 // the policy reads above prevents typing the old value.
                 let expected = *verified_stamp.lock().unwrap();
-                if expected.is_none()
-                    || vault::file_stamp(&home, &owner)? != expected
+                if (expected.0.is_none() && expected.1.is_none())
+                    || vault::fill_stamp(&home, &owner)? != expected
                     || crate::computers::vault_item_epoch(&home, &id) != start_item_epoch
                 {
                     return Err(Error::new(

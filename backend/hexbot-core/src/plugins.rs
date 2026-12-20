@@ -187,6 +187,7 @@ pub(crate) fn list(home: &Path, caller: &str, bot: Option<&str>) -> Result<Value
     // is most of the work.
     let per_bot = skills_per_bot(home, &own)?;
     Ok(json!({
+        "vault_provider": crate::vault::provider(home, caller)?,
         "connectors": connector_rows(home, &own, bot)?,
         "skills": skill_rows_of(home, bot, &per_bot)?,
         // Clients from before Settings, Manuals, still read this list.

@@ -29,6 +29,7 @@ export interface Sought {
 }
 
 export interface PluginsState {
+  vaultProvider?: string
   collections: SkillCollection[]
   configure: (plugin: Plugin, change: PluginConfigureInput) => Promise<void>
   error: null | string
@@ -90,7 +91,11 @@ export const usePlugins = create<PluginsState>((set, get) => {
           const list = await pluginsList()
 
           if (current() && mine === latest) {
-            set({ collections: list.collections ?? [], plugins: pluginRows(list) })
+            set({
+              collections: list.collections ?? [],
+              plugins: pluginRows(list),
+              vaultProvider: list.vault_provider
+            })
           }
         } catch (error) {
           if (current() && mine === latest) {
@@ -152,6 +157,7 @@ export const usePlugins = create<PluginsState>((set, get) => {
         loaded: false,
         loading: false,
         plugins: [],
+        vaultProvider: undefined,
         sought: null
       })
     },

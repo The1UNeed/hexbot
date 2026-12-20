@@ -78,4 +78,30 @@ describe('key card', () => {
       expect(approvalRespond).toHaveBeenCalledWith('s-1', 'ap-1', 'deny', undefined)
     )
   })
+
+  it.each([
+    ['secure_note', 'Note', 'notes'],
+    ['identity', 'Full name', 'name'],
+    ['credit_card', 'Security code', 'cvv']
+  ] as const)('sends %s fields only with the private answer', async (type, label, key) => {
+    const card: ApprovalRequest = {
+      ...apiKey,
+      form: { kind: 'vault_secret', type, title: 'Travel' }
+    }
+
+    const { rerender } = render(<ApprovalCard approval={card} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add details' }))
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'private value' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(approvalRespond).toHaveBeenCalledWith('s-1', 'ap-1', 'once', {
+        passphrase: '',
+        secret: JSON.stringify({ [key]: 'private value' })
+      })
+    )
+    rerender(<ApprovalCard approval={{ ...card, decision: 'once' }} />)
+    expect(screen.getByText('Saved')).toBeVisible()
+    expect(screen.queryByDisplayValue('private value')).toBeNull()
+    expect(JSON.stringify(useTranscripts.getState())).not.toContain('private value')
+  })
 })

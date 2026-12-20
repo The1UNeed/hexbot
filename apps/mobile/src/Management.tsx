@@ -2,7 +2,7 @@ import { USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native'
+import { Linking, Platform, Pressable, Share, StyleSheet, View } from 'react-native'
 import {
   Banner,
   BotFace,
@@ -124,12 +124,22 @@ import {
   IDENTITY_FIELDS,
   itemSubtitle,
   typeLabel,
-  VAULT_TYPES,
+  detailFields,
+  extendedType,
+  vaultTypes,
+  ONEPASSWORD_SETUP,
+  ONEPASSWORD_ACCESS,
+  ONEPASSWORD_FILL,
+  ONEPASSWORD_DISCONNECT,
+  onePasswordMatches,
   variableFor
 } from '../../web/src/lib/vault'
 import { BrandSignInButton } from './ui/BrandSignInButton'
 import { PluginIcon } from './ui/PluginIcon'
 import { PluginAccess } from './screens/PluginAccess'
+import { pickFile } from './core/pickFile'
+import { fileCopy } from './core/media'
+import { Directory } from 'expo-file-system'
 import { VoicePlugin } from './screens/VoicePlugin'
 import { VoiceSettings } from './screens/VoiceSettings'
 import { loadPluginsTable, savePluginsTable } from './core/storage'
@@ -261,7 +271,7 @@ const vaultBots = (item: VaultItem, bots: PluginBot[]) => {
   return `${on.length} bots`
 }
 /** What a bot does with each type, as on the desktop. */
-const VAULT_TYPE_TEXT: Record<VaultItemType, string> = {
+const VAULT_TYPE_TEXT: Partial<Record<VaultItemType, string>> = {
   api_key: 'A bot runs a command with it as an environment variable, and never sees it.',
   identity:
     'A bot sees its name and which fields are filled. Hexbot types fields where the bot points on the bots’ computer without asking in Auto and Bypass (Manual asks first); it can’t check which site is showing, and typed text stays visible on that shared desktop.',
@@ -271,7 +281,9 @@ const VAULT_TYPE_TEXT: Record<VaultItemType, string> = {
 }
 /** A type as "New …" names it: "New login", "New API key". */
 const newVaultName = (type: VaultItemType) =>
-  type === 'login' || type === 'identity' ? typeLabel(type).toLowerCase() : typeLabel(type || 'login')
+  type !== 'api_key' && type !== 'ssh_key'
+    ? typeLabel(type).toLowerCase()
+    : typeLabel(type || 'login')
 /** A vault item's form, empty for a new one; secrets always start empty. */
 const vaultFields = (item: VaultItem | undefined): Record<string, string> => ({
   title: item?.title ?? '',
@@ -288,6 +300,7 @@ const vaultFields = (item: VaultItem | undefined): Record<string, string> => ({
   ...Object.fromEntries(IDENTITY_FIELDS.map(f => [`f_${f.key}`, '']))
 })
 const VAULT_STORE_TEXT: Record<string, string> = {
+  onepassword: 'Stored in the Hexbot vault in 1Password. Manage the connection in Plugins.',
   file: "The vault's key is in a file on the daemon's computer that only you can read.",
   keychain: "The vault's key is in the keychain of the daemon's computer.",
   locked: "Hexbot can't read the vault's key. Unlock the keychain on the daemon's computer.",
@@ -1161,7 +1174,7 @@ export function Management({
         void mobile.loadComputers().catch(() => {})
         const list = await rpc<PluginsList>('hexbot.plugins.list')
         data = pluginRows(list) as unknown as RowData[]
-        detail = { collections: list.collections ?? [] }
+        detail = { collections: list.collections ?? [], provider: list.vault_provider }
         break
       }
       case 'market': {
@@ -1172,7 +1185,9 @@ export function Management({
         break
       }
       case 'vault': {
-        const list = await rpc<{ items: VaultItem[]; store: string | null }>('hexbot.vault.list')
+        const list = await rpc<{ items: VaultItem[]; provider?: string; store: string | null }>(
+          'hexbot.vault.list'
+        )
         // Icons only decorate the list: one that fails to load leaves letters.
         // One that fails keeps the icons already shown.
         const icons = list.items.some(item => item.icon)
@@ -1181,7 +1196,7 @@ export function Management({
             )?.icons ?? (extra.icons as Record<string, string> | undefined) ?? {})
           : {}
         data = list.items as unknown as RowData[]
-        detail = { icons, store: list.store }
+        detail = { icons, store: list.store, provider: list.provider }
         break
       }
       case 'vault-item': {
@@ -3461,6 +3476,80 @@ export function Management({
           ) : null}
         </>
       )
+      const provider = str(extra.provider)
+      const showVault =
+        provider &&
+        (pluginsTable || (onePasswordMatches(pluginQuery) && (provider === 'local' ? !mine : mine)))
+      const vault = showVault ? (
+        <Group
+          title="1Password"
+          footer={
+            provider === 'local' ? undefined : 'Default vault · Hexbot. Manage bot access in Vault.'
+          }
+        >
+          {provider !== 'local' ? (
+            action(
+              'Disconnect 1Password',
+              async () => {
+                await rpc('hexbot.vault.onepassword', { provider, disconnect: true })
+                setPluginPage('discover')
+              },
+              true,
+              ONEPASSWORD_DISCONNECT
+            )
+          ) : values.setupVault ? (
+            <>
+              <View style={styles.inset}>
+                <Text tone="muted" variant="footnote">
+                  {ONEPASSWORD_SETUP}
+                </Text>
+              </View>
+              <Row
+                testID="onepassword-help"
+                title="Setup instructions"
+                onPress={() =>
+                  void Linking.openURL('https://www.1password.dev/service-accounts/get-started')
+                }
+              />
+              <View style={styles.inset}>
+                {field('vaultToken', 'Service account token', false, ONEPASSWORD_ACCESS, true)}
+              </View>
+              {action(
+                'Connect and use as default',
+                async () => {
+                  await rpc(
+                    'hexbot.vault.onepassword',
+                    { provider, token: str(values.vaultToken).trim() },
+                    30000
+                  )
+                  set('vaultToken', '')
+                  setPluginPage('mine')
+                },
+                false,
+                '',
+                !str(values.vaultToken).trim()
+              )}
+              <Row
+                testID="onepassword-cancel"
+                title="Cancel"
+                disabled={busy}
+                onPress={() => {
+                  set('vaultToken', '')
+                  set('setupVault', false)
+                }}
+              />
+            </>
+          ) : (
+            <Row
+              testID="onepassword-connect"
+              title="Connect 1Password"
+              subtitle="Use a dedicated vault for your bots."
+              chevron
+              onPress={() => set('setupVault', true)}
+            />
+          )}
+        </Group>
+      ) : null
       const showVoice = mine && 'voice'.includes(pluginQuery.trim().toLowerCase())
       const voice = (
         <VoicePlugin
@@ -3495,6 +3584,7 @@ export function Management({
             testID="plugin-search"
             autoCapitalize="none"
           />
+          {vault}
           {servers.length ? <Group title="MCP servers">{servers.map(item)}</Group> : null}
           {skills.length ? <Group title="Skills">{skills.map(item)}</Group> : null}
           {mine && devicePlugins.length ? (
@@ -3527,7 +3617,11 @@ export function Management({
                 </Group>
               ) : null
             })}
-          {!visible.length && pluginQuery.trim() && !showVoice && (mine || !market.count) ? (
+          {!visible.length &&
+          pluginQuery.trim() &&
+          !showVault &&
+          !showVoice &&
+          (mine || !market.count) ? (
             <Text tone="muted">No matching plugins</Text>
           ) : null}
         </>
@@ -3536,6 +3630,7 @@ export function Management({
       content = pluginsTable ? (
         <>
           {voice}
+          {vault}
           <PluginAccess
             market={offers}
             bots={mobile.bots}
@@ -3897,14 +3992,23 @@ export function Management({
       const items = rows as unknown as VaultItem[]
       const store = str(extra.store)
       const icons = (extra.icons ?? {}) as Record<string, string>
-      const groups = VAULT_TYPES.map(type => ({
-        ...type,
-        items: items.filter(item => item.type === type.type)
-      })).filter(group => group.items.length)
+      const categories = vaultTypes(store === 'onepassword')
+      const groups = [...categories, { type: 'unsupported', plural: 'Other items' }]
+        .map(type => ({
+          ...type,
+          items: items.filter(item => item.type === type.type)
+        }))
+        .filter(group => group.items.length)
       content = (
         <>
           <Group footer={groups.length ? undefined : store ? VAULT_STORE_TEXT[store] : undefined}>
-            {row('Add', 'vault-add')}
+            <Row
+              title="Add"
+              testID="manage-vault-add"
+              chevron
+              disabled={Boolean(error) || panelLoading}
+              onPress={() => navigate('vault-add', { provider: extra.provider })}
+            />
           </Group>
           {groups.map((group, index) => (
             <Group
@@ -3939,7 +4043,7 @@ export function Management({
     case 'vault-add':
       content = (
         <Group footer="The vault tool never returns a secret to a bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots).">
-          {VAULT_TYPES.map(type => (
+          {vaultTypes(str(panel?.data?.provider).startsWith('op:')).map(type => (
             <Row
               key={type.type}
               title={type.label}
@@ -3947,7 +4051,12 @@ export function Management({
               testID={`vault-add-${type.type}`}
               chevron
               disabled={busy || mobile.connection !== 'connected'}
-              onPress={() => navigate('vault-create', { type: type.type } as RowData)}
+              onPress={() =>
+                navigate('vault-create', {
+                  type: type.type,
+                  provider: panel?.data?.provider
+                } as RowData)
+              }
             />
           ))}
         </Group>
@@ -3959,16 +4068,36 @@ export function Management({
       const editing = kind === 'vault-item' && item ? item : undefined
       const type = (editing?.type ?? (str(panel?.data?.type) || 'login')) as VaultItemType
       const revealed = extra.revealed as VaultRevealed | undefined
+      const provider = panel?.data?.provider
+      const details = detailFields(type, revealed?.item ?? editing)
+      const remote = Boolean(editing?.details || str(provider).startsWith('op:'))
       // A new SSH key is made by the daemon unless the user pastes their own.
       const generating = !editing && type === 'ssh_key' && !str(values.private_key).trim()
       save = () => {
         if (generating)
           return rpc('hexbot.vault.generate', {
+            provider,
             title: str(values.title).trim() || 'SSH key',
             host: str(values.host).trim(),
             notes: str(values.notes)
           })
-        const change: Record<string, unknown> = editing ? { id: editing.id } : { type }
+        const change: Record<string, unknown> = editing
+          ? { id: editing.id, version: revealed?.item.version ?? editing.version }
+          : { type, provider }
+        if (type === 'document' && !editing)
+          change.document = { name: str(values.fileName), base64: str(values.fileData) }
+        if ((!editing || revealed) && details.length) {
+          change.values = Object.fromEntries(
+            details
+              .filter(
+                d =>
+                  d.editable &&
+                  values['v_' + d.key] !== undefined &&
+                  str(values['v_' + d.key]) !== revealed?.values?.[d.key]
+              )
+              .map(d => [d.key, str(values['v_' + d.key])])
+          )
+        }
         // An edit sends only what changed since the form opened, so a change
         // made elsewhere meanwhile stays; a new item sends everything.
         const opened = (extra.opened ?? {}) as Record<string, string>
@@ -3979,12 +4108,16 @@ export function Management({
           if (!editing || !same) change[key] = value
         }
         put('title', str(values.title).trim())
-        put('notes', str(values.notes))
+        if (!remote || !editing) put('notes', str(values.notes))
+        else if (revealed && str(values.notes) !== (revealed.notes ?? ''))
+          change.notes = str(values.notes)
         if (type === 'login') {
           put('url', str(values.url).trim())
           put('username', str(values.username))
           if (str(values.password)) change.password = str(values.password)
           if (str(values.code).trim()) change.code = str(values.code)
+        } else if (type === 'password') {
+          put('url', str(values.url).trim())
         } else if (type === 'api_key') {
           put('url', str(values.url).trim())
           // Left empty, the daemon names it from the title, as the hint shows.
@@ -3994,7 +4127,7 @@ export function Management({
           put('host', str(values.host).trim())
           if (str(values.private_key).trim()) change.private_key = str(values.private_key)
           if (str(values.passphrase)) change.passphrase = str(values.passphrase)
-        } else if (!editing || revealed) {
+        } else if (type === 'identity' && (!editing || revealed)) {
           // Only what changed here, so an edit made elsewhere since stays;
           // an emptied field is sent empty, which clears it.
           change.fields = Object.fromEntries(
@@ -4040,8 +4173,29 @@ export function Management({
         void rpc<VaultRevealed>('hexbot.vault.reveal', { id: editing!.id })
           .then(shown => {
             if (current !== epoch.current) return
-            setExtra(previous => ({ ...previous, revealed: shown }))
-            // An identity's fields become its form, from what it holds.
+            const opened = vaultFields(shown.item)
+            setExtra(previous => ({
+              ...previous,
+              ...(shown.item.details && { item: shown.item, opened }),
+              revealed: shown
+            }))
+            if (shown.item.details) {
+              // Refresh fields that were not edited before Show. Never reuse a
+              // positional custom field from a different 1Password version.
+              const was = extra.opened as Record<string, string> | undefined
+              setValues(previous => {
+                const next: Values = { ...previous, notes: shown.notes ?? '' }
+                for (const [key, value] of Object.entries(opened)) {
+                  if (key !== 'notes' && previous[key] === was?.[key]) next[key] = value
+                }
+                for (const key of Object.keys(previous)) {
+                  if (key.startsWith('v_')) delete next[key]
+                }
+                for (const [key, value] of Object.entries(shown.values ?? {}))
+                  next['v_' + key] = value
+                return next
+              })
+            }
             if (shown.fields)
               setValues(previous => ({
                 ...previous,
@@ -4149,7 +4303,92 @@ export function Management({
                 : null}
             </>
           ) : null}
-          {field('notes', 'Notes', true)}
+          {remote && type === 'ssh_key' ? (
+            <Text tone="muted" variant="footnote">
+              Hexbot uses the passphrase to unlock an imported key. 1Password stores the unlocked
+              key in its encrypted vault.
+            </Text>
+          ) : null}
+          {extendedType(type) ? field('title', 'Name') : null}
+          {type === 'password' ? field('url', 'Site (optional)') : null}
+          {type === 'document' && !editing ? (
+            <Group>
+              <Row
+                testID="vault-pick-file"
+                title={str(values.fileName) || 'Choose a document'}
+                subtitle="Up to 10 MB"
+                onPress={() =>
+                  void pickFile('*/*', 10 * 1024 * 1024)
+                    .then(file => {
+                      if (file) {
+                        set('fileName', file.name)
+                        set('fileData', file.base64)
+                      }
+                    })
+                    .catch(e => setError(String(e)))
+                }
+              />
+            </Group>
+          ) : null}
+          {editing?.files?.map((file, index) => (
+            <Group key={file.id}>
+              <Row
+                testID={`vault-file-${index}`}
+                title={file.name}
+                subtitle="Save a copy"
+                disabled={busy}
+                onPress={() =>
+                  void (async () => {
+                    const result = await rpc<{ name: string; base64: string }>(
+                      'hexbot.vault.file',
+                      { id: editing.id, file_id: file.id }
+                    )
+                    const data_url = 'data:application/octet-stream;base64,' + result.base64
+                    if (Platform.OS === 'web') {
+                      const a = document.createElement('a')
+                      a.href = data_url
+                      a.download = result.name
+                      a.click()
+                    } else if (Platform.OS === 'android') {
+                      const destination = await Directory.pickDirectoryAsync()
+                      const file = destination.createFile(
+                        result.name.replace(/[^a-zA-Z0-9_ .-]/g, '_'),
+                        'application/octet-stream'
+                      )
+                      await file.write(result.base64, { encoding: 'base64' })
+                    } else {
+                      const copy = await fileCopy({ name: result.name, data_url })
+                      try {
+                        await Share.share({ url: copy.uri })
+                      } finally {
+                        new Directory(copy.folder).delete()
+                      }
+                    }
+                  })().catch(e => setError(String(e)))
+                }
+              />
+            </Group>
+          ))}
+          {!editing || revealed
+            ? details.map(d =>
+                d.editable ? (
+                  field(
+                    'v_' + d.key,
+                    d.label,
+                    false,
+                    undefined,
+                    !editing && ['CreditCardNumber', 'Concealed'].includes(d.kind)
+                  )
+                ) : (
+                  <Text key={d.key} selectable>
+                    {d.label} · {revealed?.values?.[d.key]}
+                  </Text>
+                )
+              )
+            : null}
+          {!remote || !editing || revealed
+            ? field('notes', type === 'secure_note' ? 'Note' : 'Notes', true)
+            : null}
           {editing?.type === 'ssh_key' && editing.public_key ? (
             <Group title="Public key" footer={editing.fingerprint ?? undefined}>
               <View style={styles.inset} testID="vault-public-key">
@@ -4187,7 +4426,7 @@ export function Management({
                   />
                 ))}
               </Group>
-              <Group footer={VAULT_TYPE_TEXT[type]}>
+              <Group footer={VAULT_TYPE_TEXT[type] ?? ONEPASSWORD_FILL}>
                 {shown ? (
                   // All of it, selectable to copy: a row would cut a long one off.
                   <>
@@ -4213,11 +4452,11 @@ export function Management({
                       </>
                     ) : null}
                   </>
-                ) : (type === 'identity' && revealed) ||
+                ) : ((type === 'identity' || extendedType(type)) && revealed) ||
                   (type === 'ssh_key' && revealed) ? null : (
                   <Row
                     title={
-                      type === 'identity'
+                      type === 'identity' || extendedType(type)
                         ? 'Show details'
                         : type === 'ssh_key'
                           ? 'Show private key'
@@ -4960,11 +5199,12 @@ export function Management({
     devices: 'Phones, browsers and computers that can use this daemon.',
     network: 'Pair phones and computers with this daemon over your local network.',
     vault:
-      'Logins, keys and details your bots use for you. The vault tool never returns a secret to a bot: Hexbot types it into a page or hands it to a command (fields left visible on the shared desktop can still appear in later screenshots). Everything is kept in a KeePass vault on this daemon.',
-    plugins:
-      pluginsTable
-        ? 'Every bot against every plugin, under the account it comes from. Changes wait until you review them.'
-        : '',
+      extra.store === 'onepassword'
+        ? '1Password · Hexbot. New items are available to every bot. Open an item to change access.'
+        : 'Logins, keys and details your bots use for you. Hexbot types fields into a page or hands keys to a command. Fields on the shared desktop can appear in screenshots.',
+    plugins: pluginsTable
+      ? 'Every bot against every plugin, under the account it comes from. Changes wait until you review them.'
+      : '',
     experimental:
       'Features still being tried. Each is off until you switch it on, applies to this phone only, and may change or go.',
     providers:

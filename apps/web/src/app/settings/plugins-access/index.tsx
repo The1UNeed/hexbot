@@ -37,6 +37,7 @@ import { useConnection } from '../../../stores/connection'
 import { usePluginAccess } from '../../../stores/plugin-access'
 import { usePlugins } from '../../../stores/plugins'
 import { Heading } from '../../bot-settings/shared'
+import { OnePassword } from '../onepassword'
 import { PluginSheet } from '../plugin-sheet'
 import { VoicePluginCard } from '../voice-plugin'
 
@@ -519,8 +520,12 @@ export function PluginsAccess() {
       </Heading>
       {/* Voice is the user's and no bot's, so it is no column. */}
       <VoicePluginCard className="mb-8" query="" />
+      <OnePassword key={epoch} />
       {loadError ? (
-        <p className="mb-3 rounded-[12px] bg-danger/10 px-4 py-3 text-[length:var(--text-secondary)] text-danger" role="alert">
+        <p
+          className="mb-3 rounded-[12px] bg-danger/10 px-4 py-3 text-[length:var(--text-secondary)] text-danger"
+          role="alert"
+        >
           {loadError}
         </p>
       ) : null}

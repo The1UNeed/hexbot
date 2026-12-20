@@ -9,6 +9,8 @@
  * DESIGN.md, "Architecture".
  */
 
+import type categories from './onepassword.json'
+
 /** `always`: Always allow on Auto-reviewed cards and per-app desktop cards. */
 export type ApprovalChoice = 'always' | 'deny' | 'once' | 'session'
 
@@ -214,7 +216,14 @@ export interface PluginAnswer {
 }
 
 /** What a vault item is. */
-export type VaultItemType = 'api_key' | 'identity' | 'login' | 'ssh_key'
+export type VaultItemType = keyof typeof categories | 'unsupported'
+
+export interface VaultDetail {
+  editable: boolean
+  key: string
+  kind: string
+  label: string
+}
 
 /** An identity's fields, by the keys the daemon names them with (`vault::IDENTITY`). */
 export type IdentityField =
@@ -239,6 +248,10 @@ export type IdentityField =
  * belong to one type.
  */
 export interface VaultItem {
+  details?: VaultDetail[]
+  files?: { id: string; name: string; size: number }[]
+  has_notes?: boolean
+  version?: number
   /** The bots that may use it; null means every bot, including new ones. */
   bots: null | string[]
   /** An SSH key's algorithm and fingerprint, such as ssh-ed25519 and SHA256:…. */
@@ -272,6 +285,8 @@ export interface VaultItem {
 
 /** What the owner sees of an item's secrets, by its type. */
 export interface VaultRevealed {
+  notes?: string
+  values?: Record<string, string>
   code?: null | { code: string; valid_for: number }
   fields?: Partial<Record<IdentityField, string>>
   item: VaultItem
@@ -282,7 +297,7 @@ export interface VaultRevealed {
 }
 
 /** Where the vault's key is kept; null before the first item. */
-export type VaultKeyStore = 'file' | 'keychain' | 'locked' | 'secret_service' | null
+export type VaultKeyStore = 'onepassword' | 'file' | 'keychain' | 'locked' | 'secret_service' | null
 
 /**
  * The key card's fields, on an approval a bot asks with `hexbot_vault` for
@@ -295,7 +310,7 @@ export interface VaultSecretForm {
   /** The host of an API key's service, when the bot named one. */
   site?: string
   title: string
-  type: 'api_key' | 'ssh_key'
+  type: VaultItemType
   /** True when it replaces a key already saved. */
   update?: boolean
   url?: string
@@ -712,6 +727,7 @@ export interface SkillCollection {
 
 /** `hexbot.plugins.list`: each kind with the bots it is given to. */
 export interface PluginsList {
+  vault_provider?: string
   collections?: SkillCollection[]
   /** Connectors and MCP servers; a server also carries `server`. */
   connectors: (Connector & {

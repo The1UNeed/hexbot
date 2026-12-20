@@ -72,7 +72,19 @@ export function VaultIcon({
     <View style={[styles.box, box, { backgroundColor: theme.inset }]}>
       <Ionicons
         color={theme.muted}
-        name={item.type === 'identity' ? 'id-card-outline' : 'terminal-outline'}
+        name={
+          item.type === 'identity' || item.type === 'person'
+            ? 'id-card-outline'
+            : item.type === 'ssh_key'
+              ? 'terminal-outline'
+              : item.type === 'secure_note'
+                ? 'book-outline'
+                : item.type === 'credit_card'
+                  ? 'card-outline'
+                  : item.type === 'password'
+                    ? 'key-outline'
+                    : 'document-text-outline'
+        }
         size={size / 2}
       />
     </View>

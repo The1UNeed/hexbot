@@ -177,6 +177,42 @@ describe('Settings, Vault', () => {
     expect(screen.getByTestId('vault-login-1')).toHaveTextContent('Owl')
   })
 
+  it('keeps custom field labels, values and edits on the same 1Password version', async () => {
+    const field = (label: string, index: number) => ({
+      editable: true,
+      key: 'field_' + index,
+      kind: 'Text',
+      label
+    })
+
+    const listed: VaultItem = {
+      ...me,
+      type: 'secure_note',
+      title: 'Travel',
+      version: 1,
+      details: [field('Airline', 0), field('Hotel', 1)]
+    }
+
+    const item = { ...listed, version: 2, details: [field('Hotel', 0), field('Airline', 1)] }
+    vi.mocked(vaultList).mockResolvedValue({ bots: [], items: [listed], store: 'onepassword' })
+    vi.mocked(vaultReveal).mockResolvedValue({ item, values: { field_0: 'Inn', field_1: 'Air' } })
+    vi.mocked(vaultSave).mockResolvedValue({ item })
+    render(<VaultSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Travel/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const hotel = await screen.findByLabelText('Hotel')
+    expect(hotel).toHaveValue('Inn')
+    fireEvent.change(hotel, { target: { value: 'Lodge' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(vaultSave).toHaveBeenCalledWith({
+        id: item.id,
+        values: { field_0: 'Lodge' },
+        version: 2
+      })
+    )
+  })
+
   it('adds a login and an API key, makes an SSH key, and deletes one', async () => {
     vi.mocked(vaultSave)
       .mockResolvedValueOnce({ item: { ...router, id: 'login-3', title: 'Example' } })

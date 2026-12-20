@@ -15,6 +15,7 @@ import type {
   SignInForm,
   VaultSecretForm
 } from './types'
+import { ONEPASSWORD_TYPES } from './vault'
 
 export interface SettledCard {
   /** `once` when the user went ahead, `deny` when they closed the card. */
@@ -48,6 +49,7 @@ const CLOSED = {
   hexbot_plugins: 'The user said no.',
   hexbot_vault: 'The user closed the sign-in card.',
   hexbot_vault_api_key: 'The user closed the API key card.',
+  hexbot_vault_record: 'The user closed the vault card.',
   hexbot_vault_ssh_key: 'The user closed the SSH key card.'
 } as const
 
@@ -245,6 +247,29 @@ function vaultCard(tool: CardTool, args: Fields): SettledCard | null {
           : ''
 
   const type = text(result?.type) || answered || text(args.type) || 'login'
+
+  const record = ONEPASSWORD_TYPES.find(
+    t => t.type === type && !['login', 'api_key', 'ssh_key', 'document'].includes(type)
+  )
+
+  if (record) {
+    const failed = agreedThenFailed(tool)
+    const saved = typeof result?.id === 'string'
+
+    if (!saved && !failed && !closed(tool, 'hexbot_vault_record')) {
+      return null
+    }
+
+    return {
+      decision: saved || failed ? 'once' : 'deny',
+      ...(failed && { failed: true as const }),
+      form: {
+        kind: 'vault_secret',
+        type: record.type,
+        title: text(result?.title) || text(args.title) || record.label
+      }
+    }
+  }
 
   if (type !== 'api_key' && type !== 'ssh_key') {
     return signInCard(tool, args, 'hexbot_vault')

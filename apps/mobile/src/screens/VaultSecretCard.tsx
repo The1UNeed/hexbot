@@ -2,19 +2,14 @@ import { Ionicons } from '@expo/vector-icons'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 
+import { cardFields, typeLabel } from '../../../web/src/lib/vault'
 import type { VaultSecretForm } from '../../../web/src/lib/types'
 import { Button, Field, Text, useTheme } from '../ui'
 
 import { CardField, CardStatus, ConnectCard, cardStyles } from './ConnectCard'
 import type { ApprovalChoice, ApprovalRequestView, CardAnswer } from './types'
 
-/**
- * The key card a bot shows with `hexbot_vault` when a command needs an API
- * key or an SSH key, as on the desktop (`vault-secret-card.tsx` in
- * apps/web). The form folds behind Add key; what the user pastes goes to the
- * daemon with the answer, which saves it in the vault for every bot. The
- * bot never sees it.
- */
+/** Card answers go to the daemon. Only the title and decision stay in chat. */
 export function VaultSecretCard({
   form,
   joined,
@@ -32,7 +27,9 @@ export function VaultSecretCard({
 }) {
   const theme = useTheme()
   const ssh = form.type === 'ssh_key'
-  const noun = ssh ? 'SSH key' : 'API key'
+  const noun = typeLabel(form.type)
+  const record = !ssh && form.type !== 'api_key'
+  const [values, setValues] = useState<Record<string, string>>({})
   const [open, setOpen] = useState(false)
   const [secret, setSecret] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -46,9 +43,16 @@ export function VaultSecretCard({
   const answer = async (choice: ApprovalChoice) => {
     setBusy(true)
     try {
-      await onAnswer(id, choice, choice === 'deny' ? undefined : { passphrase, secret })
+      await onAnswer(
+        id,
+        choice,
+        choice === 'deny'
+          ? undefined
+          : { passphrase, secret: record ? JSON.stringify(values) : secret }
+      )
       setSent(choice)
       setSecret('')
+      setValues({})
       setPassphrase('')
     } catch {
       // The app shows the error; the form stays for another try.
@@ -64,7 +68,7 @@ export function VaultSecretCard({
       action={
         open ? null : (
           <Button
-            label="Add key"
+            label={record ? 'Add details' : 'Add key'}
             onPress={() => setOpen(true)}
             style={cardStyles.headButton}
             testID={`vault-secret-${id}-open`}
@@ -73,7 +77,19 @@ export function VaultSecretCard({
       }
       icon={
         <View style={[styles.icon, { borderColor: theme.hairline }]}>
-          <Ionicons color={theme.muted} name={ssh ? 'terminal-outline' : 'key-outline'} size={18} />
+          <Ionicons
+            color={theme.muted}
+            name={
+              ssh
+                ? 'terminal-outline'
+                : form.type === 'secure_note'
+                  ? 'book-outline'
+                  : form.type === 'identity'
+                    ? 'id-card-outline'
+                    : 'key-outline'
+            }
+            size={18}
+          />
         </View>
       }
       status={
@@ -92,7 +108,22 @@ export function VaultSecretCard({
     >
       {decided || !open ? null : (
         <>
-          {ssh ? (
+          {record ? (
+            cardFields(form.type).map(({ key, label }) => {
+              const props = {
+                testID: `vault-secret-${id}-${key}`,
+                label,
+                value: values[key] ?? '',
+                onChangeText: (value: string) =>
+                  setValues(current => ({ ...current, [key]: value }))
+              }
+              return key === 'notes' ? (
+                <Field key={key} {...props} multiline autoCorrect={false} />
+              ) : (
+                <CardField key={key} {...props} secret />
+              )
+            })
+          ) : ssh ? (
             <Field
               autoCapitalize="none"
               autoCorrect={false}
@@ -124,14 +155,22 @@ export function VaultSecretCard({
             />
           ) : null}
           <Text tone="muted" variant="footnote">
-            {form.update
-              ? 'Saved in your vault; the bots that had it keep it. The bot never sees it.'
-              : 'Saved in your vault for all your bots. The bot never sees it.'}
+            {record
+              ? 'Saved for every bot. What you enter here stays out of chat.'
+              : form.update
+                ? 'Saved in your vault; the bots that had it keep it. The bot never sees it.'
+                : 'Saved in your vault for all your bots. The bot never sees it.'}
           </Text>
           <View style={cardStyles.actions}>
             <Button
               busy={busy}
-              disabled={!secret.trim()}
+              disabled={
+                record
+                  ? form.type === 'password'
+                    ? !values.password?.trim()
+                    : !Object.values(values).some(v => v.trim())
+                  : !secret.trim()
+              }
               label="Save"
               onPress={() => void answer('once')}
               style={cardStyles.button}
