@@ -15,6 +15,7 @@ test('ordinary writes, network use and quoted examples need no review', () => {
     'ls "$(pwd)/reboot"', 'echo ok 2>&1', 'kill -1 123',
     "cat <<'END' > ../notes.txt\nDon't reboot.\nshutdown\nEND", 'cp /etc/hosts ./copy',
     'find . -name "*.txt" -exec cat {} \\;', 'npm install',
+    'diskutil list', 'diskutil info /dev/disk0', "cat <<'END' | wc -c\nIt's just data\nEND",
   ]) assert.equal(check(command), undefined, command);
 });
 
@@ -43,6 +44,9 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     '2>/dev/null reboot', 'echo ok | busybox reboot', ':(){ :|:& };:',
     "cat > report <<'EOF'\nordinary data\nEOF\nreboot", 'find . -exec shutdown {} \\;',
     'echo ok | xargs /sbin/reboot', 'rm -rf &>/dev/null /',
+    'diskutil eraseDisk APFS Example /dev/disk9', 'sudo diskutil partitionDisk disk9',
+    "cat <<'END' | shutdown\nIt's just data\nEND", "cat <<'END' | sh\nreboot\nEND",
+    "cat <<'END' | wc -c\nIt's just data\nEND\nreboot",
   ]) assert.equal(check(command)?.block, true, command);
 });
 

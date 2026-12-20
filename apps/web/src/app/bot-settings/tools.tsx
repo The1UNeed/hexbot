@@ -20,7 +20,7 @@ export const TOOL_GROUPS: { rows: ToolRow[]; title: string }[] = [
     rows: [
       {
         description:
-          'Run commands on allowed computers. On the daemon computer, bots can use the internet and change files outside the workspace. Windows requires Bypass.',
+          'Run commands on allowed computers. Check Approvals for file and network access on the daemon computer. Windows requires Bypass.',
         key: 'terminal',
         label: 'Terminal'
       },

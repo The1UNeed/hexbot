@@ -34,6 +34,8 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (result) risk ??= result;
   };
   const words: string[] = [];
+  const documents: string[] = [];
+  let shellInput = false;
   let piped = false, downloaded = false, executable = false;
   function inspect(args: string[], nesting = 0): Finding | undefined {
     if (nesting > 8) return unreadable;
@@ -65,6 +67,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         || (name === 'systemctl' && tail.some(a => /^(?:reboot|poweroff|halt|kexec)$/.test(a))))
       return stop('Turning off or restarting the computer is blocked.');
     if (/^(?:mkfs(?:\..*)?|format-volume|clear-disk)$/.test(name) || (name === 'format' && /^[a-z]:/i.test(text))
+        || (name === 'diskutil' && /^(?:erase(?:disk|volume)|partitiondisk|zerodisk|randomdisk|secureerase|resetfusion|reformat)$/i.test(tail[0]))
         || (name === 'dd' && tail.some(a => a.startsWith('of=') && disk.test(a.slice(3))))
         || (/^(?:tee|cp|mv|install)$/.test(name) && tail.some(a => disk.test(a))))
       return stop('Formatting or overwriting a disk is blocked.');
@@ -73,6 +76,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
+      shellInput = true;
       const option = tail.findIndex(a => /^-[a-z]*c|^--?command$|^\/c$/i.test(a));
       const payload = name === 'eval' ? text : tail[option + 1];
       if (name === 'eval' || option >= 0) {
@@ -163,16 +167,13 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if ((c === '>' || c === '<') && /^\d+$/.test(word)) word = '';
       const block = flush();
       if (block) return block;
-      // A quoted here-document fed directly to cat is literal file content.
-      // Leave shell input, pipelines and unquoted substitutions to the scanner.
-      if (c === '<' && words.length === 1 && verb(words[0]) === 'cat' && source[i+1] === '<') {
-        const doc = /^<<[ \t]*(['"])(\w+)\1[ \t]*(?:>>?[ \t]*([\w./~-]+)[ \t]*)?\n/.exec(source.slice(i));
+      // The literal body starts after the whole pipeline, not at the
+      // delimiter. Check the remaining commands and redirects on this line.
+      if (c === '<' && source[i+1] === '<' && source[i-1] !== '<') {
+        const doc = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&<>])/.exec(source.slice(i));
         if (doc) {
-          const end = new RegExp('\\n' + doc[2] + '(?=\\n|$)', 'g');
-          end.lastIndex = i + doc[0].length - 1;
-          if (!end.test(source)) return unreadable;
-          if (doc[3]) { redirect = '>'; word = doc[3]; }
-          i = end.lastIndex - 1;
+          documents.push(doc[2]);
+          i += doc[0].length - 1;
           continue;
         }
       }
@@ -184,12 +185,26 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if (i === source.length || /[;|&()\n]/.test(c)) {
         const decision = inspect(words.splice(0));
         if (decision) return decision;
+        if (c === '\n') {
+          for (const delimiter of documents.splice(0)) {
+            const end = new RegExp('\\n' + delimiter + '(?=\\n|$)', 'g');
+            end.lastIndex = i;
+            const match = end.exec(source);
+            if (!match) return unreadable;
+            if (shellInput) {
+              const block = nested(source.slice(i + 1, match.index));
+              if (block) return block;
+            }
+            i = end.lastIndex;
+          }
+          shellInput = false;
+        }
         piped = c === '|';
         redirect = '';
       }
     } else word += c;
   }
-  return risk;
+  return documents.length ? unreadable : risk;
 }
 
 function closingParen(source: string, start: number) {

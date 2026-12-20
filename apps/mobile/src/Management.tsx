@@ -1,4 +1,4 @@
-import { APPROVAL_HELP, USAGE_DOCS_URL } from '@hermes/shared'
+import { approvalHelp, USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -214,16 +214,11 @@ const modes = [
   { id: 'manual', label: 'Manual' },
   { id: 'off', label: 'Bypass' }
 ]
-const modeHelp: Record<string, string> = {
-  inherit: 'Uses the approval setting of this daemon.',
-  ...APPROVAL_HELP
-}
-/** What each tool lets a bot do, as the web app words it. */
 const TOOLS: { key: string; label: string; description: string }[] = [
   {
     key: 'terminal',
     label: 'Terminal',
-    description: 'Run commands on allowed computers. On the daemon computer, bots can use the internet and change files outside the workspace. Windows requires Bypass.'
+    description: 'Run commands on allowed computers. Check Approvals for file and network access on the daemon computer. Windows requires Bypass.'
   },
   { key: 'files', label: 'Files', description: 'Read, write and search files on the daemon computer, including outside the workspace.' },
   { key: 'vision', label: 'Vision', description: 'Look at images you attach.' },
@@ -737,7 +732,7 @@ function Computers({
                 title={`${host.name}, where Hexbot runs`}
                 footer={
                   host.terminal.sandboxed
-                    ? 'The computer Hexbot runs on. Commands can use the internet and change files outside the workspace.'
+                    ? 'The computer Hexbot runs on. See Approvals for file and network access.'
                     : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
                 }
               >
@@ -1605,10 +1600,17 @@ export function Management({
     />
   )
   const chooseMode = (key: string, inherit = true) => {
+    const modeHelp: Record<string, string> = {
+      inherit: 'Uses the approval setting of this daemon.',
+      ...approvalHelp(mobile.info?.interactive_approvals)
+    }
     const options = modes.filter(m => inherit || m.id !== 'inherit')
     const selected = str(values[key]) || (inherit ? 'inherit' : 'smart')
     return (
       <Group title="Approvals">
+        {mobile.info && !mobile.info.interactive_approvals && mobile.info.sandbox !== null ? (
+          <Banner testID="previous-approval-rules" message="This daemon uses earlier approval rules. Update it for routine file and network access in chats and rooms." />
+        ) : null}
         {options.map(m => (
           <ChoiceRow
             key={m.id}
@@ -1775,7 +1777,7 @@ export function Management({
                   'review_model',
                   'Review model for Auto',
                   false,
-                  "Reviews flagged actions. Empty uses each bot's own model."
+                  "Checks actions that need review. Empty uses each bot's own model."
                 )
               : null}
           </Group>
@@ -1844,7 +1846,7 @@ export function Management({
                   'review_model',
                   'Review model for Auto',
                   false,
-                  "Reviews flagged actions. Empty uses each bot's own model."
+                  "Checks actions that need review. Empty uses each bot's own model."
                 )
               : null}
           </Group>

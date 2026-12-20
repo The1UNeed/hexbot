@@ -462,7 +462,9 @@ impl Runtime {
                 "reason": "This changes the original file on this computer.",
                 "bytes": text.len()
             });
-            if mode != "off" && !self.ask_approval(s, card, true).await? {
+            if (mode != "off" || crate::credentials::instruction_file(&path))
+                && !self.ask_approval(s, card, true).await?
+            {
                 return Err(Error::new(4302, "Write denied."));
             }
             Some(mode)

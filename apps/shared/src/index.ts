@@ -1,4 +1,4 @@
-export { APPROVAL_HELP } from './approvals'
+export { approvalHelp } from './approvals'
 export {
   DeviceAuthError,
   DeviceProofError,

@@ -1447,10 +1447,10 @@ export function ApprovalsSettings(): React.JSX.Element {
       <Heading description="Choose when Hexbot asks before a bot acts. Bots and rooms can override it.">
         Approvals
       </Heading>
-      {info && info.approvals !== 'sandbox' ? (
+      {info && !info.interactive_approvals && info.sandbox !== null ? (
         <Notice role="status">
           This daemon is older than the app and still uses its previous approval rules. Update the
-          daemon to use the modes described here.
+          daemon for routine file and network access in chats and rooms.
         </Notice>
       ) : null}
       {info?.approvals === 'sandbox' && info.sandbox === null ? (
@@ -1463,7 +1463,7 @@ export function ApprovalsSettings(): React.JSX.Element {
       <div className="space-y-8">
         <Group title="Mode">
           <div aria-label="Approval mode" className={dividerClass} role="radiogroup">
-            {approvalModes(role, settings?.approval_mode).map(mode => (
+            {approvalModes(role, settings?.approval_mode, info?.interactive_approvals).map(mode => (
               <ChoiceRow
                 checked={settings?.approval_mode === mode.value}
                 description={mode.description}
@@ -1477,7 +1477,7 @@ export function ApprovalsSettings(): React.JSX.Element {
         {/* A daemon from before the review model has no such setting. */}
         {settings && 'review_model' in settings ? (
           <Group
-            footer="In Auto, this model checks flagged actions for every bot."
+            footer="In Auto, this model checks actions that need review for every bot."
             title="Review"
           >
             <Row

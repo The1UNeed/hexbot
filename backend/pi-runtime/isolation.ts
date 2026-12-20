@@ -214,7 +214,7 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
 // the way to any of them. cause: why Git configuration could not be scanned,
 // when a limit stopped it.
 export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
-export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): WorkspaceScan {
+export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local = false): WorkspaceScan {
   requireSupportedExecution();
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
@@ -259,8 +259,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
     }
     return {real, found};
   };
-  // Settings from the user's own configuration matter only where they name a
-  // folder inside the scanned roots; the rest is outside the sandbox already.
+  // Interactive commands can reach hooks configured outside the workspace.
   const hooks = (dirs: string[], worktree: string) => {
     const queue = [...dirs.flatMap(dir => [join(dir, 'config'), join(dir, 'config.worktree')]).map(file => ({file, depth: 0, user: false})), ...globalGitConfigs().map(file => ({file, depth: 0, user: true}))];
     const visited = new Set<string>(), own = new Set<string>();
@@ -280,7 +279,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS): Wor
           if (!includes.has(target) && includes.size >= GIT_SCAN_INCLUDES) throw stop(`Git configuration in the workspace includes more than ${GIT_SCAN_INCLUDES} files`);
           includes.add(target);
         }
-        if (!user || within(target, scanned)) {
+        if (local || !user || within(target, scanned)) {
           add(git, target);
           if (!hooksPath) files.add(target);
         }
@@ -398,15 +397,27 @@ export function missingGitReason(missing: {path: string, file: boolean}[], appro
 export function linkedGitReason(links: string[], approval = COMMAND_APPROVAL): string {
   return `Git metadata in the workspace is reached through ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) that a command could replace, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
 }
-export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links'>, roots: string[], pin = false): string[] {
+export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links'>, roots: string[], pin = false, local = false): string[] {
   const locked = new Set<string>(), missing: {path: string, file: boolean}[] = [];
+  // A local command may write outside the scanned roots. Protect discovered
+  // targets there too, without letting a project pin a host or workspace root.
+  const protectedRoots = local ? [...roots, homedir(), realRoot(homedir()), '/tmp', realRoot(tmpdir())] : [];
+  const external = (path: string) => local && !within(path, roots)
+    && !protectedRoots.some(root => within(root, [path]))
+    && !within(path, ['/dev', '/proc', '/sys']);
   // Only targets that are themselves locked can hold a pinned folder.
   const holders = [...roots, ...scan.worktrees], present = scan.git.flatMap(path => {
-    try { const real = realRoot(path); return existsSync(real) && within(real, roots) ? [real] : []; } catch { return []; }
+    try { const real = realRoot(path); return existsSync(real) && (within(real, roots) || external(real)) ? [real] : []; } catch { return []; }
   });
   for (const path of scan.git) {
     let real: string;
     try { real = realRoot(path); } catch { continue; }
+    if (external(real)) {
+      if (!pin || existsSync(real)) locked.add(real);
+      else if (!within(real, present) && !missing.some(m => m.path === real))
+        missing.push({path:real, file:scan.files.includes(real)});
+      continue;
+    }
     const target = real;
     if (pin) while (!existsSync(real) && within(dirname(real), roots)) real = dirname(real);
     if (pin && real !== target && within(real, roots) && holders.some(holder => within(holder, [real])) && !within(real, present)) {
@@ -501,7 +512,7 @@ function confined(workspace: string[]) {
   }
   return {writable, config};
 }
-export function sandboxProfile(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string {
+export function sandboxProfile(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string): string {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const patterns = roots.flatMap(root => ['^' + regexEscape(root) + '/(.*/)?' + credentialPolicy.basename.slice(1), '^' + regexEscape(root) + '/' + credentialPolicy.home.slice(1)]);
   const ssh = join(homedir(), '.ssh');
@@ -517,9 +528,9 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   if (workspace) {
     const {writable: open, config} = confined(workspace === 'local' ? searchRoots : workspace);
     const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(p => `(subpath ${JSON.stringify(p)})`)].join(' ');
-    const protectedPaths = workspaceProtected(searchRoots);
+    const protectedPaths = workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local');
     const browserRoots = readDenied();
-    const git = lockedGit(protectedPaths, open);
+    const git = lockedGit(protectedPaths, open, false, workspace === 'local');
     const secretPaths = protectedPaths.secrets.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
     const locked = git.map(p => `(subpath ${JSON.stringify(p)})`).join(' ');
     const pinnedParents = pathAncestors([...browserRoots, ...git, ...protectedPaths.secrets]);
@@ -531,6 +542,10 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
     const writes = workspace === 'local' ? '' : `(deny file-write* (require-not (require-any ${inside})))`;
     confine = `${network}(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})${writes}(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
   }
+  // Only the per-command socket supplied by a verified Vault lease. Never
+  // grant an exception for a socket from the inherited shell environment.
+  if (workspace === 'local' && sshSocket)
+    confine += `(allow network-outbound (remote unix-socket (literal ${JSON.stringify(realpathSync(sshSocket))})))`;
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
@@ -539,7 +554,7 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   const confine = workspace && confined(workspace === 'local' ? searchRoots : workspace);
   const restricted = workspace !== 'local' && confine;
   const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
-  if (workspace === 'local') args.push('--new-session');
+  if (workspace === 'local') args.push('--new-session', '--dev', '/dev');
   if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
   if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
     if (!restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
@@ -547,11 +562,11 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   for (const root of roots) args.push('--ro-bind', root, root);
   for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
   // Host binds come before every mask, so a later bind can never uncover one.
-  const scan = confine && workspaceProtected(searchRoots);
+  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local');
   if (scan) {
     if (scan.exhausted) throw new Error(SCAN_REASON);
     if (scan.failure) throw new Error(scanFailureReason(scan));
-    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true)) args.push('--ro-bind', path, path);
+    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) args.push('--ro-bind', path, path);
     for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
   }
   // A store that does not exist yet cannot be bound (bubblewrap would create the
@@ -573,7 +588,7 @@ export function processLimit(): number | undefined {
   const listed = spawnSync('ps', [...process.platform === 'linux' ? ['-L'] : [], '-U', String(process.getuid?.() ?? ''), '-o', 'pid='], {encoding: 'utf8', timeout: 5000});
   return listed.status === 0 ? listed.stdout.split('\n').filter(Boolean).length + PROCESS_HEADROOM : undefined;
 }
-export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string {
+export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string): string {
   // Approval/full_access cannot turn missing Windows containment into execution.
   requireSupportedExecution();
   // A command that cannot be capped does not run.
@@ -581,7 +596,7 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
     const limit = processLimit();
     command = limit ? `ulimit -u ${limit} || exit 126\n${command}` : "echo 'Hexbot could not cap processes for the sandbox.' >&2; exit 126";
   }
-  if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots))} /bin/bash --noprofile --norc -c ${quote(command)}`;
+  if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots, sshSocket))} /bin/bash --noprofile --norc -c ${quote(command)}`;
   const executable = probeIsolation();
   if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
   return command;

@@ -834,7 +834,7 @@ function ComputerControls({ computers, entry }: { computers: Computer[]; entry?:
           <Group
             description={
               host.terminal.sandboxed
-                ? 'The computer Hexbot runs on. Commands can use the internet and change files outside the workspace.'
+                ? 'The computer Hexbot runs on. See Approvals for file and network access.'
                 : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
             }
             title={`${host.name}, where Hexbot runs`}

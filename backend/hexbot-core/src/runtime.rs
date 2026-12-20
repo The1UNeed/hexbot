@@ -6205,30 +6205,16 @@ impl Runtime {
                             PathBuf::from(live["cwd"].as_str().unwrap_or(".")).join(raw)
                         };
                         let check = |settings: &Value| {
-                            let roots = std::iter::once(&settings["cwd"])
-                                .chain(settings["outputDirs"].as_array().into_iter().flatten())
-                                .filter_map(|v| v.as_str().map(PathBuf::from))
-                                .collect::<Vec<_>>();
-                            let mode = settings["approvalMode"].as_str().unwrap_or("manual");
-                            let write = name != "read_file";
-                            let checked =
-                                guarded_file_path(&runtime.home, &lexical, write, mode, &roots)?;
-                            if write
-                                && mode != "off"
-                                && (settings["canAsk"] != true || settings["job"].is_string())
-                                && (mode == "manual"
-                                    || !roots.iter().any(|p| {
-                                        fs::canonicalize(p).is_ok_and(|p| {
-                                            crate::credentials::under(&checked.0, &p)
-                                        })
-                                    }))
-                            {
-                                return Err(Error::new(
-                                    4302,
-                                    "This action needs approval. Run it in a visible section.",
-                                ));
-                            }
-                            Ok::<_, Error>(checked)
+                            guarded_file_path(
+                                &runtime.home,
+                                &lexical,
+                                name != "read_file",
+                                settings["approvalMode"].as_str().unwrap_or("manual"),
+                                &std::iter::once(&settings["cwd"])
+                                    .chain(settings["outputDirs"].as_array().into_iter().flatten())
+                                    .filter_map(|v| v.as_str().map(PathBuf::from))
+                                    .collect::<Vec<_>>(),
+                            )
                         };
                         let checked = check(&live)?;
                         if checked.1 && !runtime.ask_approval(&session, json!({"tool":name,"toolCall":{"title":checked.0.to_string_lossy()},"input":args,"reason":checked.2}), true).await? {
@@ -11724,7 +11710,13 @@ fn guarded_file_path(
             "Git metadata is read-only. Use an approved full_access command.",
         ));
     }
-    let mut ask = reason.is_some();
+    // The Python bridge keeps its own policy even in an interactive chat.
+    let mut ask = write
+        && (reason.is_some()
+            || mode == "manual"
+            || !writable
+                .iter()
+                .any(|p| resolve(p).is_ok_and(|p| crate::credentials::under(&target, &p))));
     for path in [path, target.as_path()] {
         let credentials = crate::credentials::credential_name(home, path)
             || crate::credentials::credential_name(&root, path);
@@ -12006,10 +11998,12 @@ mod file_bridge_tests {
                 .unwrap()
                 .1
         };
+        assert!(ask(&workspace.join("notes.txt"), "manual"));
+        assert!(!ask(&workspace.join("notes.txt"), "smart"));
+        assert!(ask(&outside.join("notes.txt"), "smart"));
+        assert!(!ask(&outside.join("notes.txt"), "off"));
         for mode in ["manual", "smart", "off"] {
-            assert!(!ask(&workspace.join("notes.txt"), mode));
-            assert!(!ask(&outside.join("notes.txt"), mode));
-            assert!(ask(&outside.join("AGENTS.md"), mode));
+            assert!(ask(&workspace.join("AGENTS.md"), mode));
         }
         // Examples are ordinary files to write; secrets are not.
         for name in [".env.example", ".env.sample", ".env.template", ".env.dist"] {

@@ -497,7 +497,7 @@ export default function hexbot(pi: any) {
         checked({target: path});
         if (credentialPath(resolve(cwd, input), live.home) || credentialPath(path, live.home)) return {block: true, reason: 'Credential files are private.'};
         if (write) {
-          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []]);
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
           const denial = writeDenial(input, cwd, live.home, live.outputDirs, scan);
           if (denial) return {block: true, reason: denial};
           if (instructionFile(input, path)) ask = instructionApproval(path);
@@ -535,11 +535,11 @@ export default function hexbot(pi: any) {
       }
       if (process.platform === 'linux' && event.toolName === 'bash' && ['confined', 'local'].includes(levelFor(event.input)) && isolationAvailable()) {
         try {
-          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []]);
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
           if (scan.exhausted || scan.failure) return {block: true, reason: scan.exhausted ? SCAN_REASON : scanFailureReason(scan)};
           // A missing hooks folder that would pin a whole repository read-only, or a
           // replaceable link to Git metadata, asks instead.
-          lockedGit(scan, (interactive() ? [cwd, ...live.outputDirs ?? []] : workspace()).filter(existsSync).map(root => realpathSync(root)).filter(root => root !== '/tmp'), true);
+          lockedGit(scan, (interactive() ? [cwd, ...live.outputDirs ?? []] : workspace()).filter(existsSync).map(root => realpathSync(root)).filter(root => root !== '/tmp'), true, interactive());
         }
         catch (error: any) { return {block: true, reason: error.message}; }
       }
@@ -551,8 +551,8 @@ export default function hexbot(pi: any) {
     }
   };
   // The user's own commands and the code runtime's terminal have no full_access.
-  const spawnFor = (level: Level, command: string) => level === 'none' ? command :
-    isolatedCommand(command, live.home, live.outputDirs, level === 'local' ? 'local' : level === 'confined' ? workspace() : undefined, [live.cwd ?? config.cwd, ...live.outputDirs ?? []]);
+  const spawnFor = (level: Level, command: string, sshSocket?: string) => level === 'none' ? command :
+    isolatedCommand(command, live.home, live.outputDirs, level === 'local' ? 'local' : level === 'confined' ? workspace() : undefined, [live.cwd ?? config.cwd, ...live.outputDirs ?? []], sshSocket);
   const sandboxNote = '[Unattended commands run without internet access and cannot write outside the workspace.]';
 
   // Keep the built-in schemas and select tools only from the frozen configuration.
@@ -571,7 +571,7 @@ export default function hexbot(pi: any) {
     // A command's saved keys join its environment after the inherited list.
     const options = (level: Level = 'confined', extra?: Record<string, string>) => name === 'bash' ? {spawnHook: (c: any) => level === 'none'
       ? (extra ? {...c, env: {...c.env, ...extra}} : c)
-      : {...c, command: spawnFor(level, c.command), env: {...shellEnvironment(c.env), ...extra}}} : {};
+      : {...c, command: spawnFor(level, c.command, extra?.SSH_AUTH_SOCK), env: {...shellEnvironment(c.env), ...extra}}} : {};
     const tool = factory(config.cwd, options());
     const definition = name === 'bash' ? {
       description: tool.description + (process.platform === 'win32'
@@ -683,8 +683,10 @@ export default function hexbot(pi: any) {
     }});
   }
   pi.on('user_bash', async (event: any, ctx: any) => {
-    // A user's own ! command always runs here, so it is gated as this computer's.
+    // Pi routes the Python terminal helper through user_bash with
+    // excludeFromContext. It never gets broader interactive permissions.
     const approvedCommand = event.command;
+    const fromCode = event.excludeFromContext === true;
     const denial = await gate({toolName: 'bash', input: {command: approvedCommand, computer: 'host'}}, ctx);
     if (denial) return {result: {output: denial.reason, exitCode: 1, cancelled: false, truncated: false}};
     const level = levelFor({});
@@ -696,7 +698,7 @@ export default function hexbot(pi: any) {
       if (level !== 'none') requireSupportedExecution();
       const {createLocalBashOperations} = await import('@earendil-works/pi-coding-agent');
       if (level === 'none') return createLocalBashOperations().exec(command, live.cwd ?? cwd, opts);
-      return createLocalBashOperations().exec(spawnFor(level, command), live.cwd ?? cwd, {...opts, env: shellEnvironment(opts.env ?? process.env)});
+      return createLocalBashOperations().exec(spawnFor(fromCode ? 'confined' : level, command), live.cwd ?? cwd, {...opts, env: shellEnvironment(opts.env ?? process.env)});
     }}};
   });
 

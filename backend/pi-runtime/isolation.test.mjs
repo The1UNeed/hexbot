@@ -35,6 +35,28 @@ test('Linux interactive commands keep credential masks and can write and use the
   assert.deepEqual(local.slice(local.indexOf('--bind'), local.indexOf('--bind')+3), ['--bind', '/', '/']);
   assert(local.includes(secret));
   assert(bwrapArguments(home, [], [work]).includes('--unshare-net'));
+  if (bubblewrap) {
+    const command = isolatedCommand('echo ok > ../note && test ! -s .env', home, [], 'local', [work]);
+    execFileSync('/bin/bash', ['-c', command], {cwd:work});
+    assert.equal(readFileSync(join(base, 'note'), 'utf8'), 'ok\n');
+  }
+});
+
+test('local commands cannot change external hooks or a linked Git directory', t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-external-git-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), work = join(base, 'work'), metadata = join(base, 'metadata'), hooks = join(base, 'custom-hooks');
+  for (const dir of [home, work, metadata, hooks]) mkdirSync(dir);
+  writeFileSync(join(work, '.git'), 'gitdir: ../metadata\n');
+  writeFileSync(join(metadata, 'config'), '[core]\n  hooksPath = ../custom-hooks\n');
+  const args = bwrapArguments(home, [], 'local', [work]);
+  for (const path of [metadata, hooks]) {
+    assert.equal(args[args.indexOf(path)-1], '--ro-bind');
+    if (process.platform === 'darwin' || bubblewrap) {
+      const command = isolatedCommand(`echo blocked > "${path}/test"`, home, [], 'local', [work]);
+      assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe'}));
+    }
+  }
 });
 
 test('uv cache hardlinks do not require dependency tree walks to launch', t => {

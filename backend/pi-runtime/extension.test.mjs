@@ -869,11 +869,10 @@ test('a terminal grant taken away blocks the next command at once', async t => {
   assert.equal(await f.gate('bash', {command:'ls', computer:'vm'}), undefined);
 });
 
-test('Auto runs commands and in-workspace file changes without asking', async t => {
+test('Auto allows in-workspace file changes without asking', async t => {
   const f = fixture(t, 'smart', ['terminal', 'file']);
   const work = mkdtempSync(join(tmpdir(), 'hexbot-work-')); t.after(() => rmSync(work, {recursive:true, force:true}));
   f.settings.cwd = work;
-  for (const command of ['ls', 'curl https://example.org', 'printf OK > notes.txt', 'git status', 'ssh host ls']) assert.equal(await f.gate('bash', {command}), undefined, command);
   assert.equal(await f.gate('write', {path:join(work, 'notes.txt')}), undefined);
   assert.equal(await f.gate('edit', {path:'notes.txt'}), undefined);
   assert.equal(await f.gate('write', {path:join(tmpdir(), 'hexbot-scratch.txt')}), undefined);
@@ -1200,6 +1199,10 @@ test('interactive host tools write beyond the workspace and reach a real HTTP se
     unlinkSync(join(base,'network.txt'));
     assert.equal(f.choices.length,0);
     if (mode === 'off') continue;
+    const helper = await f.handlers.user_bash({command, excludeFromContext:true}, f.ctx);
+    const blocked = await helper.operations.exec(command, work, {onData() {}});
+    assert.notEqual(blocked.exitCode, 0);
+    assert(!existsSync(join(base,'network.txt')), 'the Python terminal helper remains confined');
     writeFileSync(join(work,'.env'),'hidden-marker');
     const hidden = await f.run('bash',{command:'cat .env'});
     assert(hidden.isError);
