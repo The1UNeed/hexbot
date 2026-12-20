@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync} from 'node:fs';
+import {mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createInterface} from 'node:readline';
@@ -32,7 +32,8 @@ test('Linux interactive commands keep credential masks and can write and use the
   const local = bwrapArguments(home, [], 'local', [work]);
   assert(!local.includes('--unshare-net'));
   assert(local.includes('--new-session'));
-  assert.deepEqual(local.slice(local.indexOf('--bind'), local.indexOf('--bind')+3), ['--bind', '/', '/']);
+  assert.deepEqual(local.slice(local.indexOf('--ro-bind'), local.indexOf('--ro-bind')+3), ['--ro-bind', '/', '/']);
+  assert.equal(local[local.indexOf('--bind')+1], work);
   assert(local.includes(secret));
   assert(bwrapArguments(home, [], [work]).includes('--unshare-net'));
   if (bubblewrap) {
@@ -40,6 +41,35 @@ test('Linux interactive commands keep credential masks and can write and use the
     execFileSync('/bin/bash', ['-c', command], {cwd:work});
     assert.equal(readFileSync(join(base, 'note'), 'utf8'), 'ok\n');
   }
+});
+
+test('Linux interactive commands protect sibling repositories and absent login files', needsBubblewrap, t => {
+  const user = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-linux-user-')));
+  t.after(() => rmSync(user, {recursive:true, force:true}));
+  const home = join(user, 'daemon'), work = join(user, 'projects/work'), other = join(user, 'projects/other');
+  for (const dir of [home, work, join(user, '.config')]) mkdirSync(dir, {recursive:true});
+  gitInit(other);
+  writeFileSync(join(work, 'message'), 'fixture');
+  // An unnamed destination inside a script must get the same protection.
+  writeFileSync(join(work, 'script'), 'cp message ../other/.git/hooks/hidden');
+  const previous = process.env.HOME;
+  process.env.HOME = user;
+  t.after(() => { process.env.HOME = previous; });
+  const run = (command, fullAccess = false) =>
+    execFileSync('/bin/bash', ['-c', isolatedCommand(command, home, [], fullAccess ? undefined : 'local', [work])], {cwd:work, stdio:'pipe'});
+  run('cp message ../note && cp message ../other/report');
+  assert.equal(readFileSync(join(other, 'report'), 'utf8'), 'fixture');
+  for (const command of [
+    'echo example > ../other/.git/hooks/pre-commit',
+    'cp message ../other/report && echo example > ../other/.git/config',
+    'cp message ../note && bash script',
+    'cp message ~/.bash_profile',
+    'mkdir -p ~/.config/autostart',
+  ]) assert.throws(() => run(command), /Read-only file system/, command);
+  for (const path of ['.bash_profile', '.config/autostart', 'projects/other/.git/hooks/hidden'])
+    assert(!existsSync(join(user, path)), path);
+  run('cp message ~/.bash_profile', true);
+  assert.equal(readFileSync(join(user, '.bash_profile'), 'utf8'), 'fixture');
 });
 
 test('local commands can connect only to the leased agent among existing socket files', {skip:process.platform !== 'darwin' && !bubblewrap}, async t => {

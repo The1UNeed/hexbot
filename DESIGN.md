@@ -439,7 +439,12 @@ the same on both apps.
   review can miss harmful actions. Auto and Manual keep OS protections for
   credentials and Git metadata. Ordinary commands do not inherit an SSH
   agent. macOS blocks local service sockets except for DNS and a leased
-  agent. Linux keeps drives in `/run/media` available, hides other host
+  agent. Linux starts with a read-only host. It opens the workspace and
+  output folders, plus the individual folders named by ordinary command
+  paths after checking their Git metadata. Parents of protected startup
+  files stay read-only even when the files are absent. File tools can
+  still write ordinary files directly in the user's home folder.
+  Linux keeps drives in `/run/media` available, hides other host
   services in `/run` and masks existing filesystem sockets it can identify
   at launch, except for the leased agent. Abstract sockets and services
   listening on network ports can remain reachable.

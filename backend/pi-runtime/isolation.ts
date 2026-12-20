@@ -1,11 +1,12 @@
 // Child-process isolation for Pi's bash tool. credentials.rs builds the same
 // profile for Python and scheduled scripts from the same credential-policy.json;
 // a parity test there compares the two outputs.
-import {readdirSync, readFileSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
+import {accessSync, readdirSync, readFileSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join, relative, resolve, dirname, basename, isAbsolute} from 'node:path';
 import {homedir, tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {commandPolicy} from './command-policy.ts';
 import credentialPolicy from './credential-policy.json' with { type: 'json' };
 export {credentialPolicy};
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
@@ -223,14 +224,16 @@ function unrelatedGitDir(key: string, file: string, gitDir: string, worktree: st
 // paths. worktrees: the folders their repositories belong to. files: targets Git
 // reads as files (includes). links: symbolic links in writable locations on
 // the way to any of them. cause: why Git configuration could not be scanned,
-// when a limit stopped it.
-export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
-export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false): WorkspaceScan {
+// when a limit stopped it. sealed: existing child directories to keep read-only
+// under each additional Linux destination, in parent-first mount order.
+export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], sealed: Map<string, string[]>, exhausted: boolean, failure?: string, cause?: string};
+export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false, shallow: string[] = []): WorkspaceScan {
   requireSupportedExecution();
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
   const add = (set: Set<string>, path: string) => { set.add(path); set.add(realRoot(path)); };
-  const scanned = roots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
+  const allRoots = [...roots, ...shallow];
+  const scanned = allRoots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
   // A command could replace a writable link and so swap the metadata
   // a later ordinary git command trusts. The path is walked as the kernel walks
   // it, so a `..` after a link leaves the link's target, not the link's folder.
@@ -336,9 +339,10 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
     try { metadata(path, worktree); } catch { failure = `Git metadata or hook configuration could not be scanned${cause ? ` because ${cause}` : ''}. Approve this file change only if you trust its destination.`; }
   };
   const queue: {dir: string, depth: number}[] = [];
+  const sealed = new Map<string, string[]>(shallow.map(dir => [dir, []]));
   const seen = new Set<string>();
-  for (const root of roots) {
-    if (root === '/tmp' || root === tmpdir()) continue;
+  for (const root of allRoots) {
+    if ((root === '/tmp' || root === tmpdir()) && !sealed.has(root)) continue;
     let dir: string;
     try { dir = realRoot(root); } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
     if (bareRepository(dir)) recordMetadata(dir, dir);
@@ -370,6 +374,9 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
     entriesLeft -= list.length;
     for (const entry of list.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const path = join(dir, entry.name);
+      // Opening a destination folder must not also open every repository
+      // below it. Its existing children stay read-only unless opened separately.
+      if (entry.isDirectory() && sealed.has(dir)) { sealed.get(dir)!.push(path); continue; }
       if (fold(entry.name) === '.git') recordMetadata(path, dir);
       else if (bareRepository(path)) recordMetadata(path, path);
       else if (secretFileName(entry.name) && !entry.isDirectory()) {
@@ -384,7 +391,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
       else if (entry.isDirectory() && depth < WORKSPACE_DEPTH && !credentialPolicy.skip.includes(fold(entry.name))) queue.push({dir: path, depth: depth + 1});
     }
   }
-  return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], exhausted, failure, cause};
+  return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], sealed, exhausted, failure, cause};
 }
 export function scanFailureReason(scan: Pick<WorkspaceScan, 'cause'>): string {
   return `The workspace safety scan could not finish${scan.cause ? ` because ${scan.cause}` : ''}. Retry with full_access and a reason.`;
@@ -594,17 +601,59 @@ function localSockets(args: string[], sshSocket?: string) {
       args.push('--ro-bind', '/dev/null', real);
   }
 }
-export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string): string[] {
+// Bubblewrap cannot lock a name that doesn't exist without creating it on
+// the host. Keep its parent read-only and open ordinary subfolders separately.
+// Path discovery is only a convenience: an unrecognized path stays read-only.
+function localFolders(command: string, cwd: string, workspace: string[], protectedPaths: string[]) {
+  const pinned = new Set(pathAncestors(protectedPaths));
+  const allowed = (dir: string) => {
+    if (dir === '/' || privateRun(dir) || pinned.has(dir)
+        || within(dir, ['/dev', '/proc', '/sys', ...protectedPaths])) return false;
+    for (let parent = dir; parent !== '/'; parent = dirname(parent)) {
+      if (basename(parent) === '.git' || bareRepository(parent)) return false;
+    }
+    return true;
+  };
+  const writable = workspace.filter(dir => dir !== '/tmp' && dir !== tmpdir() && allowed(dir));
+  const paths = new Set<string>(), extra = new Set<string>();
+  commandPolicy(command, cwd, 0, paths);
+  if (paths.size > WORKSPACE_DIRS) throw new Error(SCAN_REASON);
+  for (const word of paths) {
+    const path = word.replace(/^(?:~|\$HOME|\$\{HOME\})\//, homedir() + '/');
+    if (path.length > 4096 || path.includes('$') || path.split('/').length > 128) continue;
+    if (!isAbsolute(path) && !path.startsWith('.') && !path.includes('/../')) continue;
+    try {
+      let dir = realRoot(isAbsolute(path) ? path : cwd + '/' + path);
+      while (!existsSync(dir)) dir = dirname(dir);
+      if (!statSync(dir).isDirectory()) dir = dirname(dir);
+      if (within(dir, writable) || extra.has(dir) || !allowed(dir)) continue;
+      accessSync(dir, constants.W_OK);
+      extra.add(dir);
+    } catch { /* An inaccessible directory stays read-only. */ }
+  }
+  return {writable, extra: [...extra].sort()};
+}
+export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = ''): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const confine = workspace && confined(workspace === 'local' ? searchRoots : workspace);
   const restricted = workspace !== 'local' && confine;
   // --bind mounts the host nodev. Even an approved ssh-add needs /dev/null.
-  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
-  if (workspace === 'local') {
+  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', workspace ? '--ro-bind' : '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
+  const local = workspace === 'local' && confine && localFolders(command, searchRoots[0] ?? home, confine.writable, [...confine.config, ...denied, ...credentialPolicy.write.fileDeny]);
+  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local' && 'bubblewrap', local ? local.extra : []);
+  if (scan?.exhausted) throw new Error(SCAN_REASON);
+  if (scan?.failure) throw new Error(scanFailureReason(scan));
+  if (local && scan) {
     // Restore drives before applying Git locks and credential masks. Refuse
     // a hidden working directory instead of letting bwrap fall back to HOME.
-    args.push('--new-session', '--tmpfs', '/run', '--bind-try', '/run/media', '/run/media');
+    args.push('--new-session', '--tmpfs', '/run', '--ro-bind-try', '/run/media', '/run/media',
+      '--tmpfs', '/run/hexbot-tmp', '--setenv', 'TMPDIR', '/run/hexbot-tmp');
     if (searchRoots[0]) args.push('--chdir', searchRoots[0]);
+    for (const [dir, children] of scan.sealed) {
+      args.push('--bind', dir, dir);
+      for (const path of children) args.push('--ro-bind', path, path);
+    }
+    for (const dir of local.writable) args.push('--bind', dir, dir);
   }
   if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
   if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
@@ -612,10 +661,7 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   }
   for (const root of roots) args.push('--ro-bind', root, root);
   for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
-  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local' && 'bubblewrap');
   if (scan) {
-    if (scan.exhausted) throw new Error(SCAN_REASON);
-    if (scan.failure) throw new Error(scanFailureReason(scan));
     for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) {
       if (workspace !== 'local' || !privateRun(path)) args.push('--ro-bind', path, path);
     }
@@ -654,6 +700,6 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
   }
   if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots, sshSocket))} /bin/bash --noprofile --norc -c ${quote(command)}`;
   const executable = probeIsolation();
-  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots, sshSocket), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
+  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots, sshSocket, command), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
   return command;
 }

@@ -585,6 +585,7 @@ export default function hexbot(pi: any) {
       description: tool.description + (process.platform === 'win32'
         ? ' On this computer (host), Windows is unsupported: Auto and Manual refuse local tools, including full_access. In Bypass this is Pi\'s Bash shell, such as Git Bash, with no sandbox; there, use Bash syntax, not cmd.exe or PowerShell syntax. Other computers use their own shell, as your Computers list says.'
         : ' On this computer (host), ordinary commands in chats and rooms have network access and can write outside the workspace. Risky commands may need approval. This replaces earlier instructions to request full_access for routine writes or network access. Use full_access with a short reason for protected files, Git metadata or a local socket such as Docker or a database. On macOS it also lets you stop a process started by an earlier command. Unattended commands stay in the workspace without network access.') +
+        (process.platform === 'linux' ? ' On Linux, name outside destinations explicitly in the command. Use the file tools for ordinary files directly in your home folder or when the destination is read-only.' : '') +
         ' Name another computer from your Computers list in computer to run the command there instead.',
       parameters: {type: 'object', properties: {
         command: {type: 'string', description: 'Shell command to execute'},

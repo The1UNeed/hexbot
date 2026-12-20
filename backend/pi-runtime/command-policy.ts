@@ -2,6 +2,7 @@
 // policy, not a shell interpreter: it cannot see inside programs or scripts.
 import {homedir} from 'node:os';
 import {posix, win32} from 'node:path';
+import credentialPolicy from './credential-policy.json' with {type: 'json'};
 
 type Finding = {block: boolean, reason: string};
 const stop = (reason: string): Finding => ({block:true, reason});
@@ -10,7 +11,12 @@ const unreadable = stop('Hexbot could not safely check the whole command. Rewrit
 const disk = /^\/dev\/(?:(?:[shv]d|xvd)[a-z]+\d*|nvme\d+(?:n\d+)?(?:p\d+)?|mmcblk\d+(?:p\d+|boot\d+|rpmb)?|r?disk\d+(?:s\d+)*)$/i;
 const diskutilErase = /^(?:quiet\s+)?(?:erase(?:disk|volume|optical)|partitiondisk|mergepartitions|zerodisk|randomdisk|secureerase|resetfusion|reformat|ap(?:fs)?\s+(?:create(?:container)?|delete(?:container|volume(?:group)?|snapshot)|erasevolume)|(?:cs|corestorage|ar|appleraid)\s+(?:create|delete))(?:\s|$)/i;
 const system = /^\/(?:home|root|etc|usr|var|bin|sbin|boot|lib|private|users|system|library)?$/i;
-const config = /(?:^\/(?:private\/)?etc\/|(?:^|\/)(?:\.ssh|\.env|\.gitconfig|\.git\/config|\.bashrc|\.profile|\.zshrc|\.zprofile|\.zshenv|agents\.md|soul\.md|claude\.md|\.cursorrules)(?:$|[/.]))/i;
+const config = /(?:^\/(?:private\/)?etc\/|(?:^|\/)(?:\.ssh|\.env|\.git|\.gitconfig|\.bashrc|\.profile|\.zshrc|\.zprofile|\.zshenv|agents\.md|soul\.md|claude\.md|\.cursorrules)(?:$|[/.]))/i;
+const startup = credentialPolicy.write.ask.map(path => '/' + path.replace(/^\//, '').toLowerCase() + '/');
+function configTarget(path: string) {
+  const target = '/' + path.toLowerCase() + '/';
+  return config.test(path) || startup.some(entry => target.includes(entry));
+}
 const shell = /^(?:(?:ba|da|z|k|a|fi|c|tc)?sh|pwsh|powershell|cmd)$/;
 const interpreter = /^(?:python[\d.]*|node(?:js)?|deno|bun|perl|ruby|php|lua|osascript)$/;
 const wrapper = /^(?:sudo|env|exec|command|nohup|setsid|time|nice|busybox|doas|timeout)$/;
@@ -91,12 +97,12 @@ function documentEnd(source: string, newline: number, doc: HereDoc) {
 
 // Keep quoted data (e.g. git commit messages) separate from commands. Inspect
 // literal nested shells, substitutions and every pipeline stage before deciding.
-export function commandPolicy(command: string, cwd: string, depth = 0): Finding | undefined {
+export function commandPolicy(command: string, cwd: string, depth = 0, paths?: Set<string>): Finding | undefined {
   if (typeof command !== 'string' || command.length > 128_000 || depth > 8 || command.includes('\0')) return unreadable;
   let risk: Finding | undefined;
   const note = (reason: string) => { risk ??= flag(reason); };
   const nested = (payload: string) => {
-    const result = commandPolicy(payload, cwd, depth + 1);
+    const result = commandPolicy(payload, cwd, depth + 1, paths);
     if (result?.block) return result;
     if (result) risk ??= result;
   };
@@ -212,8 +218,8 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This Git command can discard work or change a shared branch.');
     if (/^(?:npm|pnpm|yarn|pip3?|brew)$/.test(name) && tail.some(a => /^(?:uninstall|remove|rm|unlink)$/.test(a)))
       note('This can remove installed software.');
-    if (/^(?:cp|mv|install|ln)$/.test(name) && config.test(tail.at(-1) ?? '')
-        || (/^(?:tee|truncate|touch|mkdir)$/.test(name) || name === 'sed' && tail.some(a => /^-[a-zA-Z]*i|^--in-place/.test(a))) && tail.some(a => config.test(a)))
+    if (/^(?:cp|mv|install|ln)$/.test(name) && configTarget(tail.at(-1) ?? '')
+        || (/^(?:tee|truncate|touch|mkdir)$/.test(name) || name === 'sed' && tail.some(a => /^-[a-zA-Z]*i|^--in-place/.test(a))) && tail.some(configTarget))
       note('This can change a configuration file.');
     if (/\b(?:drop\s+(?:table|database)|truncate\s+table|delete\s+from\b(?![^;]*\bwhere\b))/i.test(text))
       note('This query can delete a whole table or database.');
@@ -226,6 +232,9 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     const value = word;
     word = '';
     quoted = false;
+    // Linux can open additional folders for literal paths, including quoted
+    // words and redirect targets. Never evaluate shell text to find a path.
+    if (paths && (value.includes('/') || value === '..')) paths.add(value);
     if (!redirect) {
       if (!words.length && value === '{') openGroup();
       if (!words.length && value === '}') closeGroup();
@@ -236,7 +245,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     redirect = '';
     if (!output) return;
     if (disk.test(value)) return stop('Writing to a disk device is blocked.');
-    if (config.test(value)) note('This can change a configuration file.');
+    if (configTarget(value)) note('This can change a configuration file.');
   };
   const source = command.replace(/\\\r?\n/g, '');
   const lastNewline = source.lastIndexOf('\n');
