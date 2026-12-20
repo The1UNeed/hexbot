@@ -10,6 +10,7 @@ test('ordinary writes, network use and quoted examples need no review', () => {
   for (const command of [
     'mkdir -p ../notes && printf ok > ../notes/file', 'curl -fsSL https://example.org -o ../page',
     'git status', 'python3 --version', 'node server.js', 'echo "$(basename $(pwd))"',
+    'python3 -m pip install -e .', 'sh ./deploy.sh -c config.yaml', "git commit -m $'don\\'t crash'",
     'echo reboot', 'grep "shutdown" log', 'git commit -m "prevent rm -rf /"',
     "printf '%s' 'cat data > /dev/disk0'", "echo ':(){ :|:& };:'", 'true # reboot',
     'ls "$(pwd)/reboot"', 'echo ok 2>&1', 'kill -1 123',
@@ -25,7 +26,7 @@ test('ordinary writes, network use and quoted examples need no review', () => {
 
 test('flag reversible risks and inline execution', () => {
   for (const command of [
-    'rm -fr build', 'rm folder --recursive', 'rm -rf "$HOME"/scratch', 'xargs rm',
+    'rm -fr build', 'rm folder --recursive', 'rm -rf "$HOME"/scratch', 'xargs -0 -n 1 rm',
     'find . -name "*.tmp" -delete', 'chmod -R 777 ./out', 'chown -R root .',
     'git reset --hard', 'git clean -fd', 'git push --force', 'git branch -D example',
     'python3 -c "print(42)"', 'node -e "console.log(1)"', "bash -lc 'echo ok'",
@@ -51,7 +52,7 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     "bash -lc 'echo ok; halt'", 'echo "$(echo $(reboot))"', 'echo `reboot`',
     '2>/dev/null reboot', 'echo ok | busybox reboot', ':(){ :|:& };:',
     'find . -exec shutdown {} \\;',
-    'echo ok | xargs /sbin/reboot', 'rm -rf &>/dev/null /',
+    'xargs -I {} rm -rf /', 'timeout -s KILL 5 reboot', 'rm -rf &>/dev/null /',
     'diskutil eraseDisk APFS Example /dev/disk9', 'sudo diskutil partitionDisk disk9',
     'diskutil apfs deleteContainer disk9', 'diskutil quiet APFS eraseVolume disk9s1',
     'diskutil ap deleteVolumeGroup disk9s1',

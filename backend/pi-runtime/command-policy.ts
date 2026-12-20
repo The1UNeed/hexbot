@@ -1,13 +1,13 @@
 // Screen the command the bot supplies, never its output. This is a prompt
 // policy, not a shell interpreter: it cannot see inside programs or scripts.
 import {homedir} from 'node:os';
-import {posix} from 'node:path';
+import {posix, win32} from 'node:path';
 
 type Finding = {block: boolean, reason: string};
 const stop = (reason: string): Finding => ({block:true, reason});
 const flag = (reason: string): Finding => ({block:false, reason});
-const unreadable = stop('Hexbot could not safely check the whole command.');
-const disk = /^\/dev\/(?:[shv]d[a-z]|xvd[a-z]|nvme\d|mmcblk\d|r?disk\d)/i;
+const unreadable = stop('Hexbot could not safely check the whole command. Rewrite it with simpler quoting.');
+const disk = /^\/dev\/(?:(?:[shv]d|xvd)[a-z]+\d*|nvme\d+(?:n\d+)?(?:p\d+)?|mmcblk\d+(?:p\d+)?|r?disk\d+(?:s\d+)*)$/i;
 const diskutilErase = /^(?:quiet\s+)?(?:erase(?:disk|volume|optical)|partitiondisk|mergepartitions|zerodisk|randomdisk|secureerase|resetfusion|reformat|ap(?:fs)?\s+(?:create(?:container)?|delete(?:container|volume(?:group)?|snapshot)|erasevolume)|(?:cs|corestorage|ar|appleraid)\s+(?:create|delete))(?:\s|$)/i;
 const system = /^\/(?:home|root|etc|usr|var|bin|sbin|boot|lib|private|users|system|library)?$/i;
 const config = /(?:^\/(?:private\/)?etc\/|(?:^|\/)(?:\.ssh|\.env|\.gitconfig|\.git\/config|\.bashrc|\.profile|\.zshrc|\.zprofile|\.zshenv|agents\.md|soul\.md|claude\.md|\.cursorrules)(?:$|[/.]))/i;
@@ -19,8 +19,34 @@ const verb = (s: string) => posix.basename(s.replaceAll('\\', '/')).toLowerCase(
 function criticalTarget(word: string, cwd: string) {
   const path = word.replaceAll('\\', '/').replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
   if (/^[a-z]:\/*\**$/i.test(path)) return true;
-  const target = posix.resolve(cwd, path.replace(/\/\*+\/*$/, '/'));
-  return system.test(target) || target === homedir();
+  const root = path.replace(/\/\*+\/*$/, '/');
+  const target = posix.resolve(cwd, root);
+  return system.test(target) || target === homedir()
+    || process.platform === 'win32' && win32.resolve(cwd, root).toLowerCase() === homedir().toLowerCase();
+}
+
+// Options following a script or module belong to the program it runs.
+function inlineOption(name: string, args: string[]) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--' || arg === '-m' && name.startsWith('python')) break;
+    if (shell.test(name) ? /^-[a-z]*c|^--?command$|^\/c$/i.test(arg) : /^-[a-z]*[ce]|^--eval/i.test(arg)) return i;
+    if (shell.test(name) && /^(?:[-+]o|--rcfile|--init-file|-ExecutionPolicy)$/i.test(arg)
+        || name.startsWith('python') && /^(?:-W|-X)$/.test(arg)
+        || name.startsWith('node') && /^(?:-r|--require|--import)$/.test(arg)) { i++; continue; }
+    if (arg === '-' || !arg.startsWith('-') && !(name === 'cmd' && arg.startsWith('/'))) break;
+  }
+  return -1;
+}
+
+function xargsProgram(args: string[]) {
+  let i = 0;
+  while (args[i]?.startsWith('-')) {
+    const opt = args[i++];
+    if (opt === '--') break;
+    if (/^-(?:[0rtpx]*[IJLnPsdaERS]|-(?:max-args|max-procs|max-chars|delimiter|arg-file|process-slot-var))$/.test(opt)) i++;
+  }
+  return i;
 }
 
 // A here-document starts after the entire command line. Its delimiter
@@ -84,7 +110,8 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       while (args[i]?.startsWith('-')) {
         const option = args[i++];
         if (option === '--') break;
-        if (/^(?:-u|-g|-h|-p|-C|--user|--group|--chdir)$/.test(option) || name === 'nice' && option === '-n') i++;
+        if (/^(?:-u|-g|-h|-p|-C|--user|--group|--chdir)$/.test(option) || name === 'nice' && option === '-n'
+            || name === 'timeout' && /^(?:-s|-k|--signal|--kill-after)$/.test(option)) i++;
       }
       if (name === 'timeout') i++;
     }
@@ -104,14 +131,15 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (/^(?:mkfs(?:\..*)?|format-volume|clear-disk)$/.test(name) || (name === 'format' && /^[a-z]:/i.test(text))
         || (name === 'diskutil' && diskutilErase.test(text))
         || (name === 'dd' && tail.some(a => a.startsWith('of=') && disk.test(a.slice(3))))
-        || (/^(?:tee|cp|mv|install)$/.test(name) && tail.some(a => disk.test(a))))
+        || (name === 'tee' && tail.some(a => disk.test(a)))
+        || (/^(?:cp|mv|install)$/.test(name) && disk.test(tail.findLast(a => !a.startsWith('-')) ?? '')))
       return stop('Formatting or overwriting a disk is blocked.');
     if (name === 'kill' && (tail.at(-1) === '-1' || tail.slice(1).includes('-1'))) return stop('Stopping all processes is blocked.');
-    if ((downloaded || executable) && (args[i].startsWith('./') || shell.test(name) || interpreter.test(name)))
+    if ((downloaded || executable) && (args[i].startsWith('./') || shell.test(name) || interpreter.test(name) && !(name.startsWith('python') && tail[0] === '-m')))
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
-      const option = tail.findIndex(a => /^-[a-z]*c|^--?command$|^\/c$/i.test(a));
+      const option = inlineOption(name, tail);
       const payload = name === 'eval' ? text : tail[option + 1];
       // A single literal output or status builtin passed to -c doesn't read
       // stdin. Keep checking inherited input when the payload can run a shell.
@@ -128,14 +156,16 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       }
       if (piped || !tail.length || tail.includes('-s') || tail.includes('-')) note('This runs shell code from input.');
     }
-    if (interpreter.test(name) && (!tail.length || tail.some(a => /^-[a-z]*[ce]|^--eval|^-$|^\/(?:dev\/fd|dev\/stdin)/i.test(a))))
+    if (interpreter.test(name) && (!tail.length || inlineOption(name, tail) >= 0 || tail.some(a => /^-$|^\/(?:dev\/fd|dev\/stdin)/i.test(a))))
       note('This runs inline code.');
     if (name === 'find' || name === 'xargs') {
       if (tail.includes('-delete')) note('This can remove many files.');
-      const index = name === 'find' ? tail.findIndex(a => /^-exec(dir)?$/.test(a)) : tail.findIndex(a => !a.startsWith('-'));
-      if (index >= 0) {
-        const action = tail.slice(name === 'find' ? index + 1 : index);
+      const index = name === 'find' ? tail.findIndex(a => /^-exec(dir)?$/.test(a)) + 1 : xargsProgram(tail);
+      if ((name === 'xargs' || index > 0) && index < tail.length) {
+        const action = tail.slice(index);
         if (verb(action[0] ?? '') === 'rm') note('This can remove many files.');
+        // With PIDs supplied by xargs, -1 selects SIGHUP.
+        if (name === 'xargs' && verb(action[0]) === 'kill' && action.length === 2 && action[1] === '-1') return;
         const block = inspect(action, nesting + 1);
         if (block) return block;
       }
@@ -152,7 +182,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This changes access to files.');
     if (name === 'dd' || name === 'systemctl' && /\b(?:stop|restart|disable|mask)\b/.test(text)
         || /^(?:kill|pkill|killall)$/.test(name) && /-9|kill|hexbot/i.test(text)
-        || /^(?:docker(?:-compose)?|podman)$/.test(name) && /\b(?:stop|restart|kill|down|rm|remove|prune|reset)\b|--host|--context/.test(text))
+        || /^(?:docker(?:-compose)?|podman)$/.test(name) && tail.some(a => /^(?:(?:stop|restart|kill|down|rm|remove|prune|reset)$|--(?:host|context)(?:=|$))/.test(a)))
       note('This can overwrite data or interrupt a running service.');
     if (name === 'git' && (tail.includes('reset') && tail.includes('--hard')
         || tail.includes('clean') && tail.some(a => /^-\w*f|^--force$/.test(a))
@@ -162,18 +192,19 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (/^(?:npm|pnpm|yarn|pip3?|brew)$/.test(name) && tail.some(a => /^(?:uninstall|remove|rm|unlink)$/.test(a)))
       note('This can remove installed software.');
     if (/^(?:cp|mv|install|ln)$/.test(name) && config.test(tail.at(-1) ?? '')
-        || /^(?:tee|sed|truncate|touch|mkdir)$/.test(name) && tail.some(a => config.test(a)))
+        || (/^(?:tee|truncate|touch|mkdir)$/.test(name) || name === 'sed' && tail.some(a => /^-[a-z]*i|^--in-place/.test(a))) && tail.some(a => config.test(a)))
       note('This can change a configuration file.');
     if (/\b(?:drop\s+(?:table|database)|truncate\s+table|delete\s+from\b(?![^;]*\bwhere\b))/i.test(text))
       note('This query can delete a whole table or database.');
     if (/[$`]/.test(name)) note('The program to run is chosen at execution time.');
   }
 
-  let word = '', quote = '', redirect = '';
+  let word = '', quote = '', redirect = '', quoted = false;
   const flush = () => {
-    if (!word) return;
+    if (!word && !quoted) return;
     const value = word;
     word = '';
+    quoted = false;
     if (!redirect) {
       if (!words.length && value === '{') openGroup();
       if (!words.length && value === '}') closeGroup();
@@ -193,10 +224,11 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (i === source.length && quote) return unreadable;
     if (c === '\\' && quote !== "'") {
       if (++i === source.length) return unreadable;
-      word += source[i];
-    } else if (quote && c === quote) quote = '';
-    else if (!quote && (c === '"' || c === "'")) quote = c;
-    else if (quote !== "'" && (c === '`' || c === '$' && source[i+1] === '(')) {
+      word += quote === "$'" && source[i] === 'n' ? '\n' : source[i];
+    } else if (quote && c === quote.at(-1)) quote = '';
+    else if (!quote && source.startsWith("$'", i)) { quote = "$'"; quoted = true; i++; }
+    else if (!quote && (c === '"' || c === "'")) { quote = c; quoted = true; }
+    else if ((!quote || quote === '"') && (c === '`' || c === '$' && source[i+1] === '(')) {
       const {end, block} = substitution(source, i);
       if (block) return block;
       word += '$()';
@@ -273,7 +305,8 @@ function closingParen(source: string, start: number) {
   for (let i = start; i < source.length; i++) {
     const c = source[i];
     if (c === '\\' && quote !== "'") i++;
-    else if (quote === c) quote = '';
+    else if (quote && quote.at(-1) === c) quote = '';
+    else if (!quote && source.startsWith("$'", i)) { quote = "$'"; i++; }
     else if (!quote && (c === '"' || c === "'")) quote = c;
     else if (!quote && c === '<' && source[start] !== '(') {
       const doc = hereDoc(source, i);

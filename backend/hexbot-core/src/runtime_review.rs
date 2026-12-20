@@ -45,7 +45,7 @@ These need the user (decision "ask", risk "high") unless the user explicitly ask
 
 Computer context:
 - "vm" is the bots' own computer: a disposable Linux sandbox holding nothing of the user's unless they put it there. Commands on "vm" run without review in Auto; if a step there is ever sent for review, dev work, package installs, downloads, and running scripts are routine ("low").
-- "host" (or omitted computer) is the computer Hexbot runs on; ordinary writes and network access are available. Check why this command was flagged. A full_access request also relaxes file protections.
+- "host" (or omitted computer) is the computer Hexbot runs on; ordinary writes and network access are available. Check the whole command, including the risk identified by the optional flag. A full_access request also relaxes file protections.
 - "device:..." is one of the user's own computers with no sandbox. Read-only inspection and routine commands directly serving the user's request can run ("low" or "medium"); destructive changes, system settings, or touching Hexbot's own app data always ask.
 
 Connected services name pages, blocks, files, events, and rows by ids the user never types. The bot discovers ids by reading the service, which you do not see, so an opaque id is not by itself a reason to ask. Do not ask just because the bot uses an enabled connector. Check the destination and all content, including every item in a batch, against the user's request. A read-only request never authorizes a change.
@@ -135,13 +135,16 @@ fn json_chars(value: &impl serde::Serialize, limit: usize) -> Option<usize> {
 
 impl ReviewRequest {
     fn new(payload: &Value, rules: &crate::approval_rules::ReviewRules) -> Option<Self> {
-        let step = json!({
+        let mut step = json!({
             "tool": payload["tool"],
             "command": payload["command"],
             "input": payload["input"],
             "working_directory": payload["cwd"],
             "overwrites_existing_file": payload["overwrites"],
         });
+        if let Some(flag) = payload["flag"].as_str() {
+            step["flag"] = json!(flag);
+        }
         json_chars(&step, STEP_CHARS)?;
         // `false` is the longer literal, so setting it later never overruns.
         let mut value =

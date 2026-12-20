@@ -42,6 +42,22 @@ test('Linux interactive commands keep credential masks and can write and use the
   }
 });
 
+test('local commands can connect only to the leased agent among existing socket files', {skip:process.platform !== 'darwin' && !bubblewrap}, async t => {
+  const {createServer} = await import('node:net');
+  const {once} = await import('node:events');
+  const base = realpathSync(mkdtempSync('/tmp/hexbot-agents-'));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), socket = join(base, 'agent.sock');
+  mkdirSync(home);
+  const agent = createServer(client => client.end()).listen(socket);
+  await once(agent, 'listening');
+  t.after(() => agent.close());
+  const command = `"${process.execPath}" -e 'require("node:net").connect("agent.sock").on("connect", () => process.exit(0)).on("error", () => process.exit(1))'`;
+  const run = lease => execFileSync('/bin/bash', ['-c', isolatedCommand(command, home, [], 'local', [base], lease)], {cwd:base, stdio:'pipe'});
+  assert.throws(() => run(), {status:1});
+  run(socket);
+});
+
 test('local commands cannot change external hooks or a linked Git directory', t => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-external-git-')));
   t.after(() => rmSync(base, {recursive:true, force:true}));
@@ -56,6 +72,15 @@ test('local commands cannot change external hooks or a linked Git directory', t 
       const command = isolatedCommand(`echo blocked > "${path}/test"`, home, [], 'local', [work]);
       assert.throws(() => execFileSync('/bin/bash', ['-c', command], {cwd:work, stdio:'pipe'}));
     }
+  }
+  const link = join(base, 'linked-hooks');
+  symlinkSync(hooks, link);
+  writeFileSync(join(metadata, 'config'), '[core]\n  hooksPath = ../linked-hooks\n');
+  assert.throws(() => bwrapArguments(home, [], 'local', [work]), /symbolic link.*linked-hooks/);
+  if (process.platform === 'darwin') {
+    const move = isolatedCommand('mv ../linked-hooks ../moved', home, [], 'local', [work]);
+    assert.throws(() => execFileSync('/bin/bash', ['-c', move], {cwd:work, stdio:'pipe'}));
+    assert.equal(realpathSync(link), hooks);
   }
 });
 
@@ -799,6 +824,10 @@ test('a global core.hooksPath is protected in each worktree inside the workspace
   writeFileSync(join(xdg, 'git/config'), `[includeIf "gitdir:${lib}/"]\n\tpath = optional.conf\n`);
   const local = attempt.replace('[work]', '"local", [work]');
   assert.ok(run(local, join(work, 'app')).args);
+  assert.match(run(local, lib).error, /optional\.conf.*does not exist yet/);
+  writeFileSync(join(xdg, 'git/config'), '[include]\n\tpath = optional.conf\n');
+  assert.ok(run(local, lib).args);
+  gitConfig(lib, 'include.path', join(xdg, 'git/optional.conf'));
   assert.match(run(local, lib).error, /optional\.conf.*does not exist yet/);
 });
 

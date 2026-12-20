@@ -1,7 +1,7 @@
 // Child-process isolation for Pi's bash tool. credentials.rs builds the same
 // profile for Python and scheduled scripts from the same credential-policy.json;
 // a parity test there compares the two outputs.
-import {readdirSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
+import {readdirSync, readFileSync, readlinkSync, realpathSync, existsSync, statSync, lstatSync, openSync, opendirSync, fstatSync, readSync, closeSync, constants, type Dirent} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join, relative, resolve, dirname, basename, isAbsolute} from 'node:path';
 import {homedir, tmpdir} from 'node:os';
@@ -214,24 +214,24 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
 function unrelatedGitDir(key: string, file: string, gitDir: string, worktree: string) {
   const match = /^includeif\.gitdir(?:\/i)?:(.+)\.path$/i.exec(key);
   if (!match) return false;
-  const pattern = match[1].replace(/^~\//, homedir() + '/').replace(/^\.\//, dirname(file) + '/');
+  const pattern = match[1]!.replace(/^~\//, homedir() + '/').replace(/^\.\//, dirname(file) + '/');
   if (!isAbsolute(pattern)) return false;
-  const prefix = pattern.split(/[*?\[\\]/, 1)[0].toLowerCase();
+  const prefix = pattern.split(/[*?\[\\]/, 1)[0]!.toLowerCase();
   return ![gitDir, realRoot(gitDir), join(worktree, '.git')].some(dir => (dir.toLowerCase() + '/').startsWith(prefix));
 }
 // git: Git metadata, config files and configured folders, as named and as real
 // paths. worktrees: the folders their repositories belong to. files: targets Git
-// reads as files (includes). links: symbolic links inside the scanned roots on
+// reads as files (includes). links: symbolic links in writable locations on
 // the way to any of them. cause: why Git configuration could not be scanned,
 // when a limit stopped it.
 export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], exhausted: boolean, failure?: string, cause?: string};
-export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local = false): WorkspaceScan {
+export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false): WorkspaceScan {
   requireSupportedExecution();
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
   const add = (set: Set<string>, path: string) => { set.add(path); set.add(realRoot(path)); };
   const scanned = roots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
-  // A command could replace a link inside the workspace and so swap the metadata
+  // A command could replace a writable link and so swap the metadata
   // a later ordinary git command trusts. The path is walked as the kernel walks
   // it, so a `..` after a link leaves the link's target, not the link's folder.
   // Links inside locked Git metadata (exempt) are locked with it.
@@ -246,7 +246,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
       let link: string | undefined;
       try { if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next); } catch { /* Not there yet. */ }
       if (link === undefined || ++hops > LINK_HOPS) { dir = next; continue; }
-      if (within(next, scanned) && !scanned.some(root => fold(root) === fold(next)) && !within(next, exempt)) links.add(next);
+      if ((local || within(next, scanned)) && !scanned.some(root => fold(root) === fold(next)) && !within(next, exempt)) links.add(next);
       if (link.startsWith('/')) dir = '/';
       parts.push(...link.split('/').reverse());
     }
@@ -284,8 +284,10 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
         if (++steps > GIT_CONFIG_STEPS) throw stop(`Git configuration in the workspace has more than ${GIT_CONFIG_STEPS} settings`);
         const hooksPath = key === 'core.hookspath';
         const target = pointerTarget(hooksPath ? worktree : dirname(file), value);
-        if (local && user && !hooksPath && !within(target, scanned) && !existsSync(target)
-            && unrelatedGitDir(key, file, dirs[dirs.length - 1], worktree)) continue;
+        // Git ignores absent optional user includes. Bubblewrap can't bind
+        // a nonexistent external file without creating it on the host.
+        if (local === 'bubblewrap' && user && !hooksPath && !within(target, scanned) && !existsSync(target)
+            && (key === 'include.path' || unrelatedGitDir(key, file, dirs[dirs.length - 1]!, worktree))) continue;
         if (!hooksPath && !own.has(target)) {
           if (own.size >= GIT_INCLUDES) throw stop(`Git configuration for ${quote(worktree)} includes more than ${GIT_INCLUDES} files`);
           own.add(target);
@@ -438,7 +440,8 @@ export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files
     }
     if (within(real, roots) && (!pin || existsSync(real))) locked.add(real);
   }
-  const links = scan.links.filter(link => within(link, roots) && !roots.some(root => fold(root) === fold(link)));
+  const links = scan.links.filter(link => (within(link, roots) && !roots.some(root => fold(root) === fold(link)))
+    || (external(link) && dirname(link) !== '/'));
   if (pin && missing.length) throw new Error(missingGitReason(missing));
   if (pin && links.length) throw new Error(linkedGitReason(links));
   for (const link of links) locked.add(link);
@@ -564,26 +567,54 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
-export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string[] {
+// Keep ordinary files in /tmp writable. Hide the user bus and service sockets
+// in /run, and mask live filesystem sockets elsewhere, including other bots'
+// temporary agents. A shared network namespace can still reach abstract sockets.
+function localSockets(args: string[], sshSocket?: string) {
+  args.push('--tmpfs', '/run');
+  const lease = sshSocket && realpathSync(sshSocket);
+  const dns = existsSync('/etc/resolv.conf') && realpathSync('/etc/resolv.conf');
+  for (const path of [dns, lease]) {
+    if (path && path.startsWith('/run/')) args.push('--ro-bind', path, path);
+  }
+  const sockets = new Set<string>();
+  if (process.env.SSH_AUTH_SOCK) sockets.add(process.env.SSH_AUTH_SOCK);
+  if (process.platform === 'linux') {
+    for (const row of readFileSync('/proc/net/unix', 'utf8').split('\n')) {
+      const path = /^(?:\S+\s+){7}(\/.*)$/.exec(row)?.[1];
+      if (path && !path.startsWith('/run/')) sockets.add(path);
+    }
+  }
+  for (const path of sockets) {
+    // An entry may belong to another mount namespace or have already closed.
+    let real: string;
+    try { real = realpathSync(path); } catch { continue; }
+    if (real !== lease && !real.startsWith('/run/') && statSync(real, {throwIfNoEntry:false})?.isSocket())
+      args.push('--ro-bind', '/dev/null', real);
+  }
+}
+export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const confine = workspace && confined(workspace === 'local' ? searchRoots : workspace);
   const restricted = workspace !== 'local' && confine;
-  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
-  if (workspace === 'local') args.push('--new-session', '--dev', '/dev');
+  // --bind mounts the host nodev. Even an approved ssh-add needs /dev/null.
+  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
+  if (workspace === 'local') args.push('--new-session');
   if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
   if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
     if (!restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
   }
   for (const root of roots) args.push('--ro-bind', root, root);
   for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
-  // Host binds come before every mask, so a later bind can never uncover one.
-  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local');
+  const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local' && 'bubblewrap');
   if (scan) {
     if (scan.exhausted) throw new Error(SCAN_REASON);
     if (scan.failure) throw new Error(scanFailureReason(scan));
     for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) args.push('--ro-bind', path, path);
     for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
   }
+  // Host binds come before every mask, so a later bind can never uncover one.
+  if (workspace === 'local') localSockets(args, sshSocket);
   // A store that does not exist yet cannot be bound (bubblewrap would create the
   // mount point on the host).
   for (const path of denied) if (existsSync(path)) args.push(...!confine ? ['--ro-bind', path, path] : statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]);
@@ -613,6 +644,6 @@ export function isolatedCommand(command: string, home: string, outputs: string[]
   }
   if (process.platform === 'darwin') return `/usr/bin/sandbox-exec -p ${quote(sandboxProfile(home, outputs, workspace, searchRoots, sshSocket))} /bin/bash --noprofile --norc -c ${quote(command)}`;
   const executable = probeIsolation();
-  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
+  if (executable) return [executable, ...bwrapArguments(home, outputs, workspace, searchRoots, sshSocket), '--', '/bin/bash', '--noprofile', '--norc', '-c', command].map(quote).join(' ');
   return command;
 }

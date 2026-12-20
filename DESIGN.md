@@ -437,8 +437,13 @@ the same on both apps.
   the OS sandbox. All modes block recognized catastrophic commands and ask
   before file tools change agent instructions. Command detection and model
   review can miss harmful actions. Auto and Manual keep OS protections for
-  credentials and Git metadata. Unattended jobs, delegates and the Python
-  tool keep their workspace restrictions.
+  credentials and Git metadata. Ordinary commands do not inherit an SSH
+  agent. macOS blocks local service sockets except for DNS and a leased
+  agent. Linux hides host services in `/run` and masks existing filesystem
+  sockets it can identify at launch, except for the leased agent. Abstract
+  sockets and services listening on network ports can remain reachable.
+  Unattended jobs, delegates and the Python tool keep their workspace
+  restrictions.
 - **Connector approvals.** Bots use enabled connectors directly. X search
   and Notion reads need no card. Auto routes Notion searches and
   queries through the read tool even when a bot calls the write tool.

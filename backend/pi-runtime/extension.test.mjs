@@ -1380,7 +1380,7 @@ test('SSH public files stay readable, private keys and auth stores do not, and c
   } finally {
     delete process.env.HEXBOT_CUA_HOME;
   }
-  assert.deepEqual(shellEnvironment({SSH_AUTH_SOCK:'/tmp/agent', AWS_PROFILE:'secret', AWS_SECRET_ACCESS_KEY:'secret', GOOGLE_APPLICATION_CREDENTIALS:'secret', GOOGLE_CLOUD_PROJECT:'secret', CLOUDSDK_CONFIG:'secret'}), {SSH_AUTH_SOCK:'/tmp/agent'});
+  assert.deepEqual(shellEnvironment({SSH_AUTH_SOCK:'/tmp/agent', AWS_PROFILE:'secret', AWS_SECRET_ACCESS_KEY:'secret', GOOGLE_APPLICATION_CREDENTIALS:'secret', GOOGLE_CLOUD_PROJECT:'secret', CLOUDSDK_CONFIG:'secret'}), {});
   const env = Object.fromEntries(['HTTP_PROXY', 'https_proxy', 'No_Proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'].map(k => [k, 'fixture']));
   assert.deepEqual(shellEnvironment({...env, NODE_OPTIONS:'bad'}), env);
 });
@@ -1391,6 +1391,17 @@ test('user bash runs in the sandbox with a sanitized environment outside Bypass'
   let output = '';
   const result = await permitted.operations.exec('env', f.home, {env:{PATH:process.env.PATH, OPENAI_API_KEY:'secret'}, onData:data => output += data});
   assert.equal(result.exitCode, 0); assert.doesNotMatch(output, /OPENAI_API_KEY|secret/);
+});
+
+test('a pending Python terminal call cannot gain write access or outlive the terminal grant', async t => {
+  const f = fixture(t, 'manual', ['terminal']);
+  const pending = () => f.handlers.user_bash({command:'true', excludeFromContext:true}, f.ctx);
+  const manual = await pending();
+  f.settings.approvalMode = 'smart';
+  await assert.rejects(manual.operations.exec('true', f.home, {}), /approval mode/);
+  const granted = await pending();
+  f.settings.computersNow = [];
+  await assert.rejects(granted.operations.exec('true', f.home, {}), /terminal/);
 });
 
 test('execution refuses a call whose mode or file changed after the gate allowed it', async t => {
@@ -1416,6 +1427,14 @@ test('execution refuses a call whose mode or file changed after the gate allowed
   assert.equal(await f.gate('write', {path:'link/note.txt', content:'x'}, 'swap'), undefined);
   rmSync(join(work, 'link')); symlinkSync(outside, join(work, 'link'));
   await assert.rejects(f.tools.write.execute('swap', {path:'link/note.txt', content:'x'}, undefined, undefined, f.ctx), /file changed/);
+  gitInit(work);
+  const input = {path:join(outside, 'hook'), content:'x'};
+  const global = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => { process.env.GIT_CONFIG_GLOBAL = global; });
+  process.env.GIT_CONFIG_GLOBAL = join(f.home, 'gitconfig');
+  assert.equal(await f.gate('write', input, 'pending'), undefined);
+  writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[core]\n hooksPath = ' + outside + '\n');
+  await assert.rejects(f.tools.write.execute('pending', input, undefined, undefined, f.ctx), /Git metadata/);
   assert.equal(f.choices.length, 0);
 });
 

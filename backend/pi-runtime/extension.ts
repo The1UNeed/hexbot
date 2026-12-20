@@ -280,7 +280,7 @@ export default function hexbot(pi: any) {
     return workspaceRoots().some(root => under(target, canonicalPath(root, process.cwd())));
   };
   type Level = 'none' | 'base' | 'local' | 'confined';
-  type AllowedCall = {mode: string, cwd: string, level: Level, command?: string, target?: string, overwrites?: boolean, computer?: string, servicePort?: number, vault?: Record<string, unknown>, connector?: {name: string, input: string}};
+  type AllowedCall = {mode: string, cwd: string, level: Level, command?: string, target?: string, overwrites?: boolean, scanApproved?: boolean, computer?: string, servicePort?: number, vault?: Record<string, unknown>, connector?: {name: string, input: string}};
   const levelFor = (input: any): Level => live.approvalMode === 'off' ? 'none' : input?.full_access === true ? 'base' : interactive() ? 'local' : 'confined';
   // What the gate allowed for each call: the mode it decided under, how bash
   // runs, and the file it checked. Pi may gate several calls before running
@@ -289,6 +289,9 @@ export default function hexbot(pi: any) {
   const wrapped = new Set<string>();
   const sessionAllowed = new Set<string>();
   const computerOf = (input: any) => terminalComputer(input, config.computers);
+  const terminalAllowed = (computer: string) => frozenTerminal(computer, config.computers)
+    && (!Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true));
+  const fileScan = (cwd: string) => workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
   // The vault's tool is frozen with the conversation's tools, like every daemon tool.
   const vaultOffered = Array.isArray(config.tools) && config.tools.some((tool: any) => tool?.name === 'hexbot_vault');
   const gate = async (event: any, ctx: any) => {
@@ -306,6 +309,7 @@ export default function hexbot(pi: any) {
     return denial;
   };
   const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}) => {
+    let flag: string | undefined;
     const askUser = async (event: any, ctx: any, ask: {key: string, command: string, reason: string, once?: boolean, input?: any}) => {
       const mcp = event.toolName.startsWith('mcp__');
       const cwd = live.cwd ?? config.cwd;
@@ -327,7 +331,7 @@ export default function hexbot(pi: any) {
       const input = ask.input ?? event.input;
       const reviewInput = elsewhere === 'host' ? input : {...input, computer: elsewhere};
       const reviewCwd = elsewhere === 'host' ? cwd : `${live.computersNow?.find((item: any) => item?.id === elsewhere)?.name ?? elsewhere} (computer ${elsewhere}), from its home folder`;
-      const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
+      const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, flag, ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
       const choice = await ctx.ui.select('__HEXBOT_APPROVAL__' + JSON.stringify({tool: event.toolName, command: ask.command, reason: ask.reason, ...reviewed}),
         ask.once ? ['once', 'deny'] : ['once', 'session', 'deny']);
       if (mcp || review) {
@@ -390,8 +394,7 @@ export default function hexbot(pi: any) {
       // terminal now: a grant taken away applies at once.
       // It must be one this section started with and one the bot has now.
       const computer = event.toolName === 'bash' ? computerOf(event.input) : undefined;
-      if (computer !== undefined && (!frozenTerminal(computer, config.computers) || (Array.isArray(live.computersNow)
-        && !live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true)))) {
+      if (computer !== undefined && !terminalAllowed(computer)) {
         // No terminal this conversation can reach, such as the bots' computer
         // when it can't run: say so rather than naming a computer.
         const none = Array.isArray(config.computers) && !config.computers.some((item: any) => item?.terminal === true);
@@ -498,7 +501,7 @@ export default function hexbot(pi: any) {
         checked({target: path});
         if (credentialPath(resolve(cwd, input), live.home) || credentialPath(path, live.home)) return {block: true, reason: 'Credential files are private.'};
         if (write) {
-          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, interactive());
+          const scan = fileScan(cwd);
           const denial = writeDenial(input, cwd, live.home, live.outputDirs, scan);
           if (denial) return {block: true, reason: denial};
           if (instructionFile(input, path)) ask = instructionApproval(path);
@@ -509,7 +512,10 @@ export default function hexbot(pi: any) {
           // An incomplete scan is about this destination alone, so it asks every
           // time and never widens what the section already allows.
           const uncertain = scan.failure ?? (scan.exhausted ? SCAN_FILE_REASON : undefined);
-          if (uncertain) ask = {key: ask?.key ?? 'file:scan', command: path, reason: ask ? `${ask.reason} ${uncertain}` : uncertain, once: true};
+          if (uncertain) {
+            checked({scanApproved: true});
+            ask = {key: ask?.key ?? 'file:scan', command: path, reason: ask ? `${ask.reason} ${uncertain}` : uncertain, once: true};
+          }
         }
       }
       if (event.toolName === 'bash') {
@@ -521,6 +527,7 @@ export default function hexbot(pi: any) {
           ask = {key: 'shell:full-access', command: event.input.command, reason: 'Run with fewer file and credential protections. ' + why};
         }
         if (finding && (local || !isolationAvailable())) {
+          flag = finding.reason;
           // Remember a flagged command only for this exact command, working
           // folder and access level. An earlier broad grant cannot cover it.
           const key = createHash('sha256').update(JSON.stringify([cwd, event.input.command, levelFor(event.input)])).digest('hex');
@@ -536,7 +543,7 @@ export default function hexbot(pi: any) {
       }
       if (process.platform === 'linux' && event.toolName === 'bash' && ['confined', 'local'].includes(levelFor(event.input)) && isolationAvailable()) {
         try {
-          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, local);
+          const scan = workspaceProtected([cwd, ...live.outputDirs ?? []], undefined, local && 'bubblewrap');
           if (scan.exhausted || scan.failure) return {block: true, reason: scan.exhausted ? SCAN_REASON : scanFailureReason(scan)};
           // A missing hooks folder that would pin a whole repository read-only, or a
           // replaceable link to Git metadata, asks instead.
@@ -572,12 +579,12 @@ export default function hexbot(pi: any) {
     // A command's saved keys join its environment after the inherited list.
     const options = (level: Level = 'confined', extra?: Record<string, string>) => name === 'bash' ? {spawnHook: (c: any) => level === 'none'
       ? (extra ? {...c, env: {...c.env, ...extra}} : c)
-      : {...c, command: spawnFor(level, c.command, extra?.SSH_AUTH_SOCK), env: {...shellEnvironment(c.env), ...extra}}} : {};
+      : {...c, command: spawnFor(level, c.command, extra?.SSH_AUTH_SOCK), env: {...shellEnvironment(c.env, level === 'base'), ...extra}}} : {};
     const tool = factory(config.cwd, options());
     const definition = name === 'bash' ? {
       description: tool.description + (process.platform === 'win32'
         ? ' On this computer (host), Windows is unsupported: Auto and Manual refuse local tools, including full_access. In Bypass this is Pi\'s Bash shell, such as Git Bash, with no sandbox; there, use Bash syntax, not cmd.exe or PowerShell syntax. Other computers use their own shell, as your Computers list says.'
-        : ' On this computer (host), ordinary commands in chats and rooms have network access and can write outside the workspace. Risky commands may need approval. Use full_access only for protected files or Git metadata and give a short reason. Unattended commands stay in the workspace without network access.') +
+        : ' On this computer (host), ordinary commands in chats and rooms have network access and can write outside the workspace. Risky commands may need approval. This replaces earlier instructions to request full_access for routine writes or network access. Use full_access with a short reason for protected files, Git metadata, local service sockets such as Docker, or stopping a process started by an earlier command. Unattended commands stay in the workspace without network access.') +
         ' Name another computer from your Computers list in computer to run the command there instead.',
       parameters: {type: 'object', properties: {
         command: {type: 'string', description: 'Shell command to execute'},
@@ -586,7 +593,7 @@ export default function hexbot(pi: any) {
         ...(config.vmApps === true ? {
           service_port: {type: 'integer', minimum: 1024, maximum: 65535, description: "To host a web app, set computer to vm and service_port to a free port. Run a foreground server on 127.0.0.1 at this port ($HOST and $PORT are set). Use a single listener that preserves its environment, such as Node or Python. nginx is unsupported. Use relative URLs. On phones and browsers avoid custom headers, cookies and browser storage. Hexbot backgrounds the app and returns a private Markdown link. Include that exact target in your reply. To stop it, send TERM to its process group on vm."}
         } : {}),
-        full_access: {type: 'boolean', description: "On this computer (host): request fewer file and credential protections. Ordinary writes and network requests do not need this."},
+        full_access: {type: 'boolean', description: "On this computer (host): relax protections for files, Git metadata, local service sockets or processes started earlier. Ordinary writes and network requests do not need this."},
         reason: {type: 'string', description: 'With full_access: one short sentence, shown to the user, saying why the command needs it.'},
         // Only where the vault is offered, so rooms, threads and delegates keep the schema they started with.
         ...(vaultOffered ? {vault: {type: 'array', items: {type: 'string'}, description: "On this computer (host): ids of API keys and SSH keys from hexbot_vault list that the command needs. Each API key is set as its environment variable and each SSH key is loaded into an ssh-agent for this command only; you never see them, and they are hidden from the output. The user may be asked first."}} : {})
@@ -606,7 +613,7 @@ export default function hexbot(pi: any) {
         if ((args.service_port ?? undefined) !== allowed.servicePort) throw new Error('The app port changed before this ran. Try again.');
         if (args.command !== allowed.command || allowed.level !== levelFor(args)) throw new Error('The command or access level changed after it was checked. Try again.');
         if (computer !== allowed.computer) throw new Error('The computer changed before this ran. Try again.');
-        if (!frozenTerminal(computer, config.computers) || (Array.isArray(live.computersNow) && !live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true)))
+        if (!terminalAllowed(computer))
           throw new Error(`You can't use the terminal of ${computer} any more.`);
         if (computer !== 'host') {
           // The daemon runs it on the bots' computer or the user's computer.
@@ -637,8 +644,7 @@ export default function hexbot(pi: any) {
             // Starting an agent takes a moment: what was allowed must still
             // hold when the keys go to the command.
             await refresh(ctx);
-            const host = !Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === 'host' && item?.terminal === true);
-            if (allowed.mode !== live.approvalMode || allowed.cwd !== (live.cwd ?? config.cwd) || level !== levelFor(args) || !frozenTerminal('host', config.computers) || !host)
+            if (allowed.mode !== live.approvalMode || allowed.cwd !== (live.cwd ?? config.cwd) || level !== levelFor(args) || !terminalAllowed('host'))
               throw new Error("The approval mode, working directory or this computer's terminal changed before this ran. Try again.");
           }
           const raw = await factory(cwd, {...options(level, lease?.env), ...operations}).execute(id, {command: args.command, timeout: args.timeout}, signal,
@@ -665,7 +671,9 @@ export default function hexbot(pi: any) {
       if (bypass()) return factory(cwd, options()).execute(id, write && process.platform !== 'win32' ? {...args, path} : args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
       if (credentialPath(resolve(cwd, args.path ?? '.'), live.home) || credentialPath(path, live.home)) throw new Error('Credential files are private.');
       if (write) {
-        const denial = writeDenial(args.path ?? '.', cwd, live.home, live.outputDirs);
+        const scan = fileScan(cwd);
+        if ((scan.failure || scan.exhausted) && !allowed.scanApproved) throw new Error('The file safety scan could not finish. Try again for approval.');
+        const denial = writeDenial(args.path ?? '.', cwd, live.home, live.outputDirs, scan);
         if (denial) throw new Error(denial);
       }
       args = {...args, path};
@@ -688,16 +696,17 @@ export default function hexbot(pi: any) {
     // excludeFromContext. It never gets broader interactive permissions.
     const approvedCommand = event.command;
     const fromCode = event.excludeFromContext === true;
-    const denial = await gate({toolName: 'bash', fromCode, input: {command: approvedCommand, computer: 'host'}}, ctx);
+    const allowed: Partial<AllowedCall> = {};
+    const denial = await check({toolName: 'bash', fromCode, input: {command: approvedCommand, computer: 'host'}}, ctx, call => Object.assign(allowed, call));
     if (denial) return {result: {output: denial.reason, exitCode: 1, cancelled: false, truncated: false}};
-    const level = levelFor({});
-    const approvedCwd = live.cwd ?? config.cwd;
     return {operations: {exec: async (command: string, cwd: string, opts: any) => {
-      await refresh(ctx);
-      if (command !== approvedCommand) throw new Error('The command changed after it was checked. Try again.');
-      if (level !== levelFor({}) || approvedCwd !== (live.cwd ?? config.cwd)) throw new Error('The approval mode or working directory changed before this ran. Try again.');
-      if (level !== 'none') requireSupportedExecution();
       const {createLocalBashOperations} = await import('@earendil-works/pi-coding-agent');
+      await refresh(ctx);
+      const level = levelFor({});
+      if (command !== approvedCommand) throw new Error('The command changed after it was checked. Try again.');
+      if (allowed.mode !== live.approvalMode || allowed.level !== level || allowed.cwd !== (live.cwd ?? config.cwd)) throw new Error('The approval mode or working directory changed before this ran. Try again.');
+      if (!terminalAllowed('host')) throw new Error("You can't use the terminal of host any more.");
+      if (level !== 'none') requireSupportedExecution();
       if (level === 'none') return createLocalBashOperations().exec(command, live.cwd ?? cwd, opts);
       return createLocalBashOperations().exec(spawnFor(fromCode ? 'confined' : level, command), live.cwd ?? cwd, {...opts, env: shellEnvironment(opts.env ?? process.env)});
     }}};
@@ -1215,11 +1224,13 @@ export function protectedPath(path: string, home: string, writable: string[] = [
   path = canonicalPath(path, process.cwd());
   return protectedHomePath(path, home, writable) || path.split(sep).some(part => secretFileName(part) || ['.git', 'node_modules', '.ssh'].includes(fold(part)));
 }
-export function shellEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function shellEnvironment(env: NodeJS.ProcessEnv, fullAccess = false): NodeJS.ProcessEnv {
   // Explicit inheritance prevents unfamiliar connector keys and runtime injection
   // variables (BASH_ENV, NODE_OPTIONS, etc.) from reaching code children. The
   // daemon applies the same list from credential-policy.json to its children.
   const inherited = new Set((credentialPolicy.environment as string[]).map(name => name.toUpperCase()));
+  // Ordinary commands receive an agent only from their own Vault lease.
+  if (!fullAccess) inherited.delete('SSH_AUTH_SOCK');
   if (process.platform === 'win32') for (const name of credentialPolicy.windowsEnvironment) inherited.add(name.toUpperCase());
   return Object.fromEntries(Object.entries(env).filter(([name]) => inherited.has(name.toUpperCase()) || /^LC_/i.test(name)));
 }

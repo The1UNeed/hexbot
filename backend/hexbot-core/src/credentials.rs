@@ -1728,6 +1728,8 @@ fn bwrap_arguments(layout: &Layout) -> Result<Vec<OsString>> {
             "--bind",
             "/",
             "/",
+            "--dev",
+            "/dev",
             "--proc",
             "/proc",
         ]
