@@ -967,3 +967,63 @@ test('the scan reads a bounded number of entries, so a huge flat folder makes it
   for (let i = 140; i < 150; i++) writeFileSync(join(work, 'flat', String(i)), '');
   assert.equal(workspaceProtected([work], 3).exhausted, true);
 });
+
+test('cached workspace scans reuse warm entries and invalidate immediately on new secrets, git config edits, and dangling ancestor .git targets', async t => {
+  const {default: fs} = await import('node:fs');
+  const {syncBuiltinESMExports} = await import('node:module');
+  const {workspaceProtected} = await import('./isolation.ts');
+  const base = fs.realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-cache-inv-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const workSecrets = join(base, 'secrets'), sub = join(workSecrets, 'sub');
+  const workConfig = join(base, 'config');
+  const nested = join(base, 'nested'), child = join(nested, 'child'), futureGit = join(nested, 'future-git');
+  mkdirSync(sub, {recursive:true});
+  mkdirSync(join(workConfig, '.git/hooks'), {recursive:true});
+  mkdirSync(join(workConfig, 'custom-hooks'), {recursive:true});
+  writeFileSync(join(workConfig, '.git/config'), '[core]\n\tbare = false\n');
+  mkdirSync(child, {recursive:true});
+  symlinkSync(futureGit, join(nested, '.git'));
+  // Backdate mtimes and advance Date.now past both the 100ms and 1.1s racy windows so caching and invalidation are deterministic with zero sleep.
+  const past = new Date(Date.now() - 5000);
+  for (const path of [workSecrets, sub, workConfig, join(workConfig, '.git'), join(workConfig, '.git/hooks'), join(workConfig, '.git/config'), join(workConfig, 'custom-hooks'), nested, child]) {
+    fs.utimesSync(path, past, past);
+  }
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + 2000);
+  let opendirCount = 0;
+  const origOpendir = fs.opendirSync;
+  fs.opendirSync = (...args) => { opendirCount++; return origOpendir(...args); };
+  syncBuiltinESMExports();
+  t.after(() => { fs.opendirSync = origOpendir; syncBuiltinESMExports(); });
+  // Cold scan populates the cache, and an immediate repeat reuses it (0 opendirSync).
+  for (const [roots, check] of [
+    [[workSecrets], scan => assert.deepEqual(scan.secrets, [])],
+    [[workConfig], scan => assert.ok(!scan.git.includes(join(workConfig, 'custom-hooks')))],
+    [[child], scan => assert.deepEqual(scan.git, [])],
+  ]) {
+    opendirCount = 0;
+    check(workspaceProtected(roots));
+    assert.ok(opendirCount > 0, `expected cold scan for ${roots[0]}`);
+    // Writing to /dev/null (GIT_CONFIG_GLOBAL=/dev/null) must not invalidate warm scans.
+    if (roots[0] === workConfig) writeFileSync('/dev/null', 'x');
+    opendirCount = 0;
+    check(workspaceProtected(roots));
+    assert.equal(opendirCount, 0, `expected warm cache hit for ${roots[0]}`);
+  }
+  // A newly created secret file invalidates the cached scan immediately.
+  writeFileSync(join(sub, '.env'), 'SECRET=1\n');
+  opendirCount = 0;
+  assert.ok(workspaceProtected([workSecrets]).secrets.includes(join(sub, '.env')));
+  assert.ok(opendirCount > 0);
+  // An in-place .git/config edit invalidates the cached hooksPath immediately.
+  writeFileSync(join(workConfig, '.git/config'), '[core]\n\tbare = false\n\thooksPath = custom-hooks\n');
+  opendirCount = 0;
+  assert.ok(workspaceProtected([workConfig]).git.includes(join(workConfig, 'custom-hooks')));
+  assert.ok(opendirCount > 0);
+  // A dangling ancestor .git symlink whose target is created later invalidates immediately.
+  mkdirSync(join(futureGit, 'hooks'), {recursive:true});
+  writeFileSync(join(futureGit, 'config'), '[core]\n\thooksPath = child/evil-hooks\n');
+  opendirCount = 0;
+  assert.ok(workspaceProtected([child]).git.includes(join(child, 'evil-hooks')));
+  assert.ok(opendirCount > 0);
+});

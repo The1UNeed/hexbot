@@ -1865,3 +1865,147 @@ test('Pi never sees a saved key, not in updates, its spool file or a long result
   assert.equal(all.includes(key), false);
   assert.equal(all.includes(`line 3999 ${HIDDEN}`), true);
 });
+test('pending write calls re-scan when a sibling call gates, prompts, or runs concurrently', async t => {
+  // 1. Sibling prompt mutating .git/config between gate(write) and execute(write).
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-epoch-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file', 'terminal'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w1'), undefined);
+    const select = f.ctx.ui.select;
+    f.ctx.ui.select = async (title, options) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return select(title, options);
+    };
+    assert.equal((await f.gate('bash', {command:'echo hi', full_access:true, reason:'test'}, 'b1'))?.block, true);
+    await assert.rejects(f.tools.write.execute('w1', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  // 2. In-flight bash execution mutating .git/config while a concurrent write gates and executes.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-inflight-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file', 'terminal'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    f.ctx.choice = 'once';
+    assert.equal(await f.gate('bash', {command:'echo hi', full_access:true, reason:'test'}, 'b-run'), undefined);
+    const origInput = f.ctx.ui.input;
+    let releaseBash, markBashEntered;
+    const bashEntered = new Promise(resolve => { markBashEntered = resolve; });
+    const bashGate = new Promise(resolve => { releaseBash = resolve; });
+    let holdFirstRefresh = true;
+    f.ctx.ui.input = async (title, ...rest) => {
+      if (holdFirstRefresh && title.includes('hexbot_session_settings')) {
+        holdFirstRefresh = false;
+        markBashEntered();
+        await bashGate;
+      }
+      return origInput(title, ...rest);
+    };
+    const running = f.tools.bash.execute('b-run', {command:'echo hi', full_access:true, reason:'test'}, undefined, undefined, f.ctx);
+    await bashEntered;
+    // Gate write while bash is in flight, then let bash finish and mutate hooksPath during write's refresh(ctx).
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w2'), undefined);
+    releaseBash();
+    await running;
+    f.ctx.ui.input = async (title, ...rest) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w2', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  // 3. Parallel [mcp__*, write] batch where the unwrapped MCP sibling mutates .git/config before write executes.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-mcp-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const f = fixture(t, 'smart', ['file'], {cwd:work, mcpServers:['demo']});
+    await f.handlers.before_agent_start({}, f.ctx);
+    f.tools.mcp__demo__get_info = {name:'mcp__demo__get_info', annotations:{readOnlyHint:true}};
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('mcp__demo__get_info', {}, 'm1'), undefined);
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w3'), undefined);
+    const origInput = f.ctx.ui.input;
+    f.ctx.ui.input = async (title, ...rest) => {
+      gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w3', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+    f.handlers.tool_result({toolCallId:'m1'});
+  }
+  // 4. Aborted gated calls (tool_execution_end, turn_end, or aborted hexbot_connector_write) evict allowedCalls cleanly.
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-abort-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    const f = fixture(t, 'smart', ['file'], {cwd:work, tools:[{name:'hexbot_connector_write', parameters:{type:'object', properties:{}}}]});
+    const target = join(work, 'note.txt');
+    assert.equal(await f.gate('write', {path:target, content:'x'}, 'aborted-end'), undefined);
+    f.handlers.tool_execution_end({toolCallId:'aborted-end'});
+    await assert.rejects(f.tools.write.execute('aborted-end', {path:target, content:'x'}, undefined, undefined, f.ctx), /Try again/);
+    assert.equal(await f.gate('write', {path:target, content:'x'}, 'aborted-turn'), undefined);
+    await f.handlers.turn_end({message:{stopReason:'aborted'}}, f.ctx);
+    await assert.rejects(f.tools.write.execute('aborted-turn', {path:target, content:'x'}, undefined, undefined, f.ctx), /Try again/);
+    const search = {connector:'notion', method:'POST', path:'/v1/search', body:{query:'x'}};
+    assert.equal(await f.gate('hexbot_connector_write', search, 'aborted-conn'), undefined);
+    await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, AbortSignal.abort(), undefined, f.ctx), /Tool interrupted/);
+    await assert.rejects(f.tools.hexbot_connector_write.execute('aborted-conn', search, undefined, undefined, f.ctx), /connector request changed/);
+  }
+  // 5. External filesystem mutations during execute()'s settings refresh invalidate even a settled cached scan (write and Linux confined bash).
+  {
+    const fs = await import('node:fs');
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scan-refresh-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    gitInit(work);
+    mkdirSync(join(work, 'hooks'), {recursive:true});
+    const past = new Date(Date.now() - 5000);
+    for (const path of [work, join(work, '.git'), join(work, '.git/hooks'), join(work, '.git/config'), join(work, 'hooks')]) fs.utimesSync(path, past, past);
+    const realNow = Date.now;
+    t.mock.method(Date, 'now', () => realNow() + 2000);
+    const f = fixture(t, 'smart', ['file'], {cwd:work});
+    const target = join(work, 'hooks/pre-commit');
+    assert.equal(await f.gate('write', {path:target, content:'#!/bin/sh\n'}, 'w5'), undefined);
+    const origInput = f.ctx.ui.input;
+    f.ctx.ui.input = async (title, ...rest) => {
+      if (title.includes('hexbot_session_settings')) gitConfig(work, 'core.hooksPath', 'hooks');
+      return origInput(title, ...rest);
+    };
+    await assert.rejects(f.tools.write.execute('w5', {path:target, content:'#!/bin/sh\n'}, undefined, undefined, f.ctx), /Git metadata is read-only/);
+  }
+  {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-linux-refresh-env-')));
+    t.after(() => rmSync(work, {recursive:true, force:true}));
+    const home = join(work, 'home'), cwd = join(work, 'cwd'), shims = join(work, 'shims');
+    for (const dir of [home, cwd, shims]) mkdirSync(dir, {recursive:true});
+    const seenArgs = join(work, 'bwrap-args');
+    writeFileSync(join(shims, 'bwrap'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${seenArgs}'\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$#" -gt 0 ] && shift\nexec "$@"\n`, {mode:0o755});
+    const configPath = join(home, 'config.json');
+    writeFileSync(configPath, JSON.stringify({home, cwd, prompt:'p', tools:[], enabledToolsets:['terminal'], provider:'test', model:'m'}));
+    const script = `Object.defineProperty(process, 'platform', {value:'linux'});
+      const fs = await import('node:fs');
+      const {join} = await import('node:path');
+      const past = new Date(Date.now() - 5000);
+      fs.utimesSync(${JSON.stringify(cwd)}, past, past);
+      const realNow = Date.now;
+      Date.now = () => realNow() + 2000;
+      const {default: hexbot} = await import(${JSON.stringify(new URL('./extension.ts', import.meta.url).href)});
+      const handlers = {}, tools = {};
+      const settings = {home:${JSON.stringify(home)}, cwd:${JSON.stringify(cwd)}, approvalMode:'smart'};
+      let createEnv = false;
+      const ctx = {ui:{async input(title) {
+        if (createEnv && title.includes('hexbot_session_settings')) { createEnv = false; fs.writeFileSync(join(${JSON.stringify(cwd)}, '.env'), 'SECRET=1\\n'); }
+        return JSON.stringify({result:settings});
+      }, async select() { return 'deny'; }, notify() {}}};
+      hexbot({on:(n, h) => handlers[n] = h, registerTool:t => tools[t.name] = t, registerProvider() {}});
+      const blocked = await handlers.tool_call({toolName:'bash', input:{command:'echo ok'}, toolCallId:'b1'}, ctx);
+      if (blocked) throw new Error(blocked.reason);
+      createEnv = true;
+      await tools.bash.execute('b1', {command:'echo ok'}, undefined, undefined, ctx);`;
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {env:{...process.env, PATH:`${shims}:${process.env.PATH ?? ''}`, HEXBOT_SESSION_CONFIG:configPath}, encoding:'utf8'});
+    assert.ok(readFileSync(seenArgs, 'utf8').includes(join(cwd, '.env')), 'newly created .env during refresh must be masked in bwrap arguments');
+  }
+});
