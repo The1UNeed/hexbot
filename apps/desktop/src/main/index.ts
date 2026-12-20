@@ -427,8 +427,9 @@ function registerIpc(): void {
     })
     try {
       await preview.loadURL(tunnel.origin)
-    } catch {
-      if (preview.isDestroyed()) return
+    } catch (error) {
+      // A page can navigate to its login screen before its assets finish loading.
+      if (preview.isDestroyed() || (error as NodeJS.ErrnoException).code === 'ERR_ABORTED') return
       close()
       throw new Error('Could not open the app. Ask the bot to check that it is running.')
     }

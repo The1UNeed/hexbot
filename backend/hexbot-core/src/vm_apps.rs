@@ -23,10 +23,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 const GUEST: &str = include_str!("vm_app.py");
 const TTL: Duration = Duration::from_secs(3600);
 static STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+static STARTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(crate) struct Launch {
     pub command: String,
     pub href: String,
+}
+
+pub(crate) fn offered(computers: &Value) -> bool {
+    computers.as_array().is_some_and(|list| {
+        list.iter()
+            .any(|c| c["id"] == machines::VM && c[machines::TERMINAL] == true)
+    })
 }
 
 fn port(value: &Value) -> Result<u16> {
@@ -98,9 +106,16 @@ impl Grant {
     }
 
     async fn connect(self, home: &Path) -> std::result::Result<DuplexStream, StatusCode> {
-        let permit = STREAMS
-            .try_acquire()
-            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        // HTTP/2 can request every asset at once. Starting that many Cua
+        // processes together can time out even on a healthy VM.
+        let (permit, startup) = tokio::time::timeout(Duration::from_secs(30), async {
+            (
+                STREAMS.acquire().await.unwrap(),
+                STARTS.acquire().await.unwrap(),
+            )
+        })
+        .await
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
         if !self.allowed(home) {
             return Err(StatusCode::GONE);
         }
@@ -119,6 +134,7 @@ impl Grant {
         ) {
             return Err(StatusCode::GONE);
         }
+        drop(startup);
         if !self.allowed(home) {
             return Err(StatusCode::GONE);
         }
@@ -309,6 +325,35 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap, names: &[&'static str]) {
     }
 }
 
+// Hex Connect can strip a trailing slash before the request reaches us.
+// Remember it across a directory redirect so the app won't redirect forever.
+const DIRECTORY: &str = "__hexbot_dir=1";
+
+fn guest_path(uri: &Uri, prefix: &str) -> std::result::Result<String, StatusCode> {
+    let mut path = uri
+        .path()
+        .strip_prefix(prefix)
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_owned();
+    let mut query = uri.query();
+    if let Some(q) = query
+        && q.split('&').next() == Some(DIRECTORY)
+    {
+        if !path.ends_with('/') {
+            path.push('/');
+        }
+        query = q.split_once('&').map(|(_, rest)| rest);
+    }
+    if path.is_empty() {
+        path.push('/');
+    }
+    if let Some(q) = query {
+        path.push('?');
+        path.push_str(q);
+    }
+    Ok(path)
+}
+
 async fn proxy(
     stream: DuplexStream,
     key: &str,
@@ -316,18 +361,7 @@ async fn proxy(
     mut request: Request,
 ) -> std::result::Result<Response, StatusCode> {
     let prefix = format!("/hexbot/apps/{key}");
-    let path = request
-        .uri()
-        .path_and_query()
-        .ok_or(StatusCode::BAD_REQUEST)?
-        .as_str()
-        .strip_prefix(&prefix)
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
+    let path = guest_path(request.uri(), &prefix)?;
     let uri: Uri = path.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
     let upgrade = request
         .headers()
@@ -404,9 +438,15 @@ async fn proxy(
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
             && let Ok(base) = url::Url::parse(&format!("http://127.0.0.1:{port}{}", path))
-            && let Ok(url) = base.join(location)
+            && let Ok(mut url) = base.join(location)
             && url.origin() == base.origin()
         {
+            if url.path().strip_suffix('/') == Some(base.path()) {
+                let query = url
+                    .query()
+                    .map_or_else(|| DIRECTORY.to_owned(), |q| format!("{DIRECTORY}&{q}"));
+                url.set_query(Some(&query));
+            }
             headers.insert(
                 header::LOCATION,
                 format!("{prefix}{}", &url[url::Position::BeforePath..])
@@ -481,7 +521,7 @@ mod tests {
             while !input.ends_with(b"\r\n\r\nhello") {
                 input.push(guest.read_u8().await.unwrap());
             }
-            guest.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /report?q=1\r\nSet-Cookie: forged=yes\r\nContent-Length: 4\r\n\r\nnext").await.unwrap();
+            guest.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /api/hello/?x=a%20b\r\nSet-Cookie: forged=yes\r\nContent-Length: 4\r\n\r\nnext").await.unwrap();
             String::from_utf8(input).unwrap()
         });
         let request = Request::builder()
@@ -499,10 +539,14 @@ mod tests {
         assert!(input.starts_with("POST /api/hello?x=a%20b HTTP/1.1"));
         assert!(input.contains("127.0.0.1:3000"));
         assert!(!input.contains("private") && !input.contains("daemon"));
-        assert_eq!(
-            response.headers()["location"],
-            "/hexbot/apps/key/report?q=1"
-        );
+        let location = response.headers()["location"].to_str().unwrap();
+        assert!(location.starts_with("/hexbot/apps/key/api/hello/?"));
+        for url in [location.to_owned(), location.replace("/?", "?")] {
+            assert_eq!(
+                guest_path(&url.parse().unwrap(), "/hexbot/apps/key").unwrap(),
+                "/api/hello/?x=a%20b"
+            );
+        }
         assert!(!response.headers().contains_key("set-cookie"));
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
         assert_eq!(

@@ -14,7 +14,7 @@ export async function forwardApp(endpoint: string) {
   const connections = new Set<Socket>()
   const server = createServer(local => {
     connections.add(local)
-    const remote = new WebSocket(url, { handshakeTimeout: 15_000, perMessageDeflate: false })
+    const remote = new WebSocket(url, { handshakeTimeout: 45_000, perMessageDeflate: false })
     const tunnel = createWebSocketStream(remote)
     local.on('error', () => local.destroy())
     local.on('close', () => {

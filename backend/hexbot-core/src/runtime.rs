@@ -2396,6 +2396,7 @@ impl Runtime {
                 .unwrap_or_else(|| config["model"]["default"].clone()),
             "provider": config["model"]["provider"],
             "enabledToolsets": crate::connectors::toolsets(&self.home, bot)?,
+            "vmApps": crate::vm_apps::offered(&computers),
             "computers": computers,
             "restricted": restricted,
             "public": public,
@@ -2499,12 +2500,14 @@ impl Runtime {
             tools,
             mcp_names,
             toolsets,
+            crate::vm_apps::offered(&computers),
             crate::machines::grants_of(&computers)
         ]) != json!([
             saved["prompt_layout"],
             saved["tools"],
             saved["mcpServers"],
             saved["enabledToolsets"],
+            saved["vmApps"] == true,
             crate::machines::grants_of(&saved_computers)
         ]))
     }
@@ -6995,6 +6998,12 @@ impl Runtime {
                     }
                     still_stop()
                 };
+                if args.get("service_port").is_some() && options["vmApps"] != true {
+                    return Err(Error::new(
+                        4302,
+                        "Apps aren't available in this conversation.",
+                    ));
+                }
                 let launch = args
                     .get("service_port")
                     .map(|port| crate::vm_apps::launch(computer, &s.bot, command, port))

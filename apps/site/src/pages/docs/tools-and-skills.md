@@ -98,7 +98,7 @@ The **Working directory** is the bot's workspace. Choose a project folder outsid
 Ask a bot with **Terminal** access to the bots’ computer to host a web app. For example, “Build a status page, run it on your VM and send me a private link.” Open the link in its reply from any signed-in client. Away from home, connect to the daemon with [Hex Connect](/docs/connect/) or [Tailscale](/docs/tailscale/). You don't need to open a port on your router.
 
 - The desktop app opens a separate window. Its title shows a temporary address on this computer that other local tools can use while the window is open. Closing the window closes that port.
-- A browser or phone opens a sandboxed page. Keep the browser address private. Anyone with that temporary address can reach the app while the link is valid. Ask the bot to use relative links for files, API calls and WebSockets. Apps that depend on cookies, browser storage or paths starting with `/` work best on desktop.
+- A browser or phone opens a sandboxed page. Keep the browser address private. Anyone with that temporary address can reach the app while the link is valid. Ask the bot to use relative links for files, API calls and WebSockets. Use desktop for apps that need custom request headers, cookies, browser storage or paths starting with `/`.
 
 Access lasts an hour. Open the chat link again for a fresh connection. The service keeps running when you close the page. Ask the bot to stop it when you're done. If it restarts, use the new link.
 

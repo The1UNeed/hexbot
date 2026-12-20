@@ -221,7 +221,7 @@ Use these words in code comments, UI copy, docs and commits.
 - **Voice:** speaking instead of typing; transcribed by the one provider the
   user chose, never a fallback. Installed from Plugins.
 - **Visual:** an HTML page a bot shows in its chat (`hexbot_show_html`).
-- **Tag:** a clickable Markdown link in a message (page, bot, file, room,
+- **Tag:** a clickable Markdown link in a message (page, app, bot, file, room,
   jobs, setting, plugin, skill). Parser: `apps/web/src/lib/tags.ts`.
 - **Reaction:** one emoji per side on a chat message; never changes context.
 - **Discord room:** a Discord channel a bot answers in as its own app.

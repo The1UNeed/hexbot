@@ -558,8 +558,8 @@ export default function hexbot(pi: any) {
         command: {type: 'string', description: 'Shell command to execute'},
         timeout: {type: 'number', description: 'Timeout in seconds. On this computer there is no default; on other computers it is 120 by default and at most 1800, so start longer jobs in the background.'},
         computer: {type: 'string', description: 'Which computer to run on, by its id in your Computers list. Leave it out for the first one listed with a terminal.'},
-        ...(config.computers?.some((item: any) => item.id === 'vm' && item.terminal) ? {
-          service_port: {type: 'integer', minimum: 1024, maximum: 65535, description: "To host a web app for the user, set computer to vm and service_port to a free port. Run a foreground command that listens on 127.0.0.1 at this port ($HOST and $PORT are set). Use relative URLs for assets and requests. Hexbot backgrounds it and returns a private Markdown link. Include that exact target in your reply instead of a localhost URL. To stop it, send TERM to its process group on vm."}
+        ...(config.vmApps === true ? {
+          service_port: {type: 'integer', minimum: 1024, maximum: 65535, description: "To host a web app for the user, set computer to vm and service_port to a free port. Run a foreground command that listens on 127.0.0.1 at this port ($HOST and $PORT are set). Use relative URLs for assets and requests. On phones and browsers avoid custom headers, cookies and browser storage. Hexbot backgrounds it and returns a private Markdown link. Include that exact target in your reply instead of a localhost URL. To stop it, send TERM to its process group on vm."}
         } : {}),
         full_access: {type: 'boolean', description: "On this computer (host): run outside the sandbox, with internet access and writes outside the workspace. The user may be asked first."},
         reason: {type: 'string', description: 'With full_access: one short sentence, shown to the user, saying why the command needs it.'},
