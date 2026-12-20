@@ -33,6 +33,8 @@ def listener():
 
 def start():
     with socket.socket() as probe:
+        # A stopped HTTP server can leave connections in TIME_WAIT.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind(address)
         except OSError:

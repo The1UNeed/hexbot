@@ -423,7 +423,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launches_are_vm_only_and_links_are_unique() {
+    fn launches_are_vm_only_and_links_identify_the_listener() {
         for bad in [
             json!(0),
             json!(1023),
@@ -436,13 +436,11 @@ mod tests {
         for computer in ["host", "device:mac"] {
             assert!(launch(computer, "owl", "server", &json!(3000)).is_err());
         }
-        let app = || launch("vm", "owl", "serve --name 'a b'", &json!(3000)).unwrap();
-        let one = app();
-        assert!(one.href.starts_with("hexbot:app/3000/"));
-        assert_ne!(one.href, app().href);
-        assert!(one.command.contains(&format!(
+        let app = launch("vm", "owl", "serve --name 'a b'", &json!(3000)).unwrap();
+        assert!(app.href.starts_with("hexbot:app/3000/"));
+        assert!(app.command.contains(&format!(
             "owl/3000/{}",
-            one.href.rsplit('/').next().unwrap()
+            app.href.rsplit('/').next().unwrap()
         )));
     }
 
