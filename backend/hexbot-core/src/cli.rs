@@ -682,14 +682,14 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
         && let Some(devices) = result["devices"].as_array_mut()
     {
         for device in devices {
-            // The CLI keeps the Python CLI's fields; apps read `push`.
+            // Keep the CLI's five fields stable as the apps gain more metadata.
             if let Some(d) = device.as_object_mut() {
-                d.remove("installation_id");
-                d.remove("connections");
-                d.remove("direct_lan");
-                d.remove("access");
-                d.remove("current");
-                d.remove("push");
+                d.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "id" | "name" | "platform" | "created_at" | "last_seen_at"
+                    )
+                });
             }
         }
     }
