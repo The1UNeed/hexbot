@@ -7,7 +7,7 @@ type Finding = {block: boolean, reason: string};
 const stop = (reason: string): Finding => ({block:true, reason});
 const flag = (reason: string): Finding => ({block:false, reason});
 const unreadable = stop('Hexbot could not safely check the whole command. Rewrite it with simpler quoting.');
-const disk = /^\/dev\/(?:(?:[shv]d|xvd)[a-z]+\d*|nvme\d+(?:n\d+)?(?:p\d+)?|mmcblk\d+(?:p\d+)?|r?disk\d+(?:s\d+)*)$/i;
+const disk = /^\/dev\/(?:(?:[shv]d|xvd)[a-z]+\d*|nvme\d+(?:n\d+)?(?:p\d+)?|mmcblk\d+(?:p\d+|boot\d+|rpmb)?|r?disk\d+(?:s\d+)*)$/i;
 const diskutilErase = /^(?:quiet\s+)?(?:erase(?:disk|volume|optical)|partitiondisk|mergepartitions|zerodisk|randomdisk|secureerase|resetfusion|reformat|ap(?:fs)?\s+(?:create(?:container)?|delete(?:container|volume(?:group)?|snapshot)|erasevolume)|(?:cs|corestorage|ar|appleraid)\s+(?:create|delete))(?:\s|$)/i;
 const system = /^\/(?:home|root|etc|usr|var|bin|sbin|boot|lib|private|users|system|library)?$/i;
 const config = /(?:^\/(?:private\/)?etc\/|(?:^|\/)(?:\.ssh|\.env|\.gitconfig|\.git\/config|\.bashrc|\.profile|\.zshrc|\.zprofile|\.zshenv|agents\.md|soul\.md|claude\.md|\.cursorrules)(?:$|[/.]))/i;
@@ -27,14 +27,22 @@ function criticalTarget(word: string, cwd: string) {
 
 // Options following a script or module belong to the program it runs.
 function inlineOption(name: string, args: string[]) {
+  const powershell = name === 'pwsh' || name === 'powershell';
+  const unixShell = shell.test(name) && !powershell && name !== 'cmd';
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--' || arg === '-m' && name.startsWith('python')) break;
-    if (shell.test(name) ? /^-[a-z]*c|^--?command$|^\/c$/i.test(arg) : /^-[a-z]*[ce]|^--eval/i.test(arg)) return i;
-    if (shell.test(name) && /^(?:[-+]o|--rcfile|--init-file|-ExecutionPolicy)$/i.test(arg)
+    if (powershell && /^--?c(?:ommand(?:withargs)?)?$/i.test(arg)
+        || name === 'cmd' && /^\/c$/i.test(arg)
+        || unixShell && /^(?:-[a-zA-Z]*c[a-zA-Z]*|--command)$/.test(arg)
+        || interpreter.test(name) && /^-[a-z]*[ce]|^--eval/i.test(arg)) return i;
+    if (powershell && /^--?(?:ExecutionPolicy|InputFormat|OutputFormat|WorkingDirectory|WindowStyle)$/i.test(arg)
+        || unixShell && /^(?:[-+][a-z]*o|--rcfile|--init-file)$/i.test(arg)
         || name.startsWith('python') && /^(?:-W|-X)$/.test(arg)
-        || name.startsWith('node') && /^(?:-r|--require|--import)$/.test(arg)) { i++; continue; }
-    if (arg === '-' || !arg.startsWith('-') && !(name === 'cmd' && arg.startsWith('/'))) break;
+        || name.startsWith('node') && /^(?:-r|--require|--import|--input-type)$/.test(arg)
+        || (name === 'ruby' || name === 'perl') && /^(?:-I|-r)$/.test(arg)) { i++; continue; }
+    if (unixShell && arg.startsWith('+') || name === 'cmd' && arg.startsWith('/')) continue;
+    if (arg === '-' || !arg.startsWith('-')) break;
   }
   return -1;
 }
@@ -135,7 +143,8 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         || (/^(?:cp|mv|install)$/.test(name) && disk.test(tail.findLast(a => !a.startsWith('-')) ?? '')))
       return stop('Formatting or overwriting a disk is blocked.');
     if (name === 'kill' && (tail.at(-1) === '-1' || tail.slice(1).includes('-1'))) return stop('Stopping all processes is blocked.');
-    if ((downloaded || executable) && (args[i].startsWith('./') || shell.test(name) || interpreter.test(name) && !(name.startsWith('python') && tail[0] === '-m')))
+    const jsonPipe = piped && name.startsWith('python') && tail[0] === '-m' && tail[1] === 'json.tool';
+    if ((downloaded || executable) && (args[i].startsWith('./') || shell.test(name) || interpreter.test(name) && !jsonPipe))
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
@@ -192,7 +201,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (/^(?:npm|pnpm|yarn|pip3?|brew)$/.test(name) && tail.some(a => /^(?:uninstall|remove|rm|unlink)$/.test(a)))
       note('This can remove installed software.');
     if (/^(?:cp|mv|install|ln)$/.test(name) && config.test(tail.at(-1) ?? '')
-        || (/^(?:tee|truncate|touch|mkdir)$/.test(name) || name === 'sed' && tail.some(a => /^-[a-z]*i|^--in-place/.test(a))) && tail.some(a => config.test(a)))
+        || (/^(?:tee|truncate|touch|mkdir)$/.test(name) || name === 'sed' && tail.some(a => /^-[a-zA-Z]*i|^--in-place/.test(a))) && tail.some(a => config.test(a)))
       note('This can change a configuration file.');
     if (/\b(?:drop\s+(?:table|database)|truncate\s+table|delete\s+from\b(?![^;]*\bwhere\b))/i.test(text))
       note('This query can delete a whole table or database.');

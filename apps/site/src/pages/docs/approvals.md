@@ -16,7 +16,7 @@ Hexbot checks the command before it runs. Examples of flagged actions include de
 
 **These checks can miss dangerous actions.** They examine command text and cannot predict what a program or script will do. Give the bot a separate computer for work you want isolated. The [credential protections and platform limits](#credential-and-browser-access) below still apply. On Linux without working bubblewrap, Auto and Manual require your approval for local commands. On Windows they refuse local commands and file tools.
 
-On the daemon computer, file tools ask each time before changing an instruction file such as `AGENTS.md` or `SOUL.md`, even in Bypass. Auto and Manual also ask before file tools change startup files or when a safety scan is incomplete. A bot can request extra access for a command that needs protected resources such as Git metadata, a local service like Docker, or a process started by an earlier command. This relaxes file and credential protections for that command.
+On the daemon computer, file tools ask each time before changing an instruction file such as `AGENTS.md` or `SOUL.md`, even in Bypass. Auto and Manual also ask before file tools change startup files or when a safety scan is incomplete. A bot can request extra access for a command that needs protected resources such as Git metadata, a Docker or database socket or, on macOS, a process started by an earlier command. This relaxes file and credential protections for that command.
 
 ## Auto
 
@@ -153,7 +153,7 @@ Shell profiles, `~/.gitconfig`, launch agents, autostart entries and systemd use
 
 Ordinary commands in Auto and Manual do not inherit your SSH agent. A command approved to use a Vault SSH key can use its temporary agent without reading the private key. SSH configuration, known hosts, authorized keys and public keys remain readable.
 
-On macOS, ordinary commands cannot use Unix sockets except for DNS and the approved SSH agent. They also cannot stop programs started by an earlier command. On Linux, interactive commands get a private `/run` with access to the DNS configuration and any approved SSH agent. Hexbot also masks existing socket files it can identify when the command starts. Abstract sockets, sockets created later and services listening on network ports can remain reachable. A service that runs commands for you can give a bot access beyond these protections.
+On macOS, ordinary commands cannot use Unix sockets except for DNS and the approved SSH agent. They also cannot stop programs started by an earlier command. On Linux, interactive commands get a private, read-only `/run` with access to the DNS configuration and any approved SSH agent. Drives mounted under `/run/media` remain available with the usual file protections. Hexbot also masks existing socket files it can identify when the command starts. Abstract sockets, sockets created later and services listening on network ports can remain reachable. A service that runs commands for you can give a bot access beyond these protections.
 
 Scheduled scripts must live in the bot scripts folder or workspace and run without provider credentials. A job that watches a URL follows the same network rules as the web tools.
 

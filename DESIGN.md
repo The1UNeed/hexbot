@@ -439,9 +439,10 @@ the same on both apps.
   review can miss harmful actions. Auto and Manual keep OS protections for
   credentials and Git metadata. Ordinary commands do not inherit an SSH
   agent. macOS blocks local service sockets except for DNS and a leased
-  agent. Linux hides host services in `/run` and masks existing filesystem
-  sockets it can identify at launch, except for the leased agent. Abstract
-  sockets and services listening on network ports can remain reachable.
+  agent. Linux keeps drives in `/run/media` available, hides other host
+  services in `/run` and masks existing filesystem sockets it can identify
+  at launch, except for the leased agent. Abstract sockets and services
+  listening on network ports can remain reachable.
   Unattended jobs, delegates and the Python tool keep their workspace
   restrictions.
 - **Connector approvals.** Bots use enabled connectors directly. X search

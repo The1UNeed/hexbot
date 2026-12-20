@@ -409,7 +409,7 @@ export function missingGitReason(missing: {path: string, file: boolean}[], appro
   return `Git is set to load hooks or settings from ${missing.map(m => quote(m.path)).join(', ')}, which ${one ? 'does' : 'do'} not exist yet. The sandbox could keep ${one ? 'it' : 'them'} read-only only by making a whole repository or the workspace read-only, so ${approval.action}. Once ${one ? 'it exists' : 'they exist'} (${create}), ${approval.after}.`;
 }
 export function linkedGitReason(links: string[], approval = COMMAND_APPROVAL): string {
-  return `Git metadata in the workspace is reached through ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) that a command could replace, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
+  return `Git uses ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) to reach metadata, settings or hooks. A command could replace the link, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
 }
 export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links'>, roots: string[], pin = false, local = false): string[] {
   const locked = new Set<string>(), missing: {path: string, file: boolean}[] = [];
@@ -567,29 +567,30 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
-// Keep ordinary files in /tmp writable. Hide the user bus and service sockets
-// in /run, and mask live filesystem sockets elsewhere, including other bots'
-// temporary agents. A shared network namespace can still reach abstract sockets.
+// Removable drives under /run/media keep their host mounts.
+const privateRun = (path: string) => within(path, ['/run']) && !within(path, ['/run/media']);
+// Keep ordinary files in /tmp writable. Mask live filesystem sockets outside
+// the private /run, including other bots' temporary agents. A shared network
+// namespace can still reach abstract sockets.
 function localSockets(args: string[], sshSocket?: string) {
-  args.push('--tmpfs', '/run');
   const lease = sshSocket && realpathSync(sshSocket);
   const dns = existsSync('/etc/resolv.conf') && realpathSync('/etc/resolv.conf');
   for (const path of [dns, lease]) {
-    if (path && path.startsWith('/run/')) args.push('--ro-bind', path, path);
+    if (path && privateRun(path)) args.push('--ro-bind', path, path);
   }
   const sockets = new Set<string>();
   if (process.env.SSH_AUTH_SOCK) sockets.add(process.env.SSH_AUTH_SOCK);
   if (process.platform === 'linux') {
     for (const row of readFileSync('/proc/net/unix', 'utf8').split('\n')) {
       const path = /^(?:\S+\s+){7}(\/.*)$/.exec(row)?.[1];
-      if (path && !path.startsWith('/run/')) sockets.add(path);
+      if (path && !privateRun(path)) sockets.add(path);
     }
   }
   for (const path of sockets) {
     // An entry may belong to another mount namespace or have already closed.
     let real: string;
     try { real = realpathSync(path); } catch { continue; }
-    if (real !== lease && !real.startsWith('/run/') && statSync(real, {throwIfNoEntry:false})?.isSocket())
+    if (real !== lease && !privateRun(real) && statSync(real, {throwIfNoEntry:false})?.isSocket())
       args.push('--ro-bind', '/dev/null', real);
   }
 }
@@ -599,7 +600,12 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   const restricted = workspace !== 'local' && confine;
   // --bind mounts the host nodev. Even an approved ssh-add needs /dev/null.
   const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
-  if (workspace === 'local') args.push('--new-session');
+  if (workspace === 'local') {
+    // Restore drives before applying Git locks and credential masks. Refuse
+    // a hidden working directory instead of letting bwrap fall back to HOME.
+    args.push('--new-session', '--tmpfs', '/run', '--bind-try', '/run/media', '/run/media');
+    if (searchRoots[0]) args.push('--chdir', searchRoots[0]);
+  }
   if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
   if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
     if (!restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
@@ -610,7 +616,9 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   if (scan) {
     if (scan.exhausted) throw new Error(SCAN_REASON);
     if (scan.failure) throw new Error(scanFailureReason(scan));
-    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) args.push('--ro-bind', path, path);
+    for (const path of lockedGit(scan, confine.writable.filter(p => p !== '/tmp'), true, workspace === 'local')) {
+      if (workspace !== 'local' || !privateRun(path)) args.push('--ro-bind', path, path);
+    }
     for (const path of confine.config) if (existsSync(path)) args.push('--ro-bind', path, path);
   }
   // Host binds come before every mask, so a later bind can never uncover one.
@@ -624,6 +632,8 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
     for (const path of scan.secrets) if (existsSync(path)) args.push('--ro-bind', '/dev/null', path);
   }
   for (const path of paths) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
+  // Writes to the private mount would disappear when the command exits.
+  if (workspace === 'local') args.push('--remount-ro', '/run');
   return args;
 }
 // Neither sandbox caps process creation, so a workspace command may start at
