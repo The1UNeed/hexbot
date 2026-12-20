@@ -48,7 +48,10 @@ test('Linux interactive commands protect sibling repositories and absent login f
   t.after(() => rmSync(user, {recursive:true, force:true}));
   const home = join(user, 'daemon'), work = join(user, 'projects/work'), other = join(user, 'projects/other');
   for (const dir of [home, work, join(user, '.config')]) mkdirSync(dir, {recursive:true});
-  gitInit(other);
+  // Husky creates the configured subfolder after dependencies are installed.
+  gitInit(other, [['core.hooksPath', '.husky/_']]);
+  mkdirSync(join(other, '.husky'));
+  mkdirSync(join(other, 'build'));
   writeFileSync(join(work, 'message'), 'fixture');
   // An unnamed destination inside a script must get the same protection.
   writeFileSync(join(work, 'script'), 'cp message ../other/.git/hooks/hidden');
@@ -57,12 +60,13 @@ test('Linux interactive commands protect sibling repositories and absent login f
   t.after(() => { process.env.HOME = previous; });
   const run = (command, fullAccess = false) =>
     execFileSync('/bin/bash', ['-c', isolatedCommand(command, home, [], fullAccess ? undefined : 'local', [work])], {cwd:work, stdio:'pipe'});
-  run('cp message ../note && cp message ../other/report');
-  assert.equal(readFileSync(join(other, 'report'), 'utf8'), 'fixture');
+  run('cp message ../note && cd ../other && cp ../note build/report');
+  assert.equal(readFileSync(join(other, 'build/report'), 'utf8'), 'fixture');
   for (const command of [
     'echo example > ../other/.git/hooks/pre-commit',
     'cp message ../other/report && echo example > ../other/.git/config',
     'cp message ../note && bash script',
+    'mkdir -p ../other/.husky/_',
     'cp message ~/.bash_profile',
     'mkdir -p ~/.config/autostart',
   ]) assert.throws(() => run(command), /Read-only file system/, command);

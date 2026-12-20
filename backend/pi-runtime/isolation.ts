@@ -224,15 +224,15 @@ function unrelatedGitDir(key: string, file: string, gitDir: string, worktree: st
 // paths. worktrees: the folders their repositories belong to. files: targets Git
 // reads as files (includes). links: symbolic links in writable locations on
 // the way to any of them. cause: why Git configuration could not be scanned,
-// when a limit stopped it. sealed: existing child directories to keep read-only
+// when a limit stopped it. sealed: unscanned directories to keep read-only
 // under each additional Linux destination, in parent-first mount order.
 export type WorkspaceScan = {git: string[], secrets: string[], worktrees: string[], files: string[], links: string[], sealed: Map<string, string[]>, exhausted: boolean, failure?: string, cause?: string};
-export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false, shallow: string[] = []): WorkspaceScan {
+export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, local: boolean | 'bubblewrap' = false, destinations: string[] = []): WorkspaceScan {
   requireSupportedExecution();
   let exhausted = false, failure: string | undefined, cause: string | undefined;
   const git = new Set<string>(), secrets = new Set<string>(), worktrees = new Set<string>(), files = new Set<string>(), links = new Set<string>();
   const add = (set: Set<string>, path: string) => { set.add(path); set.add(realRoot(path)); };
-  const allRoots = [...roots, ...shallow];
+  const allRoots = [...roots, ...destinations];
   const scanned = allRoots.flatMap(root => { try { return [realRoot(root)]; } catch { return []; } });
   // A command could replace a writable link and so swap the metadata
   // a later ordinary git command trusts. The path is walked as the kernel walks
@@ -286,7 +286,9 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
         if (!value) continue;
         if (++steps > GIT_CONFIG_STEPS) throw stop(`Git configuration in the workspace has more than ${GIT_CONFIG_STEPS} settings`);
         const hooksPath = key === 'core.hookspath';
+        if (!dirs.length && hooksPath && !isAbsolute(value)) continue;
         const target = pointerTarget(hooksPath ? worktree : dirname(file), value);
+        if (!dirs.length && !within(target, scanned) && !existsSync(target)) continue;
         // Git ignores absent optional user includes. Bubblewrap can't bind
         // a nonexistent external file without creating it on the host.
         if (local === 'bubblewrap' && user && !hooksPath && !within(target, scanned) && !existsSync(target)
@@ -338,15 +340,15 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
   const recordMetadata = (path: string, worktree?: string) => {
     try { metadata(path, worktree); } catch { failure = `Git metadata or hook configuration could not be scanned${cause ? ` because ${cause}` : ''}. Approve this file change only if you trust its destination.`; }
   };
-  const queue: {dir: string, depth: number}[] = [];
-  const sealed = new Map<string, string[]>(shallow.map(dir => [dir, []]));
+  const queue: {dir: string, depth: number, outside?: string}[] = [];
+  const sealed = new Map<string, string[]>(destinations.map(dir => [dir, []]));
   const seen = new Set<string>();
   for (const root of allRoots) {
     if ((root === '/tmp' || root === tmpdir()) && !sealed.has(root)) continue;
     let dir: string;
     try { dir = realRoot(root); } catch { failure = 'The workspace safety scan could not read a directory. Approve this file change only if you trust its destination.'; continue; }
     if (bareRepository(dir)) recordMetadata(dir, dir);
-    queue.push({dir, depth: 0});
+    queue.push({dir, depth: 0, outside: sealed.has(dir) ? dir : undefined});
     // A section can use a subdirectory of a linked worktree as its cwd.
     for (let parent = dir; dirname(parent) !== parent; parent = dirname(parent)) {
       const marker = join(parent, '.git');
@@ -355,7 +357,7 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
   }
   let entriesLeft = limit * WORKSPACE_ENTRIES;
   for (let i = 0; i < queue.length && !exhausted; i++) {
-    const {dir, depth} = queue[i]!;
+    const {dir, depth, outside} = queue[i]!;
     if (seen.has(dir)) continue;
     if (seen.size >= limit) { exhausted = true; break; }
     seen.add(dir);
@@ -374,9 +376,6 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
     entriesLeft -= list.length;
     for (const entry of list.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const path = join(dir, entry.name);
-      // Opening a destination folder must not also open every repository
-      // below it. Its existing children stay read-only unless opened separately.
-      if (entry.isDirectory() && sealed.has(dir)) { sealed.get(dir)!.push(path); continue; }
       if (fold(entry.name) === '.git') recordMetadata(path, dir);
       else if (bareRepository(path)) recordMetadata(path, path);
       else if (secretFileName(entry.name) && !entry.isDirectory()) {
@@ -388,8 +387,20 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
         secrets.add(path);
         try { secrets.add(realRoot(path)); } catch { /* Nothing to read through it. */ }
       }
-      else if (entry.isDirectory() && depth < WORKSPACE_DEPTH && !credentialPolicy.skip.includes(fold(entry.name))) queue.push({dir: path, depth: depth + 1});
+      else if (entry.isDirectory()) {
+        // Scan existing output trees for recursive copies and builds. Keep
+        // skipped subtrees and unrelated shared-temp folders read-only.
+        if ((depth < WORKSPACE_DEPTH || outside) && dir !== '/tmp' && dir !== tmpdir() && !credentialPolicy.skip.includes(fold(entry.name)))
+          queue.push({dir: path, depth: depth + 1, outside});
+        else if (outside) sealed.get(outside)!.push(path);
+      }
     }
+  }
+  // A global absolute hooks folder applies even when no repository was
+  // found here. A relative one only has meaning for a specific worktree.
+  if (local === 'bubblewrap' && !worktrees.size) {
+    try { hooks([], scanned[0] ?? homedir()); }
+    catch { failure = 'Git hook configuration could not be scanned. Approve this file change only if you trust its destination.'; }
   }
   return {git: [...git], secrets: [...secrets], worktrees: [...worktrees], files: [...files], links: [...links], sealed, exhausted, failure, cause};
 }
@@ -418,16 +429,19 @@ export function missingGitReason(missing: {path: string, file: boolean}[], appro
 export function linkedGitReason(links: string[], approval = COMMAND_APPROVAL): string {
   return `Git uses ${links.length === 1 ? 'a symbolic link' : 'symbolic links'} (${links.map(quote).join(', ')}) to reach metadata, settings or hooks. A command could replace the link, so ${approval.action}. Once ${links.length === 1 ? 'it is' : 'they are'} replaced by the folder or file ${links.length === 1 ? 'it points' : 'they point'} to, ${approval.after}.`;
 }
-export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links'>, roots: string[], pin = false, local = false): string[] {
+export function lockedGit(scan: Pick<WorkspaceScan, 'git' | 'worktrees' | 'files' | 'links' | 'sealed'>, workspace: string[], pin = false, local = false): string[] {
   const locked = new Set<string>(), missing: {path: string, file: boolean}[] = [];
   // A local command may write outside the scanned roots. Protect discovered
   // targets there too, without letting a project pin a host or workspace root.
-  const protectedRoots = local ? [...roots, homedir(), realRoot(homedir()), '/tmp', realRoot(tmpdir())] : [];
+  // Additional Linux destinations can pin missing targets in their own
+  // subfolders. They must not exempt Git metadata above a named destination.
+  const roots = [...workspace, ...scan.sealed.keys()];
+  const protectedRoots = local ? [...workspace, homedir(), realRoot(homedir()), '/tmp', realRoot(tmpdir())] : [];
   const external = (path: string) => local && !within(path, roots)
     && !protectedRoots.some(root => within(root, [path]))
     && !within(path, ['/dev', '/proc', '/sys']);
   // Only targets that are themselves locked can hold a pinned folder.
-  const holders = [...roots, ...scan.worktrees], present = scan.git.flatMap(path => {
+  const holders = [...workspace, ...scan.worktrees], present = scan.git.flatMap(path => {
     try { const real = realRoot(path); return existsSync(real) && (within(real, roots) || external(real)) ? [real] : []; } catch { return []; }
   });
   for (const path of scan.git) {
@@ -641,13 +655,18 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', workspace ? '--ro-bind' : '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
   const local = workspace === 'local' && confine && localFolders(command, searchRoots[0] ?? home, confine.writable, [...confine.config, ...denied, ...credentialPolicy.write.fileDeny]);
   const scan = confine && workspaceProtected(searchRoots, WORKSPACE_DIRS, workspace === 'local' && 'bubblewrap', local ? local.extra : []);
+  // A large incidental path (e.g. ls ../dependencies) must still be readable.
+  // Retry once without adding writable destinations. Workspace limits still apply.
+  if (local && local.extra.length && (scan?.exhausted || scan?.failure))
+    return bwrapArguments(home, outputs, workspace, searchRoots, sshSocket);
   if (scan?.exhausted) throw new Error(SCAN_REASON);
   if (scan?.failure) throw new Error(scanFailureReason(scan));
   if (local && scan) {
     // Restore drives before applying Git locks and credential masks. Refuse
     // a hidden working directory instead of letting bwrap fall back to HOME.
     args.push('--new-session', '--tmpfs', '/run', '--ro-bind-try', '/run/media', '/run/media',
-      '--tmpfs', '/run/hexbot-tmp', '--setenv', 'TMPDIR', '/run/hexbot-tmp');
+      '--tmpfs', '/run/hexbot-tmp', '--setenv', 'TMPDIR', '/run/hexbot-tmp',
+      '--setenv', 'XDG_CACHE_HOME', '/run/hexbot-tmp/cache', '--setenv', 'npm_config_cache', '/run/hexbot-tmp/npm');
     if (searchRoots[0]) args.push('--chdir', searchRoots[0]);
     for (const [dir, children] of scan.sealed) {
       args.push('--bind', dir, dir);
@@ -680,6 +699,10 @@ export function bwrapArguments(home: string, outputs: string[] = [], workspace?:
   for (const path of paths) if (existsSync(path)) args.push(...(statSync(path).isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path]));
   // Writes to the private mount would disappear when the command exits.
   if (workspace === 'local') args.push('--remount-ro', '/run');
+  // Pi launches the quoted command as one argument to bash. Leave room
+  // below Linux's 128 KiB single-argument limit for the command itself.
+  if (local && local.extra.length && Buffer.byteLength(args.map(quote).join(' ')) > 64 * 1024)
+    return bwrapArguments(home, outputs, workspace, searchRoots, sshSocket);
   return args;
 }
 // Neither sandbox caps process creation, so a workspace command may start at
