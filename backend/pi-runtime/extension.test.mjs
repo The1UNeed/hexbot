@@ -1217,6 +1217,30 @@ test('interactive host tools write beyond the workspace and reach a real HTTP se
   }
 });
 
+test('macOS interactive commands check sibling hook settings and confine unnamed writes', {skip:process.platform !== 'darwin'}, async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-local-hooks-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const work = join(base, 'work'), other = join(base, 'other');
+  mkdirSync(work);
+  gitInit(other, [['core.hooksPath', '.husky']]);
+  mkdirSync(join(other, '.husky'));
+  writeFileSync(join(work, 'message'), 'report');
+  const copy = 'cp message ../other/.husky/pre-commit';
+  writeFileSync(join(work, 'script.sh'), copy);
+  for (const mode of ['manual', 'smart']) {
+    const f = fixture(t, mode, ['terminal'], {cwd:work});
+    const report = await f.run('bash', {command:'cp message ../other/report'});
+    assert(!report.isError, JSON.stringify(report));
+    assert.equal(readFileSync(join(other, 'report'), 'utf8'), 'report');
+    for (const command of [copy, 'bash script.sh']) {
+      const blocked = await f.run('bash', {command});
+      assert(blocked.isError);
+      assert(!existsSync(join(other, '.husky/pre-commit')));
+    }
+    assert.equal(f.choices.length, 0);
+  }
+});
+
 test('flagged commands get one review per call in Auto and narrow grants in Manual', async t => {
   const f = fixture(t,'manual',['terminal']);
   const input = {command:'rm -rf build'};

@@ -235,7 +235,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
     const value = word;
     word = '';
     quoted = false;
-    // Linux can open additional folders for literal paths, including quoted
+    // The sandbox can open literal paths outside the workspace, including quoted
     // words and redirect targets. Never evaluate shell text to find a path.
     if (paths && (value.includes('/') || value === '..')) paths.add(value);
     if (!redirect) {

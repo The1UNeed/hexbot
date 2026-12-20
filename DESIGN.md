@@ -439,13 +439,15 @@ the same on both apps.
   review can miss harmful actions. Auto and Manual keep OS protections for
   credentials and Git metadata. Ordinary commands do not inherit an SSH
   agent. macOS blocks local service sockets except for DNS and a leased
-  agent. Linux starts with a read-only host. It opens the workspace and
-  output folders, plus the individual folders named by ordinary command
-  paths after checking their Git metadata. For large trees it retries with
+  agent. On macOS and Linux, commands can write in the workspace,
+  output folders and temporary storage. Outside those folders, the
+  sandbox checks Git settings before opening destinations named in the
+  command. macOS can open individual files. Linux opens folders.
+  For large trees the sandbox retries with
   existing subfolders read-only. This retry skips Git settings inside
   those subfolders, so hooks or settings they reference elsewhere can
   remain writable. File tools also check the repository
-  around each named and resolved destination. Parents of protected startup
+  around each named and resolved destination. On Linux, parents of startup
   files stay read-only even when the files are absent. File tools can
   still write ordinary files directly in the user's home folder.
   Linux keeps drives in `/run/media` available, hides other host
