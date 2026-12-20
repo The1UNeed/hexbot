@@ -72,8 +72,14 @@ export async function forwardApp(endpoint: string) {
     const outgoing = forward(req, local)
     if (!outgoing) return
     outgoing.on('response', reply => {
-      local.writeHead(reply.statusCode!, appHeaders(reply))
       reply.on('error', () => local.destroy())
+      try {
+        // An event stream can stay quiet after sending its headers.
+        local.writeHead(reply.statusCode!, appHeaders(reply)).flushHeaders()
+      } catch {
+        local.destroy()
+        return
+      }
       reply.pipe(local)
     })
     req.pipe(outgoing)
