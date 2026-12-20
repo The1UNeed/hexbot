@@ -30,6 +30,7 @@ struct Policy {
     skip: Vec<String>,
     #[serde(rename = "readDeny")]
     read_deny: Vec<String>,
+    instructions: Vec<String>,
     write: WritePolicy,
     environment: Vec<String>,
     #[cfg(windows)]
@@ -53,6 +54,17 @@ fn policy() -> &'static Policy {
             .expect("credential policy")
     })
 }
+pub(crate) fn instruction_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            policy()
+                .instructions
+                .iter()
+                .any(|file| name.eq_ignore_ascii_case(file))
+        })
+}
+
 type Patterns = (
     regex::Regex,
     regex::Regex,

@@ -83,12 +83,15 @@ The app follows the track it was installed from; switch in Settings, Updates.
   once in Settings, Plugins and given to the bots you choose. A bot can ask to
   install one; that always asks you.
 - **Tools with approvals.** Bots can run commands, browse, and edit files.
-  In **Auto mode**, the default, they work freely inside the workspace
-  behind an OS sandbox; steps outside it get a check by the bot's model, and
-  risky or unreviewable steps ask once. The check is the model's judgment,
-  not a sandbox. Without OS isolation, shell commands require user approval
-  even when requesting full access. Manual asks
-  before every change; Bypass asks nothing. Git metadata is read-only and
+  In chats and rooms, ordinary commands on the daemon computer can use
+  the internet and write outside the workspace. **Auto** (the default)
+  reviews flagged commands and asks when a step is risky or uncertain.
+  **Manual** asks you directly about flagged steps. **Bypass** removes
+  the sandbox and routine prompts. Hexbot blocks recognized commands to
+  wipe a disk or restart the computer in all three modes. Detection can
+  miss dangerous actions. Without OS isolation, Auto and Manual require
+  user approval for shell commands even when requesting full access.
+  With isolation, Git metadata is read-only and
   project secrets and browser stores are hidden within the platform limits in
   `DESIGN.md`. Linux scans existing repositories
   through three nested folders and skips dependency/runtime folders. Only Linux

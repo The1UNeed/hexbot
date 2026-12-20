@@ -791,7 +791,7 @@ pub fn prompt_block(list: &Value) -> String {
                     .to_owned()
             }
             Some("host") => {
-                "The computer Hexbot runs on. Its terminal is sandboxed as your approval mode says; when a command needs the internet or writes outside the workspace, set full_access with a short reason on the first try instead of failing in the sandbox first. The user allows each app on its desktop the first time."
+                "The computer Hexbot runs on. In chats and rooms, ordinary commands can use the internet and write outside the workspace. Only request full_access for protected files or Git metadata. Unattended work stays in the workspace without internet access. The user allows each app on its desktop the first time."
                     .to_owned()
             }
             _ => format!(

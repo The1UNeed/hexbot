@@ -38,7 +38,7 @@ function fixture(t, mode = 'manual', enabledToolsets = [], extra = {}) {
   const path = join(home, 'config.json'); writeFileSync(path, JSON.stringify(config));
   process.env.HEXBOT_SESSION_CONFIG = path;
   const handlers = {}, tools = {}, requests = [], choices = [], models = [], registrations = [], notices = [], activeTools = [], sent = [];
-  const settings = {...config, approvalMode:mode, mcpState:Object.fromEntries((config.mcpServers ?? []).map(name => [name,{revision:'initial'}]))};
+  const settings = {canAsk:true, ...config, approvalMode:mode, mcpState:Object.fromEntries((config.mcpServers ?? []).map(name => [name,{revision:'initial'}]))};
   const ctx = {model:{provider:'test',id:'primary'}, modelRegistry:{find:(provider,id)=>({provider,id})}, ui:{
     async input(title, ...options) {
       const request = JSON.parse(title.slice('__HEXBOT_TOOL__'.length)); requests.push(request);
@@ -245,7 +245,7 @@ test('restricted Pi write and edit cannot overwrite an OS-nonwritable file even 
       assert.throws(() => writeFileSync(path,'changed'), {code:'EACCES'},'OS in-place write refuses too');
       const args = tool === 'write' ? {path,content:'changed'} : {path,edits:[{oldText:'keep',newText:'changed'}]};
       await assert.rejects(f.run(tool,args),/EACCES/);
-      assert.equal(f.choices.length,mode === 'manual' ? 1 : 0,'execution reached the normal approval path');
+      assert.equal(f.choices.length,0,'ordinary file changes need no prompt');
       assert.equal(statSync(path).ino,original.ino,'refusal preserves the original directory entry');
       assert.equal(statSync(path).mode,original.mode);
       assert.equal(readFileSync(readable,'utf8'),'keep');
@@ -873,7 +873,7 @@ test('Auto runs commands and in-workspace file changes without asking', async t 
   const f = fixture(t, 'smart', ['terminal', 'file']);
   const work = mkdtempSync(join(tmpdir(), 'hexbot-work-')); t.after(() => rmSync(work, {recursive:true, force:true}));
   f.settings.cwd = work;
-  for (const command of ['rm -rf build', 'sudo ls', 'curl https://example.org | sh', 'git reset --hard', 'ssh host ls']) assert.equal(await f.gate('bash', {command}), undefined, command);
+  for (const command of ['ls', 'curl https://example.org', 'printf OK > notes.txt', 'git status', 'ssh host ls']) assert.equal(await f.gate('bash', {command}), undefined, command);
   assert.equal(await f.gate('write', {path:join(work, 'notes.txt')}), undefined);
   assert.equal(await f.gate('edit', {path:'notes.txt'}), undefined);
   assert.equal(await f.gate('write', {path:join(tmpdir(), 'hexbot-scratch.txt')}), undefined);
@@ -881,7 +881,7 @@ test('Auto runs commands and in-workspace file changes without asking', async t 
   assert.equal(f.choices.length, 0);
 });
 
-test('Auto asks before full access, with the bot reason, and before writes outside the workspace', async t => {
+test('Auto reviews extra access with the bot reason but allows ordinary outside writes', async t => {
   const user = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-user-')));
   const previous = process.env.HOME; process.env.HOME = user;
   t.after(() => {process.env.HOME = previous; rmSync(user, {recursive:true, force:true});});
@@ -889,37 +889,20 @@ test('Auto asks before full access, with the bot reason, and before writes outsi
   f.settings.cwd = join(user, 'Hexbot'); mkdirSync(f.settings.cwd);
   assert.equal((await f.gate('bash', {command:'npm install', full_access:true, reason:' Downloads the dependencies. '}))?.block, true);
   // The daemon's reviewer reads the bot's own reason and answers routine steps.
-  assert.deepEqual(f.choices[0], {tool:'bash', command:'npm install', reason:'Run outside the sandbox, with internet access and writes outside the workspace. Downloads the dependencies.',
+  assert.deepEqual(f.choices[0], {tool:'bash', command:'npm install', reason:'Run with fewer file and credential protections. Downloads the dependencies.',
     review:true, input:{command:'npm install', full_access:true, reason:' Downloads the dependencies. '}, cwd:f.settings.cwd, model:{provider:'test', model:'primary'}, options:['once', 'session', 'deny']});
-  // The temp folders are part of the workspace; /usr/local is not.
-  assert.equal(await f.gate('write', {path:join(user, 'scratch.txt')}), undefined);
-  assert.equal((await f.gate('write', {path:'/usr/local/hexbot-elsewhere.txt'}))?.block, true);
-  assert.match(f.choices[1].reason, /outside the workspace/);
-  assert.equal(f.choices[1].command, '/usr/local/hexbot-elsewhere.txt');
-  assert.equal(f.choices[1].review, true);
-  assert.equal(f.choices[1].overwrites, false);
-  // A workspace that holds shell profiles still asks before changing them.
-  f.settings.cwd = user;
-  assert.equal(await f.gate('write', {path:join(user, 'notes.txt')}), undefined);
-  assert.equal((await f.gate('write', {path:join(user, '.zshrc')}))?.block, true);
-  assert.match(f.choices[2].reason, /shell profile/);
-  // Host configuration always reaches the user.
-  assert.equal(f.choices[2].review, undefined);
-  assert.equal(f.choices.length, 3);
-  // A section answer to a reviewed step is not remembered, and never covers shell profiles.
-  f.settings.cwd = join(user, 'Hexbot');
-  f.ctx.choice = 'session';
   assert.equal(await f.gate('write', {path:'/usr/local/hexbot-elsewhere.txt'}), undefined);
-  f.ctx.choice = 'deny';
-  assert.equal((await f.gate('write', {path:'/usr/local/hexbot-other.txt'}))?.block, true);
+  assert.equal(f.choices.length, 1);
+  f.settings.cwd = user;
   assert.equal((await f.gate('write', {path:join(user, '.zshrc')}))?.block, true);
-  assert.equal(f.choices.length, 6);
+  assert.match(f.choices[1].reason, /shell profile/);
+  assert.equal(f.choices[1].review, undefined);
   // After the primary model fails, the reviewer uses the fallback Pi switched to.
   f.settings.fallback = {provider:'test', model:'fallback'};
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
-  assert.equal((await f.gate('write', {path:'/usr/local/hexbot-other.txt'}))?.block, true);
-  assert.deepEqual(f.choices[6].model, {provider:'test', model:'fallback'});
+  assert.equal((await f.gate('bash', {command:'rm -rf build'}))?.block, true);
+  assert.deepEqual(f.choices[2].model, {provider:'test', model:'fallback'});
 });
 
 test('connector reads run in every mode; changes run in Bypass, are reviewed in Auto and ask in Manual', async t => {
@@ -1048,11 +1031,11 @@ test('Auto reviews every step outside the sandbox, whatever was allowed before',
   assert.equal(await f.gate('bash', {command:'make', full_access:true}), undefined);
   assert.equal(f.choices.length, 1);
   f.settings.approvalMode = 'smart';
-  assert.equal(await f.gate('bash', {command:'rm -rf ~', full_access:true}), undefined);
+  assert.equal(await f.gate('bash', {command:'rm -rf build', full_access:true}), undefined);
   assert.equal(f.choices.length, 2);
   assert.equal(f.choices[1].review, true);
   // Nor does a session answer to a reviewed step.
-  assert.equal(await f.gate('bash', {command:'rm -rf ~', full_access:true}), undefined);
+  assert.equal(await f.gate('bash', {command:'rm -rf build', full_access:true}), undefined);
   assert.equal(f.choices.length, 3);
   // Leaving Auto while the reviewer runs stops the step.
   const select = f.ctx.ui.select;
@@ -1090,12 +1073,12 @@ test('a reviewed command cannot run in a working directory changed during review
   assert.match(JSON.stringify(result), new RegExp(second));
 });
 
-test('a reviewed file create cannot turn into an overwrite before execution', async t => {
+test('a protected file create cannot turn into an overwrite before execution', async t => {
   const f = fixture(t, 'smart', ['file']);
   const outside = realpathSync(mkdtempSync('/var/tmp/hexbot-reviewed-write-'));
   t.after(() => rmSync(outside, {recursive:true, force:true}));
   f.settings.cwd = join(outside, 'workspace'); mkdirSync(f.settings.cwd);
-  const path = join(outside, 'report.txt');
+  const path = join(outside, 'AGENTS.md');
   const select = f.ctx.ui.select;
   f.ctx.choice = 'once';
   f.ctx.ui.select = async (title, options) => {
@@ -1104,19 +1087,19 @@ test('a reviewed file create cannot turn into an overwrite before execution', as
     return choice;
   };
   await assert.rejects(f.run('write', {path, content:'replacement'}), /file changed after it was reviewed/);
-  assert.equal(f.choices[0].review, true);
-  assert.equal(f.choices[0].overwrites, false);
+  assert.equal(f.choices[0].review, undefined);
+  assert.deepEqual(f.choices[0].options, ['once','deny']);
   assert.equal(readFileSync(path, 'utf8'), 'owner data');
 });
 
-test('a reviewed file write retains its resolved destination when a link changes during review', async t => {
+test('a protected file write retains its resolved destination when a link changes during review', async t => {
   const f = fixture(t, 'smart', ['file']);
   const outside = realpathSync(mkdtempSync('/var/tmp/hexbot-reviewed-target-'));
   t.after(() => rmSync(outside, {recursive:true, force:true}));
   f.settings.cwd = join(outside, 'workspace'); mkdirSync(f.settings.cwd);
   const first = join(outside, 'first.txt'), second = join(outside, 'second.txt');
   writeFileSync(first, 'first owner data'); writeFileSync(second, 'second owner data');
-  const link = join(f.settings.cwd, 'report.txt'); symlinkSync(first, link);
+  const link = join(f.settings.cwd, 'AGENTS.md'); symlinkSync(first, link);
   const select = f.ctx.ui.select;
   f.ctx.choice = 'once';
   f.ctx.ui.select = async (title, options) => {
@@ -1124,23 +1107,24 @@ test('a reviewed file write retains its resolved destination when a link changes
     rmSync(link); symlinkSync(second, link);
     return choice;
   };
-  await assert.rejects(f.run('write', {path:'report.txt', content:'replacement'}), /file changed after it was checked/);
-  assert.equal(f.choices[0].review, true);
+  await assert.rejects(f.run('write', {path:'AGENTS.md', content:'replacement'}), /file changed after it was checked/);
+  assert.equal(f.choices[0].review, undefined);
   assert.equal(f.choices[0].command, first);
-  assert.equal(f.choices[0].overwrites, true);
+  assert.deepEqual(f.choices[0].options, ['once','deny']);
   assert.equal(readFileSync(first, 'utf8'), 'first owner data');
   assert.equal(readFileSync(second, 'utf8'), 'second owner data');
 });
 
-test('Manual asks before every file change and full access, not before reads or sandboxed commands', async t => {
+test('Manual prompts on flagged commands and explicit full access, not routine writes', async t => {
   const f = fixture(t, 'manual', ['terminal', 'file']);
   const work = mkdtempSync(join(tmpdir(), 'hexbot-work-')); t.after(() => rmSync(work, {recursive:true, force:true}));
   f.settings.cwd = work;
   assert.equal(await f.gate('bash', {command:'ls'}), undefined);
   assert.equal(await f.gate('read', {path:'notes.txt'}), undefined);
   assert.equal(await f.gate('grep', {path:'.', pattern:'x'}), undefined);
-  assert.equal((await f.gate('write', {path:join(work, 'notes.txt')}))?.block, true);
-  assert.match(f.choices[0].reason, /Manual mode asks/);
+  assert.equal(await f.gate('write', {path:join(work, 'notes.txt')}), undefined);
+  assert.equal((await f.gate('bash', {command:'python3 -c "print(42)"'}))?.block, true);
+  assert.match(f.choices[0].reason, /inline code/);
   assert.equal((await f.gate('bash', {command:'make', full_access:true}))?.block, true);
   assert.match(f.choices[1].reason, /No reason given/);
   // Manual never hands a step to Auto's reviewer.
@@ -1163,7 +1147,7 @@ test('allowing for the section covers later requests of the same kind only', asy
   assert.deepEqual(f.choices.map(choice => choice.tool), ['bash', 'browser_console']);
 });
 
-test('Bypass is plain Pi: no prompts, credential checks or sandbox', async t => {
+test('Bypass skips routine prompts and the sandbox', async t => {
   const f = fixture(t, 'off', ['terminal', 'file']);
   writeFileSync(join(f.home, '.env'), 'KEY=bypass-secret');
   for (const [tool, input] of [['read', {path:join(f.home, '.env')}], ['write', {path:join(f.home, 'config.yaml')}], ['bash', {command:'rm -rf build', full_access:true}], ['browser_console', {expression:'1'}]]) {
@@ -1172,13 +1156,13 @@ test('Bypass is plain Pi: no prompts, credential checks or sandbox', async t => 
   assert.match(JSON.stringify(await f.run('read', {path:join(f.home, '.env')})), /bypass-secret/);
   const previous = process.env.HEXBOT_TEST_VALUE; process.env.HEXBOT_TEST_VALUE = 'inherited';
   t.after(() => {if (previous === undefined) delete process.env.HEXBOT_TEST_VALUE; else process.env.HEXBOT_TEST_VALUE = previous;});
-  await f.gate('bash', {command:'env'}, 'plain');
+  await f.gate('bash', {command:'echo "$HEXBOT_TEST_VALUE"; cat .env'}, 'plain');
   const result = JSON.stringify(await f.tools.bash.execute('plain', {command:'echo "$HEXBOT_TEST_VALUE"; cat .env'}));
   assert.match(result, /inherited/); assert.match(result, /bypass-secret/);
   assert.equal(f.choices.length, 0);
 });
 
-test('failed bash results keep the exit code and add a hint only inside the sandbox', async t => {
+test('failed interactive commands keep the exit code without an obsolete network hint', async t => {
   const f = fixture(t, 'manual', ['terminal']);
   const input = {command:'echo failed; exit 7'};
   for (const mode of ['manual', 'smart', 'off']) {
@@ -1189,8 +1173,7 @@ test('failed bash results keep the exit code and add a hint only inside the sand
     assert.equal(result.structuredContent.output.trim(), 'failed');
     const text = result.content.map(item => item.text).join('\n');
     assert.match(text, /Command exited with code 7/);
-    if (mode === 'off') assert.doesNotMatch(text, /run it again with full_access/);
-    else assert.match(text, /run it again with full_access/);
+    assert.doesNotMatch(text, /run it again with full_access/);
   }
   f.settings.approvalMode = 'manual';
   f.ctx.choice = 'once';
@@ -1200,30 +1183,85 @@ test('failed bash results keep the exit code and add a hint only inside the sand
   assert.doesNotMatch(JSON.stringify(result), /run it again with full_access/);
 });
 
-test('the sandbox follows the mode, and an approved full_access command leaves it', {skip: process.platform !== 'darwin'}, async t => {
-  const f = fixture(t, 'manual', ['terminal']);
-  const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-work-'))); t.after(() => rmSync(work, {recursive:true, force:true}));
-  f.settings.cwd = work;
-  let calls = 0;
-  const run = async (input, choice = 'deny') => {
-    f.ctx.choice = choice;
-    const id = `run-${++calls}`;
-    const denied = await f.gate('bash', input, id);
-    if (denied) return denied.reason;
-    try { return JSON.stringify(await f.tools.bash.execute(id, input)); } catch (error) { return error.message; }
-  };
-  assert.match(await run({command:'echo x > note.txt'}), /read-only sandbox, without internet access\. If it failed for that reason, run it again with full_access/);
-  assert.match(await run({command:'echo x > note.txt && echo wrote', full_access:true, reason:'Saves the note.'}, 'once'), /wrote/);
-  assert.match(await run({command:'echo x > note.txt', full_access:true, reason:'Saves the note.'}), /denied/);
+test('interactive host tools write beyond the workspace and reach a real HTTP server', {skip:process.platform !== 'darwin'}, async t => {
+  const base = realpathSync(mkdtempSync('/var/tmp/hexbot-local-'));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const work = join(base, 'work'); mkdirSync(work);
+  const server = createServer(socket => socket.once('data', () => socket.end('HTTP/1.0 200 OK\r\n\r\nconnected'))).listen(0,'127.0.0.1');
+  await once(server,'listening'); t.after(() => server.close());
+  const command = `curl -fsS --max-time 3 http://127.0.0.1:${server.address().port}/ > ../network.txt`;
+  for (const mode of ['manual', 'smart', 'off']) {
+    const f = fixture(t, mode, ['terminal','file'], {cwd:work});
+    await f.run('write', {path:'../file.txt', content:mode});
+    assert.equal(readFileSync(join(base,'file.txt'),'utf8'),mode);
+    const result = await f.run('bash',{command});
+    assert(!result.isError,JSON.stringify(result));
+    assert.equal(readFileSync(join(base,'network.txt'),'utf8'),'connected');
+    unlinkSync(join(base,'network.txt'));
+    assert.equal(f.choices.length,0);
+    if (mode === 'off') continue;
+    writeFileSync(join(work,'.env'),'hidden-marker');
+    const hidden = await f.run('bash',{command:'cat .env'});
+    assert(hidden.isError);
+    assert.doesNotMatch(JSON.stringify(hidden), /hidden-marker/);
+    f.settings.canAsk = false;
+    const confined = await f.run('bash',{command});
+    assert(confined.isError);
+    assert(!existsSync(join(base,'network.txt')));
+  }
+});
+
+test('flagged commands get one review per call in Auto and narrow grants in Manual', async t => {
+  const f = fixture(t,'manual',['terminal']);
+  const input = {command:'rm -rf build'};
+  f.ctx.choice = 'session';
+  assert.equal(await f.gate('bash',input), undefined);
+  f.ctx.choice = 'deny';
+  assert.equal(await f.gate('bash',input), undefined);
+  assert.equal((await f.gate('bash',{command:'rm -rf other'})).block,true);
   f.settings.approvalMode = 'smart';
-  assert.match(await run({command:'echo y > note.txt && echo wrote'}), /wrote/);
-  const server = createServer(socket => socket.end()).listen(0, '127.0.0.1');
-  await once(server, 'listening'); t.after(() => server.close());
-  const connect = `exec 3<>/dev/tcp/127.0.0.1/${server.address().port} && echo connected`;
-  assert.match(await run({command:connect}), new RegExp(`writes only in ${work}`));
-  assert.match(await run({command:connect, full_access:true, reason:'Talks to the local server.'}, 'once'), /connected/);
+  for (let i=0; i<2; i++) assert.equal((await f.gate('bash',input)).block,true);
+  assert.deepEqual(f.choices.map(c => !!c.review),[false,false,true,true]);
+  assert.deepEqual(f.choices.at(-1).input,input);
   f.settings.approvalMode = 'off';
-  assert.match(await run({command:connect}), /connected/);
+  assert.equal(await f.gate('bash',input),undefined);
+  assert.equal(f.choices.length,4);
+});
+
+test('Bypass runs an ordinary executable but stops a shutdown stand-in before launch', async t => {
+  const f = fixture(t, 'off', ['terminal']);
+  const marker = join(f.home, 'started');
+  const script = join(f.home, 'harmless');
+  writeFileSync(script, '#!/bin/sh\nprintf started > started\n', {mode:0o755});
+  await f.run('bash', {command:'./harmless'});
+  assert.equal(readFileSync(marker, 'utf8'), 'started');
+  unlinkSync(marker);
+  renameSync(script, join(f.home, 'shutdown'));
+  const result = await f.run('bash', {command:'./shutdown'});
+  assert.equal(result.block, true);
+  assert(!existsSync(marker));
+  assert.equal(f.choices.length, 0);
+});
+
+test('host hard blocks precede approvals and Bypass in direct, user and nested commands', async t => {
+  for (const mode of ['manual','smart','off']) {
+    const f = fixture(t, mode, ['terminal','file']);
+    f.ctx.choice = 'session';
+    const command = 'shutdown -h now';
+    assert.equal((await f.gate('bash',{command, full_access:true})).block,true);
+    assert.equal((await f.handlers.user_bash({command},f.ctx)).result.exitCode,1);
+    assert.equal((await f.handlers.tool_call({toolName:'bash',input:{command},parentToolCallId:'code'},f.ctx)).block,true);
+    assert.equal(f.choices.length,0);
+    await assert.rejects(f.swap('bash',{command:'true'},{command:'echo changed'}),/command or access level changed/);
+    f.settings.cwd = realpathSync(mkdtempSync(join(tmpdir(),'hexbot-instruction-')));
+    t.after(()=>rmSync(f.settings.cwd,{recursive:true,force:true}));
+    f.ctx.choice = 'deny';
+    for (const path of ['AGENTS.md','SOUL.md']) {
+      assert.equal((await f.gate('write',{path})).block,true);
+      assert.deepEqual(f.choices.at(-1).options,['once','deny']);
+      assert.equal(f.choices.at(-1).review,undefined);
+    }
+  }
 });
 
 test('without an OS sandbox every shell command asks in Manual and Auto', async t => {
@@ -1485,7 +1523,7 @@ test('nested codemode calls use the same gate and execution id as direct calls',
   assert.equal(await f.handlers.tool_call(event, f.ctx), undefined);
   assert.match(JSON.stringify(await f.tools.bash.execute('c1/1', event.input)), /nested/);
   f.ctx.choice = 'deny';
-  assert.equal((await f.handlers.tool_call({...event,toolName:'write',toolCallId:'c1/2',input:{path:'/usr/local/hexbot-nested.txt',content:'x'}},f.ctx)).block, true);
+  assert.equal((await f.handlers.tool_call({...event,toolName:'write',toolCallId:'c1/2',input:{path:'/usr/local/AGENTS.md',content:'x'}},f.ctx)).block, true);
 });
 
 
@@ -1614,7 +1652,9 @@ test('a job capped at Auto protects memory and soul even with frozen Bypass', {s
       assert.match(denied.reason, /protected/);
     }
     const result = await f.run('bash', {command:`printf Changed > '${path}'`});
-    assert.equal(result.isError, true);
+    // The instruction-file check can refuse before the sandbox runs.
+    if (file.endsWith('SOUL.md')) assert.match(result.reason, /needs approval/);
+    else assert.equal(result.isError, true);
     assert.equal(readFileSync(path, 'utf8'), 'Original');
   }
 });
@@ -1647,7 +1687,7 @@ test('an exhausted safety scan blocks the command and requires an approved full-
   assert.equal(f.choices.length, 0);
   f.ctx.choice = 'once';
   assert.equal(await f.gate('bash', {command:'echo harmless', full_access:true, reason:'The safety scan exceeded its budget.'}), undefined);
-  assert.match(f.choices[0].reason, /outside the sandbox/);
+  assert.match(f.choices[0].reason, /fewer file and credential protections/);
 });
 
 test('file tools ask and can write and edit when a workspace scan is incomplete', async t => {
@@ -1691,16 +1731,12 @@ test('an incomplete scan asks once per file change and never widens a section ap
   assert.equal((await f.gate('write', {path:join(homedir(), '.zshrc'), content:'x'})).block, true);
   assert.match(f.choices.at(-1).reason, /shell profile.*directory budget/);
   assert.equal((await f.gate('write', {path:join(homedir(), 'hexbot-outside-' + process.pid), content:'x'})).block, true);
-  assert.match(f.choices.at(-1).reason, /outside the workspace.*directory budget/);
-  // With a complete scan the change goes to Auto's reviewer again, one at a time.
+  assert.match(f.choices.at(-1).reason, /directory budget/);
+  // Ordinary writes are free again when the scan completes.
   for (let i = 0; i < 1001; i++) rmSync(join(work, String(i)), {recursive:true});
-  f.ctx.choice = 'session';
-  assert.equal(await f.gate('write', {path:join(homedir(), 'hexbot-outside-test-1.txt'), content:'x'}), undefined);
-  assert.deepEqual(f.choices.at(-1).options, ['once', 'session', 'deny']);
-  assert.equal(f.choices.at(-1).review, true);
   const asked = f.choices.length;
-  assert.equal(await f.gate('write', {path:join(homedir(), 'hexbot-outside-test-2.txt'), content:'x'}), undefined);
-  assert.equal(f.choices.length, asked + 1);
+  assert.equal(await f.gate('write', {path:join(homedir(), 'hexbot-outside-test.txt'), content:'x'}), undefined);
+  assert.equal(f.choices.length, asked);
 });
 
 test('on Linux a command asks when a missing Git target would pin a repository or Git is reached through a link', async t => {

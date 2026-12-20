@@ -1,4 +1,4 @@
-import { USAGE_DOCS_URL } from '@hermes/shared'
+import { APPROVAL_HELP, USAGE_DOCS_URL } from '@hermes/shared'
 import * as Clipboard from 'expo-clipboard'
 import * as WebBrowser from 'expo-web-browser'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -216,19 +216,16 @@ const modes = [
 ]
 const modeHelp: Record<string, string> = {
   inherit: 'Uses the approval setting of this daemon.',
-  smart:
-    'Works freely in this computer’s workspace and on the bots’ computer. On this computer, steps outside the workspace sandbox are checked by a model; only risky ones ask first.',
-  manual: 'Reads freely. Every file change and command asks first.',
-  off: 'No prompts and no sandbox.'
+  ...APPROVAL_HELP
 }
 /** What each tool lets a bot do, as the web app words it. */
 const TOOLS: { key: string; label: string; description: string }[] = [
   {
     key: 'terminal',
     label: 'Terminal',
-    description: 'Run commands on the computers it may use. On the computer Hexbot runs on they run in a sandbox, and leaving it is checked first, except in Bypass. If Hexbot runs on Windows, commands on that computer run only in Bypass.'
+    description: 'Run commands on allowed computers. On the daemon computer, bots can use the internet and change files outside the workspace. Windows requires Bypass.'
   },
-  { key: 'files', label: 'Files', description: 'Read, write and search files in the workspace.' },
+  { key: 'files', label: 'Files', description: 'Read, write and search files on the daemon computer, including outside the workspace.' },
   { key: 'vision', label: 'Vision', description: 'Look at images you attach.' },
   {
     key: 'voice',
@@ -740,7 +737,7 @@ function Computers({
                 title={`${host.name}, where Hexbot runs`}
                 footer={
                   host.terminal.sandboxed
-                    ? 'The computer Hexbot runs on. Commands run in the sandbox in Auto and Manual.'
+                    ? 'The computer Hexbot runs on. Commands can use the internet and change files outside the workspace.'
                     : 'The computer Hexbot runs on. Hexbot has no sandbox on Windows yet, so its terminal works only in Bypass, and Computer Use and Vault fills are unavailable there.'
                 }
               >
@@ -1778,7 +1775,7 @@ export function Management({
                   'review_model',
                   'Review model for Auto',
                   false,
-                  "Reviews each step outside the sandbox. Empty uses each bot's own model."
+                  "Reviews flagged actions. Empty uses each bot's own model."
                 )
               : null}
           </Group>
@@ -1847,7 +1844,7 @@ export function Management({
                   'review_model',
                   'Review model for Auto',
                   false,
-                  "Reviews each step outside the sandbox. Empty uses each bot's own model."
+                  "Reviews flagged actions. Empty uses each bot's own model."
                 )
               : null}
           </Group>

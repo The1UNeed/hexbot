@@ -429,13 +429,16 @@ the same on both apps.
 ## 6. Security and privacy
 
 - **Approval modes:** Auto (default, `smart`), Manual, Bypass (`off`), per
-  bot and per room. The operating system's sandbox is the boundary, not
-  pattern matching. In Auto, shell commands on this computer run sandboxed
-  with no network and writes only inside the workspace; a step outside it
-  is reviewed by a model first, and risky or unreviewable steps ask the
-  user. That review is a judgment, not containment: the text it judges can
-  carry injected instructions. Manual asks for every such step. Bypass has
-  no sandbox and no prompts.
+  bot and per room. On the daemon computer, chats and rooms can write
+  ordinary files outside the workspace and use the network in all modes.
+  Check local commands for dangerous operations before running them.
+  Auto has a model review flagged steps and asks on risk or uncertainty.
+  Manual asks the owner directly. Bypass skips ordinary checks and removes
+  the OS sandbox. All modes block recognized catastrophic commands and ask
+  before file tools change agent instructions. Command detection and model
+  review can miss harmful actions. Auto and Manual keep OS protections for
+  credentials and Git metadata. Unattended jobs, delegates and the Python
+  tool keep their workspace restrictions.
 - **Connector approvals.** Bots use enabled connectors directly. X search
   and Notion reads need no card. Auto routes Notion searches and
   queries through the read tool even when a bot calls the write tool.

@@ -7161,13 +7161,13 @@ async fn native_approval_parent_swap_never_writes_managed_runtime() {
         fs::create_dir_all(&parent).unwrap();
         let managed = home.path().join("runtime/native/build");
         fs::create_dir_all(&managed).unwrap();
-        fs::write(managed.join("hexbot.exe"), "keep").unwrap();
+        fs::write(managed.join("AGENTS.md"), "keep").unwrap();
         if tool == "patch" {
-            fs::write(parent.join("hexbot.exe"), "keep").unwrap();
+            fs::write(parent.join("AGENTS.md"), "keep").unwrap();
         }
         let mut events = hub.subscribe();
         let task = tokio::spawn(async move {
-            bridge(tool.into(), json!({"path":parent.join("hexbot.exe"),"content":"changed","old_string":"keep","new_string":"changed"})).await
+            bridge(tool.into(), json!({"path":parent.join("AGENTS.md"),"content":"changed","old_string":"keep","new_string":"changed"})).await
         });
         let payload = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -7181,7 +7181,7 @@ async fn native_approval_parent_swap_never_writes_managed_runtime() {
         .unwrap();
         let parent = artifacts.join("destination");
         if tool == "patch" {
-            fs::remove_file(parent.join("hexbot.exe")).unwrap();
+            fs::remove_file(parent.join("AGENTS.md")).unwrap();
         }
         fs::remove_dir(&parent).unwrap();
         std::os::unix::fs::symlink(&managed, &parent).unwrap();
@@ -7197,7 +7197,7 @@ async fn native_approval_parent_swap_never_writes_managed_runtime() {
         let error = task.await.unwrap().unwrap_err();
         assert_eq!(error.code, 4302);
         assert_eq!(
-            fs::read_to_string(managed.join("hexbot.exe")).unwrap(),
+            fs::read_to_string(managed.join("AGENTS.md")).unwrap(),
             "keep"
         );
         runtime.shutdown().await;

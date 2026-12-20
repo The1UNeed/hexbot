@@ -52,7 +52,7 @@ async function connectedPi(t) {
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(() => {server.closeAllConnections(); server.close();});
   writeFileSync(join(agent,'models.json'), JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,api:'openai-completions',apiKey:'test',models:[{id:'test',name:'Test',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:32000,maxTokens:4096}]}}}));
-  const config = {home,cwd,provider:'fixture',model:'test',prompt:'Frozen connected tools: mcp__fixture',tools:[{name:'hexbot_mail',description:'Email',parameters:{type:'object',properties:{action:{type:'string'}}}}],enabledToolsets:['terminal','file'],mcpServers:['fixture'],approvalMode:'smart',mcpState:{fixture:{revision:'initial'}}};
+  const config = {home,cwd,canAsk:true,provider:'fixture',model:'test',prompt:'Frozen connected tools: mcp__fixture',tools:[{name:'hexbot_mail',description:'Email',parameters:{type:'object',properties:{action:{type:'string'}}}}],enabledToolsets:['terminal','file'],mcpServers:['fixture'],approvalMode:'smart',mcpState:{fixture:{revision:'initial'}}};
   const configPath = join(home,'config.json'), session = join(home,'conversation.jsonl');
   writeFileSync(configPath, JSON.stringify(config));
   const secret = '!echo secret-$HOME-${KEY}';
@@ -96,8 +96,8 @@ async function connectedPi(t) {
   assert.deepEqual(JSON.parse(readFileSync(join(dir,'child.json'))), {cwd:serverCwd,token:secret,unrelated:null});
   assert.equal(existsSync(marker), false);
   choice = 'once';
-  script = 'text(await tools.bash({command:"echo nested",full_access:true})); text(await tools.write({path:"/usr/local/hexbot-never-written.txt",content:"x"}));';
-  // Approve bash, deny the outside write.
+  script = 'text(await tools.bash({command:"echo nested",full_access:true})); text(await tools.write({path:"AGENTS.md",content:"x"}));';
+  // Approve bash, deny the instruction file write.
   config.approvalMode = 'manual';
   const originalPush = approvals.push.bind(approvals);
   approvals.push = value => {if (value.tool === 'write') choice = 'deny';return originalPush(value);};

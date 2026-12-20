@@ -1450,7 +1450,7 @@ export function ApprovalsSettings(): React.JSX.Element {
       {info && info.approvals !== 'sandbox' ? (
         <Notice role="status">
           This daemon is older than the app and still uses its previous approval rules. Update the
-          daemon to get the sandbox these modes describe.
+          daemon to use the modes described here.
         </Notice>
       ) : null}
       {info?.approvals === 'sandbox' && info.sandbox === null ? (
@@ -1477,7 +1477,7 @@ export function ApprovalsSettings(): React.JSX.Element {
         {/* A daemon from before the review model has no such setting. */}
         {settings && 'review_model' in settings ? (
           <Group
-            footer="In Auto, this model reviews each step outside the sandbox, for every bot. A small or local model judges less well."
+            footer="In Auto, this model checks flagged actions for every bot."
             title="Review"
           >
             <Row

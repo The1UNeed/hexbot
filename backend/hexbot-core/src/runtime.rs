@@ -1773,6 +1773,10 @@ impl Runtime {
         common::atomic_write(&dir.join("config.json"), options.to_string().as_bytes())?;
         for (name, bytes) in [
             (
+                "command-policy.ts",
+                include_bytes!("../../pi-runtime/command-policy.ts").as_slice(),
+            ),
+            (
                 "isolation.ts",
                 include_bytes!("../../pi-runtime/isolation.ts").as_slice(),
             ),
@@ -6201,19 +6205,33 @@ impl Runtime {
                             PathBuf::from(live["cwd"].as_str().unwrap_or(".")).join(raw)
                         };
                         let check = |settings: &Value| {
-                            guarded_file_path(
-                                &runtime.home,
-                                &lexical,
-                                name != "read_file",
-                                settings["approvalMode"].as_str().unwrap_or("manual"),
-                                &std::iter::once(&settings["cwd"])
-                                    .chain(settings["outputDirs"].as_array().into_iter().flatten())
-                                    .filter_map(|v| v.as_str().map(PathBuf::from))
-                                    .collect::<Vec<_>>(),
-                            )
+                            let roots = std::iter::once(&settings["cwd"])
+                                .chain(settings["outputDirs"].as_array().into_iter().flatten())
+                                .filter_map(|v| v.as_str().map(PathBuf::from))
+                                .collect::<Vec<_>>();
+                            let mode = settings["approvalMode"].as_str().unwrap_or("manual");
+                            let write = name != "read_file";
+                            let checked =
+                                guarded_file_path(&runtime.home, &lexical, write, mode, &roots)?;
+                            if write
+                                && mode != "off"
+                                && (settings["canAsk"] != true || settings["job"].is_string())
+                                && (mode == "manual"
+                                    || !roots.iter().any(|p| {
+                                        fs::canonicalize(p).is_ok_and(|p| {
+                                            crate::credentials::under(&checked.0, &p)
+                                        })
+                                    }))
+                            {
+                                return Err(Error::new(
+                                    4302,
+                                    "This action needs approval. Run it in a visible section.",
+                                ));
+                            }
+                            Ok::<_, Error>(checked)
                         };
                         let checked = check(&live)?;
-                        if checked.1 && !runtime.native_approval(&session, json!({"tool":name,"toolCall":{"title":checked.0.to_string_lossy()},"input":args,"reason":checked.2})).await? {
+                        if checked.1 && !runtime.ask_approval(&session, json!({"tool":name,"toolCall":{"title":checked.0.to_string_lossy()},"input":args,"reason":checked.2}), true).await? {
                             return Err(Error::new(4302, "The user denied this action."));
                         }
                         // Approval does not authorize a different mode, working
@@ -6335,7 +6353,7 @@ impl Runtime {
             [&s.bot],
             |r| r.get(0),
         )?;
-        // Code runs in the sandbox the section's commands get: read-only in
+        // Generated Python stays in the workspace sandbox: read-only in
         // Manual, the workspace in Auto, none in Bypass. Auto runs it without
         // asking; Manual asks first, and so does Auto when there is no sandbox.
         let mut code_sandbox = None;
@@ -11617,9 +11635,6 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
     }
 }
 
-/// The checked target and whether a write needs approval: every write in Manual;
-/// in Auto, writes outside `writable` and host configuration files from
-/// credential-policy.json. Bypass checks nothing.
 fn require_builtin_capability(options: &Value, toolset: &str, tool: &str) -> Result<()> {
     let allowed = options["restricted"].as_array();
     if !allowed.map_or_else(
@@ -11675,9 +11690,13 @@ fn guarded_file_path(
         Ok(resolved)
     }
     let target = resolve(path)?;
-    // Bypass is Pi's own behaviour: no checks.
+    let instruction = write
+        && (crate::credentials::instruction_file(path)
+            || crate::credentials::instruction_file(&target));
+    let instruction_reason = instruction
+        .then(|| "This file can change the instructions bots follow in future chats.".to_owned());
     if mode == "off" {
-        return Ok((target, false, None));
+        return Ok((target, instruction, instruction_reason));
     }
     let root = resolve(home)?;
     if write
@@ -11694,20 +11713,18 @@ fn guarded_file_path(
     } else {
         Ok(false)
     };
-    let reason = git_check.as_ref().err().map(ToString::to_string);
+    let reason = git_check
+        .as_ref()
+        .err()
+        .map(ToString::to_string)
+        .or(instruction_reason);
     if matches!(git_check, Ok(true)) {
         return Err(Error::new(
             4302,
             "Git metadata is read-only. Use an approved full_access command.",
         ));
     }
-    // Manual asks before every change, Auto before one outside the workspace.
-    let mut ask = write
-        && (reason.is_some()
-            || mode == "manual"
-            || !writable
-                .iter()
-                .any(|p| resolve(p).is_ok_and(|p| crate::credentials::under(&target, &p))));
+    let mut ask = reason.is_some();
     for path in [path, target.as_path()] {
         let credentials = crate::credentials::credential_name(home, path)
             || crate::credentials::credential_name(&root, path);
@@ -11989,10 +12006,11 @@ mod file_bridge_tests {
                 .unwrap()
                 .1
         };
-        // Manual asks before every change, Auto only outside the workspace.
-        assert!(ask(&workspace.join("notes.txt"), "manual"));
-        assert!(!ask(&workspace.join("notes.txt"), "smart"));
-        assert!(ask(&outside.join("notes.txt"), "smart"));
+        for mode in ["manual", "smart", "off"] {
+            assert!(!ask(&workspace.join("notes.txt"), mode));
+            assert!(!ask(&outside.join("notes.txt"), mode));
+            assert!(ask(&outside.join("AGENTS.md"), mode));
+        }
         // Examples are ordinary files to write; secrets are not.
         for name in [".env.example", ".env.sample", ".env.template", ".env.dist"] {
             assert!(!ask(&workspace.join(name), "smart"), "{name}");

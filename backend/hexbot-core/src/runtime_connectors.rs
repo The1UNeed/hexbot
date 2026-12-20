@@ -1,7 +1,7 @@
 //! `hexbot_connector_read` and `hexbot_connector_write`: Notion and GitHub
 //! work through a skill that describes their API and a key the user saves
 //! in Settings, Plugins. A bot's shell never has connector keys
-//! (`shellEnvironment` in the extension) and Auto's sandbox has no network,
+//! (`shellEnvironment` in the extension),
 //! so the daemon sends the request with the bot's key, which the model never
 //! sees. Reads run in every mode and in heartbeats. Changes pass the
 //! extension's gate like a connected tool's: Bypass runs them, Auto's

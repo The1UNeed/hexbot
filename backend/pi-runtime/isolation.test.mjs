@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync} from 'node:fs';
+import {mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync, chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createInterface} from 'node:readline';
@@ -23,6 +23,19 @@ const gitConfig = (dir, key, value) => execFileSync('/usr/bin/git', ['-C', dir, 
 // CI installs it; Ubuntu 24.04 needs the AppArmor profile from the install docs.
 const bubblewrap = process.platform === 'linux' && !!probeIsolation();
 const needsBubblewrap = {skip: !bubblewrap && 'needs a working bubblewrap on Linux'};
+
+test('Linux interactive commands keep credential masks and can write and use the network', t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-local-')));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const home = join(base, 'home'), work = join(base, 'work'), secret = join(work, '.env');
+  mkdirSync(home); mkdirSync(work); writeFileSync(secret, 'private');
+  const local = bwrapArguments(home, [], 'local', [work]);
+  assert(!local.includes('--unshare-net'));
+  assert(local.includes('--new-session'));
+  assert.deepEqual(local.slice(local.indexOf('--bind'), local.indexOf('--bind')+3), ['--bind', '/', '/']);
+  assert(local.includes(secret));
+  assert(bwrapArguments(home, [], [work]).includes('--unshare-net'));
+});
 
 test('uv cache hardlinks do not require dependency tree walks to launch', t => {
   const root = mkdtempSync(join(tmpdir(),'hexbot-uv-workspace-'));

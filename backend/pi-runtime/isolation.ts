@@ -486,14 +486,11 @@ function layout(home: string, outputs: string[] = []) {
     .filter(p => !managed.some(root => within(p, [root]) || within(root, [p])));
   return {roots, paths: secretPaths(home), writable, denied: deniedWrites()};
 }
-// Codex's workspace sandbox, for a session's own commands in Manual and Auto:
-// no network, no host Unix sockets (a user service manager or Docker would
-// start programs outside it), no signals to processes outside it, and writes
-// only inside `workspace` (empty in Manual, so read-only) and to a few device
-// files. Credential stores are unreadable, not just unwritable. Output folders stay writable only inside it. Shell profiles and login
-// items stay read-only even inside it. On Linux /run and /tmp, where host
-// sockets live, are private. A command the user lets out of it runs with the
-// base layer alone.
+// Local interactive commands keep the credential, Git and startup-file
+// protections, but may use the network and write ordinary files anywhere.
+// An array confines unattended work to those roots. An approved full_access
+// command (undefined) gets just the base protections.
+type Access = string[] | 'local';
 const DEVICES = ['/dev/null', '/dev/zero', '/dev/stdout', '/dev/stderr', '/dev/dtracehelper'];
 function confined(workspace: string[]) {
   const writable = [...new Set(workspace.filter(p => existsSync(p)).map(p => realpathSync(p)))];
@@ -504,7 +501,7 @@ function confined(workspace: string[]) {
   }
   return {writable, config};
 }
-export function sandboxProfile(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function sandboxProfile(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const patterns = roots.flatMap(root => ['^' + regexEscape(root) + '/(.*/)?' + credentialPolicy.basename.slice(1), '^' + regexEscape(root) + '/' + credentialPolicy.home.slice(1)]);
   const ssh = join(homedir(), '.ssh');
@@ -518,7 +515,7 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
   const ancestors = pinned.map(p => `(literal ${JSON.stringify(p)})`).join(' ');
   let confine = '';
   if (workspace) {
-    const {writable: open, config} = confined(workspace);
+    const {writable: open, config} = confined(workspace === 'local' ? searchRoots : workspace);
     const inside = [...DEVICES.map(p => `(literal ${JSON.stringify(p)})`), ...['/dev/fd', ...open].map(p => `(subpath ${JSON.stringify(p)})`)].join(' ');
     const protectedPaths = workspaceProtected(searchRoots);
     const browserRoots = readDenied();
@@ -530,21 +527,25 @@ export function sandboxProfile(home: string, outputs: string[] = [], workspace?:
     const parents = pinnedParents.map(p => `(literal ${JSON.stringify(p)})`).join(' ');
     const browsers = browserRoots.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)}) (regex ${JSON.stringify(sandboxRegex("^" + regexEscape(p) + "(/|$)"))})`).join(' ');
     const secret = `(require-all (vnode-type REGULAR-FILE) (regex ${JSON.stringify(sandboxRegex('/' + credentialPolicy.secretFile.slice(1)))}) (require-not (regex ${JSON.stringify(sandboxRegex(credentialPolicy.secretFileExample))})))`;
-    confine = `(deny network-inbound)(deny network-outbound (remote ip))(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})(deny file-write* (require-not (require-any ${inside})))(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
+    const network = workspace === 'local' ? '' : '(deny network-inbound)(deny network-outbound (remote ip))';
+    const writes = workspace === 'local' ? '' : `(deny file-write* (require-not (require-any ${inside})))`;
+    confine = `${network}(deny network-outbound (remote unix-socket))(deny signal)(allow signal (target same-sandbox))(deny file-read* ${stores} ${browsers} ${secret} ${secretPaths})${writes}(deny file-write* ${config.map(p => `(literal ${JSON.stringify(p)}) (subpath ${JSON.stringify(p)})`).join(' ')})(deny file-write* ${browsers} ${secret} ${secretPaths} ${locked})(deny file-write-unlink ${parents})(deny file-write* (regex ${JSON.stringify(sandboxRegex(GIT_DIR))}))`;
   }
   // Apple Events would let a command drive Finder or another app outside the sandbox.
   return `(version 1)(allow default)(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))(deny appleevent-send)(deny file-write* (require-all ${insideHome} ${exceptWritable}))(deny file-write* ${stores})${ancestors ? `(deny file-write-unlink ${ancestors})` : ''}${confine}(deny file-read* file-write* ${filters.join(' ')})`;
 }
-export function bwrapArguments(home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string[] {
+export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
-  const confine = workspace && confined(workspace);
-  const args = confine ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
-  if (confine) for (const path of confine.writable) if (path !== '/tmp') args.push('--bind', path, path);
-  if (confine) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
-    if (!confine.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
+  const confine = workspace && confined(workspace === 'local' ? searchRoots : workspace);
+  const restricted = workspace !== 'local' && confine;
+  const args = restricted ? ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp'] : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc'];
+  if (workspace === 'local') args.push('--new-session');
+  if (restricted) for (const path of restricted.writable) if (path !== '/tmp') args.push('--bind', path, path);
+  if (restricted) for (const path of [...new Set(searchRoots.filter(existsSync).map(p => realpathSync(p)))]) {
+    if (!restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--ro-bind', path, path);
   }
   for (const root of roots) args.push('--ro-bind', root, root);
-  for (const path of writable) if (!confine || confine.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
+  for (const path of writable) if (!restricted || restricted.writable.some(root => path === root || path.startsWith(root + '/'))) args.push('--bind', path, path);
   // Host binds come before every mask, so a later bind can never uncover one.
   const scan = confine && workspaceProtected(searchRoots);
   if (scan) {
@@ -572,7 +573,7 @@ export function processLimit(): number | undefined {
   const listed = spawnSync('ps', [...process.platform === 'linux' ? ['-L'] : [], '-U', String(process.getuid?.() ?? ''), '-o', 'pid='], {encoding: 'utf8', timeout: 5000});
   return listed.status === 0 ? listed.stdout.split('\n').filter(Boolean).length + PROCESS_HEADROOM : undefined;
 }
-export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: string[], searchRoots: string[] = workspace ?? []): string {
+export function isolatedCommand(command: string, home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : []): string {
   // Approval/full_access cannot turn missing Windows containment into execution.
   requireSupportedExecution();
   // A command that cannot be capped does not run.

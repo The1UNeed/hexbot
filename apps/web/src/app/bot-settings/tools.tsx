@@ -20,12 +20,12 @@ export const TOOL_GROUPS: { rows: ToolRow[]; title: string }[] = [
     rows: [
       {
         description:
-          'Run commands in each of its environments. On the computer Hexbot runs on they run in a sandbox, and leaving it is checked first, except in Bypass. If Hexbot runs on Windows, commands on that computer run only in Bypass.',
+          'Run commands on allowed computers. On the daemon computer, bots can use the internet and change files outside the workspace. Windows requires Bypass.',
         key: 'terminal',
         label: 'Terminal'
       },
       {
-        description: 'Read, write and search files in the workspace.',
+        description: 'Read, write and search files on the daemon computer, including outside the workspace.',
         key: 'files',
         label: 'Files'
       }
