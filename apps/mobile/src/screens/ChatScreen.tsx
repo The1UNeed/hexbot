@@ -7,7 +7,8 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  useSyncExternalStore
 } from 'react'
 import * as Clipboard from 'expo-clipboard'
 import {
@@ -86,7 +87,8 @@ import type {
   AttachmentView,
   CardAnswer,
   ComposerAttachment,
-  ChatItem
+  ChatItem,
+  DraftStore
 } from './types'
 
 type MessageItem = Extract<ChatItem, { kind: 'message' }>
@@ -134,6 +136,8 @@ export interface ChatScreenProps {
   holdComments?: boolean
   /** Controlled draft; leave both out to let the screen keep it. */
   draft?: string
+  /** Scoped draft store; isolates keystroke re-renders inside the composer. */
+  draftStore?: DraftStore
   onDraftChange?: (text: string) => void
   /** The microphone button beside Send. Leave out to hide it. */
   voice?: VoiceTarget
@@ -355,7 +359,7 @@ export function ChatTitle(props: ChatScreenProps) {
  *
  * The route supplies the header using `ChatTitle` and `chatActions`.
  */
-export function ChatScreen(props: ChatScreenProps) {
+export const ChatScreen = memo(function ChatScreen(props: ChatScreenProps) {
   const screen = (
     <Screen edges={['left', 'right']} testID="chat-screen">
       <ChatBody {...props} />
@@ -377,7 +381,7 @@ export function ChatScreen(props: ChatScreenProps) {
       {screen}
     </div>
   )
-}
+})
 
 /** The transcript and the composer. */
 function ChatBody(props: ChatScreenProps) {
@@ -1504,12 +1508,16 @@ export function ApprovalCard({
   )
 }
 
+const noopSubscribe = () => () => {}
+const emptyDraft = () => ''
+
 function Composer({
   attachments,
   bottom,
   busy,
   comments,
   draft,
+  draftStore,
   holdComments,
   onAttach,
   loadTools,
@@ -1530,10 +1538,25 @@ function Composer({
   // A phone held sideways is short: the field grows to a third of it at most.
   const { height } = useWindowDimensions()
   const [own, setOwn] = useState('')
+  const stored = useSyncExternalStore(
+    draftStore ? draftStore.subscribe : noopSubscribe,
+    draftStore ? draftStore.get : emptyDraft,
+    draftStore ? draftStore.get : emptyDraft
+  )
   const plus = useRef<ComponentRef<typeof View>>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
-  const text = draft ?? own
-  const setText = onDraftChange ?? setOwn
+  const text = draft !== undefined ? draft : draftStore ? stored : own
+  const setText = (next: string) => {
+    if (draft !== undefined) {
+      onDraftChange?.(next)
+    } else if (draftStore) {
+      onDraftChange?.(next)
+      draftStore.set(next)
+    } else {
+      setOwn(next)
+      onDraftChange?.(next)
+    }
+  }
   const [voiceError, setVoiceError] = useState<string | null>(null)
   // Where the cursor is, for spoken words; null until the field is used.
   const selection = useRef<{ start: number; end: number } | null>(null)
@@ -1544,7 +1567,8 @@ function Composer({
   }, [voiceScope])
   const speak = (spoken: string) => {
     const at = selection.current
-    const next = insertIntoDraft(text, spoken, at?.start, at?.end)
+    const current = draft !== undefined ? draft : draftStore ? draftStore.get() : own
+    const next = insertIntoDraft(current, spoken, at?.start, at?.end)
     selection.current = { end: next.caret, start: next.caret }
     setText(next.text)
   }
@@ -1562,7 +1586,7 @@ function Composer({
 
     onSend(text.trim())
 
-    if (draft === undefined) {
+    if (draft === undefined && !draftStore) {
       setOwn('')
     }
   }

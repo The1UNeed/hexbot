@@ -1,4 +1,4 @@
-import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentRef, memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Modal,
@@ -157,7 +157,7 @@ const matches = (query: string, c: ConversationSummary) => {
  * Check-ins in one list, newest first. Settings sit behind your initials, new
  * bots and rooms behind +, and every bot and job behind the grid button.
  */
-export function HomeScreen(props: HomeScreenProps) {
+export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
   const { conversations, daemon, onRefresh, refreshing } = props
   const theme = useTheme()
   const insets = useSafeAreaInsets()
@@ -412,7 +412,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     </Screen>
   )
-}
+})
 
 /** A long-pressed face or row, and where it sits on screen. */
 interface Pressed {
