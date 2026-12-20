@@ -18,9 +18,10 @@ import {
   Smartphone,
   SunMoon
 } from 'lucide-react'
+import { lazy, Suspense } from 'react'
 
 import { AppShell } from '../app/app-shell'
-import { SETTINGS_TABS, SettingsPanel, type SettingsTab } from '../app/settings'
+import { SETTINGS_TABS, type SettingsTab } from '../app/settings/tabs'
 import {
   SettingsShell,
   type SettingsTabGroup,
@@ -28,6 +29,10 @@ import {
 } from '../components/ui/settings-shell'
 import { useMe } from '../stores/me'
 import { useVoiceInstalled } from '../stores/voice'
+
+const SettingsPanel = lazy(() =>
+  import('../app/settings').then(module => ({ default: module.SettingsPanel }))
+)
 
 export const Route = createFileRoute('/settings/$tab')({
   // Old links, such as the Users tab, land on the first tab; Passwords is the Vault now.
@@ -105,7 +110,9 @@ function SettingsDialog() {
         onSelect={item => void navigate({ to: '/settings/$tab', params: { tab: item } })}
         tabs={tabs}
       >
-        <SettingsPanel tab={tab} />
+        <Suspense fallback={<p className="p-10 text-muted">Loading…</p>}>
+          <SettingsPanel tab={tab} />
+        </Suspense>
       </SettingsShell>
     </>
   )
