@@ -208,6 +208,17 @@ export function globalGitConfigs(env: NodeJS.ProcessEnv = process.env): string[]
   if (!noSystem || /^(0|false|no|off)$/i.test(noSystem)) files.push(...set('GIT_CONFIG_SYSTEM') ? [set('GIT_CONFIG_SYSTEM')!] : SYSTEM_GIT_CONFIGS);
   return files.filter(file => file.startsWith('/'));
 }
+// A global include for a different checkout should not force a full-access
+// retry when its file is absent. Only rule out a definite directory mismatch.
+// Keep protecting existing files, unanchored patterns and other conditions.
+function unrelatedGitDir(key: string, file: string, gitDir: string, worktree: string) {
+  const match = /^includeif\.gitdir(?:\/i)?:(.+)\.path$/i.exec(key);
+  if (!match) return false;
+  const pattern = match[1].replace(/^~\//, homedir() + '/').replace(/^\.\//, dirname(file) + '/');
+  if (!isAbsolute(pattern)) return false;
+  const prefix = pattern.split(/[*?\[\\]/, 1)[0].toLowerCase();
+  return ![gitDir, realRoot(gitDir), join(worktree, '.git')].some(dir => (dir.toLowerCase() + '/').startsWith(prefix));
+}
 // git: Git metadata, config files and configured folders, as named and as real
 // paths. worktrees: the folders their repositories belong to. files: targets Git
 // reads as files (includes). links: symbolic links inside the scanned roots on
@@ -273,6 +284,8 @@ export function workspaceProtected(roots: string[], limit = WORKSPACE_DIRS, loca
         if (++steps > GIT_CONFIG_STEPS) throw stop(`Git configuration in the workspace has more than ${GIT_CONFIG_STEPS} settings`);
         const hooksPath = key === 'core.hookspath';
         const target = pointerTarget(hooksPath ? worktree : dirname(file), value);
+        if (local && user && !hooksPath && !within(target, scanned) && !existsSync(target)
+            && unrelatedGitDir(key, file, dirs[dirs.length - 1], worktree)) continue;
         if (!hooksPath && !own.has(target)) {
           if (own.size >= GIT_INCLUDES) throw stop(`Git configuration for ${quote(worktree)} includes more than ${GIT_INCLUDES} files`);
           own.add(target);
@@ -375,10 +388,9 @@ export function scanFailureReason(scan: Pick<WorkspaceScan, 'cause'>): string {
   return `The workspace safety scan could not finish${scan.cause ? ` because ${scan.cause}` : ''}. Retry with full_access and a reason.`;
 }
 // Repository files a command can write choose some Git targets (gitdir:,
-// commondir, core.hooksPath, include.path), so only real paths inside a writable
-// root are locked: anything else is read-only already, and binding or locking it
-// could cover a mask (hooksPath = ~/.config/google-chrome) or the whole file
-// system (hooksPath = /). On Linux a missing target is pinned at its nearest
+// commondir, core.hooksPath, include.path). Lock real paths inside writable
+// roots, including known external targets for local commands. Never let
+// hooksPath = / lock the entire host. On Linux a missing target is pinned at its nearest
 // existing parent inside the writable root. A folder inside a repository is fine
 // (.husky for a missing .husky/_), and so is one already locked, but pinning a
 // repository's own folder, a writable root or a folder holding one would make

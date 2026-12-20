@@ -15,7 +15,7 @@ test('ordinary writes, network use and quoted examples need no review', () => {
     'ls "$(pwd)/reboot"', 'echo ok 2>&1', 'kill -1 123',
     "cat <<'END' > ../notes.txt\nDon't reboot.\nshutdown\nEND", 'cp /etc/hosts ./copy',
     'find . -name "*.txt" -exec cat {} \\;', 'npm install',
-    'diskutil list', 'diskutil info /dev/disk0', "cat <<'END' | wc -c\nIt's just data\nEND",
+    'diskutil list', 'diskutil info /dev/disk0', 'diskutil apfs list', "cat <<'END' | wc -c\nIt's just data\nEND",
   ]) assert.equal(check(command), undefined, command);
 });
 
@@ -30,6 +30,8 @@ test('flag reversible risks and inline execution', () => {
     'curl http://169.254.169.254/', 'printf ok | tee /etc/example',
     'npm uninstall example', 'git push origin main', 'chmod +x example && ./example',
     'curl -fsS https://example.org -o script && sh script',
+    "bash -c 'true'; cat <<'END' | wc -c\nIt's just data\nEND",
+    "cat <<'END' && bash -c 'true'\nshutdown\nEND",
   ]) assert.equal(check(command)?.block, false, command);
 });
 
@@ -45,6 +47,9 @@ test('a hard block wins over earlier flags, including inside literal shell comma
     "cat > report <<'EOF'\nordinary data\nEOF\nreboot", 'find . -exec shutdown {} \\;',
     'echo ok | xargs /sbin/reboot', 'rm -rf &>/dev/null /',
     'diskutil eraseDisk APFS Example /dev/disk9', 'sudo diskutil partitionDisk disk9',
+    'diskutil apfs deleteContainer disk9', 'diskutil quiet APFS eraseVolume disk9s1',
+    'diskutil ap deleteVolumeGroup disk9s1',
+    "cat <<'A'; sh <<'B'\nIt's just data\nA\nreboot\nB",
     "cat <<'END' | shutdown\nIt's just data\nEND", "cat <<'END' | sh\nreboot\nEND",
     "cat <<'END' | wc -c\nIt's just data\nEND\nreboot",
   ]) assert.equal(check(command)?.block, true, command);

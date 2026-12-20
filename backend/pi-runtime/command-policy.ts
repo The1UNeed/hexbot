@@ -8,6 +8,7 @@ const stop = (reason: string): Finding => ({block:true, reason});
 const flag = (reason: string): Finding => ({block:false, reason});
 const unreadable = stop('Hexbot could not safely check the whole command.');
 const disk = /^\/dev\/(?:[shv]d[a-z]|xvd[a-z]|nvme\d|mmcblk\d|r?disk\d)/i;
+const diskutilErase = /^(?:quiet\s+)?(?:erase(?:disk|volume|optical)|partitiondisk|mergepartitions|zerodisk|randomdisk|secureerase|resetfusion|reformat|ap(?:fs)?\s+(?:create(?:container)?|delete(?:container|volume(?:group)?|snapshot)|erasevolume)|(?:cs|corestorage|ar|appleraid)\s+(?:create|delete))(?:\s|$)/i;
 const system = /^\/(?:home|root|etc|usr|var|bin|sbin|boot|lib|private|users|system|library)?$/i;
 const config = /(?:^\/(?:private\/)?etc\/|(?:^|\/)(?:\.ssh|\.env|\.gitconfig|\.git\/config|\.bashrc|\.profile|\.zshrc|\.zprofile|\.zshenv|agents\.md|soul\.md|claude\.md|\.cursorrules)(?:$|[/.]))/i;
 const shell = /^(?:(?:ba|da|z|k|a|fi|c|tc)?sh|pwsh|powershell|cmd)$/;
@@ -34,8 +35,10 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
     if (result) risk ??= result;
   };
   const words: string[] = [];
-  const documents: string[] = [];
-  let shellInput = false;
+  // A quoted document can feed a later shell in its pipeline. A shell in a
+  // separate command on the same line doesn't consume that document.
+  let pipeline = {shellInput: false};
+  const documents: {delimiter: string, pipeline: typeof pipeline}[] = [];
   let piped = false, downloaded = false, executable = false;
   function inspect(args: string[], nesting = 0): Finding | undefined {
     if (nesting > 8) return unreadable;
@@ -67,7 +70,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         || (name === 'systemctl' && tail.some(a => /^(?:reboot|poweroff|halt|kexec)$/.test(a))))
       return stop('Turning off or restarting the computer is blocked.');
     if (/^(?:mkfs(?:\..*)?|format-volume|clear-disk)$/.test(name) || (name === 'format' && /^[a-z]:/i.test(text))
-        || (name === 'diskutil' && /^(?:erase(?:disk|volume)|partitiondisk|zerodisk|randomdisk|secureerase|resetfusion|reformat)$/i.test(tail[0]))
+        || (name === 'diskutil' && diskutilErase.test(text))
         || (name === 'dd' && tail.some(a => a.startsWith('of=') && disk.test(a.slice(3))))
         || (/^(?:tee|cp|mv|install)$/.test(name) && tail.some(a => disk.test(a))))
       return stop('Formatting or overwriting a disk is blocked.');
@@ -76,7 +79,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       note('This runs a program just downloaded or made executable.');
     if (name === 'chmod' && tail.includes('+x')) executable = true;
     if (shell.test(name) || name === 'eval') {
-      shellInput = true;
+      pipeline.shellInput = true;
       const option = tail.findIndex(a => /^-[a-z]*c|^--?command$|^\/c$/i.test(a));
       const payload = name === 'eval' ? text : tail[option + 1];
       if (name === 'eval' || option >= 0) {
@@ -172,7 +175,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
       if (c === '<' && source[i+1] === '<' && source[i-1] !== '<') {
         const doc = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&<>])/.exec(source.slice(i));
         if (doc) {
-          documents.push(doc[2]);
+          documents.push({delimiter: doc[2], pipeline});
           i += doc[0].length - 1;
           continue;
         }
@@ -186,20 +189,21 @@ export function commandPolicy(command: string, cwd: string, depth = 0): Finding 
         const decision = inspect(words.splice(0));
         if (decision) return decision;
         if (c === '\n') {
-          for (const delimiter of documents.splice(0)) {
+          for (const {delimiter, pipeline} of documents.splice(0)) {
             const end = new RegExp('\\n' + delimiter + '(?=\\n|$)', 'g');
             end.lastIndex = i;
             const match = end.exec(source);
             if (!match) return unreadable;
-            if (shellInput) {
+            if (pipeline.shellInput) {
               const block = nested(source.slice(i + 1, match.index));
               if (block) return block;
             }
             i = end.lastIndex;
           }
-          shellInput = false;
         }
-        piped = c === '|';
+        piped = c === '|' && source[i+1] !== '|';
+        if (c === '|' && (source[i+1] === '|' || source[i+1] === '&')) i++;
+        if (!piped && c !== '(' && c !== ')') pipeline = {shellInput: false};
         redirect = '';
       }
     } else word += c;

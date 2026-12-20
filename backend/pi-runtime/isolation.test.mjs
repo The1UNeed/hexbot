@@ -794,6 +794,12 @@ test('a global core.hooksPath is protected in each worktree inside the workspace
     assert.ok(!args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === lib));
     if (cwd === work) assert.ok(args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === join(work, 'app/.githooks')));
   }
+  // The missing external include applies only in lib. It must not block
+  // ordinary commands in the sibling checkout.
+  writeFileSync(join(xdg, 'git/config'), `[includeIf "gitdir:${lib}/"]\n\tpath = optional.conf\n`);
+  const local = attempt.replace('[work]', '"local", [work]');
+  assert.ok(run(local, join(work, 'app')).args);
+  assert.match(run(local, lib).error, /optional\.conf.*does not exist yet/);
 });
 
 test('Git configuration files follow GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and GIT_CONFIG_NOSYSTEM', async () => {
