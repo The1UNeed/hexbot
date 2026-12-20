@@ -32,12 +32,22 @@ function inlineOption(name: string, args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--' || arg === '-m' && name.startsWith('python')) break;
-    if (powershell && /^--?c(?:ommand(?:withargs)?)?$/i.test(arg)
-        || name === 'cmd' && /^\/c$/i.test(arg)
+    if (powershell) {
+      // PowerShell accepts prefixes of Command and EncodedCommand, plus
+      // separate aliases. File ends option parsing for the host.
+      const key = /^(?:--?|\/)([a-z]+)$/i.exec(arg)?.[1]?.toLowerCase();
+      if (!key || 'file'.startsWith(key)) break;
+      if ('command'.startsWith(key) || 'encodedcommand'.startsWith(key)
+          || ['ec', 'cwa', 'commandwithargs'].includes(key)) return i;
+      if (['ep', 'if', 'of', 'wd'].includes(key) || key !== 'i' &&
+          ['executionpolicy', 'inputformat', 'outputformat', 'workingdirectory', 'windowstyle'].some(option => option.startsWith(key))) i++;
+      continue;
+    }
+    if (name === 'cmd' && /^\/c$/i.test(arg)
+        || name === 'fish' && (arg === '-C' || arg === '--init-command')
         || unixShell && /^(?:-[a-zA-Z]*c[a-zA-Z]*|--command)$/.test(arg)
         || interpreter.test(name) && /^-[a-z]*[ce]|^--eval/i.test(arg)) return i;
-    if (powershell && /^--?(?:ExecutionPolicy|InputFormat|OutputFormat|WorkingDirectory|WindowStyle)$/i.test(arg)
-        || unixShell && /^(?:[-+][a-z]*o|--rcfile|--init-file)$/i.test(arg)
+    if (unixShell && /^(?:[-+][a-z]*o|--rcfile|--init-file)$/i.test(arg)
         || name.startsWith('python') && /^(?:-W|-X)$/.test(arg)
         || name.startsWith('node') && /^(?:-r|--require|--import|--input-type)$/.test(arg)
         || (name === 'ruby' || name === 'perl') && /^(?:-I|-r)$/.test(arg)) { i++; continue; }
