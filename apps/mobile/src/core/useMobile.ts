@@ -32,7 +32,8 @@ import {
   reduceChat,
   replayChat,
   settleTurnTools,
-  unconfirmedTurnTools
+  unconfirmedTurnTools,
+  withAnsweredCards
 } from './chat'
 import {
   OPEN_ROWS,
@@ -1046,6 +1047,9 @@ export function useMobile() {
           const asks = remaining.filter(t => t.name === 'message_bot')
           return {
             ...restored,
+            messages: sameSection && !previous.busy
+              ? withAnsweredCards(restored.messages, previous.approvals)
+              : restored.messages,
             completingVisuals: remaining.filter(isChatVisual),
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
@@ -1468,6 +1472,9 @@ export function useMobile() {
             return {
               ...reduceChat(c, event),
               messages: c.messages,
+              // History will supply the finished reply. Keep the answered cards
+              // mounted until their matching rows can take over.
+              approvals: c.approvals.filter(card => card.decision),
               completingVisuals: mergeTurnTools(c.completingVisuals ?? [], finishedTools.filter(isChatVisual)),
               ...(completingAsks && { completingAsks })
             }

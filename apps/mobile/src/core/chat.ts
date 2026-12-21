@@ -950,6 +950,44 @@ export function settleTurnTools(
   })
 }
 
+/** A reply can finish while an answered card is folding, either directly
+ * from live events or through a history read if the chat opened mid-turn. */
+export function withAnsweredCards(messages: ChatMessage[], approvals: PendingApproval[]) {
+  const answered = approvals.filter(card => card.decision)
+  if (!answered.length) return messages
+
+  const keys = new Map<ChatTool, string>()
+  const decisions = new Map<ChatMessage, PendingApproval[]>()
+  for (const card of answered) {
+    const turn = card.turnId ? messages.filter(m => m.turnId === card.turnId) : messages
+    if (!card.form) {
+      const reply = turn.findLast(m => m.role === 'assistant')
+      if (reply) decisions.set(reply, [...(decisions.get(reply) ?? []), card])
+      continue
+    }
+    // Older daemons can omit the message ID. Reuse the live key only when
+    // one call could own it. Ambiguous forms keep their distinct stored keys.
+    const calls = turn.flatMap(m =>
+      (m.tools ?? []).filter(
+        t => t.id === card.toolId && (!card.row || (t.row ?? m.rowId) === card.row)
+      )
+    )
+    if (calls.length === 1) keys.set(calls[0], card.requestId)
+  }
+  return messages.map(message => {
+    const plain = decisions.get(message)
+    const tools = message.tools
+    if (!plain && !tools?.some(t => keys.has(t))) return message
+    return {
+      ...message,
+      ...(plain && { decisions: plain }),
+      ...(tools && {
+        tools: tools.map(t => (keys.has(t) ? { ...t, cardRequestId: keys.get(t) } : t))
+      })
+    }
+  })
+}
+
 export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
   const p = (event.payload ?? {}) as Record<string, unknown>
   const text = typeof p.text === 'string' ? p.text : ''
@@ -1027,34 +1065,26 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         freshAfter,
         freshExchange
       )
-      // A fast reply can arrive while the card is still folding. Give the
-      // restored form the live row's key. Plain decisions have no stored form.
-      const answered = state.approvals.filter(card => card.decision)
-      const decisions = answered.filter(card => !card.form)
-      const tools = settledTools.map(tool => {
-        const card = answered.find(card => card.form && card.toolId === tool.id)
-        return card ? { ...tool, cardRequestId: card.requestId } : tool
-      })
       const parts = turnParts(
-        { ...state, tools },
+        { ...state, tools: settledTools },
         { row: row ?? state.streamId, text: text || state.streaming }
       )
       const at = Math.min(state.turnAt ?? state.messages.length, state.messages.length)
+      const replies = parts.map((part, index): ChatMessage => ({
+        id: `${sessionId}-${String((event as GatewayEvent & { seq?: number }).seq ?? state.messages.length)}-${index}`,
+        role: 'assistant',
+        text: part.text,
+        createdAt: Date.now(),
+        tools: part.tools.length ? part.tools : undefined,
+        ...(part.row && { rowId: part.row }),
+        ...(completedTurnId && { turnId: completedTurnId })
+      }))
       return {
         ...state,
         turnAt: undefined,
         messages: [
           ...state.messages.slice(0, at),
-          ...parts.map((part, index): ChatMessage => ({
-            id: `${sessionId}-${String((event as GatewayEvent & { seq?: number }).seq ?? state.messages.length)}-${index}`,
-            role: 'assistant',
-            text: part.text,
-            createdAt: Date.now(),
-            tools: part.tools.length ? part.tools : undefined,
-            ...(index === parts.length - 1 && decisions.length && { decisions }),
-            ...(part.row && { rowId: part.row }),
-            ...(completedTurnId && { turnId: completedTurnId })
-          })),
+          ...withAnsweredCards(replies, state.approvals),
           ...state.messages.slice(at)
         ],
         busy: false,
@@ -1595,7 +1625,8 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         turnId: toolTurnId,
         approvals: broke
           ? state.approvals.map(a =>
-              a.toolId === completeId && a.decision && a.decision !== 'deny'
+              a.toolId === completeId && (!row || !a.row || row === a.row) &&
+              a.decision && a.decision !== 'deny'
                 ? { ...a, failed: true }
                 : a
             )
@@ -1631,6 +1662,8 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         reason: typeof p.reason === 'string' ? p.reason : undefined,
         choices: Array.isArray(p.choices) ? (p.choices as string[]) : ['once', 'deny'],
         ...(typeof p.tool_id === 'string' && { toolId: p.tool_id }),
+        ...(row && { row }),
+        ...(turnId && { turnId }),
         ...((isSignIn(p.form) || isVaultSecret(p.form) || isPlugin(p.form) || isEmailDraft(p.form)) && {
           form: p.form
         })

@@ -1380,6 +1380,10 @@ html {
   [data-settling] [data-card-success] {
     animation: hex-fade var(--hex-motion-fast) var(--hex-ease-out) var(--hex-motion-fast) both;
   }
+  [data-settling='connection'],
+  [data-settling='vault'] {
+    overflow: hidden;
+  }
   [data-settling='connection']:has([data-card-success])::after {
     content: '';
     position: absolute;

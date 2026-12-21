@@ -1339,14 +1339,16 @@ function MobileApp({ children }: { children?: ReactNode }) {
             },
             // The draft, sign-in and plugin cards its tools showed, under its words, as
             // the user answered them. A live card leaves when its turn ends; this one stays.
-            ...(m.tools ?? []).flatMap((t): ChatItem[] => {
+            ...(m.tools ?? []).flatMap((t, index): ChatItem[] => {
               if (t.status === 'running' || t.status === 'unresolved') return []
               const card = settledCard({ ...t, result: t.detail })
               if (!card) return []
               return [
                 {
                   kind: 'approval',
-                  id: t.cardRequestId ? `approval-${t.cardRequestId}` : `card-${m.id}-${t.id}`,
+                  id: t.cardRequestId
+                    ? `approval-${t.cardRequestId}`
+                    : `card-${m.id}-${t.occurrenceId ?? index}-${t.id}`,
                   request: {
                     requestId: t.id,
                     choices: [],
@@ -1576,6 +1578,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
           items.push({ kind: 'visual', id: visual.toolId, visual })
         }
       }
+      // Keep the answer above the reply while it streams and after it settles.
+      items.push(...turn.approvals.filter(card => card.decision).map(approvalItem))
       if (
         turn.streaming &&
         (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase()))
@@ -1646,9 +1650,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
       }
     }
-    // The room's pending list drops answered cards immediately. Keep their
-    // rows in the active turn while they fold, as in the desktop room.
-    items.push(...liveTurns.flatMap(turn => turn.approvals.map(approvalItem)))
+    items.push(...mobile.chat.approvals.filter(card => !card.decision).map(approvalItem))
     mobile.chat.questions.forEach(q =>
       q.questions.forEach(question =>
         items.push({

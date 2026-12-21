@@ -121,17 +121,24 @@ export function Layer({ visible, ...props }: LayerProps) {
 
   useEffect(() => {
     if (visible) {
+      if (shown.current) return
       setMounted(true)
-      setLanding(duration(320) ? props.titleOrigin : undefined)
+      const origin = props.titleOrigin
+      // A keyboard or assistive press may have no tap coordinates.
+      if (
+        duration(320) &&
+        origin &&
+        Number.isFinite(origin.x) &&
+        Number.isFinite(origin.y) &&
+        (origin.x || origin.y)
+      ) setLanding(origin)
       shown.current = true
       Animated.timing(offset, {
         duration: duration(320),
         easing: Easing.out(Easing.cubic),
         toValue: 0,
         useNativeDriver: native
-      }).start(({ finished }) => {
-        if (finished) setLanding(undefined)
-      })
+      }).start(() => setLanding(undefined))
     } else if (shown.current) {
       setLanding(undefined)
       shown.current = false
@@ -315,8 +322,8 @@ function LayerCard({
             alignItems: 'center',
             justifyContent: 'center',
             top: top + 17,
-            left: side + 116,
-            right: side + 116,
+            left: Math.max(side, insets.left) + 116,
+            right: Math.max(side, insets.right) + 116,
             height: HIT,
             transform: [
               { translateX: lift(titleOrigin.x - width / 2) },

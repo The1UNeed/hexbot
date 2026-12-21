@@ -106,17 +106,21 @@ describe('chat event projection', () => {
     expect(chat.approvals).toEqual([])
     expect(chat.messages.at(-1)?.decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
   })
-  it('gives the stored sign-in the key of the live card from the same tool', () => {
-    const form = { kind: 'sign_in', site: 'school.example', title: 'School' }
+  it('keeps distinct sign-in cards when two messages reuse a tool ID', () => {
     let chat = reduceChat(emptyChat(), event('message.start'))
-    chat = reduceChat(chat, event('tool.start', { tool_id: 'login', name: 'hexbot_vault' }))
-    chat = reduceChat(chat, event('approval.request', { request_id: 'card', tool_id: 'login', form }))
-    chat = reduceChat(chat, event('approval.resolved', { request_id: 'card', choice: 'once' }))
-    chat = reduceChat(chat, event('tool.complete', { tool_id: 'login', result_text: '{}' }))
+    for (const id of ['school', 'work']) {
+      const call = { tool_id: 'call_0', message_id: id, name: 'hexbot_vault' }
+      const form = { kind: 'sign_in', site: id + '.example', title: id }
+      const args = { action: 'ask', title: id, url: 'https://' + form.site }
+      chat = reduceChat(chat, event('tool.start', { ...call, args }))
+      chat = reduceChat(chat, event('approval.request', { ...call, request_id: id, form }))
+      chat = reduceChat(chat, event('approval.resolved', { request_id: id, choice: 'once' }))
+      const result = { id, site: form.site, title: id, username: 'alex' }
+      chat = reduceChat(chat, event('tool.complete', { ...call, result }))
+    }
     chat = reduceChat(chat, event('message.complete', { text: 'Saved.' }))
-    expect(chat.messages.flatMap(message => message.tools ?? [])).toMatchObject([
-      { id: 'login', cardRequestId: 'card' }
-    ])
+    const calls = chat.messages.flatMap(message => message.tools ?? [])
+    expect(calls.map(t => t.cardRequestId)).toEqual(['school', 'work'])
     expect(chat.messages.some(message => message.decisions?.length)).toBe(false)
   })
   it("keeps a sign-in card's fields and drops a malformed form", () => {

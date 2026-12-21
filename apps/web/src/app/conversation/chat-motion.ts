@@ -68,22 +68,31 @@ export function useCardMotion(answered: boolean, kind: 'choice' | 'connection' |
 
     const end = node.getBoundingClientRect()
     const options = timing(node)
+    // A different client can answer a Vault card that was never expanded here.
     const seal = kind === 'vault' && start.height > end.height
     node.style.setProperty('--card-before', start.width + 'px')
-    node.dataset.settling = seal ? 'vault' : kind
+    node.dataset.settling = kind === 'vault' && !seal ? 'status' : kind
+    let slide: Animation | undefined
 
     if (title) {
       const dest = title.getBoundingClientRect()
       const dx = start.x + end.left - dest.left
       const dy = start.y + end.top - dest.top
-      title.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], options)
+      slide = title.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        options
+      )
     }
 
     const first = { height: start.height + 'px' }
 
     const fold = node.animate(
-      [first, ...(seal ? [{ ...first, offset: 0.32 }] : []), { height: end.height + 'px' }],
-      options
+      [
+        first,
+        ...(seal ? [{ ...first, offset: 0.32, easing: options.easing }] : []),
+        { height: end.height + 'px' }
+      ],
+      seal ? { duration: options.duration } : options
     )
 
     const clear = () => {
@@ -94,6 +103,7 @@ export function useCardMotion(answered: boolean, kind: 'choice' | 'connection' |
     fold.onfinish = clear
 
     return () => {
+      slide?.cancel()
       fold.cancel()
       clear()
     }

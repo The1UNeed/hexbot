@@ -131,8 +131,10 @@ export interface PendingApproval {
   choices: string[]
   /** Set once answered, here or on another app; the card stays until the turn ends. */
   decision?: 'always' | 'deny' | 'once' | 'session'
-  /** The tool call that showed the card, when the daemon names it. */
+  /** The tool that showed the card. Call IDs may repeat in later messages. */
   toolId?: string
+  row?: string
+  turnId?: string
   /** The user agreed, but what the card was for didn't work. */
   failed?: boolean
   /** What a draft card did once the mailbox took it, and the email as it went. */

@@ -66,7 +66,7 @@ it('folds an already cleared vault once, with production CSS units, and leaves r
   expect(result).toHaveAttribute('data-settling', 'vault')
   expect(document.querySelector('input')).toBeNull()
   expect(animate).toHaveBeenCalledWith(
-    [{ height: '200px' }, { height: '200px', offset: 0.32 }, { height: '60px' }],
+    expect.arrayContaining([{ height: '200px' }, { height: '60px' }]),
     expect.objectContaining({ duration: 240 })
   )
   view.unmount()
