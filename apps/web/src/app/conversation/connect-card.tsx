@@ -134,11 +134,7 @@ export function CardField({
             onClick={() => setShown(value => !value)}
             type="button"
           >
-            {shown ? (
-              <EyeOff aria-hidden className="size-4" />
-            ) : (
-              <Eye aria-hidden className="size-4" />
-            )}
+            {shown ? <EyeOff aria-hidden className="size-4" /> : <Eye aria-hidden className="size-4" />}
           </button>
         ) : null}
       </span>

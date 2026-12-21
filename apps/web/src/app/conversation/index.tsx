@@ -1021,7 +1021,10 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
   const [error, setError] = useState<null | string>(null)
 
   const choose = async (choice: ApprovalChoice) => {
-    if (sending) {return}
+    if (sending) {
+      return
+    }
+
     setSending(choice)
     setError(null)
 
@@ -3635,9 +3638,7 @@ function BotConversation() {
 
                     // The stream link alone can't be exported from the editor: say so, and stay.
                     if (!src) {
-                      setLightbox(current =>
-                        current === shown ? { ...shown, failed: true } : current
-                      )
+                      setLightbox(current => (current === shown ? { ...shown, failed: true } : current))
 
                       return
                     }

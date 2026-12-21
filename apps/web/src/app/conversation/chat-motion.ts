@@ -104,8 +104,22 @@ export function useCardMotion(answered: boolean, kind: 'choice' | 'connection' |
 
 // The transcript and tab strip both clip their contents. Carry just a noninteractive
 // copy of the destination across that boundary. Never copy a composer or form.
-function travel(target: HTMLElement, from: DOMRect, token: 'panel' | 'rise', delay = 0) {
-  const end = target.getBoundingClientRect()
+function travel(
+  target: HTMLElement,
+  from: DOMRect,
+  token: 'panel' | 'rise',
+  delay = 0,
+  find?: () => HTMLElement | null
+) {
+  const prepare = (node: HTMLElement) => {
+    if (node.hasAttribute('data-outgoing-text') && node.offsetHeight <= innerHeight / 2) {
+      node.classList.add('hex-sent')
+    }
+
+    return node.getBoundingClientRect()
+  }
+
+  const end = prepare(target)
 
   if (
     !end.width ||
@@ -125,8 +139,8 @@ function travel(target: HTMLElement, from: DOMRect, token: 'panel' | 'rise', del
   copy.setAttribute('aria-hidden', 'true')
   copy.classList.add('hex-flight')
   Object.assign(copy.style, {
-    left: end.left + 'px',
-    top: end.top + 'px',
+    left: from.left + 'px',
+    top: from.top + 'px',
     width: end.width + 'px',
     height: end.height + 'px'
   })
@@ -137,33 +151,65 @@ function travel(target: HTMLElement, from: DOMRect, token: 'panel' | 'rise', del
     ? Math.min(1, from.width / end.width, from.height / end.height)
     : 1
 
-  const transform = `translate(${from.left - end.left}px,${from.top - end.top}px) scale(${scale})`
+  const place = (box: DOMRect) => {
+    copy.style.setProperty('--land-x', box.left - from.left + 'px')
+    copy.style.setProperty('--land-y', box.top - from.top + 'px')
+  }
+
+  place(end)
 
   const flight = copy.animate(
-    [
-      { transform, opacity: 1 },
-      { transform: 'none', opacity: 1, offset: 0.85 },
-      { transform: 'none', opacity: 0 }
-    ],
+    [{ transform: `scale(${scale})` }, { transform: 'translate(var(--land-x),var(--land-y))' }],
     options
   )
 
-  const reveal = target.animate(
-    [{ opacity: 0 }, { opacity: 0, offset: 0.85 }, { opacity: 1 }],
-    options
-  )
+  const reveal = target.animate([{ opacity: 0 }, { opacity: 0 }], options)
+  let frame = 0
+  let last = end
 
   const stop = () => {
     if (cancelLanding === stop) {
       cancelLanding = undefined
     }
 
+    cancelAnimationFrame(frame)
     copy.remove()
     flight.cancel()
     reveal.cancel()
     window.removeEventListener('resize', stop)
     document.removeEventListener('wheel', stop)
     document.removeEventListener('touchmove', stop)
+  }
+
+  // The composer can shrink and the working line can appear during a send.
+  // A room also replaces its optimistic row with the daemon's copy.
+  const follow = () => {
+    if (!target.isConnected) {
+      const next = find?.()
+
+      if (!next || !(reveal.effect instanceof KeyframeEffect)) {
+        stop()
+
+        return
+      }
+
+      target = next
+      reveal.effect.target = next
+      prepare(next)
+    }
+
+    const box = target.getBoundingClientRect()
+
+    if (box.left !== last.left || box.top !== last.top) {
+      place(box)
+      last = box
+    }
+
+    frame = requestAnimationFrame(follow)
+  }
+
+  if (find) {
+    frame = requestAnimationFrame(follow)
   }
 
   window.addEventListener('resize', stop)
@@ -189,33 +235,40 @@ export function sendOrigin(field: HTMLElement | null) {
   )
 
   return (id: string) => {
-    requestAnimationFrame(() => {
+    const row = `[data-send-id="${CSS.escape(id)}"]`
+
+    const lift = (first: boolean) => {
       if (!field.isConnected) {
         return
       }
 
-      const row = document.querySelector<HTMLElement>(`[data-send-id="${CSS.escape(id)}"]`)
+      if (first && !document.querySelector(row)) {
+        requestAnimationFrame(() => lift(false))
 
-      if (!row) {
         return
       }
 
-      const words = row.querySelector<HTMLElement>('[data-outgoing-text]')
+      const words = () => document.querySelector<HTMLElement>(row + ' [data-outgoing-text]')
+      const text = hasText && words()
 
-      if (words && hasText) {
-        words.classList.add('hex-sent')
-        travel(words, start, 'panel')
+      if (text) {
+        travel(text, start, 'panel', 0, words)
       }
 
-      const items = row.querySelectorAll<HTMLElement>('[data-outgoing-files] > *')
       files.slice(0, 4).forEach((origin, i) => {
-        const target = items[i]
+        const file = () =>
+          document.querySelector<HTMLElement>(row + ` [data-outgoing-files] > :nth-child(${i + 1})`)
+
+        const target = file()
 
         if (target && !target.querySelector('video,audio')) {
-          travel(target, origin, 'panel', i * 30)
+          travel(target, origin, 'panel', i * 30, file)
         }
       })
-    })
+    }
+
+    // Hide the real tiles before the browser paints the newly committed row.
+    queueMicrotask(() => lift(true))
   }
 }
 

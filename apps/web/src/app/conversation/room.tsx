@@ -253,7 +253,7 @@ export const RoomEventRow = memo(function RoomEventRow({
         <div className="flex min-w-0 max-w-[80%] flex-col items-start">
           <RoomBubble
             bot={said ? bot : undefined}
-            fresh={!mine && fresh}
+            fresh={fresh}
             mine={mine}
             name={name}
             text={text}

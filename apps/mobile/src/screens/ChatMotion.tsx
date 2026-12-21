@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { Animated, Easing, Platform, StyleSheet, type TextInput, View } from 'react-native'
 
-import { duration, useTheme } from '../ui'
+import { duration, radius, useTheme } from '../ui'
 import type { ChatItem } from './types'
 type MessageItem = Extract<ChatItem, { kind: 'message' }>
 
@@ -86,13 +86,26 @@ function Fold({
         }
       }
     >
+      {!finished && kind === 'choice' ? (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            height: '100%',
+            width: '92%',
+            borderRadius: radius.bubble,
+            backgroundColor: theme.fill,
+            opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] })
+          }}
+        />
+      ) : null}
       <Animated.View
         onLayout={event => setEnd(event.nativeEvent.layout.height)}
         style={
           !finished &&
           kind === 'choice' && {
             transform: [
-              { translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [-36, 0] }) }
+              { translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }
             ]
           }
         }
@@ -201,12 +214,18 @@ function Moving({
   delay: number
   bubble: boolean
 }) {
-  const [position] = useState(() => new Animated.ValueXY())
+  const [position, setPosition] = useState<Animated.ValueXY>()
   const view = useRef<ComponentRef<typeof View>>(null)
+  // Mount at the measured offset before starting the native driver. Starting
+  // at zero and correcting it later briefly shows two copies of a file.
   useLayoutEffect(() => {
     const end = view.current?.getBoundingClientRect()
-    if (!end?.width || !duration(220)) return
-    position.setValue({ x: from.x - end.x, y: from.y - end.y })
+    setPosition(
+      new Animated.ValueXY(end?.width ? { x: from.x - end.x, y: from.y - end.y } : undefined)
+    )
+  }, [from])
+  useLayoutEffect(() => {
+    if (!position) return
     const motion = Animated.timing(position, {
       toValue: { x: 0, y: 0 },
       delay,
@@ -216,13 +235,14 @@ function Moving({
     })
     motion.start()
     return () => motion.stop()
-  }, [from, delay, position])
+  }, [delay, position])
   return (
     <Animated.View
       ref={view}
       style={{
         maxWidth: bubble ? '82%' : '100%',
-        transform: position.getTranslateTransform()
+        opacity: position ? 1 : 0,
+        transform: position?.getTranslateTransform()
       }}
     >
       {children}

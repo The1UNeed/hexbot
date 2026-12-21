@@ -400,6 +400,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   // What was typed while a tapped chat opened, by its row: that chat's first draft.
   const earlyRef = useRef<{ row: string; text: string } | null>(null)
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const [sendingFiles, setSendingFiles] = useState<string[]>([])
   const [question, setQuestion] = useState<{
     requestId: string
     questionId: string
@@ -1757,6 +1758,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
         // Daemons older than upload ids send every staged file.
         const named = ids.length === files
         retry.current = null
+        // The outgoing row takes the tiles now. Keep the staged files until
+        // the reply so a failed send can restore them without uploading again.
+        if (files) setSendingFiles(fileIds)
         await mobile
           .send(
             said,
@@ -1810,6 +1814,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         throw e
       } finally {
         sending.current = null
+        if (files) setSendingFiles([])
         setUploading(false)
       }
     })
@@ -2526,7 +2531,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onDraftChange: stable.draftChange,
       // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
       onStop: roomStop,
-      attachments,
+      attachments: sendingFiles.length
+        ? attachments.filter(file => !sendingFiles.includes(file.id))
+        : attachments,
       onRemoveAttachment: stable.removeAttachment,
       onOpenAttachment: sectionOpenAttachment,
       onRetryAttachment: stable.retryAttachment,
@@ -2564,6 +2571,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       draftStore,
       roomStop,
       attachments,
+      sendingFiles,
       sectionOpenAttachment,
       approve,
       mobile.rpc,

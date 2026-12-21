@@ -74,7 +74,7 @@ it('folds an already cleared vault once, with production CSS units, and leaves r
   expect(animate).toHaveBeenCalledTimes(1)
 })
 
-it('skips travel and folding when the device asks for reduced motion', () => {
+it('skips folding when the device asks for reduced motion', () => {
   const animate = vi.fn()
   Element.prototype.animate = animate
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
