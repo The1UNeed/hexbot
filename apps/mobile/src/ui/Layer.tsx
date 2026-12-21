@@ -42,7 +42,14 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged', value => {
   reduceMotion = value
 })
 
-const duration = (ms: number) => (reduceMotion ? 0 : ms)
+export const duration = (ms: number) =>
+  (
+    Platform.OS === 'web'
+      ? globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      : reduceMotion
+  )
+    ? 0
+    : ms
 
 const CoverContext = createContext<((delta: number) => void) | null>(null)
 const CoveredContext = createContext(false)
@@ -83,6 +90,8 @@ export interface LayerProps {
   visible: boolean
   onClose: () => void
   title: string
+  /** A file tapped in chat lands on the sheet's title. */
+  titleOrigin?: { x: number; y: number }
   testID: string
   children: ReactNode
   /** The confirming action at the top right, such as Save. */
@@ -104,6 +113,7 @@ export interface LayerProps {
  */
 export function Layer({ visible, ...props }: LayerProps) {
   const [mounted, setMounted] = useState(visible)
+  const [landing, setLanding] = useState<LayerProps['titleOrigin']>()
   const { height } = useWindowDimensions()
   const offset = useRef(new Animated.Value(height)).current
   const shown = useRef(false)
@@ -112,14 +122,18 @@ export function Layer({ visible, ...props }: LayerProps) {
   useEffect(() => {
     if (visible) {
       setMounted(true)
+      setLanding(duration(320) ? props.titleOrigin : undefined)
       shown.current = true
       Animated.timing(offset, {
         duration: duration(320),
         easing: Easing.out(Easing.cubic),
         toValue: 0,
         useNativeDriver: native
-      }).start()
+      }).start(({ finished }) => {
+        if (finished) setLanding(undefined)
+      })
     } else if (shown.current) {
+      setLanding(undefined)
       shown.current = false
       Animated.timing(offset, {
         duration: duration(220),
@@ -131,7 +145,7 @@ export function Layer({ visible, ...props }: LayerProps) {
         if (finished) setMounted(false)
       })
     }
-  }, [height, offset, visible])
+  }, [height, offset, visible, props.titleOrigin])
 
   if (!mounted) {
     return null
@@ -146,7 +160,7 @@ export function Layer({ visible, ...props }: LayerProps) {
       transparent
       visible
     >
-      <LayerCard {...props} offset={offset} />
+      <LayerCard {...props} titleOrigin={landing} offset={offset} />
     </Modal>
   )
 }
@@ -161,7 +175,8 @@ function LayerCard({
   onClose,
   scroll = true,
   testID,
-  title
+  title,
+  titleOrigin
 }: Omit<LayerProps, 'visible'> & { offset: Animated.Value }) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
@@ -169,6 +184,12 @@ function LayerCard({
   // On a wide screen the card keeps a readable width; sideways, it clears the side insets.
   const side = Math.max(0, (width - CARD_MAX_WIDTH) / 2)
   const top = compact ? Math.max(insets.top + PEEK, height * 0.38) : insets.top + PEEK
+  const lift = (distance: number) =>
+    offset.interpolate({
+      inputRange: [0, height],
+      outputRange: [0, distance],
+      extrapolate: 'clamp'
+    })
   const close = useRef(onClose)
   close.current = onClose
   const drag = useRef(
@@ -241,7 +262,7 @@ function LayerCard({
               accessibilityRole="header"
               align="center"
               numberOfLines={1}
-              style={styles.title}
+              style={[styles.title, titleOrigin && { opacity: 0 }]}
               variant="headline"
             >
               {title}
@@ -283,6 +304,31 @@ function LayerCard({
           )}
         </KeyboardAvoidingView>
       </Animated.View>
+      {titleOrigin ? (
+        <Animated.View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            elevation: 25,
+            alignItems: 'center',
+            justifyContent: 'center',
+            top: top + 17,
+            left: side + 116,
+            right: side + 116,
+            height: HIT,
+            transform: [
+              { translateX: lift(titleOrigin.x - width / 2) },
+              { translateY: lift(titleOrigin.y - top - 17 - HIT / 2) }
+            ]
+          }}
+        >
+          <Text align="center" numberOfLines={1} variant="headline">
+            {title}
+          </Text>
+        </Animated.View>
+      ) : null}
     </View>
   )
 }

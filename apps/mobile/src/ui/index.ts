@@ -63,7 +63,7 @@ export {
   type SwitchRowProps
 } from './Row'
 export { type Notice, NoticeStack, sortNotices } from './NoticeStack'
-export { Layer, LayerRoot, type LayerProps, PEEK, useCover, useCovered } from './Layer'
+export { duration, Layer, LayerRoot, type LayerProps, PEEK, useCover, useCovered } from './Layer'
 export {
   LargeHeader,
   Screen,

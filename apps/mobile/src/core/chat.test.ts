@@ -99,6 +99,26 @@ describe('chat event projection', () => {
     expect(s.approvals[0].sessionId).toBe('s1')
     expect(reduceChat(s, event('message.complete')).approvals).toEqual([])
   })
+  it('lets an answered card finish folding when the reply arrives immediately', () => {
+    let chat = reduceChat(emptyChat(), event('approval.request', { request_id: 'write' }))
+    chat = reduceChat(chat, event('approval.resolved', { request_id: 'write', choice: 'deny' }))
+    chat = reduceChat(chat, event('message.complete', { text: 'Skipped.' }))
+    expect(chat.approvals).toEqual([])
+    expect(chat.messages.at(-1)?.decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
+  })
+  it('gives the stored sign-in the key of the live card from the same tool', () => {
+    const form = { kind: 'sign_in', site: 'school.example', title: 'School' }
+    let chat = reduceChat(emptyChat(), event('message.start'))
+    chat = reduceChat(chat, event('tool.start', { tool_id: 'login', name: 'hexbot_vault' }))
+    chat = reduceChat(chat, event('approval.request', { request_id: 'card', tool_id: 'login', form }))
+    chat = reduceChat(chat, event('approval.resolved', { request_id: 'card', choice: 'once' }))
+    chat = reduceChat(chat, event('tool.complete', { tool_id: 'login', result_text: '{}' }))
+    chat = reduceChat(chat, event('message.complete', { text: 'Saved.' }))
+    expect(chat.messages.flatMap(message => message.tools ?? [])).toMatchObject([
+      { id: 'login', cardRequestId: 'card' }
+    ])
+    expect(chat.messages.some(message => message.decisions?.length)).toBe(false)
+  })
   it("keeps a sign-in card's fields and drops a malformed form", () => {
     const form = {
       kind: 'sign_in',

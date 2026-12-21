@@ -73,6 +73,14 @@ import type { AttachSource } from '../core/pickFile'
 import type { Rpc } from '../core/types'
 import { useVoice, VoiceBar, VoiceButton, type VoiceTarget } from './VoiceButton'
 import { AttachMenu } from './AttachMenu'
+import {
+  CardResult,
+  Lift,
+  type Send,
+  SendOrigin,
+  useDraftOrigin,
+  useSendOrigin
+} from './ChatMotion'
 import { FileCard } from './FileCard'
 import { MediaAttachment } from './MediaAttachment'
 import { MessageMenu } from './MessageMenu'
@@ -361,9 +369,12 @@ export function ChatTitle(props: ChatScreenProps) {
  * The route supplies the header using `ChatTitle` and `chatActions`.
  */
 export const ChatScreen = memo(function ChatScreen(props: ChatScreenProps) {
+  const sendOrigin = useRef<Send | null>(null)
   const screen = (
     <Screen edges={['left', 'right']} testID="chat-screen">
-      <ChatBody {...props} />
+      <SendOrigin.Provider value={sendOrigin}>
+        <ChatBody {...props} />
+      </SendOrigin.Provider>
     </Screen>
   )
 
@@ -967,6 +978,7 @@ function MessageBubble({
   onReact?: ChatScreenProps['onReact']
 }) {
   const theme = useTheme()
+  const origin = useSendOrigin(item)
   const mine = item.role === 'user'
   const rendered = renderText && !mine ? renderText(item) : null
 
@@ -986,25 +998,31 @@ function MessageBubble({
         </View>
       ) : null}
       {item.text || rendered ? (
-        <Pressable
-          accessibilityHint={onLongPress ? 'Long press for options' : undefined}
-          delayLongPress={350}
-          onLongPress={onLongPress ? () => onLongPress(item.id) : undefined}
-          style={[styles.bubble, { backgroundColor: bubbleFill(item, chat, theme) }]}
-          testID={`chat-message-${item.id}`}
-        >
-          {rendered ? (
-            rendered
-          ) : (
-            <Text
-              selectable={Platform.OS === 'web'}
-              style={mine ? { color: theme.onInk } : null}
-              variant="body"
-            >
-              {item.text}
-            </Text>
-          )}
-        </Pressable>
+        <Lift from={origin?.field} bubble>
+          <Pressable
+            accessibilityHint={onLongPress ? 'Long press for options' : undefined}
+            delayLongPress={350}
+            onLongPress={onLongPress ? () => onLongPress(item.id) : undefined}
+            style={[
+              styles.bubble,
+              origin?.field && { maxWidth: '100%' },
+              { backgroundColor: bubbleFill(item, chat, theme) }
+            ]}
+            testID={`chat-message-${item.id}`}
+          >
+            {rendered ? (
+              rendered
+            ) : (
+              <Text
+                selectable={Platform.OS === 'web'}
+                style={mine ? { color: theme.onInk } : null}
+                variant="body"
+              >
+                {item.text}
+              </Text>
+            )}
+          </Pressable>
+        </Lift>
       ) : null}
       {/* Tucked under the bubble's corner: yours on a bot's message, the bot's on yours. */}
       {item.reactions?.length ? (
@@ -1038,31 +1056,37 @@ function MessageBubble({
       ) : null}
       {item.attachments?.length ? (
         <View style={[styles.attachments, { justifyContent: mine ? 'flex-end' : 'flex-start' }]}>
-          {item.attachments.map(file => {
+          {item.attachments.map((file, index) => {
             const card = (
               <FileCard
                 key={file.id}
                 name={file.name}
-                onOpen={file.path && onOpenFile ? () => onOpenFile(file) : undefined}
+                onOpen={
+                  file.path && onOpenFile ? point => onOpenFile({ ...file, origin: point }) : undefined
+                }
                 testID={`chat-file-${file.id}`}
               />
             )
             const media = file.kind === 'image' || file.kind === 'video' || file.kind === 'audio'
-            return media && (!chat.room || file.uri) ? (
-              <MediaAttachment
-                card={card}
-                file={file}
-                key={JSON.stringify([file.id, file.path, file.uri])}
-                load={loadMedia}
-                loadThumbnail={loadThumbnail}
-                onOpen={
-                  file.kind === 'image' && file.path && onOpenFile
-                    ? () => onOpenFile(file)
-                    : undefined
-                }
-              />
-            ) : (
-              card
+            return (
+              <Lift from={origin?.files[index]} key={file.id} delay={index * 30}>
+                {media && (!chat.room || file.uri) ? (
+                  <MediaAttachment
+                    card={card}
+                    file={file}
+                    key={JSON.stringify([file.id, file.path, file.uri])}
+                    load={loadMedia}
+                    loadThumbnail={loadThumbnail}
+                    onOpen={
+                      file.kind === 'image' && file.path && onOpenFile
+                        ? point => onOpenFile({ ...file, origin: point })
+                        : undefined
+                    }
+                  />
+                ) : (
+                  card
+                )}
+              </Lift>
             )
           })}
         </View>
@@ -1385,6 +1409,7 @@ export function ApprovalCard({
   const theme = useTheme()
   const [open, setOpen] = useState(false)
   const [showCommand, setShowCommand] = useState(false)
+  const [cardHeight, setCardHeight] = useState(0)
   const decided = request.decision
   const allow = request.choices.filter(choice => choice !== 'deny')
   const hideCommandByDefault = Boolean(request.title && request.command)
@@ -1400,66 +1425,69 @@ export function ApprovalCard({
     )
 
     return (
-      <View style={styles.approvalSettled} testID={`approval-${request.requestId}`}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          hitSlop={10}
-          onPress={() => hasDetails && setOpen(value => !value)}
-          style={styles.approvalSettledRow}
-        >
-          <Ionicons
-            color={denied ? theme.danger : theme.success}
-            name={denied ? 'close' : 'checkmark'}
-            size={14}
-          />
-          <Text
-            style={styles.approvalDecision}
-            tone={denied ? 'danger' : undefined}
-            variant="caption"
+      <CardResult height={cardHeight} kind="choice">
+        <View style={styles.approvalSettled} testID={`approval-${request.requestId}`}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            hitSlop={10}
+            onPress={() => hasDetails && setOpen(value => !value)}
+            style={styles.approvalSettledRow}
           >
-            {DECISION_LABELS[decided]}
-          </Text>
-          {summary ? (
-            <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="caption">
-              · {summary}
+            <Ionicons
+              color={denied ? theme.danger : theme.success}
+              name={denied ? 'close' : 'checkmark'}
+              size={14}
+            />
+            <Text
+              style={styles.approvalDecision}
+              tone={denied ? 'danger' : undefined}
+              variant="caption"
+            >
+              {DECISION_LABELS[decided]}
             </Text>
-          ) : null}
-          {hasDetails ? (
-            <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={12} />
-          ) : null}
-        </Pressable>
-        {open && hasDetails ? (
-          <View style={[styles.approvalDetails, { backgroundColor: theme.fill }]}>
-            {request.reason ? (
-              <Text tone="muted" variant="footnote">
-                {request.reason}
+            {summary ? (
+              <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="caption">
+                · {summary}
               </Text>
             ) : null}
-            {request.command ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={[styles.command, { backgroundColor: theme.inset }]}
-              >
-                <Text selectable style={styles.commandText} variant="footnote">
-                  {request.command}
+            {hasDetails ? (
+              <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={12} />
+            ) : null}
+          </Pressable>
+          {open && hasDetails ? (
+            <View style={[styles.approvalDetails, { backgroundColor: theme.fill }]}>
+              {request.reason ? (
+                <Text tone="muted" variant="footnote">
+                  {request.reason}
                 </Text>
-              </ScrollView>
-            ) : null}
-            {decided === 'always' && request.rule ? (
-              <Text tone="muted" variant="footnote">
-                Saved rule: {request.rule}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
-      </View>
+              ) : null}
+              {request.command ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={[styles.command, { backgroundColor: theme.inset }]}
+                >
+                  <Text selectable style={styles.commandText} variant="footnote">
+                    {request.command}
+                  </Text>
+                </ScrollView>
+              ) : null}
+              {decided === 'always' && request.rule ? (
+                <Text tone="muted" variant="footnote">
+                  Saved rule: {request.rule}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </CardResult>
     )
   }
 
   return (
     <View
+      onLayout={event => setCardHeight(event.nativeEvent.layout.height)}
       accessibilityLabel="Approval needed"
       style={[styles.approval, joined && styles.joined, { backgroundColor: theme.fill }]}
       testID={`approval-${request.requestId}`}
@@ -1523,6 +1551,7 @@ const noopSubscribe = () => () => {}
 const emptyDraft = () => ''
 
 function Composer({
+  items,
   attachments,
   bottom,
   busy,
@@ -1548,6 +1577,7 @@ function Composer({
   const theme = useTheme()
   // A phone held sideways is short: the field grows to a third of it at most.
   const { height } = useWindowDimensions()
+  const origin = useDraftOrigin()
   const [own, setOwn] = useState('')
   const stored = useSyncExternalStore(
     draftStore ? draftStore.subscribe : noopSubscribe,
@@ -1595,6 +1625,10 @@ function Composer({
       return
     }
 
+    origin.capture(
+      text.trim(),
+      items.findLast(item => item.kind === 'message' && item.role === 'user')?.id
+    )
     onSend(text.trim())
 
     if (draft === undefined && !draftStore) {
@@ -1684,8 +1718,14 @@ function Composer({
           horizontal
           showsHorizontalScrollIndicator={false}
         >
-          {attachments.map(file => (
-            <View key={file.id} style={[styles.pendingFile, { backgroundColor: theme.fill }]}>
+          {attachments.map((file, index) => (
+            <View
+              ref={node => {
+                origin.tiles.current[index] = node
+              }}
+              key={file.id}
+              style={[styles.pendingFile, { backgroundColor: theme.fill }]}
+            >
               {/* Uploading spins; a failed upload says why and tries again; a
                   finished one opens to preview. */}
               <Pressable
@@ -1791,6 +1831,7 @@ function Composer({
           {speaking ? <VoiceBar voice={recorder} /> : null}
           {/* Always here, so the draft and its cursor stay behind the recording bar. */}
           <TextInput
+            ref={origin.field}
             accessibilityLabel={`Message ${title}`}
             maxFontSizeMultiplier={1.6}
             multiline

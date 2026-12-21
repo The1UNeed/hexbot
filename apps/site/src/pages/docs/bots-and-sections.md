@@ -8,6 +8,8 @@ A bot has a name, face, model, soul, skills, and memory. You have one chat with 
 
 You can start reading a reply as the bot writes it. Pictures and visuals load separately. A notification tells you when the bot finishes if you have notifications turned on and you're away from the chat.
 
+When you send a message, the text and any attachments move from the composer into the chat. Answering an approval leaves a short line you can open to see the details. Sign-in and Vault cards fold down to show the result. Opening a file takes you to its tab beside the chat or to its preview on your phone. Turn on Reduce Motion on your device to skip these transitions.
+
 ## Give a bot a role
 
 Use Bot settings to configure how it works:

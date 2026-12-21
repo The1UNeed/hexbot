@@ -63,6 +63,7 @@ export function VaultSecretCard({
 
   return (
     <ConnectCard
+      vault
       joined={joined}
       accessibilityLabel={decided ? undefined : `Add your ${form.title} ${noun}`}
       action={

@@ -42,6 +42,7 @@ import { useRooms } from '../../stores/rooms'
 import { knownChat, useSections } from '../../stores/sections'
 import { uiActions } from '../../stores/ui'
 
+import { openFromCard } from './chat-motion'
 import type { FileTarget } from './shared-files'
 
 /** What the tags in a message need to know about where it was said. */
@@ -462,7 +463,7 @@ export function MessageLink({
     <button
       className={tagClass}
       data-tag={tag.kind}
-      onClick={open}
+      onClick={tag.kind === 'file' ? event => openFromCard(event.currentTarget, open) : open}
       title={tagHint(tag)}
       type="button"
     >

@@ -3,6 +3,8 @@ import { type ReactNode, useState } from 'react'
 
 import { Input } from '../../components/ui/input'
 
+import { useCardMotion } from './chat-motion'
+
 /**
  * The card a bot waits on to connect something: a plugin to install, turn
  * on or set up, or a site to sign in to. Its head reads like a contact: the
@@ -13,6 +15,7 @@ export function ConnectCard({
   children,
   icon,
   label,
+  motion = 'connection',
   status,
   subtitle,
   title
@@ -21,14 +24,19 @@ export function ConnectCard({
   children?: ReactNode
   icon: ReactNode
   label: string
+  motion?: 'connection' | 'vault'
   status?: ReactNode
   subtitle?: ReactNode
   title: ReactNode
 }) {
+  const card = useCardMotion(Boolean(status), motion)
+
   return (
     <div
       aria-label={label}
-      className="hex-bubble min-w-0 max-w-[min(85%,24rem)] flex-1 rounded-[18px] border border-border bg-background px-3 py-2.5"
+      className="hex-bubble relative min-w-0 max-w-[min(85%,24rem)] flex-1 rounded-[18px] border border-border bg-background px-3 py-2.5"
+      data-settled={Boolean(status) || undefined}
+      ref={card}
       role="group"
     >
       <div className="flex items-center gap-2.5">
@@ -51,7 +59,10 @@ export function ConnectCard({
 /** What the user did with a card: done with a check, or declined. */
 export function CardStatus({ done, children }: { children: ReactNode; done: boolean }) {
   return done ? (
-    <span className="inline-flex shrink-0 items-center gap-1 text-[length:var(--text-secondary)] text-success">
+    <span
+      className="inline-flex shrink-0 items-center gap-1 text-[length:var(--text-secondary)] text-success"
+      data-card-success
+    >
       <Check aria-hidden className="size-3.5" />
       {children}
     </span>
@@ -123,7 +134,11 @@ export function CardField({
             onClick={() => setShown(value => !value)}
             type="button"
           >
-            {shown ? <EyeOff aria-hidden className="size-4" /> : <Eye aria-hidden className="size-4" />}
+            {shown ? (
+              <EyeOff aria-hidden className="size-4" />
+            ) : (
+              <Eye aria-hidden className="size-4" />
+            )}
           </button>
         ) : null}
       </span>

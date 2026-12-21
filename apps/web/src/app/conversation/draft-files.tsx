@@ -298,6 +298,7 @@ export function DraftFiles({
   return (
     <div
       className="pointer-events-auto -mx-2 -mt-2 flex max-h-[40dvh] flex-wrap gap-2 overflow-y-auto overscroll-contain p-2"
+      data-draft-files
       data-testid="draft-files"
     >
       {files.map(item => {

@@ -55,6 +55,8 @@ export interface ConnectDaemon {
 }
 export interface ChatTool {
   imageDimensions?: import('../../../web/src/lib/media').ImageDimensions
+  /** The live card the completed tool replaces in the open chat. */
+  cardRequestId?: string
   computerName?: string
   id: string
   name: string
@@ -92,6 +94,8 @@ export interface ChatTool {
 }
 export interface ChatMessage {
   id: string
+  /** Decisions shown before this reply, for as long as this chat is open. */
+  decisions?: PendingApproval[]
   /** `system` is a notice in the transcript, such as a failed room turn. */
   role: 'user' | 'assistant' | 'system'
   text: string

@@ -28,7 +28,7 @@ import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
 import { openAppLink } from '../web/src/lib/app-link'
 import { composerTools } from '../web/src/lib/composer-tools'
-import type { SkillInfo } from './src/core/types'
+import type { PendingApproval, SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
 import { offersComputer } from './src/core/computer'
 import { waitingStatus } from './src/core/status'
@@ -155,6 +155,20 @@ import {
 import { connectGrant, request, RevokedError } from './src/core/transport'
 import type { Bot, ChatTool, ConnectDaemon, PluginsList, Room, Section } from './src/core/types'
 WebBrowser.maybeCompleteAuthSession()
+
+function approvalItem(card: PendingApproval): ChatItem {
+  return {
+    kind: 'approval',
+    id: `approval-${card.requestId}`,
+    request: {
+      ...card,
+      choices: card.choices.filter(choice =>
+        ['once', 'always', 'session', 'deny'].includes(choice)
+      ) as ApprovalChoice[]
+    }
+  }
+}
+
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const ms = (seconds: number | null | undefined) => (seconds == null ? undefined : seconds * 1000)
 /**
@@ -1257,6 +1271,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       return m.role === 'system'
         ? [{ kind: 'notice', id: m.id, text: m.text, tone: m.tone }]
         : [
+            ...(m.decisions ?? []).map(approvalItem),
             // A conversation shows what bots say, the visuals they draw and the files they
             // share, not their steps.
             ...(m.role === 'assistant' ? chatVisuals(m.id, m.tools) : []).map(visual => ({
@@ -1330,7 +1345,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               return [
                 {
                   kind: 'approval',
-                  id: `card-${m.id}-${t.id}`,
+                  id: t.cardRequestId ? `approval-${t.cardRequestId}` : `card-${m.id}-${t.id}`,
                   request: {
                     requestId: t.id,
                     choices: [],
@@ -1630,18 +1645,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
         if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
       }
     }
-    mobile.chat.approvals.forEach(a =>
-      items.push({
-        kind: 'approval',
-        id: `approval-${a.requestId}`,
-        request: {
-          ...a,
-          choices: a.choices.filter(c =>
-            ['once', 'always', 'session', 'deny'].includes(c)
-          ) as ApprovalChoice[]
-        }
-      })
-    )
+    // The room's pending list drops answered cards immediately. Keep their
+    // rows in the active turn while they fold, as in the desktop room.
+    items.push(...liveTurns.flatMap(turn => turn.approvals.map(approvalItem)))
     mobile.chat.questions.forEach(q =>
       q.questions.forEach(question =>
         items.push({

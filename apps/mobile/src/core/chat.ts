@@ -1027,8 +1027,16 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         freshAfter,
         freshExchange
       )
+      // A fast reply can arrive while the card is still folding. Give the
+      // restored form the live row's key. Plain decisions have no stored form.
+      const answered = state.approvals.filter(card => card.decision)
+      const decisions = answered.filter(card => !card.form)
+      const tools = settledTools.map(tool => {
+        const card = answered.find(card => card.form && card.toolId === tool.id)
+        return card ? { ...tool, cardRequestId: card.requestId } : tool
+      })
       const parts = turnParts(
-        { ...state, tools: settledTools },
+        { ...state, tools },
         { row: row ?? state.streamId, text: text || state.streaming }
       )
       const at = Math.min(state.turnAt ?? state.messages.length, state.messages.length)
@@ -1043,6 +1051,7 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
             text: part.text,
             createdAt: Date.now(),
             tools: part.tools.length ? part.tools : undefined,
+            ...(index === parts.length - 1 && decisions.length && { decisions }),
             ...(part.row && { rowId: part.row }),
             ...(completedTurnId && { turnId: completedTurnId })
           })),

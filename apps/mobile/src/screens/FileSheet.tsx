@@ -262,7 +262,8 @@ export function FileSheet({
       onClose={close}
       scroll={!editor && preview?.kind !== 'pdf'}
       testID="file-sheet"
-      title={shown?.name ?? 'File'}
+      title={file?.name ?? shown?.name ?? 'File'}
+      titleOrigin={file?.origin}
       visible={!!file}
     >
       {conflict || saveError ? (

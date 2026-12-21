@@ -251,9 +251,12 @@ function Shell({ children }: { children?: ReactNode }) {
           // their pills in what is left instead of under the panel's edge.
           '--hex-overlay':
             showPanel && compact ? (showVisuals ? 'min(92vw, 600px)' : 'min(92vw, 360px)') : '0px',
-          transition: resizing
-            ? undefined
-            : `grid-template-columns var(--hex-motion-panel) var(--hex-ease-in-out)`
+          // Lay out a document once, so the tab is a fixed destination and
+          // the chat doesn't wrap at every intermediate panel width.
+          transition:
+            resizing || showVisuals
+              ? undefined
+              : `grid-template-columns var(--hex-motion-panel) var(--hex-ease-in-out)`
         } as CSSProperties
       }
     >
@@ -346,7 +349,8 @@ function Shell({ children }: { children?: ReactNode }) {
               className={cn(
                 card,
                 'hex-glass-strong mr-2 ml-2 shrink-0 transition-opacity duration-[var(--hex-motion-panel)]',
-                showPanel ? 'opacity-100' : 'opacity-0'
+                showPanel ? 'opacity-100' : 'opacity-0',
+                showVisuals && 'hex-panel-reveal'
               )}
               inert={!showPanel || undefined}
               style={{ width }}
@@ -363,7 +367,7 @@ function Shell({ children }: { children?: ReactNode }) {
             card,
             'hex-shell-panel hex-glass-strong fixed inset-y-2 right-2 z-40 max-[700px]:inset-y-2 max-[700px]:rounded-[22px]',
             showVisuals ? 'w-[min(92vw,600px)]' : 'w-[min(92vw,360px)]',
-            showPanel ? 'hex-slide-in' : 'hex-slide-out'
+            showPanel ? (showVisuals ? 'hex-panel-reveal' : 'hex-slide-in') : 'hex-slide-out'
           )}
           inert={!showPanel || undefined}
         >

@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { cn } from '../../lib/cn'
 import { cardSize, extensionOf, kindOf } from '../../lib/file-kinds'
 
+import { openFromCard } from './chat-motion'
+
 export { cardSize, extensionOf, kindOf }
 
 /** A page with two lines of text and a band in the file type's colour. */
@@ -75,7 +77,7 @@ export function FileCard({
         <button
           aria-label={label ?? `Open ${name}`}
           className="hex-focus flex min-w-0 flex-1 items-center gap-3 rounded-[18px] py-2.5 pr-3 pl-2.5 transition-colors duration-[var(--hex-motion-fast)] hover:bg-foreground/[0.03]"
-          onClick={onOpen}
+          onClick={event => openFromCard(event.currentTarget, onOpen)}
           type="button"
         >
           {body}

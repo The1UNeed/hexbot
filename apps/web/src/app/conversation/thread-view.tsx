@@ -17,6 +17,7 @@ import { clarifyWaiting, useTranscript, useTranscripts } from '../../stores/tran
 import { type ThreadRef, uiActions, useUi } from '../../stores/ui'
 
 import { AskingRow } from './asking-row'
+import { cardKey } from './chat-motion'
 import { ClarifyCard } from './clarify-card'
 import { type FileTarget, openFile } from './file-tab'
 import { sharedAttachments } from './shared-files'
@@ -1174,7 +1175,7 @@ function buildThreadTimeline(
       ...(message.approvals ?? []).map(approval => ({
         approval,
         at,
-        key: `${message.id}:${approval.requestId}`,
+        key: cardKey(approval, message.id),
         kind: 'approval' as const
       }))
     ]
@@ -1866,7 +1867,7 @@ export function ThreadView({
                 lastVisible = undefined
 
                 return (
-                  <CardRow bot={receiver} key={`approval:${item.key ?? item.approval.requestId}`}>
+                  <CardRow bot={receiver} key={`approval:${item.key ?? cardKey(item.approval)}`}>
                     <ApprovalCard approval={item.approval} />
                   </CardRow>
                 )
