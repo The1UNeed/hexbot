@@ -484,8 +484,12 @@ the same on both apps.
   Disconnecting restores the local vault. Switching never copies items,
   and an unavailable provider must never cause a silent switch.
   The vault tool never returns a secret to a bot. The daemon types fields
-  and passes keys to one command at a time. Connector grants and keys live
-  where bots' shells cannot read them,
+  and passes keys to one command at a time. In a private chat, a bot with
+  terminal access on the daemon's computer can use a shared Login for SSH.
+  Ask every time, even in Bypass. Show the saved account, host, port and
+  remote command. OpenSSH must already trust the host key. Give the
+  password only to OpenSSH, never to a bot's shell.
+  Connector grants and keys live where bots' shells cannot read them,
   except in Bypass. The model never sees an OAuth token. An OpenAI-compatible
   server's key stays in the daemon's `.env`.
 - **Windows daemons** have no tool sandbox yet, so Manual and Auto refuse

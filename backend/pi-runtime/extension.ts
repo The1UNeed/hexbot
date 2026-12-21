@@ -133,6 +133,7 @@ function showsCard(tool: string, input: any): boolean {
   return tool === 'clarify'
     || ((tool === 'hexbot_mail' || tool === 'hexbot_messages') && action === 'draft')
     || ((tool === 'hexbot_vault' || tool === 'hexbot_passwords') && action === 'ask')
+    || (tool === 'hexbot_vault' && action === 'ssh')
     || (tool === 'hexbot_plugins' && (['install', 'enable', 'setup', 'remove'].includes(action)
       || (action === 'disable' && Boolean(input.bot || input.bots || input.all_bots))));
 }
@@ -909,6 +910,12 @@ export default function hexbot(pi: any) {
       parameters: tool.parameters ?? tool.inputSchema ?? { type: 'object', properties: {} },
       async execute(id: string, args: any, signal: AbortSignal | undefined, _update: any, ctx: any) {
         if (signal?.aborted) throw new Error('Tool interrupted');
+        if (tool.name === 'hexbot_vault' && args.action === 'ssh') {
+          // SSH starts in the account's home. Apply bash's hard blocks to
+          // relative paths there, even in Bypass.
+          const finding = commandPolicy(args.command, homedir());
+          if (finding?.block) throw new Error(finding.reason);
+        }
         if (tool.name === 'clarify') {
           if (!args.question && !args.questions?.length) throw new Error('A question is required');
           // A question for a bot is never a card: the daemon says how to ask

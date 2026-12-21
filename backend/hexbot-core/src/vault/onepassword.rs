@@ -617,7 +617,7 @@ impl<'a> Remote<'a> {
                         };
                         (label, key)
                     }
-                    _ => return Err(Error::new(4202, "Commands use API keys and SSH keys only.")),
+                    _ => return Err(command_item_required()),
                 };
                 Ok(CommandItem {
                     title,
@@ -650,7 +650,7 @@ fn typed_value(raw: &str, address: bool) -> Result<String> {
 fn denied() -> Error {
     Error::new(4302, "That item isn't shared with you.")
 }
-fn revision(item: &Value) -> String {
+pub(super) fn revision(item: &Value) -> String {
     salted(&[
         &item["id"].to_string(),
         &item["version"].to_string(),
