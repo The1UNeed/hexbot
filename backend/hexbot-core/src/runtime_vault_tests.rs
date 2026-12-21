@@ -362,6 +362,111 @@ async fn a_bot_asks_for_an_api_key_and_a_command_gets_it_unseen() {
 }
 
 #[tokio::test]
+async fn vault_ssh_asks_even_in_bypass_and_rechecks_the_shared_login_and_terminal() {
+    let (home, runtime, hub) = setup();
+    let h = home.path();
+    fs::write(
+        h.join("profiles/owl/config.yaml"),
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [terminal]\n",
+    )
+    .unwrap();
+    db::open(h)
+        .unwrap()
+        .execute_batch("UPDATE bots SET approval_mode='off',is_primary=1")
+        .unwrap();
+    let session = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let secret = "private login";
+    let login = crate::vault::save(
+        h,
+        "alice",
+        &json!({
+            "title":"Lab", "url":"https://box.test", "username":"alex@example.org", "password":secret
+        }),
+    )
+    .unwrap();
+    let id = &login["id"];
+    let args = json!({"action":"ssh", "id":id, "command":"whoami"});
+    let mut redirected = args.clone();
+    redirected["host"] = json!("elsewhere.test");
+    assert_eq!(
+        runtime
+            .tool(&s, "hexbot_vault", &redirected)
+            .await
+            .unwrap_err()
+            .code,
+        4202
+    );
+    let mut events = hub.subscribe();
+    for change in ["deny", "password", "terminal", "grant"] {
+        let task = {
+            let (runtime, s, args) = (runtime.clone(), s.clone(), args.clone());
+            tokio::spawn(async move { runtime.tool(&s, "hexbot_vault", &args).await })
+        };
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                assert!(!event.frame.to_string().contains(secret));
+                if event.frame["params"]["type"] == "approval.request" {
+                    break event.frame["params"]["payload"].clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(card["choices"], json!(["once", "deny"]));
+        assert_eq!(card["command"], "whoami");
+        let reason = card["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Lab")
+                && reason.contains("alex@example.org on box.test")
+                && reason.contains("port 22")
+        );
+        let config = h.join("profiles/owl/config.yaml");
+        let original = fs::read(&config).unwrap();
+        match change {
+            "password" => {
+                crate::vault::save(
+                    h,
+                    "alice",
+                    &json!({"id":id,"password":"another private login"}),
+                )
+                .unwrap();
+            }
+            "terminal" => fs::write(&config, "tools:\n  enabled_toolsets: []\n").unwrap(),
+            "grant" => {
+                crate::vault::save(h, "alice", &json!({"id":id,"bots":[]})).unwrap();
+            }
+            _ => {}
+        }
+        let choice = if change == "deny" { "deny" } else { "once" };
+        runtime
+            .call(
+                "alice",
+                "approval.respond",
+                &json!({"session_id":session,"request_id":card["request_id"],"choice":choice}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, 4302, "{change}: {error}");
+        assert!(!error.message.contains(secret));
+        fs::write(config, original).unwrap();
+    }
+    // A primary bot can manage the item but cannot sign in after revocation.
+    assert_eq!(
+        runtime
+            .tool(&s, "hexbot_vault", &args)
+            .await
+            .unwrap_err()
+            .code,
+        4302
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_command_signs_with_an_ssh_key_it_never_reads() {
     if std::process::Command::new("ssh-agent")
         .arg("-h")

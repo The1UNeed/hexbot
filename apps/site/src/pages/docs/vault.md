@@ -4,7 +4,7 @@ title: Vault
 description: Use a local vault or connect a dedicated 1Password vault for your bots. Choose which bots can use each item.
 ---
 
-The vault keeps what your bots need to work for you: **logins** for websites, **API keys**, **SSH keys**, and **identities** such as your name, address and passport number. The vault tool never returns a secret to a bot. Hexbot types a login or an identity field into a page for it, or hands an API key or SSH key to a command it runs.
+The vault keeps **logins** for websites and SSH, **API keys**, **SSH keys**, and **identities** such as your name, address and passport number. The vault tool never returns a secret to a bot.
 
 The vault used to be called Passwords. Your saved passwords move into it on their own the first time Hexbot opens it.
 
@@ -59,6 +59,14 @@ Your primary bot can do the same from its own chat, without seeing any secret: i
 
 A command that gets an API key or SSH key asks you first in Manual, and is checked first in Auto, every time, and the card names the keys. It never offers Always allow. API keys and SSH keys work in commands on the daemon's computer only, for now. A typed identity field shows on the page, so the bot can see it in a later screenshot.
 
+## Using a saved password for SSH
+
+If your server accepts SSH passwords, you can use the same **Login** in 1Password or the local vault. Keep the username and password on that item. Its first website address supplies the host. A web address such as `https://lab-server` uses SSH port 22. The local vault's sign-in form accepts web addresses only. For a different port, set the address directly in 1Password, for example `ssh://lab-server:2222`.
+
+Share the Login with the bot and give it terminal access on the daemon's computer. In the bot's own chat, try “Use my saved Login to run `whoami` over SSH on lab-server.” Check the account, host, port and command before choosing **Allow once**. Hexbot asks every time, even in Bypass.
+
+The daemon's computer needs [OpenSSH 8.4](https://www.openssh.org/txt/release-8.4) or later. Hexbot supplies the password directly to OpenSSH. The bot's shell never receives it. OpenSSH skips custom SSH configuration, so use a hostname or IP address that the daemon can reach directly. If the host key is unknown or has changed, Hexbot stops. Verify the fingerprint with the server administrator and establish trust on the daemon's computer before trying again.
+
 ## Where the vault is kept
 
 When 1Password is connected, your items live in the dedicated vault in 1Password. The daemon stores the service account token separately, encrypted with the local vault key. It keeps the item IDs and bot access choices for reconnecting.
@@ -69,5 +77,5 @@ Bots' shell commands and file tools can't read the vault or its key in Auto or M
 
 ## Limits
 
-- The vault works in a bot's own chat and in its scheduled jobs. In Auto and Bypass, a scheduled job can list what it may use and fill shared logins and identities on the bots' computer, but can't show a card, give API keys or SSH keys to commands, or make new SSH keys. Rooms and conversations between bots can't use the vault.
+- The vault works in a bot's own chat and in its scheduled jobs. In Auto and Bypass, a scheduled job can list what it may use and fill shared logins and identities on the bots' computer, but can't show a card, use a saved password for SSH, give API keys or SSH keys to commands, or make new SSH keys. Rooms and conversations between bots can't use the vault.
 - A page's own scripts can read a field after it is filled, and Hexbot types at the coordinates the bot gives without checking which site or field is showing on the bots' computer (so a page can also display a typed value in a later screenshot). Once signed in on the bots' computer, that browser session stays on the shared desktop where any bot that works there can use it. Likewise, a command that gets an API key can use it as it likes, including sending it somewhere. Hexbot hides keys from what the bot reads back, but a bot set on finding one could still get it. Give each item only to bots that need it, and read the command before you allow it.

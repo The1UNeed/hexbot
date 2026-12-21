@@ -109,7 +109,7 @@ test('a bot thread frozen before clarify took to is told once where its question
 test('a card comes only from the bot\'s own call, never from code', async t => {
   const f = fixture(t, 'off', ['hexbot']);
   const nested = (toolName, input) => f.handlers.tool_call({toolName, input, toolCallId: 'inner', parentToolCallId: 'code'}, f.ctx);
-  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion', bots:['owl','fox']}], ['hexbot_plugins', {action: 'disable', id: 'skill:pdf', all_bots:true}]]) {
+  for (const [tool, input] of [['clarify', {question: 'Why?'}], ['hexbot_mail', {action: 'draft'}], ['hexbot_messages', {action: 'draft'}], ['hexbot_vault', {action: 'ask'}], ['hexbot_vault', {action: 'ssh'}], ['hexbot_passwords', {action: 'ask'}], ['hexbot_plugins', {action: 'enable', id: 'connector:notion', bots:['owl','fox']}], ['hexbot_plugins', {action: 'disable', id: 'skill:pdf', all_bots:true}]]) {
     const denial = await nested(tool, input);
     assert.equal(denial?.block, true, tool);
     assert.match(denial.reason, /not from code/);
@@ -1827,6 +1827,15 @@ test('on Linux a command asks when a missing Git target would pin a repository o
 });
 
 const VAULT_TOOL = {name: 'hexbot_vault', parameters: {type: 'object', properties: {}}};
+test('SSH with a saved login checks the remote command even in Bypass and never requests a bash lease', async t => {
+  const f = fixture(t, 'off', ['terminal'], {tools: [VAULT_TOOL]});
+  const args = {action: 'ssh', id: 'op:vault:login', command: 'whoami'};
+  await assert.rejects(f.run('hexbot_vault', {...args, command: 'rm -rf *'}), /blocked/);
+  assert.equal(f.requests.length, 0);
+  await f.run('hexbot_vault', args);
+  assert.deepEqual(f.requests.map(r => [r.name, r.args]), [['hexbot_vault', args]]);
+});
+
 test('Auto reviews a command with saved keys every time, naming them', async t => {
   const f = fixture(t, 'smart', ['terminal'], {tools: [VAULT_TOOL]});
   f.ctx.toolReplies = {hexbot_vault_lease: {titles: ['OpenAI API key (as $OPENAI_API_KEY)'], revisions: {k1: 'r1'}}};

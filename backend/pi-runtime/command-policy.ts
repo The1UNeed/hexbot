@@ -25,7 +25,7 @@ const verb = (s: string) => posix.basename(s.replaceAll('\\', '/')).toLowerCase(
 function criticalTarget(word: string, cwd: string) {
   const path = word.replaceAll('\\', '/').replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
   if (/^[a-z]:\/*\**$/i.test(path)) return true;
-  const root = path.replace(/\/\*+\/*$/, '/');
+  const root = path.replace(/(^|\/)\*+\/*$/, '$1');
   const target = posix.resolve(cwd, root);
   return system.test(target) || target === homedir()
     || process.platform === 'win32' && win32.resolve(cwd, root).toLowerCase() === homedir().toLowerCase();

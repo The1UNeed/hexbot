@@ -25,6 +25,8 @@
 //! Vaults made before the rename live in `users/<id>/passwords/` with their
 //! key in the `hexbot-passwords` keychain item; the first use moves both.
 mod onepassword;
+#[cfg(unix)]
+pub(crate) mod ssh;
 use crate::{Error, Result, common, db};
 use keepass::{
     Database, DatabaseKey,
@@ -2455,6 +2457,13 @@ pub struct CommandItem {
     pub secret: Option<CommandSecret>,
 }
 
+fn command_item_required() -> Error {
+    Error::new(
+        4202,
+        "Bash accepts only API keys and SSH keys. Use hexbot_vault ssh with a Login for SSH password authentication, or fill for web forms.",
+    )
+}
+
 /// One read of the vault for a command's items: that `bot` may use each
 /// (`None` is the primary bot), that each is an API key or an SSH key, what
 /// the approval shows, a digest of its secrets, and with `secrets` what the
@@ -2475,9 +2484,9 @@ pub fn command_items(
     ids.iter()
         .map(|id| {
             let entry = vault
-        .db
-        .entry(active_id(&vault.db, id)?)
-        .ok_or_else(not_found)?;
+                .db
+                .entry(active_id(&vault.db, id)?)
+                .ok_or_else(not_found)?;
             usable_by(&entry, bot)?;
             let title = display_title(&entry);
             let label = match kind_of(&entry) {
@@ -2487,7 +2496,9 @@ pub fn command_items(
                     if !variables.insert(variable.clone()) {
                         return Err(Error::new(
                             4202,
-                            format!("Two of these keys use ${variable}. Give the command one of them."),
+                            format!(
+                                "Two of these keys use ${variable}. Give the command one of them."
+                            ),
                         ));
                     }
                     format!("{title} API key (as ${variable})")
@@ -2496,20 +2507,16 @@ pub fn command_items(
                     "" => format!("{title} SSH key"),
                     host => format!("{title} SSH key (for {host})"),
                 },
-                kind => {
-                    return Err(Error::new(
-                        4202,
-                        format!(
-                            "A command can use API keys and SSH keys only, not {}. Type logins and identities into pages with hexbot_vault fill.",
-                            if kind == Kind::Identity { "an identity" } else { "a login" }
-                        ),
-                    ));
-                }
+                _ => return Err(command_item_required()),
             };
             Ok(CommandItem {
                 label,
                 revision: revision_of(&entry),
-                secret: if secrets { Some(command_secret(&entry)?) } else { None },
+                secret: if secrets {
+                    Some(command_secret(&entry)?)
+                } else {
+                    None
+                },
                 title,
             })
         })

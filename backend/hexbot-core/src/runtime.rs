@@ -8758,7 +8758,7 @@ impl Runtime {
                     let approval_epoch = crate::computers::approval_epoch(&self.home, &s.bot);
                     let desktop_epoch = crate::computers::desktop_epoch(&self.home, &s.bot);
                     let vault_item_epoch = if request["name"] == "hexbot_vault"
-                        && request["args"]["action"] == "fill"
+                        && matches!(request["args"]["action"].as_str(), Some("fill" | "ssh"))
                     {
                         request["args"]["id"]
                             .as_str()

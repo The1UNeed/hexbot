@@ -1,10 +1,10 @@
 //! `hexbot_vault`: a bot uses the user's vault without ever reading a
 //! secret. It lists the items it may use, asks the user for a new login or
 //! key through a card, has the daemon type a login's or an identity's
-//! fields into a page on the bots' computer, makes SSH keys, and gives API
-//! keys and SSH keys to a command through the bash tool's `vault` (the
-//! extension leases them here with `hexbot_vault_lease`). On the bots'
-//! computer, where the daemon can't see which site is showing, filling runs
+//! fields into a page on the bots' computer, runs SSH with a saved login,
+//! makes SSH keys, and gives API keys and SSH keys to a command through
+//! the bash tool's `vault`. On the bots' computer, where the daemon can't
+//! see which site is showing, filling runs
 //! automatically in Auto and Bypass and asks the user in Manual. The primary
 //! bot, in its own chat, also chooses which bots get each item, renames and
 //! deletes them.
@@ -41,11 +41,11 @@ pub(super) fn descriptor() -> Value {
     json!({
         "name": NAME,
         "label": "Vault",
-        "description": format!("The user's vault stores logins, API keys, SSH keys and identities. With 1Password it also supports Secure Notes and other categories. Use ask with a type and title to request a new item privately. To fill additional 1Password fields use keys from details, or notes for a Secure Note. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
+        "description": format!("The user's vault stores logins, API keys, SSH keys and identities. With 1Password it also supports Secure Notes and other categories. Use ask with a type and title to request a new item privately. To fill additional 1Password fields use keys from details, or notes for a Secure Note. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. For SSH password authentication use ssh with a shared Login id and the remote command alone. The daemon uses the saved address and username, checks the host key and asks the user before every command. For an ssh:// address, have the user update the existing Login directly in 1Password. Never copy a password to an API key, change the saved address to redirect it, or ask for a duplicate secret. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list", "ask", "fill", "generate", "share", "update", "delete"] },
+                "action": { "type": "string", "enum": ["list", "ask", "fill", "ssh", "generate", "share", "update", "delete"] },
                 "id": { "type": "string", "description": "The item's id from list" },
                 "type": { "type": "string", "enum": types, "description": "For ask, default login. With 1Password, use secure_note, identity or another listed category to let the user enter details privately. Never ask for them in chat." },
                 "title": { "type": "string", "description": "With ask, generate or update: the name people know it by, such as Schoology or OpenAI" },
@@ -53,6 +53,7 @@ pub(super) fn descriptor() -> Value {
                 "username": { "type": "string", "description": "With ask: a username to suggest; with update: the new username" },
                 "variable": { "type": "string", "description": "With ask or update for an API key: the environment variable a command reads it from, such as OPENAI_API_KEY" },
                 "host": { "type": "string", "description": "With ask, generate or update for an SSH key: where it signs in, such as git@github.com" },
+                "command": { "type": "string", "description": "With ssh, one command to run on the saved server, such as whoami. Omit ssh itself, connection options and credentials. Relative deletion targets are checked from the account's home even after cd. Requires this computer's terminal in your own chat." },
                 "fields": {
                     "type": "array",
                     "description": "With fill: the fields to type into, in order",
@@ -99,6 +100,14 @@ fn listed(item: &Value, primary: bool) -> Value {
     match item["type"].as_str().unwrap_or("login") {
         "login" => {
             row["site"] = item["site"].clone();
+            #[cfg(unix)]
+            if let Some(url) = item["url"].as_str()
+                && let Ok((host, port)) = vault::ssh::address(url)
+                && (item["site"] != host || port != 22)
+            {
+                row["ssh_host"] = json!(host);
+                row["ssh_port"] = json!(port);
+            }
             row["username"] = item["username"].clone();
             row["has_code"] = item["has_code"].clone();
         }
@@ -400,6 +409,16 @@ impl Runtime {
                     other => Err(Error::new(4202, format!("unknown type: {other}"))),
                 }
             }
+            #[cfg(unix)]
+            "ssh" => {
+                self.vault_ssh(s, args, &settings, admitted_item_epoch)
+                    .await
+            }
+            #[cfg(not(unix))]
+            "ssh" => Err(Error::new(
+                4302,
+                "SSH with a saved Login requires a macOS or Linux daemon.",
+            )),
             "fill" => {
                 {
                     // Using an item takes its grant, the primary bot's too:
@@ -531,6 +550,127 @@ impl Runtime {
                 4202,
                 format!("unknown action for {NAME}: {other}"),
             )),
+        }
+    }
+
+    #[cfg(unix)]
+    async fn vault_ssh(
+        &self,
+        s: &Arc<Live>,
+        args: &Value,
+        settings: &Value,
+        admitted_epoch: Option<u64>,
+    ) -> Result<Value> {
+        use crate::machines::{HOST, TERMINAL};
+        use vault::ssh;
+        let id = required(args, "id")?;
+        let command = required(args, "command")?;
+        if command.trim().is_empty()
+            || command.len() > 16 * 1024
+            || command
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(Error::new(
+                4202,
+                "Give SSH a nonempty command of up to 16 KiB without control characters other than tabs and newlines.",
+            ));
+        }
+        if ["host", "username", "url", "port", "password"]
+            .iter()
+            .any(|key| !args[key].is_null())
+        {
+            return Err(Error::new(
+                4202,
+                "Give ssh only the item id and the remote command. The address and username come from the saved item.",
+            ));
+        }
+        let terminal = || crate::machines::has(&self.home, &s.bot, HOST, TERMINAL);
+        if !s.own_chat
+            || !chat_options(settings)
+            || settings["canAsk"] == false
+            || !settings["computers"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|c| c["id"] == HOST && c[TERMINAL] == true))
+            || !terminal()?
+        {
+            return Err(Error::new(
+                4302,
+                "SSH with a saved password requires your own chat and access to this computer's terminal.",
+            ));
+        }
+        let epoch =
+            admitted_epoch.unwrap_or_else(|| crate::computers::vault_item_epoch(&self.home, id));
+        let check_stop = self.vault_stop_check(
+            s,
+            "SSH was stopped. If the command started, it may still be running on the server. Check before running it again.",
+        );
+        let (home, owner, item, bot) = (
+            self.home.clone(),
+            s.owner.clone(),
+            id.to_owned(),
+            s.bot.clone(),
+        );
+        let shown = vault_blocking(move || ssh::target(&home, &owner, &item, &bot)).await?;
+        check_stop()?;
+        let card = json!({
+            "tool": NAME,
+            "toolCall": {"title": command},
+            "reason": format!("Run this command as {} on {} over SSH (port {}) using the password from “{}”.", shown.username, shown.host, shown.port, shown.title),
+        });
+        if !self.ask_approval(s, card, true).await? {
+            return Err(Error::new(4302, "The user declined the SSH command."));
+        }
+        // Re-read the login and its grant after the card. Keep the slow
+        // provider and keyring reads out of the dispatch gate.
+        check_stop()?;
+        let stamp = vault::fill_stamp(&self.home, &s.owner)?;
+        let (home, owner, item, bot) = (
+            self.home.clone(),
+            s.owner.clone(),
+            id.to_owned(),
+            s.bot.clone(),
+        );
+        let (mut ssh, _helper, password) = vault_blocking({
+            let command = command.to_owned();
+            move || {
+                let password = ssh::password(&home, &owner, &item, &bot, &shown)?;
+                let (ssh, helper) = ssh::prepare(&home, &owner, &shown, &command, &password)?;
+                Ok((ssh, helper, password))
+            }
+        })
+        .await?;
+        let child = {
+            let gate = crate::computers::dispatch_gate(&self.home);
+            let _guard = gate.lock().await;
+            if !terminal()?
+                || crate::computers::vault_item_epoch(&self.home, id) != epoch
+                || vault::fill_stamp(&self.home, &s.owner)? != stamp
+            {
+                return Err(Error::new(
+                    4302,
+                    "The login or access changed after approval. Request SSH again.",
+                ));
+            }
+            let _critical = crate::computers::dispatch_critical(&self.home);
+            check_stop()?;
+            ssh.spawn()
+                .map_err(|_| Error::new(5300, "Hexbot couldn't start OpenSSH on this computer."))?
+        };
+        drop(ssh); // Release the daemon's copy of the password pipe.
+        let notify = crate::computers::stop_notify(&self.home);
+        let stopped = async {
+            loop {
+                let changed = notify.notified();
+                check_stop()?;
+                let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
+            }
+        };
+        tokio::select! {
+            result = stopped => result,
+            result = tokio::time::timeout(Duration::from_secs(120), ssh::run(child, &password)) => {
+                result.map_err(|_| Error::new(5201, "SSH stopped after 120 seconds. The command may still be running on the server. Check before running it again."))?
+            }
         }
     }
 
