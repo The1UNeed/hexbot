@@ -98,7 +98,12 @@ import { type SearchDocument, searchEntries } from './src/core/search'
 import { Management, type Panel } from './src/Management'
 import { useMobile } from './src/core/useMobile'
 import { ResourceSheet } from './src/screens/ResourceSheet'
-import { canShare as canSharePhone, type PhoneShares, healthTypes } from './src/core/phone'
+import {
+  canShare as canSharePhone,
+  healthCategories,
+  healthLabel,
+  type PhoneShares
+} from './src/core/phone'
 import { captureUsage, sendDailyUsage, useUsageData, watchUsageErrors } from './src/core/usage'
 import { useFeeling } from './src/core/feelings'
 import { clearTapped, useTappedSection } from './src/core/tapped'
@@ -2744,14 +2749,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
             }
             const inherited = mobile.devices?.find(d => d.current)?.access?.full ?? []
             const health = what !== 'calendar' && what !== 'location'
-            const label =
-              what === 'calendar'
-                ? 'calendar'
-                : what === 'location'
-                  ? 'location'
-                  : what === 'health'
-                    ? 'today’s Health summary'
-                    : healthTypes[what]
+            const resume = what === 'appleHealth'
+            const saved = healthCategories.filter(key => mobile.phoneShares[key])
+            if (resume && !saved.length) return apply()
+            const label = resume ? 'Apple Health' : health ? healthLabel(what).toLowerCase() : what
             if (on && (health || inherited.length)) {
               const names = inherited.map(
                 id => mobile.bots.find(b => b.name === id)?.display_name ?? id
@@ -2759,8 +2760,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
               confirm(
                 'Share ' + label + '?',
                 [
+                  resume
+                    ? 'Your saved bot permissions will apply to ' +
+                      saved.map(healthLabel).join(', ') +
+                      '.'
+                    : '',
                   health
-                    ? 'When a bot reads this category, results go to your daemon and the bot’s model provider. You can turn sharing off here at any time.'
+                    ? 'When a bot reads Health data, results go to your daemon and the bot’s model provider. You can turn sharing off here at any time.'
                     : '',
                   names.length
                     ? 'Bots with Full Access will have access immediately, including ' +

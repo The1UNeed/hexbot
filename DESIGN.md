@@ -251,10 +251,13 @@ the same on both apps.
   covers one result or future reads of the named service on that device
   in that direction. The recipient gains no independent device access.
   Let the owner revoke the transfer in Devices, Bot access.
-- Health sharing on iOS is read-only, per category and per pairing. A bot
-  reads on demand while the app is open. Keep device switches separate
+- On phones, **Apple Health** groups all health categories under one entry
+  in Devices and Plugins. On iOS, **Share Apple Health** starts with no
+  categories selected. Choose categories and bots separately for each
+  pairing. Turning it off pauses all reads and keeps the choices.
+  Bots read on demand while the app is open. Keep device switches separate
   from HealthKit authorization and never infer consent from an empty result.
-  Today's summary is a separate switch for steps, active energy and average
+  Today’s summary has its own switch for steps, active energy and average
   heart rate, including synced Watch data, in a bot's own chat.
 - Device availability and routing never change a conversation's prompt.
   Resolve and check a bot's device permissions on every call.

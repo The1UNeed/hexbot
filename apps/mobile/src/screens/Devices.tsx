@@ -32,12 +32,20 @@ import type { AccessMode, DeviceService } from '../../../web/src/lib/types'
 import type { useMobile } from '../core/useMobile'
 import { botPhoto } from '../core/avatar'
 import {
+  healthCategories,
+  healthLabel,
+  healthService,
+  isHealthService,
+  type PhoneShares
+} from '../core/phone'
+import {
   Banner,
   Button,
   BotFace,
   confirm,
   Field,
   Group,
+  IconChip,
   Row,
   Segmented,
   SwitchRow,
@@ -46,6 +54,106 @@ import {
 } from '../ui'
 
 type Mobile = ReturnType<typeof useMobile>
+export type PhoneSharing = PhoneShares & {
+  onChange: (what: keyof PhoneShares, on: boolean) => void
+}
+
+export function HealthRow({
+  phone,
+  open,
+  subtitle
+}: {
+  phone?: PhoneSharing
+  open: () => void
+  subtitle?: string
+}) {
+  const count = healthCategories.filter(key => phone?.[key]).length
+  const selected = count === 1 ? '1 category' : count + ' categories'
+  return (
+    <Row
+      title="Apple Health"
+      subtitle={subtitle}
+      leading={<IconChip name="heart-outline" />}
+      meta={phone && (phone.appleHealth ? (count ? selected : 'Choose data') : 'Off')}
+      testID="apple-health"
+      chevron
+      onPress={open}
+    />
+  )
+}
+
+/** Only the source phone can offer readings. Other clients can edit saved grants. */
+export function HealthSharing({
+  mobile,
+  phone,
+  entry,
+  bot
+}: {
+  mobile: Mobile
+  phone?: PhoneSharing
+  entry?: DeviceEntry
+  bot?: string
+}) {
+  const enabled = !!phone?.appleHealth
+  const sources = entry?.services.filter(s => isHealthService(s.service)) ?? []
+  return (
+    <>
+      {entry?.access?.paused && <Text tone="muted">Sharing is paused for this device.</Text>}
+      {(enabled || sources.length > 0) && (
+        <Group
+          title={enabled ? 'Health data' : phone ? 'Saved access' : entry?.name}
+          footer={
+            enabled
+              ? 'Turn on a category, then choose its bots. iOS controls which readings are available.'
+              : phone
+                ? 'Sharing is off. You can still remove access.'
+                : sources.some(s => !s.available)
+                  ? 'You can remove access even when a category is unavailable.'
+                  : undefined
+          }
+        >
+          {healthCategories.flatMap(key => {
+            const source = sources.find(s => s.service === healthService(key))
+            const available = !!source?.available && (!phone || (enabled && !!phone[key]))
+            return [
+              enabled && (
+                <SwitchRow
+                  key={key}
+                  testID={key === 'health' ? 'settings-phone-health' : 'settings-' + key}
+                  title={healthLabel(key)}
+                  subtitle={
+                    key === 'health' ? 'Steps, active energy and average heart rate' : undefined
+                  }
+                  value={!!phone[key]}
+                  onValueChange={on => phone.onChange(key, on)}
+                />
+              ),
+              enabled && phone[key] && !source && (
+                <Row
+                  key={'pending-' + key}
+                  title="Bot access unavailable"
+                  subtitle="Waiting for the daemon to list this category."
+                  testID={'pending-' + key}
+                />
+              ),
+              source && entry && (
+                <ServiceAccess
+                  key={key + (available ? '-shared' : '-saved')}
+                  mobile={mobile}
+                  device={entry.name}
+                  source={{ ...source, name: healthLabel(key), available }}
+                  compact={!enabled}
+                  inline
+                  bot={bot}
+                />
+              )
+            ]
+          })}
+        </Group>
+      )}
+    </>
+  )
+}
 
 const glyphs = {
   host: 'server-outline',
@@ -85,7 +193,12 @@ export function Devices({
   const map = view === 'map' && Boolean(host)
   const node = (entry: DeviceEntry) => {
     const routes = entry.client?.connections?.map(connectionLabel)
-    const services = sharedServices(entry)
+    const services = sharedServices({
+      ...entry,
+      services: entry.services.filter(s => !isHealthService(s.service))
+    })
+    if (!entry.access?.paused && entry.services.some(s => s.available && isHealthService(s.service)))
+      services.push('Apple Health')
     const status =
       entry.id === 'host' || entry.id === 'vm'
         ? deviceCaption(entry)
@@ -338,19 +451,23 @@ export function ServiceAccess({
   source,
   device,
   compact = false,
+  inline,
   bot
 }: {
   mobile: Mobile
   source: DeviceService
   compact?: boolean
+  /** Already inside the device's Health group, or just below a category switch. */
+  inline?: boolean
   device: string
   bot?: string
 }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
-  const [expanded, setExpanded] = useState(false)
-  const grouped = !bot && (compact || mobile.bots.length > 6)
+  const category = inline && !compact
+  const [expanded, setExpanded] = useState(category && source.available && !source.bots.length)
+  const grouped = !bot && (category || compact || mobile.bots.length > 6)
   const theme = useTheme()
   const assigned = source.assigned ?? source.bots
   const toggle = (name: string, on: boolean) => {
@@ -389,39 +506,52 @@ export function ServiceAccess({
       confirm('Limit ' + source.name + ' to selected devices?', scopeWarning, apply)
     else apply()
   }
+  const count = assigned.length === 1 ? '1 bot' : assigned.length + ' bots'
+  const recipients = mobile.bots.filter(b => assigned.includes(b.name))
+  const who =
+    inline && !expanded && recipients.length > 0 && recipients.length <= 2
+      ? recipients.map(b => b.display_name || b.name).join(', ')
+      : count
+  const heading = category ? (source.available ? 'Share with' : 'Saved access') : 'Bot access'
+  const Section = inline ? View : Group
+  const section = inline
+    ? { style: category ? styles.category : undefined }
+    : {
+        title: compact ? undefined : device + ' · ' + source.name,
+        footer: source.available ? undefined : 'Sharing is paused. You can still remove access.'
+      }
   return (
-    <Group
-      title={compact ? undefined : device + ' · ' + source.name}
-      footer={source.available ? undefined : 'Sharing is paused. You can still remove access.'}
-    >
+    <Section {...section}>
       {error ? <Banner message={error} tone="danger" testID="device-service-error" /> : null}
       {grouped ? (
         <Row
-          title={compact ? source.name : 'Bot access'}
-          subtitle={assigned.length === 1 ? '1 bot' : assigned.length + ' bots'}
+          title={compact ? source.name : heading}
+          subtitle={category && !source.available ? who + ' · Sharing off' : who}
+          accessibilityLabel={category ? [source.name, heading, who].join(', ') : undefined}
           leading={
-            <Ionicons
-              name={
-                source.service === 'location'
-                  ? 'location-outline'
-                  : source.service.includes('calendar')
-                    ? 'calendar-outline'
-                    : source.service.includes('health')
-                      ? 'heart-outline'
-                      : source.service.includes('notes')
-                        ? 'document-text-outline'
-                        : 'apps-outline'
-              }
-              color={theme.text}
-              size={22}
-            />
+            inline ? null : (
+              <Ionicons
+                name={
+                  source.service === 'location'
+                    ? 'location-outline'
+                    : source.service.includes('calendar')
+                      ? 'calendar-outline'
+                      : source.service.includes('health')
+                        ? 'heart-outline'
+                        : source.service.includes('notes')
+                          ? 'document-text-outline'
+                          : 'apps-outline'
+                }
+                color={theme.text}
+                size={22}
+              />
+            )
           }
           testID={'source-bots-' + source.computer + '-' + source.service}
           trailing={
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               {!expanded &&
-                mobile.bots
-                  .filter(b => assigned.includes(b.name))
+                recipients
                   .slice(0, 3)
                   .map(b => (
                     <BotFace
@@ -488,7 +618,7 @@ export function ServiceAccess({
             return (
               <SwitchRow
                 key={b.name}
-                title={b.display_name}
+                title={bot && inline && compact ? source.name : b.display_name}
                 value={on}
                 leading={
                   <BotFace name={b.display_name} face={b.face} imageUri={botPhoto(b)} size={23} />
@@ -512,7 +642,7 @@ export function ServiceAccess({
               />
             )
           })}
-    </Group>
+    </Section>
   )
 }
 
@@ -676,6 +806,7 @@ export function DeviceConnection({
 }
 
 const styles = StyleSheet.create({
+  category: { paddingLeft: 16 },
   branch: { flexDirection: 'row' },
   line: { width: 40 },
   child: { flex: 1, paddingTop: 12 },

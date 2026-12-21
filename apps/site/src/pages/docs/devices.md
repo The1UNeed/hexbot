@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Calendars, your Mac and your phone
-description: Connect any CalDAV calendar, share Calendar, Reminders, Contacts, Notes, Mail and Messages on a Mac, and share your phone's calendar, location and Apple Health summary.
+description: Connect any CalDAV calendar, share Calendar, Reminders, Contacts, Notes, Mail and Messages on a Mac, and share your phone's calendar, location and Apple Health data.
 ---
 
 Beyond [Google and Microsoft](/docs/google-and-microsoft/), bots can reach any calendar that speaks CalDAV, the apps on your Mac, and your phone. Each is a plugin you turn on for the bots you choose in **Settings**, **Plugins**. Find Mac and phone plugins in **Discover** under **On your devices**. When you share a service it appears in **My plugins** under **Device services**.
@@ -100,9 +100,13 @@ macOS asks for permission the first time a bot uses an app. Messages also needs 
 
 ## Apple Health
 
-On an iPhone or iPad, open **Devices**, choose this device and select the categories to share under **Apple Health**. You can choose steps, sleep, heart rate, workouts, active energy, walking and running distance, and weight independently. Review the prompt in iOS, then choose the bots for each category. Bots with Full Access on this device are included automatically.
+On an iPhone or iPad, open **Settings → Devices**, choose this device and tap **Apple Health**. Turn on **Share Apple Health**. A new pairing starts with no categories selected.
 
-Reads happen on demand while Hexbot is open. The bot can request up to 31 days and receives at most 500 recent samples per read. The data goes to the daemon and the bot’s model provider. An empty result can also mean iOS withheld the data. Hexbot cannot write to Health. To stop sharing, turn off a category here or change the permission in Health.
+Turn on a category and review the iOS prompt. Under **Share with**, choose which bots can read it. For example, you can share steps with one bot and sleep with another. Heart rate, workouts, active energy, walking and running distance, weight and **Today’s summary** each have their own switch. Bots with Full Access on this device can read every category you turn on.
+
+Turn off **Share Apple Health** to pause all categories for this pairing. Your choices are saved. You can still remove bots under **Saved access** while sharing is off.
+
+Reads happen on demand while Hexbot is open. The bot can request up to 31 days and receives at most 500 recent samples per read. The data goes to the daemon and the bot’s model provider. An empty result can also mean iOS withheld the data. Hexbot cannot write to Health. You can change iOS permissions in Health.
 
 ## Your phone
 

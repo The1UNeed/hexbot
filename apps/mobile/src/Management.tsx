@@ -16,6 +16,7 @@ import {
   Group,
   HIT,
   IconButton,
+  IconChip,
   Layer,
   moodForStatus,
   PageLook,
@@ -42,6 +43,9 @@ import {
   BotAccess,
   Devices,
   DeviceConnection,
+  HealthRow,
+  HealthSharing,
+  type PhoneSharing,
   PluginSources,
   ServiceAccess
 } from './screens/Devices'
@@ -67,7 +71,7 @@ import {
   type Settings,
   type SkillRequirement
 } from './core/types'
-import { healthKeys, healthTypes, type PhoneShares } from './core/phone'
+import { healthCategories, healthLabel, isHealthService } from './core/phone'
 import { botPhoto, refusesFace } from './core/avatar'
 import { currentComputers, latestReads } from './core/computer'
 import { scheduleChange } from './core/jobs'
@@ -152,6 +156,7 @@ export type Panel = {
   kind:
     | 'about'
     | 'activity'
+    | 'apple-health'
     | 'approvals'
     | 'bot'
     | 'bot-create'
@@ -439,6 +444,7 @@ function Computers({
   selected,
   phone,
   open,
+  openHealth,
   pair,
   revoke,
   active
@@ -447,6 +453,7 @@ function Computers({
   selected?: string
   phone: ReactNode
   open: (entry: DeviceEntry) => void
+  openHealth: (entry: DeviceEntry) => void
   pair: () => void
   revoke: (id: string) => void
   active: boolean
@@ -543,6 +550,7 @@ function Computers({
     )
   const entry = entries?.find(e => e.id === selected)
   if (selected && !entry) return <Text tone="muted">This device is no longer available.</Text>
+  const services = entry?.services.filter(source => !isHealthService(source.service)) ?? []
   const list = entry ? all.filter(c => c.id === selected) : all
   const vm = list.find(c => c.kind === 'vm')
   const host = list.find(c => c.kind === 'host')
@@ -684,15 +692,23 @@ function Computers({
             </Text>
           ) : null}
           {!entry || entry.current ? phone : null}
-          {entry?.services.map(source => (
-            <ServiceAccess
-              key={source.service}
-              mobile={mobile}
-              source={source}
-              compact={entry.services.length > 1}
-              device={entry.name}
-            />
-          ))}
+          {entry &&
+          (entry.os === 'iOS' || entry.os === 'iPadOS' || services.length < entry.services.length) &&
+          !(entry.current && phone && Platform.OS === 'ios') ? (
+            <Group>
+              <HealthRow open={() => openHealth(entry)} />
+            </Group>
+          ) : null}
+          {entry &&
+            services.map(source => (
+              <ServiceAccess
+                key={source.service}
+                mobile={mobile}
+                source={source}
+                compact={services.length > 1}
+                device={entry.name}
+              />
+            ))}
           {entry && !list.length && !entry.services.length && !(entry.current && phone) ? (
             <Text tone="muted">
               {entry.online
@@ -860,9 +876,7 @@ export function Management({
   onSaved?: () => void
   onOpenRoom?: (room: Room) => void
   /** What this phone shares with bots; leave out where it can't share. */
-  phoneShares?: PhoneShares & {
-    onChange: (what: keyof PhoneShares, on: boolean) => void
-  }
+  phoneShares?: PhoneSharing
   /** This phone's own anonymous usage data switch; leave out where it can't send. */
   phoneUsage?: { available: boolean; on: boolean; setOn: (on: boolean) => void }
   /**
@@ -907,6 +921,12 @@ export function Management({
     ? (mobile.rooms.find(r => r.id === panel.room!.id) ?? panel.room)
     : undefined
   const kind = panel?.kind ?? ''
+  const healthPhone = Platform.OS === 'ios' ? phoneShares : undefined
+  const localHealth =
+    kind === 'apple-health' &&
+    (!panel?.data?.device || panel.data.device === 'device:' + mobile.active?.deviceId)
+      ? healthPhone
+      : undefined
   // A keyed connector shows what saving found beside its actions. A Google or
   // Microsoft page keeps its sign-in notices at the top, by the code to copy.
   const resultBelow =
@@ -1147,6 +1167,17 @@ export function Management({
           )
         ).connectors as unknown as RowData[]
         break
+      case 'apple-health': {
+        // Pausing a phone can leave an all-device grant without a listed source.
+        const list = await rpc<PluginsList>('hexbot.plugins.list')
+        data = pluginRows(list).filter(
+          p =>
+            p.category === 'devices' &&
+            isHealthService(p.id) &&
+            (bot ? p.bots.includes(bot.name) : p.bots.length)
+        ) as unknown as RowData[]
+        break
+      }
       case 'connector':
         // As on the web: the provider in use, else the first one.
         fields = {
@@ -1366,6 +1397,10 @@ export function Management({
     }
     // A panel is a snapshot; changing it loads a fresh form.
   }, [requested])
+  useEffect(() => {
+    if (kind === 'apple-health' && mobile.connection === 'connected')
+      void mobile.loadComputers().catch(() => {})
+  }, [kind, mobile.connects, mobile.connection])
   // A page on the stack stays while one is pushed over it, so it reads again
   // when it is back on top: a provider just connected shows as connected.
   const wasActive = useRef(active)
@@ -1927,6 +1962,65 @@ export function Management({
         </>
       )
       break
+    case 'apple-health': {
+      if (typeof mobile.computersListed === 'object') {
+        content = (
+          <Banner
+            message={mobile.computersListed.error}
+            testID="apple-health-error"
+            tone="danger"
+            actionLabel="Try again"
+            onAction={() => void mobile.loadComputers().catch(() => {})}
+          />
+        )
+        break
+      }
+      if (mobile.computersListed === 'loading') {
+        content = <Text tone="muted">Loading devices…</Text>
+        break
+      }
+      const selected = str(panel?.data?.device)
+      const entries = deviceDirectory(
+        mobile.computers ?? [],
+        mobile.devices ?? [],
+        mobile.deviceServices
+      )
+      const local = entries.find(entry => entry.current)
+      const remote = entries.filter(
+        entry =>
+          (!selected || selected === entry.id) &&
+          !(entry.current && healthPhone) &&
+          entry.services.some(s => isHealthService(s.service))
+      )
+      const legacy = rows.filter(p => !mobile.deviceServices.some(s => s.service === p.id))
+      content = (
+        <>
+          {localHealth && (
+            <HealthSharing mobile={mobile} phone={localHealth} entry={local} bot={bot?.name} />
+          )}
+          {remote.map(entry => (
+            <HealthSharing key={entry.id} mobile={mobile} entry={entry} bot={bot?.name} />
+          ))}
+          {!localHealth && !remote.length && (
+            <Text tone="muted">Open Devices on an iPhone or iPad to share Apple Health.</Text>
+          )}
+          {legacy.length > 0 && (
+            <Group title="All sharing devices">
+              {legacy.map(p => (
+                <Row
+                  key={str(p.id)}
+                  title={p.id === 'phone_health' ? 'Today’s summary' : str(p.name)}
+                  testID={'health-plugin-' + p.id}
+                  chevron
+                  onPress={() => navigate('plugin', p)}
+                />
+              ))}
+            </Group>
+          )}
+        </>
+      )
+      break
+    }
     case 'computer':
     case 'device':
       content = (
@@ -1935,6 +2029,7 @@ export function Management({
           selected={str(panel?.data?.device)}
           active={active !== false}
           open={entry => navigate('device', { device: entry.id, name: entry.name })}
+          openHealth={entry => navigate('apple-health', { device: entry.id })}
           pair={() => navigate('network')}
           revoke={id =>
             void run(async () => {
@@ -1944,48 +2039,29 @@ export function Management({
           }
           phone={
             phoneShares ? (
-              <>
-                <Group
-                  footer="Choose which bots can use each service while Hexbot is open. Bots with access to all sharing devices can use it immediately. Location is read on demand."
-                  title="This phone"
-                >
-                  <SwitchRow
-                    onValueChange={on => phoneShares.onChange('calendar', on)}
-                    testID="settings-phone-calendar"
-                    title="Share its calendar with bots"
-                    value={phoneShares.calendar}
+              <Group
+                footer="Choose which bots can use each service while Hexbot is open. Bots with access to all sharing devices can use it immediately. Location is read on demand."
+                title="This phone"
+              >
+                <SwitchRow
+                  onValueChange={on => phoneShares.onChange('calendar', on)}
+                  testID="settings-phone-calendar"
+                  title="Share its calendar with bots"
+                  value={phoneShares.calendar}
+                />
+                <SwitchRow
+                  onValueChange={on => phoneShares.onChange('location', on)}
+                  testID="settings-phone-location"
+                  title="Share where it is with bots"
+                  value={phoneShares.location}
+                />
+                {healthPhone && (
+                  <HealthRow
+                    phone={healthPhone}
+                    open={() => navigate('apple-health', { device: panel?.data?.device })}
                   />
-                  <SwitchRow
-                    onValueChange={on => phoneShares.onChange('location', on)}
-                    testID="settings-phone-location"
-                    title="Share where it is with bots"
-                    value={phoneShares.location}
-                  />
-                </Group>
-                {Platform.OS === 'ios' ? (
-                  <Group
-                    title="Apple Health"
-                    footer="Read only, while Hexbot is open. Choose the bots for each category below. iOS controls which records are available."
-                  >
-                    <SwitchRow
-                      testID="settings-phone-health"
-                      title="Today’s summary"
-                      subtitle="Steps, active energy and average heart rate"
-                      value={!!phoneShares.health}
-                      onValueChange={on => phoneShares.onChange('health', on)}
-                    />
-                    {healthKeys.map(key => (
-                      <SwitchRow
-                        key={key}
-                        testID={'settings-' + key}
-                        title={healthTypes[key]}
-                        value={Boolean(phoneShares[key])}
-                        onValueChange={on => phoneShares.onChange(key, on)}
-                      />
-                    ))}
-                  </Group>
-                ) : null}
-              </>
+                )}
+              </Group>
             ) : null
           }
         />
@@ -2850,23 +2926,28 @@ export function Management({
     case 'usage':
       content = <Usage mobile={mobile} />
       break
-    case 'connectors':
+    case 'connectors': {
+      const health = rows.filter(c => c.group === 'devices' && isHealthService(str(c.id)))
       content = (
         <Group>
           {row('Add MCP server', 'mcp')}
-          {rows.map(c => (
-            <Row
-              key={str(c.id)}
-              title={str(c.name)}
-              subtitle={str(c.state_text)}
-              testID={`connector-${c.id}`}
-              chevron
-              onPress={() => navigate('connector', c)}
-            />
-          ))}
+          {health.length > 0 && <HealthRow open={() => navigate('apple-health')} />}
+          {rows
+            .filter(c => !health.includes(c))
+            .map(c => (
+              <Row
+                key={str(c.id)}
+                title={str(c.name)}
+                subtitle={str(c.state_text)}
+                testID={`connector-${c.id}`}
+                chevron
+                onPress={() => navigate('connector', c)}
+              />
+            ))}
         </Group>
       )
       break
+    }
     case 'connector': {
       const c = panel!.data as unknown as Connector
       const account = c.account
@@ -3374,7 +3455,32 @@ export function Management({
         mobile.devices ?? [],
         mobile.deviceServices
       )
-      const visible = plugins.filter(
+      const health = plugins.filter(p => p.category === 'devices' && isHealthService(p.id))
+      const otherPlugins = plugins.filter(p => !health.includes(p))
+      const hasHealth =
+        healthPhone?.appleHealth || health.some(p => inMyPlugins(p, mobile.deviceServices))
+      const healthDevices = directory.filter(e => e.services.some(s => isHealthService(s.service)))
+      const showHealth =
+        health.length > 0 &&
+        (pluginsTable || hasHealth === mine) &&
+        [
+          'Apple Health',
+          'devices',
+          ...healthCategories.map(healthLabel),
+          ...healthDevices.map(e => e.name)
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(pluginsTable ? '' : pluginQuery.trim().toLowerCase())
+      const healthRow = showHealth && (
+        <HealthRow
+          open={() => navigate('apple-health')}
+          subtitle={
+            healthDevices.map(e => e.name).join(', ') || 'Choose which data each bot can read.'
+          }
+        />
+      )
+      const visible = otherPlugins.filter(
         p =>
           inMyPlugins(p, mobile.deviceServices) === mine &&
           [
@@ -3586,8 +3692,11 @@ export function Management({
           {vault}
           {servers.length ? <Group title="MCP servers">{servers.map(item)}</Group> : null}
           {skills.length ? <Group title="Skills">{skills.map(item)}</Group> : null}
-          {mine && devicePlugins.length ? (
-            <Group title="Device services">{devicePlugins.map(item)}</Group>
+          {mine && (devicePlugins.length || showHealth) ? (
+            <Group title="Device services">
+              {healthRow}
+              {devicePlugins.map(item)}
+            </Group>
           ) : null}
           {showVoice ? voice : null}
           {mine && connected.length ? (
@@ -3610,13 +3719,16 @@ export function Management({
           {!mine &&
             CONNECTOR_SHELVES.map(shelf => {
               const waiting = connectors.filter(p => shelfOf(p) === shelf.id)
-              return waiting.length ? (
+              const appleHealth = shelf.id === 'devices' && healthRow
+              return waiting.length || appleHealth ? (
                 <Group key={shelf.id} title={shelf.title} footer={shelf.description}>
+                  {appleHealth}
                   {waiting.map(offer)}
                 </Group>
               ) : null
             })}
           {!visible.length &&
+          !showHealth &&
           pluginQuery.trim() &&
           !showVault &&
           !showVoice &&
@@ -3625,11 +3737,12 @@ export function Management({
           ) : null}
         </>
       )
-      // Voice is the user's and no bot's, so it is no column in the table.
+      // Health grants belong to a device, so they stay together outside the table.
       content = pluginsTable ? (
         <>
           {voice}
           {vault}
+          {healthRow && <Group>{healthRow}</Group>}
           <PluginAccess
             market={offers}
             bots={mobile.bots}
@@ -3639,7 +3752,7 @@ export function Management({
             // Straight to the sign-in or the keys, past the plugin's own page.
             onConnect={p => navigate('connector', p.connector as unknown as RowData)}
             onOpenPlugin={p => navigate('plugin', p as unknown as RowData)}
-            plugins={plugins}
+            plugins={otherPlugins}
             read={async () => pluginRows(await rpc<PluginsList>('hexbot.plugins.list'))}
             reload={() => load()}
             // The list comes from the plugins as just read, so it holds no bot
@@ -5141,6 +5254,7 @@ export function Management({
     'daemon-memory': 'Memory',
     privacy: 'Privacy',
     computer: 'Devices',
+    'apple-health': 'Apple Health',
     device: str(panel?.data?.name) || 'Device',
     'bot-create': 'New bot',
     'bot-delete': 'Delete bot',
@@ -5250,6 +5364,22 @@ export function Management({
             {notice}
           </Text>
         ) : null}
+        {localHealth && (
+          <Group footer="Bots can read data only while Hexbot is open. Results go to your daemon and the bot’s model provider.">
+            <SwitchRow
+              leading={<IconChip name="heart-outline" />}
+              title="Share Apple Health"
+              testID="settings-apple-health"
+              value={!!localHealth.appleHealth}
+              disabled={
+                !localHealth.appleHealth &&
+                mobile.computersListed !== 'listed' &&
+                mobile.computersListed !== 'older'
+              }
+              onValueChange={on => localHealth.onChange('appleHealth', on)}
+            />
+          </Group>
+        )}
         {panelLoading ? (
           <Text tone="muted" testID="management-loading">
             Loading…
