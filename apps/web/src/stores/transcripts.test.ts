@@ -1,3 +1,4 @@
+import { messagesFromHistory } from '../lib/api'
 import { asksOf } from '../lib/asks'
 import type { DaemonInfo } from '../lib/types'
 
@@ -23,6 +24,30 @@ describe('transcript reducer', () => {
     expect(useTranscripts.getState().bySession.s?.status?.kind).toBe('working')
     actions.messageComplete('s')
     expect(useTranscripts.getState().bySession.s?.status).toBeNull()
+  })
+  it('updates picture sizes on cached attachments and completed tools without losing local previews', () => {
+    const actions = useTranscripts.getState()
+    const path = '/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'
+    const size = { width: 600, height: 1200 }
+
+    const rows = [
+      { role: 'user', row_id: 'u', image_paths: [path] },
+      { role: 'tool', row_id: 't', name: 'image_generate', text: 'MEDIA:/art.jpg' }
+    ]
+
+    const cached = messagesFromHistory(rows)
+    cached[0]!.attachments[0]!.dataUrl = 'blob:local'
+    actions.open('s', 'sec', cached)
+
+    const fresh = messagesFromHistory([
+      { ...rows[0]!, image_dimensions: { [path]: size } },
+      { ...rows[1]!, image_dimensions: { '/art.jpg': size } }
+    ])
+
+    actions.open('s', 'sec', fresh, { reports: [] })
+    const [mine, reply] = useTranscripts.getState().bySession.s!.messages
+    expect(mine?.attachments[0]).toMatchObject({ dimensions: size, dataUrl: 'blob:local' })
+    expect(reply?.toolCalls[0]?.imageDimensions?.['/art.jpg']).toEqual(size)
   })
   it('marks the live message while Auto mode checks a step and clears it after', () => {
     const actions = useTranscripts.getState()

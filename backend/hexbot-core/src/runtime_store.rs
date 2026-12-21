@@ -178,6 +178,9 @@ pub(crate) fn history_with_conn(conn: &Connection, stored: &str) -> Result<Vec<V
     })
     .collect()
 }
+// Refresh an older cached transcript once so its pictures also get dimensions.
+const HISTORY_CURSOR: &str = "v2";
+
 /// Return appended display rows and an opaque cursor from the same snapshot.
 /// Edits, deletions and branch changes invalidate the cursor and return all rows.
 /// Binding it to the stored conversation also invalidates it after a chat fork.
@@ -202,12 +205,7 @@ pub fn history_since(
         [stored],
         |r| r.get(0),
     )?;
-    let after = cursor
-        .and_then(|cursor| cursor.strip_prefix(&format!("v1:{stored}:")))
-        .and_then(|cursor| cursor.split_once(':'))
-        .and_then(|(count, seq)| Some((count.parse::<i64>().ok()?, seq.parse::<i64>().ok()?)))
-        .filter(|(count, seq)| *count == rewrites && *seq >= 0 && *seq <= last)
-        .map(|(_, seq)| seq);
+    let after = valid_cursor(cursor, stored, rewrites, last);
     let rows = {
         let mut stmt = tx.prepare(
             "SELECT m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq WHERE m.session_id=? AND m.seq>? AND (p.active IS NULL OR p.active=1) ORDER BY m.seq",
@@ -225,7 +223,7 @@ pub fn history_since(
     };
     Ok((
         rows,
-        format!("v1:{stored}:{rewrites}:{last}"),
+        format!("{HISTORY_CURSOR}:{stored}:{rewrites}:{last}"),
         after.is_some(),
     ))
 }
@@ -283,7 +281,7 @@ pub fn history_page(home: &Path, stored: &str, p: &Value) -> Result<Value> {
         [stored],
         |r| r.get(0),
     )?;
-    let next = format!("v1:{stored}:{rewrites}:{last}");
+    let next = format!("{HISTORY_CURSOR}:{stored}:{rewrites}:{last}");
     if let Some(after) = valid_cursor(cursor, stored, rewrites, last) {
         let (messages, more) = newest_rows(&tx, stored, after, i64::MAX, limit, None)?;
         // Within the limit since the cursor: the rows after it, to append.
@@ -313,7 +311,7 @@ fn rewrites_on(conn: &Connection, stored: &str) -> Result<i64> {
 
 fn valid_cursor(cursor: Option<&str>, stored: &str, rewrites: i64, last: i64) -> Option<i64> {
     cursor
-        .and_then(|cursor| cursor.strip_prefix(&format!("v1:{stored}:")))
+        .and_then(|cursor| cursor.strip_prefix(&format!("{HISTORY_CURSOR}:{stored}:")))
         .and_then(|cursor| cursor.split_once(':'))
         .and_then(|(count, seq)| Some((count.parse::<i64>().ok()?, seq.parse::<i64>().ok()?)))
         .filter(|(count, seq)| *count == rewrites && *seq >= 0 && *seq <= last)

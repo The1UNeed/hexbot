@@ -9,8 +9,7 @@ import { sectionsThread } from '../../lib/api'
 import { ASKING_TOOL, asksCompatible, askTarget } from '../../lib/asks'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
-import { mediaKind, mediaOf } from '../../lib/media'
-import type { ApprovalRequest, Attachment, Bot, ClarifyRequest, Message } from '../../lib/types'
+import type { ApprovalRequest, Bot, ClarifyRequest, Message } from '../../lib/types'
 import { useBot } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { sectionsActions, useLiveSessionId } from '../../stores/sections'
@@ -19,7 +18,8 @@ import { type ThreadRef, uiActions, useUi } from '../../stores/ui'
 
 import { AskingRow } from './asking-row'
 import { ClarifyCard } from './clarify-card'
-import { filesOf, type FileTarget, openFile } from './file-tab'
+import { type FileTarget, openFile } from './file-tab'
+import { sharedAttachments } from './shared-files'
 import { liveMood } from './steps'
 import { TagScope } from './tags'
 
@@ -1243,29 +1243,6 @@ function buildThreadTimeline(
   return items
 }
 
-/** Shared files and generated media produced by a bot reply. */
-function sharedAttachments(message: Message): Attachment[] {
-  if (message.role !== 'assistant') {
-    return []
-  }
-
-  const shared = filesOf(message)
-
-  return [
-    ...shared.map(file => ({
-      id: file.path!,
-      kind: mediaKind(file.mime, file.name),
-      mime: file.mime,
-      name: file.name,
-      path: file.path
-    })),
-    // A file the bot made and then shared shows once.
-    ...mediaOf(message.toolCalls)
-      .filter(file => !shared.some(entry => entry.path === file.path))
-      .map(file => ({ id: file.path, ...file }))
-  ]
-}
-
 /** True when `message` renders visible speech bubbles or media in the thread transcript. */
 function hasVisibleContent(message: Message): boolean {
   if (message.role !== 'user' && message.role !== 'assistant') {
@@ -1305,7 +1282,7 @@ function ThreadMessage({
   name: string
   onFile?: (file: FileTarget) => void
   onImage: (source: string) => void
-  sessionId?: string
+  sessionId: null | string
 }) {
   const color = useFaceColor(bot, name)
 
@@ -1936,7 +1913,7 @@ export function ThreadView({
                     name={message.role === 'user' ? senderName : receiverName}
                     onFile={openBeside}
                     onImage={openLightbox}
-                    sessionId={liveId ?? undefined}
+                    sessionId={liveId}
                   />
                 </Fragment>
               )

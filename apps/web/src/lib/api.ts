@@ -11,7 +11,7 @@ import { connectionRead, useConnection } from '../stores/connection'
 
 import { type AskCall, askExpectedSent, asksCompatible, asksOf, askTarget } from './asks'
 import { targetOrigin } from './daemon-origin'
-import { mediaSource, splitAttached } from './media'
+import { type ImageDimensions, type ImageSize, mediaSource, splitAttached } from './media'
 import { activeRpc, type HexbotRpcClient, rpcCall } from './rpc'
 import { settledCard } from './settled-cards'
 import { toMillis } from './time'
@@ -99,6 +99,7 @@ export interface HistoryRow {
   display_kind?: string
   /** The kept photos sent as image blocks. History omits their bytes. */
   image_paths?: string[]
+  image_dimensions?: ImageDimensions
   name?: string
   role: string
   row_id?: string
@@ -1473,6 +1474,7 @@ export function approvalRulesClear(kind?: ApprovalRuleKind): Promise<{ removed: 
 // ---------------------------------------------------------------------------
 
 export interface AttachResult {
+  dimensions?: ImageSize
   attached?: boolean
   count?: number
   name?: string
@@ -1494,6 +1496,16 @@ export interface OpenedFile {
   text?: string
   /** For editable text, its content hash. A save passes it back to catch the bot's changes. */
   version: string
+}
+
+// A separate request keeps older daemons from sending an entire video.
+export async function videoThumbnail(sessionId: string, path: string) {
+  const result = await rpcCall<{ data_url?: null | string }>('hexbot.files.thumbnail', {
+    path,
+    session_id: sessionId
+  })
+
+  return result.data_url ?? undefined
 }
 
 /** Reads a file the bot can reach: its working folder, artifacts, or this chat's attachments. */
@@ -2081,6 +2093,7 @@ export function messagesFromHistory(
 
       const call = {
         messageId,
+        imageDimensions: row.image_dimensions ?? owner?.image_dimensions,
         ...(occurrenceId && { occurrenceId }),
         ...(parentId && { parentToolCallId: parentId }),
         args:
@@ -2199,7 +2212,10 @@ export function messagesFromHistory(
       continue
     }
 
-    const attached = role === 'user' ? splitAttached(text, row.image_paths) : { files: [], text }
+    const attached =
+      role === 'user'
+        ? splitAttached(text, row.image_paths, row.image_dimensions)
+        : { files: [], text }
 
     const message: Message = {
       attachments: attached.files.map(file => ({ id: file.path, ...file })),

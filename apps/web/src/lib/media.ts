@@ -6,7 +6,29 @@ export const MEDIA_TOOLS = new Set(['image_generate', 'text_to_speech', 'video_g
 
 export type MediaKind = 'audio' | 'file' | 'image' | 'pdf' | 'video'
 
+export interface ImageSize {
+  width: number
+  height: number
+}
+
+export type ImageDimensions = Record<string, ImageSize>
+
+/** A picture fills its frame without cropping, including before the first byte arrives. */
+export function imageFrame(size: ImageSize | undefined, maxWidth: number, maxHeight: number) {
+  const image = size && size.width > 0 && size.height > 0 ? size : undefined
+  const ratio = image ? image.width / image.height : 4 / 3
+  const width = Math.min(maxWidth, maxHeight * ratio, image?.width ?? maxWidth)
+
+  // Extreme banners and tiny icons still need a tappable frame.
+  return { width: Math.max(44, width), height: Math.max(44, width / ratio) }
+}
+
+export function toolImageSize(calls: { imageDimensions?: ImageDimensions }[] | undefined, path: string) {
+  return calls?.find(call => call.imageDimensions?.[path])?.imageDimensions?.[path]
+}
+
 export interface MediaFile {
+  dimensions?: ImageSize
   kind: MediaKind
   mime: string
   name: string
@@ -109,7 +131,8 @@ const KEPT = /[\\/]attachments[\\/][0-9a-f]{32}-[^\\/]+$/
  */
 export function splitAttached(
   text: string,
-  imagePaths?: unknown
+  imagePaths?: unknown,
+  dimensions?: ImageDimensions
 ): { files: MediaFile[]; text: string } {
   // The daemon adds its list last; words you wrote under that heading stay words.
   const start = `\n\n${text}`.lastIndexOf(ATTACHED)
@@ -127,6 +150,12 @@ export function splitAttached(
           files.push(photo)
         }
       }
+    }
+  }
+
+  for (const file of files) {
+    if (file.kind === 'image' && dimensions?.[file.path]) {
+      file.dimensions = dimensions[file.path]
     }
   }
 

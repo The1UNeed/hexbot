@@ -7,7 +7,7 @@ import {
   askTarget
 } from '../../../web/src/lib/asks'
 import { ONEPASSWORD_TYPES } from '../../../web/src/lib/vault'
-import { splitAttached } from '../../../web/src/lib/media'
+import { type ImageDimensions, splitAttached } from '../../../web/src/lib/media'
 import { sharedPaths } from '../../../web/src/lib/recent-files'
 import { agreedThenFailed } from '../../../web/src/lib/settled-cards'
 import type { EmailDraft, EmailDraftAnswer, PluginForm } from '../../../web/src/lib/types'
@@ -348,6 +348,7 @@ export function historyMessages(raw: unknown[], sender?: string | null): ChatMes
       const rawToolValue = row.text ?? row.content
       const tool: ChatTool = {
         id,
+        imageDimensions: (row.image_dimensions ?? owner?.row.image_dimensions) as ImageDimensions | undefined,
         name: String(row.name ?? 'tool'),
         args: row.args ?? (ambiguous ? undefined : owner?.args),
         ...(typeof row.context === 'string' && { action: row.context }),
@@ -387,7 +388,7 @@ export function historyMessages(raw: unknown[], sender?: string | null): ChatMes
     } else if (row.role === 'user' || row.role === 'assistant') {
       const said = textContent(row.content ?? row.text)
       const { files, text } = row.role === 'user'
-        ? splitAttached(said, row.image_paths)
+        ? splitAttached(said, row.image_paths, row.image_dimensions as ImageDimensions | undefined)
         : { files: [], text: said }
       if (text || files.length || (Array.isArray(row.tool_calls) && row.tool_calls.length)) {
         const message: ChatMessage = {
@@ -1363,6 +1364,7 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
             ...(incomingAction !== undefined && { action: incomingAction }),
             ...(typeof p.computer_name === 'string' && { computerName: p.computer_name }),
             args: incomingArgs,
+            imageDimensions: p.image_dimensions as ImageDimensions | undefined,
             detail: '',
             status: 'running'
           }
@@ -1538,6 +1540,7 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
                     ...(row && !t.row && { row }),
                     ...(toolTurnId && !t.turnId && { turnId: toolTurnId }),
                     status: failed ? ('error' as const) : ('ok' as const),
+                    imageDimensions: (p.image_dimensions as ImageDimensions | undefined) ?? t.imageDimensions,
                     detail: detailOf(p.result ?? p.result_text)
                   }
                 : t
@@ -1572,6 +1575,7 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
                     ...(toolTurnId && { turnId: toolTurnId }),
                     ...(typeof p.context === 'string' && { action: p.context }),
                     args: parseArgs(p.args ?? p.args_text),
+                    imageDimensions: p.image_dimensions as ImageDimensions | undefined,
                     detail: detailOf(p.result ?? p.result_text),
                     status: failed ? ('error' as const) : ('ok' as const)
                   }

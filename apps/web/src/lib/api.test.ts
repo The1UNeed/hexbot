@@ -227,13 +227,25 @@ describe('history projection', () => {
     const photo = '/h/runtime/sessions/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'
 
     const [mine, theirs] = messagesFromHistory([
-      { role: 'user', text: 'Our trip', image_paths: [photo] },
+      {
+        role: 'user',
+        text: 'Our trip',
+        image_paths: [photo],
+        image_dimensions: { [photo]: { width: 600, height: 900 } }
+      },
       { role: 'assistant', text: 'At the beach.', image_paths: [photo] }
     ])
 
     expect(mine?.text).toBe('Our trip')
     expect(mine?.attachments).toEqual([
-      { id: photo, kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo }
+      {
+        dimensions: { width: 600, height: 900 },
+        id: photo,
+        kind: 'image',
+        mime: 'image/jpeg',
+        name: 'photo.jpg',
+        path: photo
+      }
     ])
     expect(theirs?.attachments).toEqual([])
   })

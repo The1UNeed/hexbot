@@ -6,7 +6,7 @@ import { useConnection } from '../../stores/connection'
 
 import { markupSource, MediaView } from './media'
 
-describe('a picture the daemon streams into the chat', () => {
+describe('media the daemon streams into the chat', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -55,6 +55,31 @@ describe('a picture the daemon streams into the chat', () => {
       fireEvent.click(image)
     })
     expect(onImage).toHaveBeenCalledWith(picture('c').mediaUrl, 'shot.png', expect.any(Function))
+  })
+
+  it('sets autoplay on tap and removes it from a replacement link after reconnect', async () => {
+    vi.spyOn(api, 'videoThumbnail').mockResolvedValue(undefined)
+    vi.spyOn(api, 'filesRead')
+      .mockResolvedValueOnce({ ...picture('a'), mime: 'video/mp4' })
+      .mockResolvedValueOnce({ ...picture('b'), mime: 'video/mp4' })
+
+    render(
+      <MediaView
+        fallback={null}
+        kind="video"
+        name="clip.mp4"
+        onImage={vi.fn()}
+        path="/clip.mp4"
+        sessionId="s"
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Load clip.mp4' }))
+    const player = await screen.findByLabelText('clip.mp4')
+    expect(player).toHaveAttribute('autoplay')
+    fireEvent.loadedMetadata(player)
+    await act(async () => useConnection.getState().resumed())
+    expect(player).toHaveAttribute('src', picture('b').mediaUrl)
+    expect(player).not.toHaveAttribute('autoplay')
   })
 
   it('retries a lost HTTP download only once on the same socket', async () => {

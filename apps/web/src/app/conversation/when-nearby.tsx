@@ -7,10 +7,12 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 export function WhenNearby({
   children,
   label,
+  placeholder,
   visual = false
 }: {
   children: ReactNode
-  label: string
+  label?: string
+  placeholder?: ReactNode
   visual?: boolean
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -41,12 +43,10 @@ export function WhenNearby({
     <div
       aria-busy
       aria-label={label}
-      className={
-        visual
-          ? 'h-[120px] w-full'
-          : 'aspect-video w-72 max-w-full rounded-panel bg-foreground/[0.06]'
-      }
+      className={visual ? 'h-[120px] w-full' : 'size-full'}
       ref={box}
-    />
+    >
+      {placeholder}
+    </div>
   )
 }

@@ -64,8 +64,11 @@ mod files;
 #[cfg(unix)]
 #[path = "runtime_folders.rs"]
 pub(crate) mod folders;
+#[path = "runtime_media.rs"]
+mod media;
 #[path = "runtime_panel_files.rs"]
 mod panel_files;
+pub(crate) use media::history_page;
 pub(crate) use panel_files::open_media;
 #[path = "runtime_pi_files.rs"]
 mod pi_files;
@@ -4372,6 +4375,7 @@ impl Runtime {
                 | "attachments.remove"
                 | "attachments.part"
                 | "hexbot.files.read"
+                | "hexbot.files.thumbnail"
                 | "hexbot.files.write"
         );
         if !matched {
@@ -4428,7 +4432,7 @@ impl Runtime {
             };
             // The kickoff only checks that the section is empty.
             let read = if method == "hexbot.sections.open" {
-                store::history_page(&self.home, stored, p)?
+                history_page(&self.home, &bot, stored, p)?
             } else {
                 store::history_page(&self.home, stored, &json!({"history_limit":1}))?
             };
@@ -4667,7 +4671,7 @@ impl Runtime {
                 }
                 Ok(result)
             }
-            "session.history" => store::history_page(&self.home, &s.stored, p),
+            "session.history" => history_page(&self.home, &s.bot, &s.stored, p),
             "session.usage" => Ok(json!({"usage":store::usage(&self.home,&s.stored)?})),
             "session.status" => {
                 Ok(json!({"status":if s.state.lock().unwrap().busy{"working"}else{"idle"}}))
@@ -4818,6 +4822,9 @@ impl Runtime {
             "attachments.remove" => self.remove_attachment(&s, p).await,
             "attachments.part" => self.attach_part(&s, p).await,
             "hexbot.files.read" => self.read_file(&s, p).await,
+            "hexbot.files.thumbnail" => {
+                media::thumbnail(self.file_path(&s, required(p, "path")?)?).await
+            }
             "hexbot.files.write" => self.write_file(&s, p).await,
             _ => Err(Error::new(-32601, "unknown runtime method")),
         }
@@ -8173,6 +8180,14 @@ impl Runtime {
                     "args": event["args"],
                     "parent_tool_call_id": event["parentToolCallId"]
                 });
+                if name == "hexbot_share_file" {
+                    media::add_dimensions(
+                        &self.home,
+                        &s.bot,
+                        &s.stored,
+                        std::slice::from_mut(&mut start_payload),
+                    );
+                }
                 if let Some(computer_name) = computer_name {
                     start_payload["computer_name"] = json!(computer_name);
                 }
@@ -8648,6 +8663,14 @@ impl Runtime {
                     "result": store::for_apps(result),
                     "result_text": text
                 });
+                if complete_payload["name"] == "image_generate" {
+                    media::add_dimensions(
+                        &self.home,
+                        &s.bot,
+                        &s.stored,
+                        std::slice::from_mut(&mut complete_payload),
+                    );
+                }
                 if let Some(args) = ask_args {
                     complete_payload["args"] = args;
                 }
