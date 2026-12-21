@@ -469,7 +469,14 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         .unwrap()
         .join("conversation.jsonl");
     let raw = fs::read(&path).unwrap();
-    for forbidden in ["input_id", "turn_id", "message_id", "_input_intent", INPUT] {
+    for forbidden in [
+        "input_id",
+        "turn_id",
+        "message_id",
+        "_input_intent",
+        "image_dimensions",
+        INPUT,
+    ] {
         assert!(!String::from_utf8_lossy(&raw).contains(forbidden));
         assert!(!json!(bodies).to_string().contains(forbidden));
     }
@@ -502,8 +509,12 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
     .unwrap();
     let reopened = open(&restarted, "alice").await;
     for row in &rows {
-        // Apps read a row without its image bytes; the stored row keeps them.
+        // Apps get the picture's dimensions in place of its bytes.
         let mut shown = row.clone();
+        if row == user {
+            let photo = row["image_paths"][0].as_str().unwrap();
+            shown["image_dimensions"] = json!({photo: {"width": 1, "height": 1}});
+        }
         let parts = shown.get_mut("content").and_then(Value::as_array_mut);
         for part in parts.into_iter().flatten() {
             if part["type"] == "image" {
