@@ -130,7 +130,7 @@ export interface Send {
   previous?: string
   text: string
   field?: Point
-  files: Point[]
+  files: (Point | undefined)[]
 }
 
 // Scoped to this composer. Scrolling recycled rows into view never replays a send.
@@ -141,17 +141,15 @@ export function useDraftOrigin() {
   const tiles = useRef<(ComponentRef<typeof View> | null)[]>([])
   const capture = (text: string, previous?: string) => {
     if (!origin || !duration(240)) return
-    const send: Send = { at: Date.now(), previous, text, files: [] }
-    origin.current = send
-    if (text)
-      field.current?.measureInWindow((x, y) => {
-        send.field = { x, y }
-      })
-    tiles.current.slice(0, 4).forEach((tile, i) =>
-      tile?.measureInWindow((x, y) => {
-        send.files[i] = { x, y }
-      })
-    )
+    // Read before onSend clears the draft. Async measurements can arrive
+    // after the row has already mounted or the tiles have been removed.
+    origin.current = {
+      at: Date.now(),
+      previous,
+      text,
+      field: text ? field.current?.getBoundingClientRect() : undefined,
+      files: tiles.current.slice(0, 4).map(tile => tile?.getBoundingClientRect())
+    }
   }
   return { field, tiles, capture }
 }
@@ -204,33 +202,26 @@ function Moving({
   bubble: boolean
 }) {
   const [position] = useState(() => new Animated.ValueXY())
-  const [opacity] = useState(() => new Animated.Value(0))
   const view = useRef<ComponentRef<typeof View>>(null)
   useLayoutEffect(() => {
-    let active = true
-    view.current?.measureInWindow((x, y) => {
-      if (!active) return
-      position.setValue({ x: from.x - x, y: from.y - y })
-      opacity.setValue(1)
-      Animated.timing(position, {
-        toValue: { x: 0, y: 0 },
-        delay,
-        duration: duration(220),
-        easing: ease(),
-        useNativeDriver: native
-      }).start()
+    const end = view.current?.getBoundingClientRect()
+    if (!end?.width || !duration(220)) return
+    position.setValue({ x: from.x - end.x, y: from.y - end.y })
+    const motion = Animated.timing(position, {
+      toValue: { x: 0, y: 0 },
+      delay,
+      duration: 220,
+      easing: ease(),
+      useNativeDriver: native
     })
-    return () => {
-      active = false
-      position.stopAnimation()
-    }
-  }, [from, delay, position, opacity])
+    motion.start()
+    return () => motion.stop()
+  }, [from, delay, position])
   return (
     <Animated.View
       ref={view}
       style={{
         maxWidth: bubble ? '82%' : '100%',
-        opacity,
         transform: position.getTranslateTransform()
       }}
     >
