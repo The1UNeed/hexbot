@@ -133,8 +133,11 @@ export interface PendingApproval {
   decision?: 'always' | 'deny' | 'once' | 'session'
   /** The tool that showed the card. Call IDs may repeat in later messages. */
   toolId?: string
+  occurrenceId?: string
   row?: string
   turnId?: string
+  /** Number of interim messages above this card when the bot asked. */
+  after?: number
   /** The user agreed, but what the card was for didn't work. */
   failed?: boolean
   /** What a draft card did once the mailbox took it, and the email as it went. */

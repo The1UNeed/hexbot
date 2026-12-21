@@ -1562,7 +1562,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
     for (const turn of liveTurns) {
       const bot = findBot(turn.bot)
       const author = bot ? faceOf(bot) : { name: turn.bot }
-      turn.interim.forEach((text, i) =>
+      // A later tool can turn the streaming reply into an interim message.
+      // Leave each answer beside the words that introduced its card.
+      const answered = turn.approvals.filter(card => card.decision)
+      turn.interim.forEach((text, i) => {
+        items.push(...answered.filter(card => card.after === i).map(approvalItem))
         items.push({
           kind: 'message',
           id: `${turn.sessionId}-interim-${i}`,
@@ -1571,15 +1575,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
           author,
           speaker: turn.bot || undefined
         })
-      )
+      })
       if (route?.kind === 'section') {
         const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
         for (const visual of chatVisuals(turn.sessionId, tools)) {
           items.push({ kind: 'visual', id: visual.toolId, visual })
         }
       }
-      // Keep the answer above the reply while it streams and after it settles.
-      items.push(...turn.approvals.filter(card => card.decision).map(approvalItem))
+      items.push(
+        ...answered
+          .filter(card => card.after === undefined || card.after >= turn.interim.length)
+          .map(approvalItem)
+      )
       if (
         turn.streaming &&
         (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase()))

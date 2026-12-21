@@ -99,26 +99,40 @@ describe('chat event projection', () => {
     expect(s.approvals[0].sessionId).toBe('s1')
     expect(reduceChat(s, event('message.complete')).approvals).toEqual([])
   })
-  it('lets an answered card finish folding when the reply arrives immediately', () => {
-    let chat = reduceChat(emptyChat(), event('approval.request', { request_id: 'write' }))
+  it('keeps an answered approval before the next message when the bot continues', () => {
+    let chat = reduceChat(emptyChat(), event('message.interim', { message_id: 'one', text: 'Writing.' }))
+    chat = reduceChat(chat, event('approval.request', { request_id: 'write', message_id: 'one' }))
     chat = reduceChat(chat, event('approval.resolved', { request_id: 'write', choice: 'deny' }))
-    chat = reduceChat(chat, event('message.complete', { text: 'Skipped.' }))
+    chat = reduceChat(chat, event('message.interim', { message_id: 'two', text: 'Skipped.' }))
+    expect(chat.approvals[0].after).toBe(1)
+    chat = reduceChat(chat, event('message.complete', { text: 'Done.' }))
     expect(chat.approvals).toEqual([])
-    expect(chat.messages.at(-1)?.decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
+    expect(chat.messages[1].decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
   })
   it('keeps distinct sign-in cards when two messages reuse a tool ID', () => {
     let chat = reduceChat(emptyChat(), event('message.start'))
     for (const id of ['school', 'work']) {
-      const call = { tool_id: 'call_0', message_id: id, name: 'hexbot_vault' }
+      const call = {
+        tool_id: 'call_0',
+        name: 'hexbot_vault',
+        occurrence_id: 'occ_' + id,
+        message_id: id === 'school' ? id : undefined
+      }
       const form = { kind: 'sign_in', site: id + '.example', title: id }
       const args = { action: 'ask', title: id, url: 'https://' + form.site }
       chat = reduceChat(chat, event('tool.start', { ...call, args }))
-      chat = reduceChat(chat, event('approval.request', { ...call, request_id: id, form }))
+      chat = reduceChat(
+        chat,
+        event('approval.request', { tool_id: call.tool_id, message_id: id, request_id: id, form })
+      )
       chat = reduceChat(chat, event('approval.resolved', { request_id: id, choice: 'once' }))
-      const result = { id, site: form.site, title: id, username: 'alex' }
-      chat = reduceChat(chat, event('tool.complete', { ...call, result }))
+      const result = id === 'school'
+        ? { id, site: form.site, title: id, username: 'alex' }
+        : "The user agreed on the card, but it didn't work: Connection failed"
+      chat = reduceChat(chat, event('tool.complete', { ...call, result, is_error: id === 'work' }))
     }
-    chat = reduceChat(chat, event('message.complete', { text: 'Saved.' }))
+    expect(chat.approvals.filter(card => card.failed).map(card => card.requestId)).toEqual(['work'])
+    chat = reduceChat(chat, event('message.complete', { text: 'School saved.' }))
     const calls = chat.messages.flatMap(message => message.tools ?? [])
     expect(calls.map(t => t.cardRequestId)).toEqual(['school', 'work'])
     expect(chat.messages.some(message => message.decisions?.length)).toBe(false)

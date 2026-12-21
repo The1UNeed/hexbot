@@ -961,15 +961,24 @@ export function withAnsweredCards(messages: ChatMessage[], approvals: PendingApp
   for (const card of answered) {
     const turn = card.turnId ? messages.filter(m => m.turnId === card.turnId) : messages
     if (!card.form) {
-      const reply = turn.findLast(m => m.role === 'assistant')
+      const source = turn.findIndex(m =>
+        (card.row && m.rowId === card.row) ||
+        (card.occurrenceId && m.tools?.some(t => t.occurrenceId === card.occurrenceId))
+      )
+      const reply =
+        (source >= 0 ? turn[source + 1] : undefined) ?? turn.findLast(m => m.role === 'assistant')
       if (reply) decisions.set(reply, [...(decisions.get(reply) ?? []), card])
       continue
     }
-    // Older daemons can omit the message ID. Reuse the live key only when
-    // one call could own it. Ambiguous forms keep their distinct stored keys.
+    // Prefer the occurrence when a call ID repeats. Ambiguous forms keep
+    // their distinct stored keys.
     const calls = turn.flatMap(m =>
       (m.tools ?? []).filter(
-        t => t.id === card.toolId && (!card.row || (t.row ?? m.rowId) === card.row)
+        t =>
+          t.id === card.toolId &&
+          (card.occurrenceId && t.occurrenceId
+            ? t.occurrenceId === card.occurrenceId
+            : !card.row || (t.row ?? m.rowId) === card.row)
       )
     )
     if (calls.length === 1) keys.set(calls[0], card.requestId)
@@ -1625,7 +1634,10 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         turnId: toolTurnId,
         approvals: broke
           ? state.approvals.map(a =>
-              a.toolId === completeId && (!row || !a.row || row === a.row) &&
+              a.toolId === completeId &&
+              (occurrenceId && a.occurrenceId
+                ? occurrenceId === a.occurrenceId
+                : !row || !a.row || row === a.row) &&
               a.decision && a.decision !== 'deny'
                 ? { ...a, failed: true }
                 : a
@@ -1653,8 +1665,16 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
       }
     case 'approval.request': {
       if (typeof p.request_id !== 'string') return state
+      // Reused call IDs can lose their message ID on tool events. Keep the
+      // unique running occurrence with its card until the tool finishes.
+      const running = state.tools.filter(t =>
+        t.status === 'running' && t.id === p.tool_id &&
+        (!row || !t.row || t.row === row) && (!turnId || !t.turnId || t.turnId === turnId)
+      )
       const request = {
         requestId: p.request_id,
+        after: state.interim.length,
+        occurrenceId: running.length === 1 ? running[0].occurrenceId : undefined,
         sessionId,
         command: String(p.command ?? p.tool_name ?? 'Approve this action'),
         ...(typeof p.title === 'string' && p.title ? { title: p.title } : {}),
