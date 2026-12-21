@@ -15,7 +15,7 @@ const native = vi.hoisted(() => ({
 vi.mock('expo', () => ({
   requireNativeModule: () => health,
   requireOptionalNativeModule: () => ({
-    request: async () => {},
+    request: health.request,
     read: async (category: string, start: number, end: number) => ({
       category,
       start,
@@ -49,7 +49,7 @@ vi.mock('expo-calendar/legacy', () => ({
   updateEventAsync: async (...args: unknown[]) => void native.updated.push(args),
   deleteEventAsync: async (...args: unknown[]) => void native.deleted.push(args)
 }))
-const health = vi.hoisted(() => ({ requestAccess: vi.fn(), today: vi.fn() }))
+const health = vi.hoisted(() => ({ requestAccess: vi.fn(), request: vi.fn(), today: vi.fn() }))
 
 vi.mock('expo-location', () => ({
   Accuracy: { Balanced: 3 },
@@ -139,7 +139,7 @@ describe('what this phone shares', () => {
 
   beforeEach(() => {
     replies.length = 0
-    rpc.mockClear()
+    vi.clearAllMocks()
     native.storage.clear()
     native.granted = true
     native.calendars = [
@@ -177,8 +177,70 @@ describe('what this phone shares', () => {
     })
   })
 
+  it('enables Apple Health without opting into any data until a category is chosen', async () => {
+    const initial = await loadShares('one')
+    await expect(setShare('health_steps', true, initial, 'one')).rejects.toThrow(
+      'Turn on Apple Health'
+    )
+    const enabled = await setShare('appleHealth', true, initial, 'one')
+    expect((await loadShares('one')).appleHealth).toBe(true)
+    expect(health.requestAccess).not.toHaveBeenCalled()
+    expect(health.request).not.toHaveBeenCalled()
+    await offerPhone(rpc, enabled)
+    expect(rpc.mock.calls.at(-1)?.[1]).toEqual({
+      name: 'June’s phone',
+      os: 'iOS',
+      phone_calendar: false,
+      phone_location: false
+    })
+    health.request.mockRejectedValueOnce(new Error('Unavailable'))
+    await expect(setShare('health_steps', true, enabled, 'one')).rejects.toThrow('Unavailable')
+    expect(await loadShares('one')).toEqual(enabled)
+  })
+
+  it('pauses existing Health shares together and resumes only the saved categories', async () => {
+    const saved = { calendar: true, location: true, health: true, health_sleep: true }
+    native.storage.set('hexbot.phone.shares.one', JSON.stringify(saved))
+    const original = await loadShares('one')
+    expect(original.appleHealth).toBe(true)
+    await setShare('appleHealth', false, original, 'one')
+    const paused = await loadShares('one')
+    expect(paused.appleHealth).toBe(false)
+    await offerPhone(rpc, paused)
+    expect(rpc.mock.calls.at(-1)?.[1]).toEqual({
+      name: 'June’s phone',
+      os: 'iOS',
+      phone_calendar: true,
+      calendar_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      phone_location: true
+    })
+    for (const [app, action] of [
+      ['health', 'today'],
+      ['health_sleep', 'samples']
+    ]) {
+      const request = { app, action, kind: 'phone', request_id: 'read' }
+      await answerPhone(rpc, request, paused)
+      expect(replies.at(-1)?.error).toBeTruthy()
+      const current = vi.fn().mockReturnValueOnce(original).mockReturnValue(paused)
+      await answerPhone(rpc, request, original, current)
+      expect(replies.at(-1)).toEqual({ request_id: 'read', error: 'Apple Health sharing stopped.' })
+    }
+    await setShare('appleHealth', true, paused, 'one')
+    await offerPhone(rpc, await loadShares('one'))
+    expect(rpc.mock.calls.at(-1)?.[1]).toEqual({
+      name: 'June’s phone',
+      os: 'iOS',
+      phone_calendar: true,
+      calendar_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      phone_location: true,
+      phone_health: true,
+      health_sleep: true
+    })
+  })
+
   it('scopes Health to this pairing and discards a reading revoked in flight', async () => {
-    const on = await setShare('health', true, { calendar: false, location: false }, 'one')
+    const enabled = await setShare('appleHealth', true, await loadShares('one'), 'one')
+    const on = await setShare('health', true, enabled, 'one')
     expect(health.requestAccess).toHaveBeenCalledOnce()
     expect((await loadShares('one')).health).toBe(true)
     expect((await loadShares('two')).health).toBeFalsy()
@@ -203,12 +265,8 @@ describe('what this phone shares', () => {
   })
 
   it('limits Health reads to one category and one pairing', async () => {
-    const shares = await setShare(
-      'health_steps',
-      true,
-      { calendar: false, location: false },
-      'pair-a'
-    )
+    const enabled = await setShare('appleHealth', true, await loadShares('pair-a'), 'pair-a')
+    const shares = await setShare('health_steps', true, enabled, 'pair-a')
     expect(await loadShares('pair-a')).toEqual(shares)
     expect(await loadShares('pair-b')).toEqual({ calendar: false, location: false })
     await offerPhone(rpc, shares)

@@ -385,6 +385,7 @@ try {
   const clients = new DatabaseSync(path.join(home, 'hexbot.db'))
   clients.exec(`INSERT INTO devices(id,name,platform,created_at,last_seen_at) VALUES
      ('browser','Chrome on macOS','connect',1,2),
+     ('phone','iPhone','ios',1,2),
      ('laptop','Hexbot on linux','connect',1,3)`)
   clients.close()
   // Give Fern more than one page without making the model run 60 turns.
@@ -1064,6 +1065,9 @@ try {
     'connect',
     'updates'
   ]) {
+    // The offline iPhone lists no categories, but Owl still has Steps on all sharing devices.
+    if (area === 'computer')
+      await rpc('hexbot.connectors.set_for_bot', { bot: 'owl', id: 'health_steps', enabled: true })
     await page.getByTestId(`daemon-${area}`).click()
     await expect(page.getByTestId('management-loading')).not.toBeVisible({ timeout: 30000 })
     await expect(page.getByTestId('management-error')).not.toBeVisible()
@@ -1085,6 +1089,20 @@ try {
       await expect(page.getByTestId('device-host')).toBeVisible()
       await expect(page.getByTestId('device-vm')).toBeVisible()
       await expect(page.getByTestId('device-device:laptop')).toBeVisible()
+      await page.getByTestId('device-device:phone').click()
+      await page.getByTestId('apple-health').click()
+      await expect(page.getByTestId('health-plugin-health_steps')).toBeVisible()
+      await settle()
+      await shot('apple-health-saved-access')
+      await page.getByTestId('health-plugin-health_steps').click()
+      await page.getByTestId('remove-access-owl').click()
+      await expect(page.getByTestId('remove-access-owl')).toHaveCount(0)
+      const steps = (await rpc('hexbot.plugins.list')).connectors.find(c => c.id === 'health_steps')
+      assert.deepEqual(steps.bots, [])
+      await page.getByTestId('management-sheet-back').click()
+      await expect(page.getByTestId('health-plugin-health_steps')).toHaveCount(0)
+      await page.getByTestId('management-sheet-back').click()
+      await page.getByTestId('management-sheet-back').click()
       await expect(page.getByTestId('device-device:browser')).not.toBeVisible()
       await page.getByTestId('devices-other').click()
       await expect(page.getByTestId('device-device:browser')).toBeVisible()
@@ -1145,6 +1163,17 @@ try {
       await expect(page.getByTestId('market-collection-pstack')).toBeVisible()
       await settle()
       await shot('discover')
+      // Health categories stay searchable under one service. Only iOS can offer them.
+      await page.getByTestId('plugin-search').fill('Sleep')
+      await expect(page.getByTestId('apple-health')).toHaveCount(1)
+      await expect(page.getByTestId('plugin-connector:health_sleep')).toHaveCount(0)
+      await shot('apple-health-discover')
+      await page.getByTestId('apple-health').click()
+      await expect(
+        page.getByText('Open Devices on an iPhone or iPad to share Apple Health.')
+      ).toBeVisible()
+      await expect(page.getByTestId('settings-apple-health-row')).toHaveCount(0)
+      await page.getByTestId('management-sheet-back').click()
       await page.getByTestId('plugin-search').fill('babysit-pr')
       await page.getByTestId('market-collection-tstack').click()
       await expect(page.getByText('1 of 10 skills selected')).toBeVisible()
@@ -1476,6 +1505,7 @@ try {
       'About you',
       'notification sound playback and saved preference',
       'daemon management panels and unlimited room turn budget',
+      'Apple Health groups data and lets you revoke all-device access while the phone is offline',
       'chat menu inserts a plugin enabled for the current bot',
       'skill creation',
       'Discover selects a matching skill and sets up two independent MCP accounts',
