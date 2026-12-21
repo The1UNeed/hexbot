@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import {
   type KeyboardEvent,
+  type MouseEventHandler,
   type ReactNode,
   useCallback,
   useEffect,
@@ -30,6 +31,7 @@ import { useUi } from '../../stores/ui'
 import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
 import { RecentPage } from '../panel/files/recent-page'
 
+import { openFromCard } from './chat-motion'
 import { closeTabs, FileTabView } from './file-tab'
 import {
   hostContext,
@@ -303,7 +305,7 @@ function Action({
 }: {
   children: ReactNode
   label: string
-  onClick: () => void
+  onClick: MouseEventHandler<HTMLButtonElement>
   pressed?: boolean
 }) {
   return (
@@ -351,7 +353,11 @@ export function VisualBubble({
           </span>
           <Action
             label="Expand beside the chat"
-            onClick={() => visualsActions().open(visual)}
+            onClick={event =>
+              openFromCard(event.currentTarget.parentElement ?? event.currentTarget, () =>
+                visualsActions().open(visual)
+              )
+            }
             pressed={beside}
           >
             <Maximize2 size={14} />
@@ -417,6 +423,24 @@ function VisualTab({ shown, visual }: { shown: boolean; visual: Visual }) {
 export function VisualPanel() {
   const tabs = useVisuals(state => state.tabs)
   const active = useVisuals(state => state.active)
+  // Only scroll the tab strip. scrollIntoView can also move a containing chat.
+  useLayoutEffect(() => {
+    const pill = document.getElementById('visual-tab-' + active)?.parentElement
+    const strip = pill?.parentElement
+
+    if (!pill || !strip) {
+      return
+    }
+
+    const area = strip.getBoundingClientRect()
+    const tab = pill.getBoundingClientRect()
+
+    if (tab.right > area.right) {
+      strip.scrollLeft += tab.right - area.right + 3
+    } else if (tab.left < area.left) {
+      strip.scrollLeft -= area.left - tab.left + 3
+    }
+  }, [active, tabs])
 
   const step = (event: KeyboardEvent) => {
     const offset = { ArrowLeft: -1, ArrowRight: 1 }[event.key]
@@ -523,7 +547,7 @@ export function VisualPanel() {
           <div
             className={cn(
               'h-full overflow-hidden rounded-[16px] bg-background shadow-card',
-              tab.toolId !== active && 'hidden'
+              tab.toolId === active ? 'hex-file-open' : 'hidden'
             )}
             key={tab.toolId}
           >

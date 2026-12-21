@@ -29,7 +29,7 @@ export function MediaAttachment({
 }: {
   card: ReactNode
   /** Opens a picture on its card, to mark it up. */
-  onOpen?: () => void
+  onOpen?: (origin: { x: number; y: number }) => void
   onReload?: () => void
   file: AttachmentView
   load?: (path: string, id: string) => Promise<string>
@@ -154,7 +154,7 @@ export function MediaAttachment({
             accessibilityHint="Opens it to mark up"
             accessibilityLabel={name}
             accessibilityRole="button"
-            onPress={onOpen}
+            onPress={({ nativeEvent }) => onOpen({ x: nativeEvent.pageX, y: nativeEvent.pageY })}
             style={({ pressed }) => [styles.fill, { opacity: pressed ? 0.8 : 1 }]}
             testID={`chat-picture-${file.id}`}
           >

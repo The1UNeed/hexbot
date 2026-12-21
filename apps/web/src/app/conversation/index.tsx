@@ -98,6 +98,7 @@ import { useVisuals, visualsActions } from '../../stores/visuals'
 
 import { AddMenu } from './add-menu'
 import { AskingRow } from './asking-row'
+import { cardKey, sendOrigin, useCardMotion } from './chat-motion'
 import { ClarifyCard } from './clarify-card'
 import { CommentChips } from './comment-chips'
 import { composerFieldClass, ComposerShell, fitField } from './composer'
@@ -276,7 +277,10 @@ export function Attachments({
   sessionId?: null | string
 }) {
   return (
-    <div className={cn('flex max-w-full flex-wrap gap-2', mine && 'justify-end')}>
+    <div
+      className={cn('flex max-w-full flex-wrap gap-2', mine && 'justify-end')}
+      data-outgoing-files={mine || undefined}
+    >
       {attachments.map(item => {
         const { kind } = item
         const url = kind === 'image' ? item.dataUrl || item.url : item.url
@@ -729,6 +733,7 @@ export const MessageRow = memo(function MessageRow({
             index >= still && 'hex-message',
             index >= still && !assistant && 'hex-message-mine'
           )}
+          data-outgoing-text={!assistant || undefined}
           style={assistant ? botBubbleStyle(color) : undefined}
         >
           {text ? (
@@ -851,6 +856,7 @@ export const MessageRow = memo(function MessageRow({
           joined ? 'pt-1' : 'pt-4',
           assistant ? 'justify-start' : 'flex-row-reverse'
         )}
+        data-send-id={!assistant ? message.id : undefined}
         data-testid={assistant ? 'bot-message' : 'user-message'}
       >
         {assistant &&
@@ -1010,9 +1016,16 @@ export function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
 function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
   const [open, setOpen] = useState(false)
   const [showCommand, setShowCommand] = useState(false)
+  const card = useCardMotion(Boolean(approval.decision), 'choice')
+  const [sending, setSending] = useState<ApprovalChoice | null>(null)
   const [error, setError] = useState<null | string>(null)
 
   const choose = async (choice: ApprovalChoice) => {
+    if (sending) {
+      return
+    }
+
+    setSending(choice)
     setError(null)
 
     try {
@@ -1020,6 +1033,7 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
       transcriptActions().resolveApproval(approval.sessionId, approval.requestId, choice)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
+      setSending(null)
     }
   }
 
@@ -1042,7 +1056,10 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     )
 
     return (
-      <div className="my-2 min-w-0 flex-1 px-6 text-[length:var(--text-meta)] text-muted">
+      <div
+        className="relative isolate my-2 min-w-0 flex-1 px-6 text-[length:var(--text-meta)] text-muted"
+        ref={card}
+      >
         <button
           aria-expanded={open}
           className="group/approval hex-focus mx-auto flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 leading-[1.4] transition-colors duration-[var(--hex-motion-fast)] hover:text-foreground"
@@ -1062,7 +1079,9 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
               <span aria-hidden className="shrink-0 opacity-60">
                 ·
               </span>
-              <span className={cn('min-w-0 truncate', mono && 'font-mono')}>{summary}</span>
+              <span className={cn('min-w-0 truncate', mono && 'font-mono')} data-card-title>
+                {summary}
+              </span>
             </>
           ) : null}
           {hasDetails ? (
@@ -1094,8 +1113,14 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
   const hideCommandByDefault = Boolean(approval.title && approval.command)
 
   return (
-    <div className="hex-bubble my-0.5 w-full min-w-0 max-w-[min(85%,28rem)] rounded-[20px] bg-bubble px-4 py-3.5 ring-1 ring-inset ring-foreground/[0.09]">
-      <div className="text-[length:var(--text-body)] font-semibold leading-[1.35] tracking-[-0.01em]">
+    <div
+      className="hex-bubble my-0.5 w-full min-w-0 max-w-[min(85%,28rem)] rounded-[20px] bg-bubble px-4 py-3.5 ring-1 ring-inset ring-foreground/[0.09]"
+      ref={card}
+    >
+      <div
+        className="text-[length:var(--text-body)] font-semibold leading-[1.35] tracking-[-0.01em]"
+        data-card-title
+      >
         {approval.title || 'Approval needed'}
       </div>
       {hideCommandByDefault ? (
@@ -1146,10 +1171,12 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
       <div className="mt-3.5 flex flex-wrap items-center gap-2">
         {approval.choices.map(choice => (
           <Button
+            busy={sending === choice}
             className={cn(
               'h-[32px] rounded-full',
               choice === 'deny' ? 'px-3 text-muted hover:bg-danger/10 hover:text-danger' : 'px-3.5'
             )}
+            disabled={sending !== null}
             key={choice}
             onClick={() => void choose(choice)}
             size="sm"
@@ -1674,7 +1701,13 @@ function Composer({
       // comments on files beside the chat follow the words.
       const sentComments = chat ? fileCommentsActions().take(chat) : []
       const said = withComments(attachmentPrompt(text, files.length > 0), sentComments)
+
+      const lift = identified
+        ? sendOrigin(document.getElementById('conversation-composer'))
+        : undefined
+
       const pending = transcriptActions().appendUserMessage(sessionId, said, attachments)
+      lift?.(pending.id)
 
       if (sectionId) {
         sectionsActions().markTouched(sectionId, text)
@@ -2585,12 +2618,12 @@ function BotConversation() {
       cancelled = true
     }
   }, [ready, peerBot, entry, params.section, liveId, router, location, target, epoch])
-  // The card a failed read leaves under the messages comes into view too.
-  useEffect(() => {
+  // Keep the destination in view before the outgoing bubble or shrinking card paints.
+  useLayoutEffect(() => {
     if (atBottom) {
       toEnd()
     }
-  }, [approvals.length, atBottom, clarifies, composerHeight, messages, openFailure, working])
+  }, [approvals, atBottom, clarifies, composerHeight, filesShown, messages, openFailure, working])
   // The turn, not its bubble: a card closes the bubble while the turn runs on.
   const busy = Boolean(transcript?.turnActive) || streaming
   // A finished reply notifies from lib/events.ts, for every bot's chat.
@@ -2622,7 +2655,7 @@ function BotConversation() {
         ...(message.approvals ?? []).map(approval => ({
           at,
           approval,
-          key: `${message.id}:${approval.requestId}`,
+          key: cardKey(approval, message.id),
           kind: 'approval' as const
         }))
       ]
@@ -3405,7 +3438,7 @@ function BotConversation() {
                 return (
                   <CardRow
                     joined={botBefore(timeline, position)}
-                    key={item.key ?? item.approval.requestId}
+                    key={item.key ?? cardKey(item.approval)}
                   >
                     <ApprovalCard approval={item.approval} />
                   </CardRow>

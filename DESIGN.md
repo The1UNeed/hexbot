@@ -37,8 +37,10 @@ own comes later; until then, consistency beats novelty.
   colour. Purple marks a bot waiting for you. Red, green and amber signal
   errors, success and warnings.
 - **The faces are the colour.** Each bot's face and colour is its identity.
-  Motion is allowed in two places only: the faces, and the bars that show
-  the user's voice while Voice records.
+  Faces and Voice bars can animate while active. Brief transitions can
+  show where a sent message or file goes, or how a card becomes its result.
+  Keep the chat anchored. Never animate a copy of a secret field. With
+  Reduce Motion, show the destination immediately.
 - **Liquid glass on every surface.** Desktop, browser, iOS and Android.
   Glass is for floating controls: top bars, the composer, menus, popovers,
   the home dock. Content always sits on solid colour. With Reduce

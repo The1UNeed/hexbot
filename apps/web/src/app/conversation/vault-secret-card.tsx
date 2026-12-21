@@ -100,6 +100,7 @@ export function VaultSecretCard({
         </span>
       }
       label={`Add your ${form.title} ${noun}`}
+      motion="vault"
       status={
         approval.decision ? (
           <CardStatus done={approval.decision !== 'deny' && !approval.failed}>

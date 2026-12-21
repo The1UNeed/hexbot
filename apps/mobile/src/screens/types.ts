@@ -131,6 +131,8 @@ export type CardAnswer =
 
 export interface AttachmentView {
   dimensions?: import('../../../web/src/lib/media').ImageSize
+  /** The tap that opened the preview, in window coordinates. */
+  origin?: { x: number; y: number }
   id: string
   name: string
   kind: import('../../../web/src/lib/media').MediaKind

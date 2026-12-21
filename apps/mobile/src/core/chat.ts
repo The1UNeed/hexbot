@@ -950,6 +950,62 @@ export function settleTurnTools(
   })
 }
 
+/** A reply can finish while an answered card is folding, either directly
+ * from live events or through a history read if the chat opened mid-turn. */
+export function withAnsweredCards(
+  messages: ChatMessage[],
+  approvals: PendingApproval[],
+  previous: ChatMessage[] = []
+) {
+  // Recall can reload the whole chat. Carry a decision only with its surviving row.
+  const kept = new Map<string, PendingApproval[]>()
+  for (const m of previous) {
+    if (m.rowId && m.decisions) kept.set(m.rowId, m.decisions)
+  }
+  const answered = approvals.filter(card => card.decision)
+  if (!answered.length && !kept.size) return messages
+
+  const keys = new Map<ChatTool, string>()
+  const decisions = new Map<ChatMessage, PendingApproval[]>()
+  for (const card of answered) {
+    const turn = card.turnId ? messages.filter(m => m.turnId === card.turnId) : messages
+    if (!card.form) {
+      const source = turn.findIndex(m =>
+        (card.row && m.rowId === card.row) ||
+        (card.occurrenceId && m.tools?.some(t => t.occurrenceId === card.occurrenceId))
+      )
+      const reply =
+        (source >= 0 ? turn[source + 1] : undefined) ?? turn.findLast(m => m.role === 'assistant')
+      if (reply) decisions.set(reply, [...(decisions.get(reply) ?? []), card])
+      continue
+    }
+    // Prefer the occurrence when a call ID repeats. Ambiguous forms keep
+    // their distinct stored keys.
+    const calls = turn.flatMap(m =>
+      (m.tools ?? []).filter(
+        t =>
+          t.id === card.toolId &&
+          (card.occurrenceId && t.occurrenceId
+            ? t.occurrenceId === card.occurrenceId
+            : !card.row || (t.row ?? m.rowId) === card.row)
+      )
+    )
+    if (calls.length === 1) keys.set(calls[0], card.requestId)
+  }
+  return messages.map(message => {
+    const plain = decisions.get(message) ?? (message.rowId && kept.get(message.rowId))
+    const tools = message.tools
+    if (!plain && !tools?.some(t => keys.has(t))) return message
+    return {
+      ...message,
+      ...(plain && { decisions: plain }),
+      ...(tools && {
+        tools: tools.map(t => (keys.has(t) ? { ...t, cardRequestId: keys.get(t) } : t))
+      })
+    }
+  })
+}
+
 export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
   const p = (event.payload ?? {}) as Record<string, unknown>
   const text = typeof p.text === 'string' ? p.text : ''
@@ -1032,20 +1088,21 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         { row: row ?? state.streamId, text: text || state.streaming }
       )
       const at = Math.min(state.turnAt ?? state.messages.length, state.messages.length)
+      const replies = parts.map((part, index): ChatMessage => ({
+        id: `${sessionId}-${String((event as GatewayEvent & { seq?: number }).seq ?? state.messages.length)}-${index}`,
+        role: 'assistant',
+        text: part.text,
+        createdAt: Date.now(),
+        tools: part.tools.length ? part.tools : undefined,
+        ...(part.row && { rowId: part.row }),
+        ...(completedTurnId && { turnId: completedTurnId })
+      }))
       return {
         ...state,
         turnAt: undefined,
         messages: [
           ...state.messages.slice(0, at),
-          ...parts.map((part, index): ChatMessage => ({
-            id: `${sessionId}-${String((event as GatewayEvent & { seq?: number }).seq ?? state.messages.length)}-${index}`,
-            role: 'assistant',
-            text: part.text,
-            createdAt: Date.now(),
-            tools: part.tools.length ? part.tools : undefined,
-            ...(part.row && { rowId: part.row }),
-            ...(completedTurnId && { turnId: completedTurnId })
-          })),
+          ...withAnsweredCards(replies, state.approvals),
           ...state.messages.slice(at)
         ],
         busy: false,
@@ -1586,7 +1643,11 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         turnId: toolTurnId,
         approvals: broke
           ? state.approvals.map(a =>
-              a.toolId === completeId && a.decision && a.decision !== 'deny'
+              a.toolId === completeId &&
+              (occurrenceId && a.occurrenceId
+                ? occurrenceId === a.occurrenceId
+                : !row || !a.row || row === a.row) &&
+              a.decision && a.decision !== 'deny'
                 ? { ...a, failed: true }
                 : a
             )
@@ -1613,8 +1674,16 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
       }
     case 'approval.request': {
       if (typeof p.request_id !== 'string') return state
+      // Reused call IDs can lose their message ID on tool events. Keep the
+      // unique running occurrence with its card until the tool finishes.
+      const running = state.tools.filter(t =>
+        t.status === 'running' && t.id === p.tool_id &&
+        (!row || !t.row || t.row === row) && (!turnId || !t.turnId || t.turnId === turnId)
+      )
       const request = {
         requestId: p.request_id,
+        after: state.interim.length,
+        occurrenceId: running.length === 1 ? running[0].occurrenceId : undefined,
         sessionId,
         command: String(p.command ?? p.tool_name ?? 'Approve this action'),
         ...(typeof p.title === 'string' && p.title ? { title: p.title } : {}),
@@ -1622,6 +1691,8 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         reason: typeof p.reason === 'string' ? p.reason : undefined,
         choices: Array.isArray(p.choices) ? (p.choices as string[]) : ['once', 'deny'],
         ...(typeof p.tool_id === 'string' && { toolId: p.tool_id }),
+        ...(row && { row }),
+        ...(turnId && { turnId }),
         ...((isSignIn(p.form) || isVaultSecret(p.form) || isPlugin(p.form) || isEmailDraft(p.form)) && {
           form: p.form
         })

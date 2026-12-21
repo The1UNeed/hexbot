@@ -28,7 +28,7 @@ import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
 import { openAppLink } from '../web/src/lib/app-link'
 import { composerTools } from '../web/src/lib/composer-tools'
-import type { SkillInfo } from './src/core/types'
+import type { PendingApproval, SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
 import { offersComputer } from './src/core/computer'
 import { waitingStatus } from './src/core/status'
@@ -155,6 +155,20 @@ import {
 import { connectGrant, request, RevokedError } from './src/core/transport'
 import type { Bot, ChatTool, ConnectDaemon, PluginsList, Room, Section } from './src/core/types'
 WebBrowser.maybeCompleteAuthSession()
+
+function approvalItem(card: PendingApproval): ChatItem {
+  return {
+    kind: 'approval',
+    id: `approval-${card.requestId}`,
+    request: {
+      ...card,
+      choices: card.choices.filter(choice =>
+        ['once', 'always', 'session', 'deny'].includes(choice)
+      ) as ApprovalChoice[]
+    }
+  }
+}
+
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const ms = (seconds: number | null | undefined) => (seconds == null ? undefined : seconds * 1000)
 /**
@@ -386,6 +400,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   // What was typed while a tapped chat opened, by its row: that chat's first draft.
   const earlyRef = useRef<{ row: string; text: string } | null>(null)
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const [sendingFiles, setSendingFiles] = useState<string[]>([])
   const [question, setQuestion] = useState<{
     requestId: string
     questionId: string
@@ -1257,6 +1272,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       return m.role === 'system'
         ? [{ kind: 'notice', id: m.id, text: m.text, tone: m.tone }]
         : [
+            ...(m.decisions ?? []).map(approvalItem),
             // A conversation shows what bots say, the visuals they draw and the files they
             // share, not their steps.
             ...(m.role === 'assistant' ? chatVisuals(m.id, m.tools) : []).map(visual => ({
@@ -1323,14 +1339,16 @@ function MobileApp({ children }: { children?: ReactNode }) {
             },
             // The draft, sign-in and plugin cards its tools showed, under its words, as
             // the user answered them. A live card leaves when its turn ends; this one stays.
-            ...(m.tools ?? []).flatMap((t): ChatItem[] => {
+            ...(m.tools ?? []).flatMap((t, index): ChatItem[] => {
               if (t.status === 'running' || t.status === 'unresolved') return []
               const card = settledCard({ ...t, result: t.detail })
               if (!card) return []
               return [
                 {
                   kind: 'approval',
-                  id: `card-${m.id}-${t.id}`,
+                  id: t.cardRequestId
+                    ? `approval-${t.cardRequestId}`
+                    : `card-${m.id}-${t.occurrenceId ?? index}-${t.id}`,
                   request: {
                     requestId: t.id,
                     choices: [],
@@ -1544,7 +1562,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
     for (const turn of liveTurns) {
       const bot = findBot(turn.bot)
       const author = bot ? faceOf(bot) : { name: turn.bot }
-      turn.interim.forEach((text, i) =>
+      // A later tool can turn the streaming reply into an interim message.
+      // Leave each answer beside the words that introduced its card.
+      const answered = turn.approvals.filter(card => card.decision)
+      turn.interim.forEach((text, i) => {
+        items.push(...answered.filter(card => card.after === i).map(approvalItem))
         items.push({
           kind: 'message',
           id: `${turn.sessionId}-interim-${i}`,
@@ -1553,13 +1575,18 @@ function MobileApp({ children }: { children?: ReactNode }) {
           author,
           speaker: turn.bot || undefined
         })
-      )
+      })
       if (route?.kind === 'section') {
         const tools = [...(mobile.chat.completingVisuals ?? []), ...turn.tools]
         for (const visual of chatVisuals(turn.sessionId, tools)) {
           items.push({ kind: 'visual', id: visual.toolId, visual })
         }
       }
+      items.push(
+        ...answered
+          .filter(card => card.after === undefined || card.after >= turn.interim.length)
+          .map(approvalItem)
+      )
       if (
         turn.streaming &&
         (route?.kind !== 'room' || !'(pass)'.startsWith(turn.streaming.trim().toLowerCase()))
@@ -1630,18 +1657,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         if (!activeTurnBots.has(bot)) pushAsks(bot, tools)
       }
     }
-    mobile.chat.approvals.forEach(a =>
-      items.push({
-        kind: 'approval',
-        id: `approval-${a.requestId}`,
-        request: {
-          ...a,
-          choices: a.choices.filter(c =>
-            ['once', 'always', 'session', 'deny'].includes(c)
-          ) as ApprovalChoice[]
-        }
-      })
-    )
+    items.push(...mobile.chat.approvals.filter(card => !card.decision).map(approvalItem))
     mobile.chat.questions.forEach(q =>
       q.questions.forEach(question =>
         items.push({
@@ -1751,6 +1767,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
         // Daemons older than upload ids send every staged file.
         const named = ids.length === files
         retry.current = null
+        // The outgoing row takes the tiles now. Keep the staged files until
+        // the reply so a failed send can restore them without uploading again.
+        if (files) setSendingFiles(fileIds)
         await mobile
           .send(
             said,
@@ -1804,6 +1823,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         throw e
       } finally {
         sending.current = null
+        if (files) setSendingFiles([])
         setUploading(false)
       }
     })
@@ -2520,7 +2540,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onDraftChange: stable.draftChange,
       // A bot's chat has no Stop: Recall takes a message back. A room keeps it.
       onStop: roomStop,
-      attachments,
+      attachments: sendingFiles.length
+        ? attachments.filter(file => !sendingFiles.includes(file.id))
+        : attachments,
       onRemoveAttachment: stable.removeAttachment,
       onOpenAttachment: sectionOpenAttachment,
       onRetryAttachment: stable.retryAttachment,
@@ -2558,6 +2580,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       draftStore,
       roomStop,
       attachments,
+      sendingFiles,
       sectionOpenAttachment,
       approve,
       mobile.rpc,

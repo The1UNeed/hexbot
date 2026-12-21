@@ -28,7 +28,7 @@ export function FileCard({
   testID
 }: {
   name: string
-  onOpen?: () => void
+  onOpen?: (origin: { x: number; y: number }) => void
   testID?: string
 }) {
   const theme = useTheme()
@@ -56,7 +56,7 @@ export function FileCard({
       accessibilityHint="Shows a preview"
       accessibilityLabel={`${name}, ${kind.label}`}
       accessibilityRole="button"
-      onPress={onOpen}
+      onPress={({ nativeEvent }) => onOpen({ x: nativeEvent.pageX, y: nativeEvent.pageY })}
       style={({ pressed }) => [styles.card, frame, { opacity: pressed ? 0.7 : 1 }]}
       testID={testID}
     >

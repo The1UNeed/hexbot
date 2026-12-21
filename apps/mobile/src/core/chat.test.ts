@@ -16,7 +16,8 @@ import {
   replayChat,
   sharedFiles,
   turnAskGroups,
-  unconfirmedTurnTools
+  unconfirmedTurnTools,
+  withAnsweredCards
 } from './chat'
 import type { GatewayEvent } from '@hermes/shared'
 import type { ChatState } from './types'
@@ -98,6 +99,51 @@ describe('chat event projection', () => {
     expect(s.approvals).toHaveLength(1)
     expect(s.approvals[0].sessionId).toBe('s1')
     expect(reduceChat(s, event('message.complete')).approvals).toEqual([])
+  })
+  it('keeps an answered approval before the next message when the bot continues', () => {
+    let chat = reduceChat(emptyChat(), event('message.interim', { message_id: 'one', text: 'Writing.' }))
+    chat = reduceChat(chat, event('approval.request', { request_id: 'write', message_id: 'one' }))
+    chat = reduceChat(chat, event('approval.resolved', { request_id: 'write', choice: 'deny' }))
+    chat = reduceChat(chat, event('message.interim', { message_id: 'two', text: 'Skipped.' }))
+    expect(chat.approvals[0].after).toBe(1)
+    chat = reduceChat(chat, event('message.complete', { text: 'Done.' }))
+    expect(chat.approvals).toEqual([])
+    expect(chat.messages[1].decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
+    const rows = historyMessages([
+      { role: 'assistant', row_id: 'one', text: 'Writing.' },
+      { role: 'assistant', row_id: 'two', text: 'Skipped.' }
+    ])
+    const refreshed = withAnsweredCards(rows, [], chat.messages)
+    expect(refreshed.map(m => m.decisions)).toEqual([undefined, chat.messages[1].decisions])
+    expect(withAnsweredCards(rows.slice(0, 1), [], refreshed)).toEqual(rows.slice(0, 1))
+  })
+  it('keeps distinct sign-in cards when two messages reuse a tool ID', () => {
+    let chat = reduceChat(emptyChat(), event('message.start'))
+    for (const id of ['school', 'work']) {
+      const call = {
+        tool_id: 'call_0',
+        name: 'hexbot_vault',
+        occurrence_id: 'occ_' + id,
+        message_id: id === 'school' ? id : undefined
+      }
+      const form = { kind: 'sign_in', site: id + '.example', title: id }
+      const args = { action: 'ask', title: id, url: 'https://' + form.site }
+      chat = reduceChat(chat, event('tool.start', { ...call, args }))
+      chat = reduceChat(
+        chat,
+        event('approval.request', { tool_id: call.tool_id, message_id: id, request_id: id, form })
+      )
+      chat = reduceChat(chat, event('approval.resolved', { request_id: id, choice: 'once' }))
+      const result = id === 'school'
+        ? { id, site: form.site, title: id, username: 'alex' }
+        : "The user agreed on the card, but it didn't work: Connection failed"
+      chat = reduceChat(chat, event('tool.complete', { ...call, result, is_error: id === 'work' }))
+    }
+    expect(chat.approvals.filter(card => card.failed).map(card => card.requestId)).toEqual(['work'])
+    chat = reduceChat(chat, event('message.complete', { text: 'School saved.' }))
+    const calls = chat.messages.flatMap(message => message.tools ?? [])
+    expect(calls.map(t => t.cardRequestId)).toEqual(['school', 'work'])
+    expect(chat.messages.some(message => message.decisions?.length)).toBe(false)
   })
   it("keeps a sign-in card's fields and drops a malformed form", () => {
     const form = {

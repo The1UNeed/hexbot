@@ -1339,6 +1339,118 @@ html {
 .hex-message-mine {
   transform-origin: 100% 100%;
 }
+
+.hex-bubble[data-settled],
+.hex-sent,
+.hex-flight {
+  animation: none;
+}
+.hex-flight {
+  position: fixed;
+  z-index: 100;
+  margin: 0;
+  pointer-events: none;
+  transform-origin: top left;
+  overflow: hidden;
+}
+.hex-flight[aria-selected] {
+  border-radius: var(--hex-radius-bubble);
+  background: var(--hex-background);
+  box-shadow: var(--hex-card-shadow);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hex-panel-reveal {
+    animation: hex-panel-reveal var(--hex-motion-panel) var(--hex-ease-out);
+  }
+  .hex-file-open {
+    animation: hex-file-open var(--hex-motion-rise) var(--hex-ease-out);
+  }
+  [data-settling='choice']::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0 auto 0 0;
+    width: min(100%, var(--card-before));
+    border-radius: var(--hex-radius-bubble);
+    background: var(--hex-bubble);
+    animation: hex-card-away var(--hex-motion-panel) both;
+  }
+  [data-settling='choice'] button > :not([data-card-title]),
+  [data-settling] [data-card-success] {
+    animation: hex-fade var(--hex-motion-fast) var(--hex-ease-out) var(--hex-motion-fast) both;
+  }
+  [data-settling='connection'],
+  [data-settling='vault'] {
+    overflow: hidden;
+  }
+  [data-settling='connection']:has([data-card-success])::after {
+    content: '';
+    position: absolute;
+    top: calc(2.25rem + 1rem);
+    inset-inline: 1rem;
+    height: 2px;
+    background: var(--hex-success);
+    transform-origin: left;
+    animation: hex-connect-line var(--hex-motion-panel) var(--hex-ease-out) both;
+  }
+  /* The real inputs have already gone. Seal only a blank field. */
+  [data-settling='vault']:has([data-card-success])::after {
+    content: '';
+    position: absolute;
+    inset: calc(2.25rem + 2rem) 1rem auto;
+    height: 2rem;
+    border: 1px solid var(--hex-border);
+    border-radius: var(--hex-radius-control);
+    background:
+      linear-gradient(var(--hex-surface-2) 0 0) left/0% 100% no-repeat,
+      linear-gradient(var(--hex-surface-2) 0 0) right/0% 100% no-repeat;
+    animation: hex-seal var(--hex-motion-panel) both;
+  }
+}
+@keyframes hex-panel-reveal {
+  from {
+    clip-path: inset(0 0 0 18% round 22px);
+    opacity: 0.5;
+  }
+  to {
+    clip-path: inset(0 round 22px);
+    opacity: 1;
+  }
+}
+@keyframes hex-file-open {
+  from {
+    opacity: 0.55;
+  }
+}
+@keyframes hex-card-away {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes hex-connect-line {
+  from {
+    transform: scaleX(0);
+  }
+  70% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes hex-seal {
+  36% {
+    background-size: 51% 100%;
+    opacity: 1;
+  }
+  65%,
+  100% {
+    background-size: 51% 100%;
+    opacity: 0;
+  }
+}
 /* Your bubble before the daemon takes it. Waits a beat so a quick send never flickers. */
 .hex-pending {
   animation: hex-dim var(--hex-motion-rise) var(--hex-ease-out) 300ms both;

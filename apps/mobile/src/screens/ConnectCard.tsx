@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactElement, type ReactNode, useState } from 'react'
 import { Linking, Pressable, StyleSheet, View } from 'react-native'
 
 import { Field, HIT, radius, Text, useTheme } from '../ui'
+
+import { CardResult } from './ChatMotion'
 
 /**
  * The card a bot waits on to connect something: a plugin to install, turn
@@ -16,6 +18,7 @@ export function ConnectCard({
   icon,
   joined = false,
   status,
+  vault = false,
   subtitle,
   testID,
   title
@@ -26,13 +29,31 @@ export function ConnectCard({
   icon: ReactNode
   /** Right under the bot's own bubble or card: it sits 4 pt below, one stack. */
   joined?: boolean
-  status?: ReactNode
+  status?: ReactElement<{ done: boolean }> | null
+  vault?: boolean
   subtitle?: null | string
   testID: string
   title: string
 }) {
   const theme = useTheme()
+  const [height, setHeight] = useState(0)
 
+  const head = (
+    <View style={styles.head}>
+      {icon}
+      <View style={styles.title}>
+        <Text numberOfLines={1} variant="subhead">
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text numberOfLines={1} tone="muted" variant="footnote">
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {status ?? action}
+    </View>
+  )
   return (
     <View
       accessibilityLabel={accessibilityLabel}
@@ -43,21 +64,20 @@ export function ConnectCard({
       ]}
       testID={testID}
     >
-      <View style={styles.head}>
-        {icon}
-        <View style={styles.title}>
-          <Text numberOfLines={1} variant="subhead">
-            {title}
-          </Text>
-          {subtitle ? (
-            <Text numberOfLines={1} tone="muted" variant="footnote">
-              {subtitle}
-            </Text>
-          ) : null}
+      {status ? (
+        <CardResult
+          height={height}
+          kind={vault ? 'vault' : 'connection'}
+          success={status.props.done}
+        >
+          {head}
+        </CardResult>
+      ) : (
+        <View style={{ gap: 8 }} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
+          {head}
+          {children}
         </View>
-        {status ?? action}
-      </View>
-      {children}
+      )}
     </View>
   )
 }

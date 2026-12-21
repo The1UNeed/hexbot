@@ -29,6 +29,7 @@ import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 
 import { AskRows } from './asking-row'
+import { sendOrigin } from './chat-motion'
 import { ClarifyCard } from './clarify-card'
 import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { useHistoryScroll } from './history-scroll'
@@ -95,9 +96,10 @@ function RoomBubble({
       className={cn(
         mine ? userBubbleClass : bubbleClass,
         'max-w-full',
-        fresh && 'hex-message',
-        fresh && mine && 'hex-message-mine'
+        // Our bubble already entered on Send, even when confirmation comes much later.
+        fresh && !mine && 'hex-message'
       )}
+      data-outgoing-text={mine || undefined}
       style={mine ? undefined : botBubbleStyle(color)}
     >
       {!mine ? (
@@ -234,6 +236,9 @@ export const RoomEventRow = memo(function RoomEventRow({
     <TagScope speaker={said ? (event.actor_id ?? null) : null}>
       <article
         className={`flex gap-2 py-1 ${mine ? 'flex-row-reverse' : ''}`}
+        data-send-id={
+          mine && typeof event.payload.input_id === 'string' ? event.payload.input_id : undefined
+        }
         data-testid="room-event"
       >
         {mine ? null : (
@@ -428,7 +433,7 @@ export function RoomConversation() {
       void useRooms.getState().markRead(roomId, seq)
     }
   }, [events, focused, hidden, present, roomId])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (atBottom.current) {
       void bottom.current?.scrollIntoView({ block: 'end' })
     }
@@ -589,6 +594,7 @@ export function RoomConversation() {
       text: text.trim()
     }
 
+    sendOrigin(field.current)?.(item.id)
     setUnsent(list => [...list, item])
     setText('')
     void deliver(item)
@@ -830,8 +836,8 @@ export function RoomConversation() {
               // Members see the bot wait while the owner answers an approval or
               // question; the daemon writes the text ("Waiting for Alice").
               const waiting = transcript?.status?.kind === 'waiting' ? transcript.status.text : ''
-              // Only the owner receives the cards; answered or expired ones leave.
-              const approvals = transcript?.approvals.filter(approval => !approval.decision) ?? []
+              // Keep the owner's result in place until this live turn ends.
+              const approvals = transcript?.approvals ?? []
 
               const clarifies =
                 transcript?.clarifies.filter(
@@ -929,10 +935,14 @@ function UnsentBubble({ item, onRetry }: { item: Unsent; onRetry: () => void }) 
   const reason = late ? 'The daemon has not answered yet.' : item.reason
 
   return (
-    <article className="flex flex-col items-end gap-1 py-1" data-testid="room-unsent">
+    <article
+      className="flex flex-col items-end gap-1 py-1"
+      data-send-id={item.id}
+      data-testid="room-unsent"
+    >
       <div className="flex max-w-[80%] flex-row-reverse gap-1">
         <div className={cn('min-w-0 max-w-full', !failed && 'hex-pending')}>
-          <div className={cn(userBubbleClass, 'hex-message hex-message-mine')}>
+          <div className={cn(userBubbleClass, 'hex-message hex-message-mine')} data-outgoing-text>
             <div className="hex-prose">
               <Markdown text={item.text} />
             </div>
