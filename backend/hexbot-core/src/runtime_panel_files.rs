@@ -165,13 +165,17 @@ impl Runtime {
     }
 
     pub(super) fn file_path(&self, s: &Live, value: &str) -> Result<PathBuf> {
-        let roots = [
-            crate::native_tools::section_workdir(&self.home, &s.bot, &s.stored)?,
-            crate::catalog::profile(&self.home, &s.bot)?.join("artifacts"),
-            store::session_dir(&self.home, &s.stored)?.join("attachments"),
-        ];
+        let roots = file_roots(&self.home, &s.bot, &s.stored)?;
         resolve_in(&roots, value, crate::osutil::user_home().as_deref())
     }
+}
+
+pub(super) fn file_roots(home: &Path, bot: &str, stored: &str) -> Result<[PathBuf; 3]> {
+    Ok([
+        crate::native_tools::section_workdir(home, bot, stored)?,
+        crate::catalog::profile(home, bot)?.join("artifacts"),
+        store::session_dir(home, stored)?.join("attachments"),
+    ])
 }
 
 /// `~`, `$HOME` or `${HOME}` at the start is the user's home, as the bot's file

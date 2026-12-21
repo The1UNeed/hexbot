@@ -1,9 +1,11 @@
+import { Ionicons } from '@expo/vector-icons'
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio'
 import { useVideoPlayer, VideoView } from 'expo-video'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { Image, Pressable, StyleSheet, View } from 'react-native'
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { Image, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native'
 
-import { Button, IconButton, Text, useTheme } from '../ui'
+import { imageFrame } from '../../../web/src/lib/media'
+import { IconButton, radius, Text, useTheme } from '../ui'
 import type { AttachmentView } from './types'
 
 /** "0:07", "12:30": a player's time. */
@@ -21,6 +23,7 @@ export function MediaAttachment({
   card,
   file,
   load,
+  loadThumbnail,
   onOpen,
   onReload
 }: {
@@ -30,37 +33,54 @@ export function MediaAttachment({
   onReload?: () => void
   file: AttachmentView
   load?: (path: string, id: string) => Promise<string>
+  loadThumbnail?: (path: string) => Promise<string | undefined>
 }) {
   const theme = useTheme()
+  const { width } = useWindowDimensions()
   const [read, setRead] = useState<{ uri?: string; failed?: boolean }>({})
   const [attempt, setAttempt] = useState(0)
+  const playPending = useRef(false)
   // An upload's temporary local copy may disappear. If it does, read the
   // daemon's copy instead of trying the same missing URI over and over.
-  const local = !attempt && file.uri
+  const deferred = file.kind === 'video' ? !!file.path : !file.uri && file.kind === 'audio'
+  const local = (!attempt || (deferred && attempt === 1)) && file.uri
   const uri = local || read.uri
-  const loaded = useRef(false)
+  const [loaded, setLoaded] = useState(false)
   const failed = useCallback(() => {
-    loaded.current = false
+    playPending.current = false
+    setLoaded(false)
     setRead({ failed: true })
   }, [])
-  const deferred = !file.uri && file.kind !== 'image'
-
+  const [poster, setPoster] = useState<string>()
   useEffect(() => {
-    // Only the loader changes on reconnect. Keep a decoded picture, but
-    // get a fresh link for an interrupted read or a streaming player.
-    if (loaded.current || local || !file.path || !load || (deferred && !attempt)) return
+    if (file.kind !== 'video' || attempt || !file.path || !loadThumbnail) return
     let live = true
-    load(file.path, file.id).then(
-      uri => live && setRead({ uri }),
-      () => live && setRead({ failed: true })
+    loadThumbnail(file.path).then(
+      url => live && setPoster(url),
+      () => {} // The play button also works without a thumbnail.
     )
     return () => {
       live = false
     }
-  }, [file.id, file.path, local, load, deferred, attempt])
+  }, [file.kind, file.path, attempt, loadThumbnail])
+
+  useEffect(() => {
+    // Only the loader changes on reconnect. Keep a decoded picture, but
+    // get a fresh link for an interrupted read or a streaming player.
+    if (loaded || local || !file.path || !load || (deferred && !attempt)) return
+    let live = true
+    load(file.path, file.id).then(
+      uri => live && setRead({ uri }),
+      () => live && failed()
+    )
+    return () => {
+      live = false
+    }
+  }, [file.id, file.path, local, load, loaded, deferred, attempt, failed])
 
   const canLoad = Boolean(file.path && load)
   const reload = () => {
+    playPending.current = file.kind === 'video'
     setRead({})
     setAttempt(value => value + 1)
   }
@@ -70,82 +90,165 @@ export function MediaAttachment({
     return () => clearTimeout(timer)
   }, [read.failed, canLoad, file.kind, attempt, onReload])
 
-  if ((!uri && !canLoad) || (read.failed && !canLoad && !onReload)) return card
-  if (read.failed || (deferred && !uri)) {
-    const label = read.failed ? `Reload ${file.name}` : file.name
-    const busy = attempt > 0 && !read.failed
-    return (
-      <Button
-        accessibilityLabel={read.failed ? label : `Load ${file.name}`}
-        busy={busy}
-        busyLabel={`Loading ${file.name}`}
-        icon="download-outline"
-        label={label}
+  // A cached chat already knows the file's kind and path before it has a
+  // connection to read it. Only fall back to a card if there is no source.
+  if (!file.path && (!uri || (read.failed && !onReload))) return card
+
+  const { kind, name } = file
+  let content: ReactNode
+  const retry = read.failed && (canLoad || !!onReload)
+  const preview = !attempt && poster
+  if (retry || (deferred && !attempt && (canLoad || local))) {
+    content = (
+      <Pressable
+        accessibilityLabel={`${retry ? 'Reload' : 'Load'} ${name}`}
+        accessibilityRole="button"
         onPress={onReload ?? reload}
-        testID="chat-media-load"
-        variant="secondary"
-      />
-    )
-  }
-  if (!uri)
-    return (
-      <View
-        accessibilityLabel={`Loading ${file.name}`}
-        style={[
-          file.kind === 'audio' ? styles.audio : styles.video,
-          { backgroundColor: theme.fill }
+        style={({ pressed }) => [
+          styles.fill,
+          styles.center,
+          kind !== 'video' && styles.row,
+          pressed && { backgroundColor: theme.pressed }
         ]}
-        testID="chat-media-loading"
-      />
+        testID="chat-media-load"
+      >
+        {preview && (
+          <Image
+            accessible={false}
+            onError={() => setPoster(undefined)}
+            resizeMode="contain"
+            source={{ uri: preview }}
+            style={[StyleSheet.absoluteFill, styles.poster]}
+          />
+        )}
+        <Ionicons
+          color={preview ? '#fff' : theme.muted}
+          name={retry ? 'refresh' : 'play-circle-outline'}
+          size={kind === 'video' ? 40 : 24}
+          style={preview ? styles.play : undefined}
+        />
+        {!preview && (
+          <Text numberOfLines={1} style={styles.label} tone="muted" variant="footnote">
+            {retry ? `Reload ${name}` : name}
+          </Text>
+        )}
+      </Pressable>
     )
-  if (file.kind === 'image') {
+  } else if (!uri || read.failed) {
+    content = <LoadingMedia kind={kind} name={name} />
+  } else if (kind === 'image') {
     const picture = (
       <Image
-        accessibilityLabel={file.name}
+        accessibilityLabel={name}
         onError={failed}
-        onLoad={() => {
-          loaded.current = true
-        }}
+        onLoad={() => setLoaded(true)}
+        resizeMode="contain"
         source={{ uri }}
-        style={[styles.image, { backgroundColor: theme.fill }]}
+        style={StyleSheet.absoluteFill}
       />
     )
-    return onOpen ? (
-      <Pressable
-        accessibilityHint="Opens it to mark up"
-        accessibilityLabel={file.name}
-        accessibilityRole="button"
-        onPress={onOpen}
-        style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
-        testID={`chat-picture-${file.id}`}
-      >
-        {picture}
-      </Pressable>
-    ) : (
-      picture
+    content = (
+      <>
+        {onOpen ? (
+          <Pressable
+            accessibilityHint="Opens it to mark up"
+            accessibilityLabel={name}
+            accessibilityRole="button"
+            onPress={onOpen}
+            style={({ pressed }) => [styles.fill, { opacity: pressed ? 0.8 : 1 }]}
+            testID={`chat-picture-${file.id}`}
+          >
+            {picture}
+          </Pressable>
+        ) : (
+          picture
+        )}
+        {!loaded && <LoadingMedia kind={kind} name={name} />}
+      </>
     )
+  } else {
+    const Player = kind === 'audio' ? AudioPlayer : VideoPlayer
+    content = <Player key={uri} name={name} uri={uri} onError={failed} playPending={playPending} />
   }
-  return file.kind === 'audio' ? (
-    <AudioPlayer name={file.name} uri={uri} onError={failed} />
-  ) : (
-    <VideoPlayer name={file.name} uri={uri} onError={failed} />
+
+  return (
+    <View
+      style={[
+        styles.frame,
+        // Explicit heights also reserve space in Android's wrapping rows.
+        kind === 'audio'
+          ? styles.audio
+          : kind === 'image'
+            ? imageFrame(file.dimensions, Math.min(240, (width - 28) * 0.82), 260)
+            : styles.video,
+        { backgroundColor: theme.fill }
+      ]}
+      testID={`chat-media-frame-${file.id}`}
+    >
+      {content}
+    </View>
+  )
+}
+
+function LoadingMedia({ kind, name }: Pick<AttachmentView, 'kind' | 'name'>) {
+  const theme = useTheme()
+  return (
+    <View
+      accessible
+      accessibilityLabel={`Loading ${name}`}
+      accessibilityState={{ busy: true }}
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        styles.center,
+        kind !== 'image' && styles.row,
+        { backgroundColor: theme.fill }
+      ]}
+      testID="chat-media-loading"
+    >
+      <Ionicons
+        color={theme.muted}
+        name={
+          kind === 'image'
+            ? 'image-outline'
+            : kind === 'video'
+              ? 'videocam-outline'
+              : 'musical-notes-outline'
+        }
+        size={18}
+      />
+      <Text style={styles.loading} tone="muted" variant="footnote">
+        Loading {kind}…
+      </Text>
+    </View>
   )
 }
 
 type PlayerProps = { name: string; uri: string; onError: () => void }
 
-function VideoPlayer({ name, uri, onError }: PlayerProps) {
+function VideoPlayer({ playPending, name, uri, onError }: PlayerProps & { playPending: RefObject<boolean> }) {
   const player = useVideoPlayer(uri)
+  const [ready, setReady] = useState(player.status === 'readyToPlay')
   useEffect(() => {
-    const subscription = player.addListener('statusChange', ({ status }) => {
+    const check = ({ status }: { status: typeof player.status }) => {
       if (status === 'error') onError()
-    })
-    if (player.status === 'error') onError()
+      if (status === 'readyToPlay') {
+        setReady(true)
+        // A new stream after reconnect must not replay a paused clip.
+        if (playPending.current) {
+          playPending.current = false
+          player.play()
+        }
+      }
+    }
+    const subscription = player.addListener('statusChange', check)
+    check(player)
     return () => subscription.remove()
-  }, [player, onError])
+  }, [player, onError, playPending])
   return (
-    <View accessibilityLabel={name} style={styles.video} testID="chat-video">
-      <VideoView contentFit="contain" nativeControls player={player} style={styles.fill} />
+    <View accessibilityLabel={name} style={styles.fill} testID="chat-video">
+      <VideoView contentFit="contain" nativeControls player={player} style={styles.player} />
+      {!ready && <LoadingMedia kind="video" name={name} />}
     </View>
   )
 }
@@ -158,6 +261,11 @@ function AudioPlayer({ name, uri, onError }: PlayerProps) {
   const theme = useTheme()
   const player = useAudioPlayer(uri)
   const status = useAudioPlayerStatus(player)
+  // On Android the player stops reporting loaded while buffering and at the end.
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (!ready && player.isLoaded) setReady(true)
+  }, [player, ready, status])
   useEffect(() => {
     // Android can emit an idle update immediately after its playback error.
     const check = ({ error, playbackState }: typeof status) => {
@@ -179,11 +287,7 @@ function AudioPlayer({ name, uri, onError }: PlayerProps) {
     player.play()
   }
   return (
-    <View
-      accessibilityLabel={name}
-      style={[styles.audio, { backgroundColor: theme.fill }]}
-      testID="chat-audio"
-    >
+    <View accessibilityLabel={name} style={styles.controls} testID="chat-audio">
       <IconButton
         accessibilityLabel={status.playing ? `Pause ${name}` : `Play ${name}`}
         icon={status.playing ? 'pause' : 'play'}
@@ -198,30 +302,31 @@ function AudioPlayer({ name, uri, onError }: PlayerProps) {
       <Text tone="muted" variant="caption">
         {clock(status.currentTime)} / {clock(status.duration)}
       </Text>
+      {!ready && <LoadingMedia kind="audio" name={name} />}
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  audio: {
+  audio: { borderRadius: radius.pill, height: 44 },
+  center: { alignItems: 'center', gap: 8, justifyContent: 'center', paddingHorizontal: 12 },
+  controls: {
     alignItems: 'center',
-    borderRadius: 22,
+    flex: 1,
     flexDirection: 'row',
     gap: 8,
-    height: 44,
     paddingLeft: 6,
-    paddingRight: 12,
-    width: 260
+    paddingRight: 12
   },
-  image: { borderRadius: 16, height: 140, width: 180 },
   fill: { flex: 1 },
+  frame: { borderRadius: radius.card, maxWidth: '100%', overflow: 'hidden', width: 260 },
+  loading: { textAlign: 'center' },
+  label: { flexShrink: 1, maxWidth: '100%' },
+  play: { backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: radius.pill },
+  poster: { backgroundColor: '#000' },
   played: { borderRadius: 2, height: 4 },
+  player: { height: '100%', width: '100%' },
+  row: { flexDirection: 'row' },
   track: { borderRadius: 2, flex: 1, height: 4, overflow: 'hidden' },
-  video: {
-    aspectRatio: 16 / 9,
-    backgroundColor: '#000',
-    borderRadius: 16,
-    overflow: 'hidden',
-    width: 260
-  }
+  video: { height: (260 * 9) / 16 }
 })

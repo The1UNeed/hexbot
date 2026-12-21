@@ -9,6 +9,7 @@
  * DESIGN.md, "Architecture".
  */
 
+import type { ImageDimensions, ImageSize } from './media'
 import type categories from './onepassword.json'
 
 /** `always`: Always allow on Auto-reviewed cards and per-app desktop cards. */
@@ -344,6 +345,7 @@ export interface ApprovalRequest {
 }
 
 export interface Attachment {
+  dimensions?: ImageSize
   dataUrl?: string
   id: string
   kind: AttachmentKind
@@ -1631,6 +1633,7 @@ export interface StatusLine {
 }
 
 export interface ToolCall {
+  imageDimensions?: ImageDimensions
   computerName?: string
   /** Assistant fragment that issued this call, when the daemon proves it. */
   messageId?: string

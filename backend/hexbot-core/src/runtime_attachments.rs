@@ -243,6 +243,9 @@ impl Runtime {
         let path = store::session_dir(&self.home, &s.stored)?
             .join("attachments")
             .join(format!("{id}-{name}"));
+        let dimensions = image
+            .as_ref()
+            .and_then(|_| media::dimensions(std::io::Cursor::new(&bytes)));
         let mut staged = stage_files(vec![(path.clone(), bytes)]).await?;
         let mut state = s.state.lock().unwrap();
         if state.closed {
@@ -264,9 +267,11 @@ impl Runtime {
             at: common::now(),
         });
         state.last_activity = common::now();
-        Ok(
-            json!({"attached":true,"id":id,"name":name,"path":path,"ref_text":format!("Attached file: {}",path.display()),"count":count(&state.staged)}),
-        )
+        let mut reply = json!({"attached":true,"id":id,"name":name,"path":path,"ref_text":format!("Attached file: {}",path.display()),"count":count(&state.staged)});
+        if let Some(size) = dimensions {
+            reply["dimensions"] = size;
+        }
+        Ok(reply)
     }
     async fn attach_pdf(&self, s: &Live, p: &Value, name: &str, bytes: &[u8]) -> Result<Value> {
         if !bytes.starts_with(b"%PDF-") {

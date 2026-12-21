@@ -127,8 +127,8 @@ fn section_row(home: &Path, caller: &str, id: &str) -> Result<Value> {
 /// of time so a chat shows at once; `hexbot.sections.open` still makes it live.
 pub fn section_history(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     let id = required(p, "id")?;
-    section_row(home, caller, id)?;
-    crate::runtime_store::history_page(home, id, p)
+    let section = section_row(home, caller, id)?;
+    crate::runtime::history_page(home, required(&section, "bot")?, id, p)
 }
 /// A bot's place in the list is the last message in its chat with you, yours
 /// or its own. Threads between bots, rooms, jobs, heartbeat runs and dreams

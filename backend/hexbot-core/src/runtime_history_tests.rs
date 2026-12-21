@@ -278,3 +278,101 @@ async fn section_history_reads_without_starting_the_bot() {
     assert_eq!(error.code, 4204);
     runtime.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn picture_sizes_follow_the_displayed_files_and_stay_out_of_the_journal() {
+    let (home, runtime, _) = setup();
+    let h = home.path();
+    let session = open(&runtime).await;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(24, 36)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let uploaded = runtime
+        .call(
+            "alice",
+            "image.attach_bytes",
+            &json!({
+                "session_id":session, "filename":"photo.png",
+                "content_base64":base64::engine::general_purpose::STANDARD.encode(bytes.get_ref())
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let size = json!({"width":24,"height":36});
+    assert_eq!(uploaded["dimensions"], size);
+    let photo = uploaded["path"].as_str().unwrap();
+    let outside = h.join("private.png");
+    fs::write(&outside, bytes.get_ref()).unwrap();
+    fs::create_dir_all(home.workspace()).unwrap();
+    let file = home.workspace().join("shared.png");
+    fs::write(&file, bytes.get_ref()).unwrap();
+    for row in [
+        json!({"role":"user","text":"Look","image_paths":[photo,outside,"missing.png"]}),
+        json!({"role":"assistant","tool_calls":[{"function":{"name":"hexbot_share_file","arguments":json!({"paths":["shared.png"]}).to_string()}}]}),
+        json!({"role":"tool","name":"image_generate","text":json!({"media":"MEDIA:shared.png"}).to_string()}),
+        json!({"role":"tool","name":"codemode","nested_calls":{"calls":[
+            {"name":"hexbot_share_file","arguments":{"path":"shared.png"},"status":"ok"}
+        ]}}),
+    ] {
+        store::append(h, "first", row).unwrap();
+    }
+    let read = || {
+        crate::catalog::section_history(h, "alice", &json!({"id":"first","history_limit":20}))
+            .unwrap()
+    };
+    let rows = &read()["messages"];
+    assert_eq!(rows[0]["image_dimensions"], json!({photo:size}));
+    assert_eq!(rows[1]["image_dimensions"]["shared.png"], size);
+    assert_eq!(rows[2]["image_dimensions"]["shared.png"], size);
+    assert_eq!(rows[3]["image_dimensions"]["shared.png"], size);
+    assert!(
+        store::history(h, "first")
+            .unwrap()
+            .iter()
+            .all(|r| r.get("image_dimensions").is_none())
+    );
+
+    image::DynamicImage::new_rgb8(48, 12).save(&file).unwrap();
+    assert_eq!(
+        read()["messages"][1]["image_dimensions"]["shared.png"],
+        json!({"width":48,"height":12})
+    );
+    fs::remove_file(file).unwrap();
+    assert!(read()["messages"][1].get("image_dimensions").is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn video_thumbnails_use_the_same_file_and_owner_checks_as_playback() {
+    let (home, runtime, _) = setup();
+    let session = open(&runtime).await;
+    fs::create_dir_all(home.workspace()).unwrap();
+    let outside = home.path().join("private.mp4");
+    fs::write(&outside, b"private").unwrap();
+    fs::write(home.workspace().join("notes.txt"), "notes").unwrap();
+    fs::write(home.workspace().join("bad.mp4"), "broken").unwrap();
+    for (caller, path) in [
+        ("alice", outside.to_str().unwrap()),
+        ("bob", "bad.mp4"),
+        ("alice", "notes.txt"),
+    ] {
+        let params = json!({"session_id":session,"path":path});
+        assert!(
+            runtime
+                .call(caller, "hexbot.files.thumbnail", &params)
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+    let params = json!({"session_id":session,"path":"bad.mp4"});
+    let preview = runtime
+        .call("alice", "hexbot.files.thumbnail", &params)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview, json!({"data_url":null}));
+}

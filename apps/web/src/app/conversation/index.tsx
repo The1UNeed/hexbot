@@ -46,7 +46,7 @@ import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
 import { droppedFiles } from '../../lib/drop-files'
 import { moodForStatus } from '../../lib/face'
-import { attachmentPrompt, mediaKind, mediaOf } from '../../lib/media'
+import { attachmentPrompt } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
 import { NotConnectedError } from '../../lib/rpc'
 import { Screenshot } from '../../lib/screen'
@@ -104,7 +104,7 @@ import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { type DraftAttachment, DraftFiles, sentKind, useDraftFiles } from './draft-files'
 import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
-import { filesOf, type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
+import { type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
 import { useHistoryScroll } from './history-scroll'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
@@ -123,6 +123,7 @@ import { BubbleReactions, ReactButton } from './reactions'
 import { ResourceDialog } from './resource-dialog'
 import { RoomConversation } from './room'
 import { useSearchJump } from './search-jump'
+import { sharedAttachments } from './shared-files'
 import { SignInCard } from './sign-in-card'
 import { asks, liveMood, liveMoodsOf } from './steps'
 import { TagScope } from './tags'
@@ -272,29 +273,13 @@ export function Attachments({
   mine: boolean
   onFile?: (file: FileTarget) => void
   onImage: ImageOpener
-  sessionId?: string
+  sessionId?: null | string
 }) {
   return (
     <div className={cn('flex max-w-full flex-wrap gap-2', mine && 'justify-end')}>
       {attachments.map(item => {
-        if (item.kind === 'image' && item.dataUrl) {
-          return (
-            <button
-              aria-label={`Open ${item.name}`}
-              className="hex-focus rounded-panel"
-              key={item.id}
-              onClick={() => onImage(item.dataUrl!, item.name)}
-              type="button"
-            >
-              <img
-                alt={item.name}
-                className="max-h-64 rounded-panel object-contain"
-                src={item.dataUrl}
-              />
-            </button>
-          )
-        }
-
+        const { kind } = item
+        const url = kind === 'image' ? item.dataUrl || item.url : item.url
         const target = item.path || item.url
 
         const card = (
@@ -317,20 +302,21 @@ export function Attachments({
           />
         )
 
-        const plays = item.kind === 'video' || item.kind === 'audio' || item.kind === 'image'
+        const plays = kind === 'video' || kind === 'audio' || kind === 'image'
 
         // A file the daemon keeps plays from there; one just sent, from this page.
-        if (plays && (item.url || (item.path && sessionId))) {
+        if (plays && (url || (item.path && sessionId !== undefined))) {
           return (
             <MediaView
+              dimensions={item.dimensions}
               fallback={card}
               key={JSON.stringify([item.id, sessionId, item.path, item.url])}
-              kind={item.kind}
+              kind={kind}
               name={item.name}
               onImage={onImage}
               path={item.path}
-              sessionId={sessionId}
-              url={item.url}
+              sessionId={sessionId ?? undefined}
+              url={url}
             />
           )
         }
@@ -621,8 +607,8 @@ export const MessageRow = memo(function MessageRow({
   fresh?: boolean
   /** Follows a bubble from the same side: it sits 4 px under it, one stack. */
   joined?: boolean
-  /** The chat's live session, which reads the files it plays; a bot's own chat only. */
-  sessionId?: string
+  /** A chat reads files once live. Null while opening from cache, omitted in rooms. */
+  sessionId?: null | string
   /** Rooms draw a face beside every bot bubble; a bot's own chat does not. */
   showFace?: boolean
 }) {
@@ -828,22 +814,7 @@ export const MessageRow = memo(function MessageRow({
 
   // Under the reply: the files the bot shared and what its media tools made. A
   // picture, video or audio file shows or plays there; any other is a card.
-  const shared: Attachment[] =
-    showMedia && onFile
-      ? [
-          ...filesOf(message).map(file => ({
-            id: file.path!,
-            kind: mediaKind(file.mime, file.name),
-            mime: file.mime,
-            name: file.name,
-            path: file.path
-          })),
-          // A file it made and then shared shows once.
-          ...mediaOf(message.toolCalls)
-            .filter(file => !filesOf(message).some(shared => shared.path === file.path))
-            .map(file => ({ id: file.path, ...file }))
-        ]
-      : []
+  const shared = showMedia && (onFile || sessionId === null) ? sharedAttachments(message) : []
 
   if (shared.length) {
     column.push(
@@ -1686,14 +1657,13 @@ function Composer({
 
         return {
           dataUrl: item.preview,
+          dimensions: answers[index]?.dimensions,
           id: uploads[index] ?? item.id,
           kind,
           mime: item.file.type,
           name: item.file.name,
-          // A file the daemon keeps opens from there, and can be edited with the
-          // bot; a PDF it keeps only as page images, and a video or audio file, play from
-          // this page's copy.
-          path: kind === 'image' ? undefined : answers[index]?.path,
+          // Keep the daemon path for history sizes and as a fallback for a lost local preview.
+          path: answers[index]?.path,
           size: item.file.size,
           url:
             kind === 'pdf' || kind === 'video' || kind === 'audio' ? holdCopy(item.file) : undefined
@@ -3503,7 +3473,7 @@ function BotConversation() {
                     quiet={shownMessage.error ? quietLine(shownMessage) : false}
                     reactIn={reactIn}
                     retryMessage={retryWith?.[1]}
-                    sessionId={liveId ?? undefined}
+                    sessionId={liveId}
                   />
                 )
               }

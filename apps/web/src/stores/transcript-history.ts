@@ -316,6 +316,7 @@ export function hydrateHistory(
 
   let messages: TranscriptMessage[] = history.map(message => {
     const live = previous.get(message.id)
+    const retained = attachments.get(message.id) ?? live?.attachments
 
     const reasoning = local.find(candidate =>
       message.fragmentIds?.some(
@@ -343,8 +344,14 @@ export function hydrateHistory(
             status: submission.status === 'rejected' ? 'accepted' : submission.status
           }
         : undefined,
+      // Keep local previews while picking up sizes missing from an older snapshot.
       attachments:
-        attachments.get(message.id) ?? previous.get(message.id)?.attachments ?? message.attachments,
+        retained?.map(file => {
+          const dimensions =
+            file.path && message.attachments.find(item => item.path === file.path)?.dimensions
+
+          return dimensions ? { ...file, dimensions } : file
+        }) ?? message.attachments,
       ...reasoningFor(message, live ?? reasoning ?? message),
       usage: live?.usage ?? final?.usage ?? message.usage,
       error: live?.error ?? final?.error ?? message.error,
@@ -761,6 +768,7 @@ function mergeTool(stored: ToolCall, live: ToolCall): ToolCall {
     parentOccurrenceId: live.parentOccurrenceId ?? stored.parentOccurrenceId,
     ...(live.liveStarted || stored.liveStarted ? { liveStarted: true } : {}),
     startedAt: stored.startedAt || live.startedAt,
+    imageDimensions: stored.imageDimensions ?? live.imageDimensions,
     args: live.args ?? stored.args,
     summary: live.summary ?? stored.summary
   }

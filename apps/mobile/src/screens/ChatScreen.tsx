@@ -198,6 +198,7 @@ export interface ChatScreenProps {
    * the message's file, so a file shared again after a change is read again.
    */
   loadMedia?: (path: string, id: string) => Promise<string>
+  loadThumbnail?: (path: string) => Promise<string | undefined>
   /** Opens the bots' computer on its own card; the button shows only with this. */
   onOpenComputer?: () => void
   /** A bot is acting on the computer, or you paused them: the button shows a dot. */
@@ -508,6 +509,7 @@ function ChatBody(props: ChatScreenProps) {
     recallId,
     renderMessageText,
     loadMedia,
+    loadThumbnail,
     rpc
   } = props
   // The text a long press chose to select from; the sheet shows while it is set.
@@ -565,6 +567,7 @@ function ChatBody(props: ChatScreenProps) {
           onLongPress={entry.kind === 'message' ? pressMessage : undefined}
           renderText={entry.kind === 'message' ? renderMessageText : undefined}
           loadMedia={entry.kind === 'message' ? loadMedia : undefined}
+          loadThumbnail={entry.kind === 'message' ? loadThumbnail : undefined}
           onOpenFile={entry.kind === 'message' ? onOpenFile : undefined}
           onApprove={entry.kind === 'approval' ? onApprove : undefined}
           rpc={entry.kind === 'approval' ? rpc : undefined}
@@ -592,6 +595,7 @@ function ChatBody(props: ChatScreenProps) {
       pressMessage,
       renderMessageText,
       loadMedia,
+      loadThumbnail,
       onApprove,
       onOpenFile,
       rpc,
@@ -821,6 +825,7 @@ const TranscriptEntry = memo(function TranscriptEntry({
   onLongPress,
   renderText,
   loadMedia,
+  loadThumbnail,
   onApprove,
   onOpenFile,
   rpc,
@@ -838,6 +843,7 @@ const TranscriptEntry = memo(function TranscriptEntry({
   onLongPress?: (id: string) => void
   renderText?: ChatScreenProps['renderMessageText']
   loadMedia?: ChatScreenProps['loadMedia']
+  loadThumbnail?: ChatScreenProps['loadThumbnail']
   onApprove?: ChatScreenProps['onApprove']
   onOpenFile?: ChatScreenProps['onOpenFile']
   rpc?: Rpc
@@ -921,6 +927,7 @@ const TranscriptEntry = memo(function TranscriptEntry({
           onLongPress={onLongPress}
           renderText={renderText}
           loadMedia={loadMedia}
+          loadThumbnail={loadThumbnail}
           onOpenFile={onOpenFile}
           onReact={onReact}
           // In a room every bot is named; in a thread between bots, the one that asks.
@@ -942,6 +949,7 @@ function MessageBubble({
   onLongPress,
   renderText,
   loadMedia,
+  loadThumbnail,
   onOpenFile,
   onReact,
   showAuthor
@@ -954,6 +962,7 @@ function MessageBubble({
   onLongPress?: (id: string) => void
   renderText?: (item: MessageItem) => ReactNode
   loadMedia?: ChatScreenProps['loadMedia']
+  loadThumbnail?: ChatScreenProps['loadThumbnail']
   onOpenFile?: ChatScreenProps['onOpenFile']
   onReact?: ChatScreenProps['onReact']
 }) {
@@ -1038,12 +1047,14 @@ function MessageBubble({
                 testID={`chat-file-${file.id}`}
               />
             )
-            return file.kind === 'image' || file.kind === 'video' || file.kind === 'audio' ? (
+            const media = file.kind === 'image' || file.kind === 'video' || file.kind === 'audio'
+            return media && (!chat.room || file.uri) ? (
               <MediaAttachment
                 card={card}
                 file={file}
                 key={JSON.stringify([file.id, file.path, file.uri])}
                 load={loadMedia}
+                loadThumbnail={loadThumbnail}
                 onOpen={
                   file.kind === 'image' && file.path && onOpenFile
                     ? () => onOpenFile(file)

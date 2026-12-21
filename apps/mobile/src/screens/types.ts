@@ -130,6 +130,7 @@ export type CardAnswer =
   | VaultSecretAnswer
 
 export interface AttachmentView {
+  dimensions?: import('../../../web/src/lib/media').ImageSize
   id: string
   name: string
   kind: import('../../../web/src/lib/media').MediaKind

@@ -54,6 +54,7 @@ export interface ConnectDaemon {
   online: boolean
 }
 export interface ChatTool {
+  imageDimensions?: import('../../../web/src/lib/media').ImageDimensions
   computerName?: string
   id: string
   name: string
@@ -103,6 +104,7 @@ export interface ChatMessage {
   createdAt?: number
   tools?: ChatTool[]
   attachments?: {
+    dimensions?: import('../../../web/src/lib/media').ImageSize
     name: string
     kind?: import('../../../web/src/lib/media').MediaKind
     uri?: string | null

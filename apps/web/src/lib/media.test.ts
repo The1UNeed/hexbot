@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { mediaOf, mediaSource, splitAttached } from './media'
+import { imageFrame, mediaOf, mediaSource, splitAttached } from './media'
+
+describe('imageFrame', () => {
+  it('fits either edge and reserves the old frame when dimensions are missing or invalid', () => {
+    expect(imageFrame({ width: 300, height: 900 }, 240, 300)).toEqual({ width: 100, height: 300 })
+    expect(imageFrame({ width: 800, height: 200 }, 240, 300)).toEqual({ width: 240, height: 60 })
+    expect(imageFrame(undefined, 240, 300)).toEqual({ width: 240, height: 180 })
+    expect(imageFrame({ width: 0, height: 200 }, 240, 300)).toEqual({ width: 240, height: 180 })
+  })
+})
 
 describe('splitAttached', () => {
   const kept = (name: string) =>

@@ -478,13 +478,14 @@ describe('restored tools and questions', () => {
         { type: 'text', text: `Our trip\n\nAttached files:\n${notes}` },
         { type: 'image', mimeType: 'image/jpeg' }
       ],
-      image_paths: [photo]
+      image_paths: [photo],
+      image_dimensions: { [photo]: { width: 600, height: 900 } }
     }])
     expect(message).toMatchObject({
       text: 'Our trip',
       attachments: [
         { kind: 'file', name: 'notes.md', path: notes },
-        { kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo }
+        { kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', path: photo, dimensions: { width: 600, height: 900 } }
       ]
     })
   })

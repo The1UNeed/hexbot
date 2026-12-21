@@ -154,6 +154,7 @@ export interface MessageCompletePayload {
 }
 
 export interface ToolStartPayload {
+  image_dimensions?: ToolCall['imageDimensions']
   computer_name?: string
   parent_occurrence_id?: string
   parent_tool_call_id?: string
@@ -166,6 +167,7 @@ export interface ToolStartPayload {
 }
 
 export interface ToolCompletePayload {
+  image_dimensions?: ToolCall['imageDimensions']
   parent_occurrence_id?: string
   parent_tool_call_id?: string
   args?: unknown
@@ -1539,6 +1541,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
           messageId: transcript.identity?.messageId ?? parent?.tool.messageId,
           ...(occurrenceId && { occurrenceId }),
           args: payload.args ?? payload.args_text ?? null,
+          imageDimensions: payload.image_dimensions,
           ...(typeof payload.computer_name === 'string' && { computerName: payload.computer_name }),
           durationS: null,
           liveStarted: true,
@@ -1997,6 +2000,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
                       ? { parentOccurrenceId: call.parentOccurrenceId ?? activeParentOccurrenceId }
                       : {}),
                     args: payload.args ?? call.args,
+                    imageDimensions: payload.image_dimensions ?? call.imageDimensions,
                     durationS: payload.duration_s ?? call.durationS,
                     result,
                     status: failed ? 'error' : 'ok',
@@ -2092,6 +2096,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
               ...(payload.parent_tool_call_id && { parentToolCallId: payload.parent_tool_call_id }),
               ...(appendParentOccurrenceId && { parentOccurrenceId: appendParentOccurrenceId }),
               args: payload.args ?? null,
+              imageDimensions: payload.image_dimensions,
               durationS: payload.duration_s ?? null,
               liveCompleted: true,
               name: String(payload.name ?? 'tool'),

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import * as Clipboard from 'expo-clipboard'
 import { createElement, type ReactNode } from 'react'
 import { ActionSheetIOS } from 'react-native'
@@ -22,14 +22,18 @@ const renderedList = vi.hoisted(() => vi.fn())
 // FlatList's native windowing is irrelevant here; exercise every production row.
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
-  // Only a fill shows in the DOM, so a test can tell a pill from bare text.
+  // Keep fills and heights in the DOM to check bubbles and reserved media space.
   const fill = (style: unknown): string | undefined =>
     [style].flat(Infinity).reduce<string | undefined>(
       (found, part) => (part as { backgroundColor?: string } | null)?.backgroundColor ?? found,
       undefined
     )
   const view = ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) =>
-    createElement('div', { 'data-fill': fill(style), 'data-testid': testID }, children)
+    createElement('div', {
+      'data-fill': fill(style),
+      'data-testid': testID,
+      style: { height: Object.assign({}, ...[style].flat(Infinity)).height }
+    }, children)
   class MockValue {
     value: number
     constructor(initial: number) {
@@ -73,8 +77,8 @@ vi.mock('react-native', async () => {
         )
     },
     // A long press, as a context menu: the one gesture the DOM has for it.
-    Pressable: ({ children, onLongPress, onPress, onPressIn, onPressOut, testID }: { children?: ReactNode; onLongPress?: () => void; onPress?: () => void; onPressIn?: () => void; onPressOut?: () => void; testID?: string }) =>
-      createElement('div', { 'data-testid': testID, onClick: onPress, onContextMenu: onLongPress, onMouseDown: onPressIn, onMouseUp: onPressOut }, children),
+    Pressable: ({ accessibilityLabel, accessibilityRole, children, onLongPress, onPress, onPressIn, onPressOut, testID }: { accessibilityLabel?: string; accessibilityRole?: string; children?: ReactNode; onLongPress?: () => void; onPress?: () => void; onPressIn?: () => void; onPressOut?: () => void; testID?: string }) =>
+      createElement('div', { 'aria-label': accessibilityLabel, role: accessibilityRole, 'data-testid': testID, onClick: onPress, onContextMenu: onLongPress, onMouseDown: onPressIn, onMouseUp: onPressOut }, children),
     // The message menu is a modal; closed, it draws nothing.
     Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
       visible ? createElement('div', null, children) : null,
@@ -106,13 +110,19 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
 vi.mock('../ui/PluginIcon', () => ({ PluginIcon: () => null }))
 const audio = vi.hoisted(() => ({
   currentStatus: { duration: 0, error: null },
+  isLoaded: true,
   addListener: vi.fn((_event: string, _listener: (status: { error: string | null }) => void) => ({ remove: vi.fn() }))
 }))
 vi.mock('expo-audio', () => ({
   useAudioPlayer: () => audio, useAudioPlayerStatus: () => audio.currentStatus,
   setAudioModeAsync: vi.fn()
 }))
-vi.mock('expo-video', () => ({ useVideoPlayer: () => ({}), VideoView: () => null }))
+const video = vi.hoisted(() => ({
+  play: vi.fn(),
+  status: 'loading',
+  addListener: vi.fn((_event: string, _listener: (event: { status: string }) => void) => ({ remove: vi.fn() }))
+}))
+vi.mock('expo-video', () => ({ useVideoPlayer: () => video, VideoView: () => null }))
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
 vi.mock('../ui', async () => {
   const { createElement } = await import('react')
@@ -205,18 +215,28 @@ it('waits for a pull on a short transcript and retries a failed page without reo
 it('shows text during an interrupted image load and reuses the decoded image on reconnect', async () => {
   const items: ChatItem[] = [{
     kind: 'message', id: 'made', role: 'bot', text: 'Your report is ready.',
-    attachments: [{ id: 'a', kind: 'image', name: 'sales.png', path: '/art/sales.png' }]
+    attachments: [{ id: 'a', kind: 'image', name: 'sales.png', path: '/art/sales.png', dimensions: { width: 640, height: 320 } }]
   }]
   const props = { title: 'Owl', items, onSend: vi.fn(), onApprove: vi.fn() }
   let finish!: (value: string) => void
   const stalled = () => new Promise<string>(resolve => { finish = resolve })
-  const view = render(createElement(ChatScreen, { ...props, loadMedia: stalled }))
+  const view = render(createElement(ChatScreen, props))
   const words = screen.getByText('Your report is ready.')
-  expect(screen.getByTestId('chat-media-loading')).toBeDefined()
+  const frame = screen.getByTestId('chat-media-frame-a')
+  expect(screen.queryByTestId('chat-file-a')).toBeNull()
+  const height = frame.style.height
+  expect(height).toBe('120px')
+  expect(frame.contains(screen.getByText('Loading image…'))).toBe(true)
+  view.rerender(createElement(ChatScreen, { ...props, loadMedia: stalled }))
+  expect(frame.contains(screen.getByTestId('chat-media-loading'))).toBe(true)
   const fresh = vi.fn(async () => 'https://daemon.test/new')
   view.rerender(createElement(ChatScreen, { ...props, loadMedia: fresh }))
   const image = await screen.findByRole('img')
+  expect(frame.contains(screen.getByTestId('chat-media-loading'))).toBe(true)
   fireEvent.load(image)
+  expect(screen.queryByTestId('chat-media-loading')).toBeNull()
+  expect(frame.contains(image)).toBe(true)
+  expect(frame.style.height).toBe(height)
   await act(async () => finish('https://daemon.test/old'))
   const next = vi.fn(async () => 'https://daemon.test/again')
   view.rerender(createElement(ChatScreen, { ...props, loadMedia: next }))
@@ -480,13 +500,47 @@ it('waits for the cached chat to open, then reads only the recording selected', 
   const props = { title: 'Owl', face: { name: 'Owl' }, items, onSend: vi.fn(), onApprove: vi.fn() }
   const view = render(createElement(ChatScreen, props))
   expect(screen.queryByRole('button', { name: 'Load voice.mp3' })).toBeNull()
-  expect(screen.getByTestId('chat-file-a')).toBeDefined()
-  view.rerender(createElement(ChatScreen, { ...props, loadMedia: load }))
+  expect(screen.queryByTestId('chat-file-a')).toBeNull()
+  expect(screen.queryByTestId('chat-file-v')).toBeNull()
+  const audioFrame = screen.getByTestId('chat-media-frame-a')
+  const videoFrame = screen.getByTestId('chat-media-frame-v')
+  const height = videoFrame.style.height
+  expect(parseFloat(height)).toBeGreaterThan(0)
+  expect(audioFrame.contains(screen.getByText('Loading audio…'))).toBe(true)
+  expect(videoFrame.contains(screen.getByText('Loading video…'))).toBe(true)
+  const poster = 'data:image/jpeg;base64,/9j/'
+  const loadThumbnail = vi.fn().mockResolvedValue(poster)
+  view.rerender(createElement(ChatScreen, { ...props, loadMedia: load, loadThumbnail }))
+  expect((await screen.findByRole('img')).getAttribute('src')).toBe(poster)
+  await act(async () => {
+    fireEvent.error(screen.getByRole('img'))
+  })
+  expect(screen.queryByRole('img')).toBeNull()
+  expect(loadThumbnail.mock.calls).toEqual([['/a/clip.mp4']])
+  expect(screen.queryByTestId('chat-video')).toBeNull()
   expect(load).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Load voice.mp3' }))
-  expect(await screen.findByTestId('chat-audio')).toBeDefined()
+  expect(audioFrame.contains(await screen.findByTestId('chat-audio'))).toBe(true)
   expect(load.mock.calls).toEqual([['/art/voice.mp3', 'a']])
-  expect(screen.getByRole('button', { name: 'Load clip.mp4' })).toBeDefined()
+  const clip = screen.getByRole('button', { name: 'Load clip.mp4' })
+  expect(videoFrame.contains(clip)).toBe(true)
+  fireEvent.click(clip)
+  const player = await screen.findByTestId('chat-video')
+  expect(videoFrame.contains(player)).toBe(true)
+  expect(videoFrame.style.height).toBe(height)
+  expect(screen.getByText('Loading video…')).toBeDefined()
+  const [, report] = video.addListener.mock.lastCall!
+  act(() => report({ status: 'readyToPlay' }))
+  expect(screen.queryByTestId('chat-media-loading')).toBeNull()
+  expect(video.play).toHaveBeenCalledOnce()
+  const reconnect = vi.fn(async () => 'file:///replacement')
+  view.rerender(createElement(ChatScreen, { ...props, loadMedia: reconnect, loadThumbnail }))
+  await waitFor(() => expect(screen.getByTestId('chat-video')).not.toBe(player))
+  const [, replacement] = video.addListener.mock.lastCall!
+  act(() => replacement({ status: 'readyToPlay' }))
+  expect(video.play).toHaveBeenCalledOnce()
+  act(() => replacement({ status: 'error' }))
+  expect(videoFrame.contains(screen.getByRole('button', { name: 'Reload clip.mp4' }))).toBe(true)
   // The card cuts the name before its extension, so the extension always shows, and names the kind.
   expect(['notes', '.txt', 'Text'].map(text => screen.getByText(text).textContent)).toEqual([
     'notes',

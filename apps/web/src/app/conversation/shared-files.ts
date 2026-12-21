@@ -1,6 +1,6 @@
-import { baseName, mimeOf } from '../../lib/media'
+import { baseName, mediaKind, mediaOf, mimeOf, toolImageSize } from '../../lib/media'
 import { sharedPaths } from '../../lib/recent-files'
-import type { Message } from '../../lib/types'
+import type { Attachment, Message } from '../../lib/types'
 
 /** A file to open beside the chat: the daemon's path for it, or an object URL this page holds. */
 export interface FileTarget {
@@ -24,4 +24,28 @@ export function filesOf(message: Pick<Message, 'toolCalls'>): FileTarget[] {
 
     return { mime: mimeOf(name), name, path }
   })
+}
+
+/** Shared files and generated media produced by a bot reply. */
+export function sharedAttachments(message: Message): Attachment[] {
+  if (message.role !== 'assistant') {
+    return []
+  }
+
+  const shared = filesOf(message)
+
+  return [
+    ...shared.map(file => ({
+      dimensions: toolImageSize(message.toolCalls, file.path!),
+      id: file.path!,
+      kind: mediaKind(file.mime, file.name),
+      mime: file.mime,
+      name: file.name,
+      path: file.path
+    })),
+    // A file the bot made and then shared shows once.
+    ...mediaOf(message.toolCalls)
+      .filter(file => !shared.some(entry => entry.path === file.path))
+      .map(file => ({ dimensions: toolImageSize(message.toolCalls, file.path), id: file.path, ...file }))
+  ]
 }

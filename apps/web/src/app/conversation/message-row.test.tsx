@@ -62,7 +62,13 @@ describe('MessageRow', () => {
                 name: 'hexbot_show_html',
                 toolId: 'v'
               },
-              { ...tool, args: { path: 'sales.png' }, name: 'hexbot_share_file', toolId: 'i' }
+              {
+                ...tool,
+                args: { path: 'sales.png' },
+                imageDimensions: { 'sales.png': { width: 360, height: 720 } },
+                name: 'hexbot_share_file',
+                toolId: 'i'
+              }
             ]
           })}
           onFile={() => {}}
@@ -75,8 +81,18 @@ describe('MessageRow', () => {
       expect(text).toBeVisible()
       expect(read).not.toHaveBeenCalled()
       expect(screen.queryByTitle('Costs')).toBeNull()
+      const frame = screen.getByTestId('media-frame')
+      expect(parseFloat(frame.style.aspectRatio)).toBe(0.5)
+      expect(frame.style.width).toBe('160px')
+      expect(frame).toContainElement(screen.getByRole('status', { name: 'Loading sales.png' }))
       await act(async () => seen.forEach(start => start()))
       expect(read).toHaveBeenCalledOnce()
+      const picture = await screen.findByAltText('sales.png')
+      expect(frame).toContainElement(screen.getByText('Loading image…'))
+      fireEvent.load(picture)
+      expect(frame).toContainElement(picture)
+      expect(parseFloat(frame.style.aspectRatio)).toBe(0.5)
+      expect(screen.queryByText('Loading image…')).toBeNull()
       expect(screen.getByTitle('Costs')).toBeInTheDocument()
       expect(text).toBeVisible()
     } finally {
@@ -350,6 +366,43 @@ describe('MessageRow files', () => {
     expect(onImage).toHaveBeenCalledWith('data:image/png;base64,AA==', 'board.png')
   })
 
+  it('reserves media from cached messages without starting a read until the chat opens', () => {
+    const read = vi.spyOn(api, 'filesRead')
+
+    const cached = (partial: Partial<Message>) => (
+      <MessageRow message={message(partial)} onImage={() => {}} sessionId={null} />
+    )
+
+    try {
+      render(
+        cached({
+          role: 'user',
+          attachments: [{ ...image, dataUrl: undefined, path: '/s/attachments/board.png' }]
+        })
+      )
+      render(
+        cached({
+          toolCalls: [
+            {
+              args: { path: 'clip.mp4' },
+              durationS: 0,
+              name: 'hexbot_share_file',
+              result: 'ok',
+              startedAt: 0,
+              status: 'ok',
+              toolId: 'clip'
+            }
+          ]
+        })
+      )
+      expect(screen.getByRole('status', { name: 'Loading board.png' })).toBeVisible()
+      expect(screen.getByRole('status', { name: 'Loading clip.mp4' })).toBeVisible()
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it('keeps Recall on a message of files alone, with nothing to copy', () => {
     const onRecall = vi.fn()
     render(
@@ -397,6 +450,13 @@ describe('MessageRow files', () => {
   })
 
   it('plays what the bot made or shared from the daemon, under its reply', async () => {
+    const poster = 'data:image/jpeg;base64,/9j/'
+
+    const thumbnail = vi
+      .spyOn(api, 'videoThumbnail')
+      .mockResolvedValueOnce(poster)
+      .mockRejectedValue(new Error('Old daemon'))
+
     const read = vi.spyOn(api, 'filesRead').mockImplementation(async (_session, path) => ({
       mediaUrl: path.endsWith('.mp3')
         ? 'https://daemon.test/api/media/' + 'a'.repeat(32)
@@ -490,17 +550,29 @@ describe('MessageRow files', () => {
       />
     )
 
+    expect(await screen.findByAltText('')).toHaveAttribute('src', poster)
+    expect(thumbnail).toHaveBeenCalledWith('live-1', 'clip.mp4')
+    expect(document.querySelector('video')).toBeNull()
     expect(read).not.toHaveBeenCalled()
+    thumbnail.mockRestore()
     fireEvent.click(screen.getByRole('button', { name: 'Load a1.mp3' }))
     expect(read.mock.calls).toEqual([['live-1', voice]])
-    fireEvent.click(screen.getByRole('button', { name: 'Load clip.mp4' }))
+    const clip = screen.getByRole('button', { name: 'Load clip.mp4' })
+    const frame = clip.parentElement!
+    fireEvent.click(clip)
+    expect(frame).toContainElement(screen.getByRole('status', { name: 'Loading clip.mp4' }))
     fireEvent.click(screen.getByRole('button', { name: 'Load lake.mp4' }))
 
     const [audio, ...again] = await screen.findAllByLabelText('a1.mp3')
     expect(again).toEqual([])
     expect(audio!.tagName).toBe('AUDIO')
     expect(audio).toHaveAttribute('src', 'https://daemon.test/api/media/' + 'a'.repeat(32))
-    expect((await screen.findByLabelText('clip.mp4')).tagName).toBe('VIDEO')
+    const player = await screen.findByLabelText('clip.mp4')
+    expect(player.tagName).toBe('VIDEO')
+    expect(frame).toContainElement(screen.getByRole('status', { name: 'Loading clip.mp4' }))
+    fireEvent.loadedMetadata(player)
+    expect(screen.queryByRole('status', { name: 'Loading clip.mp4' })).toBeNull()
+    expect(frame).toContainElement(player)
     expect((await screen.findByLabelText('lake.mp4')).tagName).toBe('VIDEO')
     // A shared document stays a card that opens beside the chat.
     expect(

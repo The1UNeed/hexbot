@@ -121,7 +121,15 @@ import {
 } from './src/core/routes'
 import { previewLine } from '../web/src/lib/preview'
 import { toMillis } from '../web/src/lib/time'
-import { attachmentPrompt, mediaKind, mediaOf, mediaSource, mimeOf } from '../web/src/lib/media'
+import {
+  attachmentPrompt,
+  type ImageSize,
+  mediaKind,
+  mediaOf,
+  mediaSource,
+  mimeOf,
+  toolImageSize
+} from '../web/src/lib/media'
 import { type FileComment, withComments } from '../web/src/lib/file-comments'
 import { asksOf, askTarget, askWords } from '../web/src/lib/asks'
 import { settledCard } from '../web/src/lib/settled-cards'
@@ -312,6 +320,8 @@ export default function App({ children }: { children?: ReactNode }) {
     </SafeAreaProvider>
   )
 }
+
+type AttachmentReply = { id?: string; path?: string; dimensions?: ImageSize }
 /** Where a composer file is staged: the daemon, its process (`replay_epoch`) and the chat's live session. */
 type Staging = { daemon: string | null; epoch: string | null; session: string | null }
 
@@ -390,7 +400,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         method: string
         params: Record<string, unknown>
         /** Where the file was uploaded, and the id and path the daemon gave it. */
-        upload?: Staging & { id?: string; path?: string }
+        upload?: Staging & AttachmentReply
         /** The upload on its way; another one, or none, means its answer no longer counts. */
         going?: object
         /** Its turn came while the chat had no live session, as during a reconnect. */
@@ -852,7 +862,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           asset.waiting = true
           return
         }
-        const reply = await attachInParts<{ id?: string; path?: string }>(
+        const reply = await attachInParts<AttachmentReply>(
           mobileRef.current.rpc,
           staging.session,
           asset.method,
@@ -867,7 +877,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             wanted: () => asset.going === going && attachmentData.current.get(id) === asset
           }
         )
-        const upload = { ...staging, id: reply.id, path: reply.path }
+        const upload = { ...staging, id: reply.id, path: reply.path, dimensions: reply.dimensions }
         // Removed, or the chat left, while it went.
         if (asset.going !== going || attachmentData.current.get(id) !== asset) {
           releaseUpload(upload)
@@ -1268,6 +1278,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
               // touched; and what its media tools made. Pictures, video and audio play.
               attachments: [
                 ...(m.attachments ?? []).map((file, i) => ({
+                  dimensions: file.dimensions,
                   id: `${commentKey}-${m.id}-file-${i}`,
                   kind: file.kind ?? 'file',
                   name: file.name,
@@ -1275,6 +1286,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                   uri: file.uri
                 })),
                 ...(m.role === 'assistant' ? sharedFiles(m.tools) : []).map(file => ({
+                  dimensions: toolImageSize(m.tools, file.path),
                   id: `${commentKey}-${m.id}-${file.path}`,
                   kind: mediaKind(mimeOf(file.name), file.name),
                   name: file.name,
@@ -1286,6 +1298,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
                 )
                   .filter(file => !sharedFiles(m.tools).some(shared => shared.path === file.path))
                   .map(file => ({
+                    dimensions: toolImageSize(m.tools, file.path),
                     id: `${commentKey}-${file.path}`,
                     kind: file.kind,
                     name: file.name,
@@ -1715,14 +1728,14 @@ function MobileApp({ children }: { children?: ReactNode }) {
             // Kept here for a daemon from before part uploads: it goes now, whole.
             const now = stagingNow()
             if (!now.session) throw new Error('Open this chat again before sending.')
-            const reply = await attachInParts<{ id?: string; path?: string }>(
+            const reply = await attachInParts<AttachmentReply>(
               mobile.rpc,
               now.session,
               asset.method,
               asset.params,
               Crypto.randomUUID()
             )
-            asset.upload = { ...now, id: reply.id, path: reply.path }
+            asset.upload = { ...now, id: reply.id, path: reply.path, dimensions: reply.dimensions }
             mobile.stage(now.session, null)
           } else if (!asset.upload || !sameStaging(asset.upload, stagingNow())) {
             // The copy staged in the chat before it reopened is taken back first.
@@ -1749,7 +1762,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
               name,
               kind,
               uri,
-              path: attachmentData.current.get(id)?.upload?.path ?? path
+              dimensions: sentFiles.get(id)?.upload?.dimensions,
+              path: sentFiles.get(id)?.upload?.path ?? path
             })),
             retryId
           )
@@ -1806,6 +1820,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const key = JSON.stringify([mobile.active?.id, liveChat, id, path])
     return mediaUri(key, () => readFile(path), mobile.connects)
   }, [liveChat, mobile.active?.id, mobile.connects, readFile])
+  const loadThumbnail = useCallback(async (path: string) => {
+    const result = await mobileRef.current.rpc<{ data_url?: string | null }>(
+      'hexbot.files.thumbnail', { session_id: liveChat, path }
+    )
+    return result.data_url ?? undefined
+  }, [liveChat, mobile.connects])
   // An edit made on the file's card writes it back through the same chat.
   const writeFile = useCallback(
     (path: string, contents: { text: string } | { data_url: string }, version?: string) => {
@@ -2486,6 +2506,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       focus,
       renderMessageText,
       loadMedia: sectionMedia,
+      loadThumbnail: sectionMedia ? loadThumbnail : undefined,
       busy: mobile.chat.busy,
       // What the bot does right now, from the step it runs: "Opening Taobao".
       waiting,
@@ -2529,6 +2550,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       focus,
       renderMessageText,
       sectionMedia,
+      loadThumbnail,
       mobile.chat.busy,
       waiting,
       sectionComments,
