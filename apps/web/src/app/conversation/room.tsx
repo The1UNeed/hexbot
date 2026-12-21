@@ -96,8 +96,8 @@ function RoomBubble({
       className={cn(
         mine ? userBubbleClass : bubbleClass,
         'max-w-full',
-        fresh && 'hex-message',
-        fresh && mine && 'hex-message-mine'
+        // Our bubble already entered on Send, even when confirmation comes much later.
+        fresh && !mine && 'hex-message'
       )}
       data-outgoing-text={mine || undefined}
       style={mine ? undefined : botBubbleStyle(color)}
