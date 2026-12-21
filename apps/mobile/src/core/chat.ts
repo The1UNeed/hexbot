@@ -952,9 +952,18 @@ export function settleTurnTools(
 
 /** A reply can finish while an answered card is folding, either directly
  * from live events or through a history read if the chat opened mid-turn. */
-export function withAnsweredCards(messages: ChatMessage[], approvals: PendingApproval[]) {
+export function withAnsweredCards(
+  messages: ChatMessage[],
+  approvals: PendingApproval[],
+  previous: ChatMessage[] = []
+) {
+  // Recall can reload the whole chat. Carry a decision only with its surviving row.
+  const kept = new Map<string, PendingApproval[]>()
+  for (const m of previous) {
+    if (m.rowId && m.decisions) kept.set(m.rowId, m.decisions)
+  }
   const answered = approvals.filter(card => card.decision)
-  if (!answered.length) return messages
+  if (!answered.length && !kept.size) return messages
 
   const keys = new Map<ChatTool, string>()
   const decisions = new Map<ChatMessage, PendingApproval[]>()
@@ -984,7 +993,7 @@ export function withAnsweredCards(messages: ChatMessage[], approvals: PendingApp
     if (calls.length === 1) keys.set(calls[0], card.requestId)
   }
   return messages.map(message => {
-    const plain = decisions.get(message)
+    const plain = decisions.get(message) ?? (message.rowId && kept.get(message.rowId))
     const tools = message.tools
     if (!plain && !tools?.some(t => keys.has(t))) return message
     return {

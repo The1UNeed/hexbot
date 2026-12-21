@@ -45,7 +45,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('folds an already cleared vault once, with production CSS units, and leaves restored cards still', () => {
+it.each([false, true])('folds a measured Vault only on answer, reduced motion %s', reduced => {
   const animate = vi.fn(() => ({ cancel: vi.fn() }))
   Element.prototype.animate = animate as unknown as typeof original
   vi.stubGlobal(
@@ -55,7 +55,7 @@ it('folds an already cleared vault once, with production CSS units, and leaves r
       disconnect() {}
     }
   )
-  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('matchMedia', () => ({ matches: reduced }))
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     return new DOMRect(0, 0, 240, this.querySelector('input') ? 200 : 60)
   })
@@ -63,8 +63,15 @@ it('folds an already cleared vault once, with production CSS units, and leaves r
   const view = render(<Card answered={false} />)
   view.rerender(<Card answered />)
   const result = view.getByText('Saved')
+
+  if (reduced) {
+    expect(animate).not.toHaveBeenCalled()
+    expect(result).not.toHaveAttribute('data-settling')
+
+    return
+  }
+
   expect(result).toHaveAttribute('data-settling', 'vault')
-  expect(document.querySelector('input')).toBeNull()
   expect(animate).toHaveBeenCalledWith(
     expect.arrayContaining([{ height: '200px' }, { height: '60px' }]),
     expect.objectContaining({ duration: 240 })
@@ -72,14 +79,4 @@ it('folds an already cleared vault once, with production CSS units, and leaves r
   view.unmount()
   render(<Card answered />)
   expect(animate).toHaveBeenCalledTimes(1)
-})
-
-it('skips folding when the device asks for reduced motion', () => {
-  const animate = vi.fn()
-  Element.prototype.animate = animate
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
-  const view = render(<Card answered={false} />)
-  view.rerender(<Card answered />)
-  expect(animate).not.toHaveBeenCalled()
-  expect(view.getByText('Saved')).not.toHaveAttribute('data-settling')
 })

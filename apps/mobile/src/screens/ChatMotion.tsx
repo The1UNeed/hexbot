@@ -161,7 +161,7 @@ export function useDraftOrigin() {
       previous,
       text,
       field: text ? field.current?.getBoundingClientRect() : undefined,
-      files: tiles.current.slice(0, 4).map(tile => tile?.getBoundingClientRect())
+      files: tiles.current.map(tile => tile?.getBoundingClientRect())
     }
   }
   return { field, tiles, capture }

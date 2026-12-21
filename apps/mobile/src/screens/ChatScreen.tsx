@@ -1069,7 +1069,7 @@ function MessageBubble({
             )
             const media = file.kind === 'image' || file.kind === 'video' || file.kind === 'audio'
             return (
-              <Lift from={origin?.files[index]} key={file.id} delay={index * 30}>
+              <Lift from={origin?.files[index]} key={file.id} delay={Math.min(index, 3) * 30}>
                 {media && (!chat.room || file.uri) ? (
                   <MediaAttachment
                     card={card}

@@ -16,7 +16,8 @@ import {
   replayChat,
   sharedFiles,
   turnAskGroups,
-  unconfirmedTurnTools
+  unconfirmedTurnTools,
+  withAnsweredCards
 } from './chat'
 import type { GatewayEvent } from '@hermes/shared'
 import type { ChatState } from './types'
@@ -108,6 +109,13 @@ describe('chat event projection', () => {
     chat = reduceChat(chat, event('message.complete', { text: 'Done.' }))
     expect(chat.approvals).toEqual([])
     expect(chat.messages[1].decisions).toMatchObject([{ requestId: 'write', decision: 'deny' }])
+    const rows = historyMessages([
+      { role: 'assistant', row_id: 'one', text: 'Writing.' },
+      { role: 'assistant', row_id: 'two', text: 'Skipped.' }
+    ])
+    const refreshed = withAnsweredCards(rows, [], chat.messages)
+    expect(refreshed.map(m => m.decisions)).toEqual([undefined, chat.messages[1].decisions])
+    expect(withAnsweredCards(rows.slice(0, 1), [], refreshed)).toEqual(rows.slice(0, 1))
   })
   it('keeps distinct sign-in cards when two messages reuse a tool ID', () => {
     let chat = reduceChat(emptyChat(), event('message.start'))

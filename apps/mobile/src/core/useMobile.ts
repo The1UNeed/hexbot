@@ -1047,8 +1047,8 @@ export function useMobile() {
           const asks = remaining.filter(t => t.name === 'message_bot')
           return {
             ...restored,
-            messages: sameSection && !previous.busy
-              ? withAnsweredCards(restored.messages, previous.approvals)
+            messages: sameSection
+              ? withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages)
               : restored.messages,
             completingVisuals: remaining.filter(isChatVisual),
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}

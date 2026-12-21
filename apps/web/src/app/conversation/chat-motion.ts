@@ -265,14 +265,14 @@ export function sendOrigin(field: HTMLElement | null) {
         travel(text, start, 'panel', 0, words)
       }
 
-      files.slice(0, 4).forEach((origin, i) => {
+      files.forEach((origin, i) => {
         const file = () =>
           document.querySelector<HTMLElement>(row + ` [data-outgoing-files] > :nth-child(${i + 1})`)
 
         const target = file()
 
         if (target && !target.querySelector('video,audio')) {
-          travel(target, origin, 'panel', i * 30, file)
+          travel(target, origin, 'panel', Math.min(i, 3) * 30, file)
         }
       })
     }
