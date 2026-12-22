@@ -94,7 +94,7 @@ test('a question for a bot asks the daemon and shows no card; one for a person s
     assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
   }
 });
-test('a card wakes an idle bot once, without blocking other tools or leaking into a later run', async t => {
+test('an answer wakes an idle bot once and a cancelled card never resumes it', async t => {
   const f = fixture(t, 'smart', [], {canAsk:true, tools:[{name:'clarify'}, {name:'hexbot_vault'}]});
   const dialogs = [];
   f.ctx.ui.input = (_title, _placeholder, {signal}) => new Promise(resolve => {
@@ -115,13 +115,13 @@ test('a card wakes an idle bot once, without blocking other tools or leaking int
   assert.deepEqual(f.sent.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
   assert.equal(f.sent[0].display, false);
   assert.equal(await end([{}]), undefined);
+  const stop = new AbortController();
+  f.ctx.signal = stop.signal;
   const stopped = end();
   dialogs[0](undefined);
+  await Promise.resolve();
+  stop.abort();
   assert.equal(await stopped, undefined);
-  await f.handlers.agent_settled({aborted:true}, f.ctx);
-  assert.equal(f.sent[1].details.text, 'The question was cancelled.');
-  assert.equal(f.sent[1].details.cardId, question.details.hexbotCard);
-  assert.equal(await end(), undefined);
 });
 test('Stop during retry keeps an accepted answer and closes the unanswered request once', async t => {
   const f = fixture(t, 'smart', [], {tools:[{name:'clarify'}]});

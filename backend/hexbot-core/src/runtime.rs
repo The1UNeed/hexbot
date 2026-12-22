@@ -7680,9 +7680,16 @@ impl Runtime {
                                 .then(|| Self::configured_model(s))
                                 .flatten()
                             });
-                        {
+                        let card_open = {
                             let mut state = s.state.lock().unwrap();
-                            state.output = body.clone();
+                            // The clients keep interim progress as its own message.
+                            // Stop may end the turn before there is a final reply.
+                            let card_open = !state.card_completions.is_empty();
+                            if card_open {
+                                state.output.clear();
+                            } else {
+                                state.output.clone_from(&body);
+                            }
                             if resolved_provider.is_some() {
                                 state.last_provider = resolved_provider;
                                 state.last_model = resolved_model;
@@ -7708,12 +7715,13 @@ impl Runtime {
                                     state.error = Some("The turn was interrupted".into());
                                 }
                             }
-                        }
+                            card_open
+                        };
                         if !body.is_empty()
                             && (message["content"]
                                 .as_array()
                                 .is_some_and(|a| a.iter().any(|b| b["type"] == "toolCall"))
-                                || !s.state.lock().unwrap().card_completions.is_empty())
+                                || card_open)
                         {
                             self.emit(
                                 s,
@@ -8891,10 +8899,21 @@ impl Runtime {
                                 )
                                 .await
                         };
-                        let response = match result {
+                        let mut response = match result {
                             Ok(result) => json!({"result":result}),
                             Err(error) => json!({"error":error.message}),
                         };
+                        if request["card"] == true {
+                            let state = source.state.lock().unwrap();
+                            if state.dialogs_cancelled() {
+                                // Dropping the waiter on Stop looks like a refusal.
+                                // Only an already accepted save has a real outcome.
+                                if !state.finishing.contains(&id) {
+                                    response = json!({});
+                                }
+                                response["stopped"] = json!(true);
+                            }
+                        }
                         if let Err(error) = source
                             .process
                             .respond_extension(&id, json!({"value":response.to_string()}), DEADLINE)

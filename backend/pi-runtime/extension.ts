@@ -198,7 +198,7 @@ export default function hexbot(pi: any) {
   // Pi needs a result for every tool before it can do more work. Leave the
   // dialog open and append its answer after a complete batch of tool results.
   // Only the daemon's safe Vault result crosses this bridge, never form data.
-  type Card = {key: string, label: string, question: boolean, cancelled?: boolean, reply?: {text: string, isError: boolean}};
+  type Card = {key: string, label: string, question: boolean, stopped?: boolean, reply?: {text: string, isError: boolean}};
   const cards = new Map<string, Card>();
   let cardNumber = 0;
   let dialogs = new AbortController();
@@ -209,17 +209,21 @@ export default function hexbot(pi: any) {
       const raw = await ctx.ui.input(title, undefined, {signal});
       if (raw === undefined) {
         // Stop cancels dialogs before Pi receives the abort.
-        card.cancelled = true;
+        card.stopped = true;
       } else if (card.question) {
         card.reply = {text: raw, isError: false};
       } else {
-        const {result, error} = JSON.parse(raw);
+        const {result, error, stopped} = JSON.parse(raw);
+        card.stopped = stopped;
+        if (stopped && result === undefined && !error) return;
         card.reply = {text: error ?? JSON.stringify(result), isError: !!error};
       }
     } catch {
       card.reply = {text: 'Could not read the card response.', isError: true};
     } finally {
-      if (!signal.aborted) wakeForCard?.();
+      // Stop sends accepted saves one by one, then aborts Pi. Only the
+      // abort can wake a parked turn once that drain has started.
+      if (!signal.aborted && !card.stopped) wakeForCard?.();
     }
   }
   function askOnCard(ctx: any, name: string, args: any, id: string) {
@@ -232,7 +236,7 @@ export default function hexbot(pi: any) {
     const card: Card = {key, label, question};
     cards.set(cardId, card);
     const title = question ? '__HEXBOT_CLARIFY__' + JSON.stringify(args)
-      : '__HEXBOT_TOOL__' + JSON.stringify({name, args, id});
+      : '__HEXBOT_TOOL__' + JSON.stringify({name, args, id, card: true});
     void readCard(ctx, title, card);
     const text = `${label} pending. Continue independent work now. Do not assume an answer, repeat the request or poll. When blocked, end your response. Hexbot will resume you with the result.`;
     return {content: [{type: 'text', text}], details: {hexbotCard: cardId, label}};
@@ -275,8 +279,10 @@ export default function hexbot(pi: any) {
     const active = !limitReached && event.outcome === 'completed';
     // A reply with no more work parks here without spending tokens. The
     // first answer wakes it, even if another card is still outstanding.
-    if (active && !signal?.aborted && !event.toolResults.length && !ctx.hasPendingMessages()
-      && ![...cards.values()].some(card => card.reply || card.cancelled)) {
+    const stopping = [...cards.values()].some(card => card.stopped);
+    const waiting = active && !event.toolResults.length && !ctx.hasPendingMessages()
+      && ![...cards.values()].some(card => card.reply);
+    if (active && !signal?.aborted && (stopping || waiting)) {
       await new Promise<void>(resolve => {
         wakeForCard = resolve;
         signal?.addEventListener('abort', resolve, {once:true});
@@ -291,7 +297,7 @@ export default function hexbot(pi: any) {
       sendCardReply(id, card);
       answered = true;
     }
-    if (answered && active && !signal?.aborted && ![...cards.values()].some(card => card.cancelled)) {
+    if (answered && active && !signal?.aborted && !stopping) {
       return {continue: true};
     }
   });
@@ -978,8 +984,8 @@ export default function hexbot(pi: any) {
     requested = false;
     if (!cards.size) return;
     // Stop can skip both the turn and retry boundaries. It already drains
-    // accepted saves. On terminal failure ask the daemon to do the same.
-    if (!event.aborted && ![...cards.values()].some(card => card.cancelled)) {
+    // accepted saves. A failure or Pi's own turn limit still needs to.
+    if ((!event.aborted || limitReached) && ![...cards.values()].some(card => card.stopped)) {
       try { await bridge(ctx, 'hexbot_finish_cards'); } catch {}
     }
     for (const [id, card] of cards) sendCardReply(id, card);
