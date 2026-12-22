@@ -391,6 +391,12 @@ async fn actual_pi_works_through_open_cards_and_resumes_as_each_is_answered() {
         })
         .await;
     assert!(!progress.iter().any(|e| e["type"] == "message.complete"));
+    // By the next tool the daemon has persisted the question's receipt.
+    assert!(
+        f.rows()
+            .iter()
+            .any(|row| row["name"] == "clarify" && row["display_kind"] == "hidden")
+    );
     let snapshot = open(&f.runtime, "alice").await;
     assert_eq!(snapshot["pending_requests"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -497,11 +503,6 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
     assert_eq!(
         snapshot["pending_clarify"]["request_id"],
         card["request_id"]
-    );
-    assert!(
-        f.rows()
-            .iter()
-            .any(|row| row["name"] == "clarify" && row["display_kind"] == "hidden")
     );
     f.runtime
         .call(

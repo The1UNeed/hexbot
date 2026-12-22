@@ -7530,8 +7530,9 @@ impl Runtime {
             }
             "entry_appended" if event["entry"]["customType"] == "hexbot_card_reply" => {
                 if let Some(message) = store::entry_message(&event["entry"]) {
-                    s.state.lock().unwrap().completed_tool |=
-                        message["details"]["isError"] == false;
+                    s.state.lock().unwrap().completed_tool |= message["details"]["isError"]
+                        == false
+                        && message["details"]["cancelled"] != true;
                     self.persist_message(s, &message, None, None);
                 }
             }

@@ -198,19 +198,19 @@ export default function hexbot(pi: any) {
   // Pi needs a result for every tool before it can do more work. Leave the
   // dialog open and append its answer after a complete batch of tool results.
   // Only the daemon's safe Vault result crosses this bridge, never form data.
-  type Card = {key: string, label: string, reply?: {text: string, isError: boolean}};
+  type Card = {key: string, label: string, question: boolean, cancelled?: boolean, reply?: {text: string, isError: boolean}};
   const cards = new Map<string, Card>();
   let cardNumber = 0;
   let dialogs = new AbortController();
   let wakeForCard: (() => void) | undefined;
-  async function readCard(ctx: any, title: string, question: boolean, cardId: string, card: Card) {
+  async function readCard(ctx: any, title: string, card: Card) {
     const {signal} = dialogs;
     try {
       const raw = await ctx.ui.input(title, undefined, {signal});
       if (raw === undefined) {
         // Stop cancels dialogs before Pi receives the abort.
-        cards.delete(cardId);
-      } else if (question) {
+        card.cancelled = true;
+      } else if (card.question) {
         card.reply = {text: raw, isError: false};
       } else {
         const {result, error} = JSON.parse(raw);
@@ -229,13 +229,27 @@ export default function hexbot(pi: any) {
     if (existing) throw new Error(`${existing.label} is already pending. Do not ask again.`);
     const cardId = randomUUID();
     const label = `${question ? 'Question' : 'Vault request'} ${++cardNumber}`;
-    const card: Card = {key, label};
+    const card: Card = {key, label, question};
     cards.set(cardId, card);
     const title = question ? '__HEXBOT_CLARIFY__' + JSON.stringify(args)
       : '__HEXBOT_TOOL__' + JSON.stringify({name, args, id});
-    void readCard(ctx, title, question, cardId, card);
+    void readCard(ctx, title, card);
     const text = `${label} pending. Continue independent work now. Do not assume an answer, repeat the request or poll. When blocked, end your response. Hexbot will resume you with the result.`;
     return {content: [{type: 'text', text}], details: {hexbotCard: cardId}};
+  }
+  function cardReplies(mode: 'continue' | 'retry' | 'finish') {
+    const entries = [];
+    for (const [cardId, card] of cards) {
+      if (!card.reply && mode !== 'finish') continue;
+      cards.delete(cardId);
+      // Preserve the cancelled-question result the apps use for expired cards.
+      const reply = card.reply ?? {cancelled: true, isError: !card.question,
+        text: card.question ? 'The question was cancelled.' : 'The Vault request was cancelled.'};
+      const status = !card.reply ? 'cancelled' : reply.isError ? 'failed' : 'answered';
+      entries.push({type: 'custom_message', customType: 'hexbot_card_reply', display: false,
+        content: `${card.label} ${status}: ${reply.text}`, details: {cardId, ...reply}});
+    }
+    if (entries.length) return {entries, continue: mode === 'continue'};
   }
   pi.on('turn_end', async (event: any, ctx: any) => {
     lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
@@ -251,7 +265,7 @@ export default function hexbot(pi: any) {
     // A reply with no more work parks here without spending tokens. The
     // first answer wakes it, even if another card is still outstanding.
     if (active && !signal?.aborted && !event.toolResults.length && !ctx.hasPendingMessages()
-      && ![...cards.values()].some(card => card.reply)) {
+      && ![...cards.values()].some(card => card.reply || card.cancelled)) {
       await new Promise<void>(resolve => {
         wakeForCard = resolve;
         signal?.addEventListener('abort', resolve, {once:true});
@@ -259,17 +273,10 @@ export default function hexbot(pi: any) {
       signal?.removeEventListener('abort', wakeForCard);
       wakeForCard = undefined;
     }
-    // Keep answers that arrived before an error or Stop in history too,
-    // without restarting a failed or interrupted run.
-    const entries = [];
-    for (const [cardId, card] of cards) {
-      if (!card.reply) continue;
-      cards.delete(cardId);
-      entries.push({type: 'custom_message', customType: 'hexbot_card_reply', display: false,
-        content: `${card.label} ${card.reply.isError ? 'failed' : 'answered'}: ${card.reply.text}`,
-        details: {cardId, ...card.reply}});
-    }
-    if (entries.length) return {entries, continue: active && !signal?.aborted};
+    // Stop skips agent_before_settle. A provider error may still be retried.
+    const ending = limitReached || signal?.aborted || event.outcome === 'aborted'
+      || [...cards.values()].some(card => card.cancelled);
+    return cardReplies(ending ? 'finish' : active ? 'continue' : 'retry');
   });
   const bridge = async (ctx: any, name: string, args: any = {}) => {
     const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name, args}));
@@ -963,7 +970,7 @@ export default function hexbot(pi: any) {
     pi.sendMessage({customType: 'hexbot_fallback', content: 'The model service failed. Continue the current task from the existing conversation and tool results. Do not repeat completed actions.', display: false}, {triggerTurn: true, deliverAs: 'followUp'});
     return {continue: true};
   };
-  pi.on('agent_before_settle', async (event: any, ctx: any) => {
+  async function recover(event: any, ctx: any) {
     if (limitReached || event.outcome !== 'error' || fallbackUsed) return;
     if (!recovered && !(lastError && PERSISTENT_PROVIDER_ERROR.test(lastError))) {
       recovered = true;
@@ -976,6 +983,9 @@ export default function hexbot(pi: any) {
     if (!model || (ctx.model?.provider === model.provider && ctx.model?.id === model.id)) return;
     if (!await pi.setModel(model)) return;
     return carryOn();
+  }
+  pi.on('agent_before_settle', async (event: any, ctx: any) => {
+    return await recover(event, ctx) ?? cardReplies('finish');
   });
   pi.on('tool_call', gate);
   for (const tool of config.tools) {
