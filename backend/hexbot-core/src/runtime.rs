@@ -375,11 +375,8 @@ impl State {
         self.active_occurrences.clear();
         self.result_entries.clear();
         // Refusals reset when the turn ends. Approvals and answers stay as
-        // weaker evidence, so "carry on" need not ask again. A refusal is the
-        // newer word, so they never outlive one, and Stop drops them itself.
-        if !self.denied.is_empty() {
-            self.forget_permissions();
-        }
+        // weaker evidence, so "carry on" need not ask again. A refusal or Stop
+        // is the newer word and drops them at once.
         for given in self.approved.iter_mut().chain(&mut self.answered) {
             given["earlier_turn"] = json!(true);
         }
@@ -3692,6 +3689,7 @@ impl Runtime {
             }
             // Any refusal counts, also one of a tool's own cards.
             Some("deny") => {
+                state.forget_permissions();
                 review::remember(&mut state.denied, &request["approval_payload"]);
             }
             _ => {}

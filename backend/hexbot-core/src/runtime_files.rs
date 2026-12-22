@@ -240,14 +240,16 @@ impl FileAccess {
     }
     /// `create` refuses a file that is already there.
     pub(super) fn pi_write(&self, bytes: &[u8], create: bool) -> Result<()> {
-        let mode = self.pi_mode(false, true)?;
-        if create && mode.is_some() {
-            return Err(Error::new(
-                4209,
-                "The file changed after it was reviewed. Try again.",
-            ));
+        if !create {
+            return self.replace(bytes, self.pi_mode(false, true)?);
         }
-        self.replace(bytes, mode)
+        if self.create_new(bytes, 0o600)? {
+            return Ok(());
+        }
+        Err(Error::new(
+            4209,
+            "The file changed after it was reviewed. Try again.",
+        ))
     }
     pub(super) fn open_regular(&self) -> Result<File> {
         let file = opened(unsafe {
@@ -276,13 +278,13 @@ impl FileAccess {
     }
     /// Writes a file that is new, and says false when its name is taken:
     /// by a file, a folder, or a link, which is never followed.
-    pub(super) fn create_new(&self, bytes: &[u8]) -> Result<bool> {
+    pub(super) fn create_new(&self, bytes: &[u8], mode: libc::c_uint) -> Result<bool> {
         let fd = unsafe {
             libc::openat(
                 self.directory.as_raw_fd(),
                 self.name.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o644,
+                mode,
             )
         };
         if fd < 0 {

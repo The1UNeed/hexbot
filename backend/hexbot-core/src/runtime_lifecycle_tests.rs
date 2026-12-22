@@ -2838,13 +2838,14 @@ const fs=require('node:fs')"#,
         .unwrap()
         .unwrap();
     let sent = reviewed("pi-after-deny", "broken").await;
+    assert!(sent.get("user_approved_steps").is_none());
     assert_eq!(
         sent["user_denied_steps"],
         json!([{"tool":"bash","command":"broken","computer":"host"}])
     );
     assert_eq!(sent["custom_rules"]["allow"][0]["computer"], "host");
-    // ...and the next turn forgets the denial with the approvals it follows,
-    // and keeps saved rules.
+    // ...and drops the approvals before it. The next turn forgets the denial
+    // too, and keeps saved rules.
     s.state.lock().unwrap().end_turn();
     let sent = reviewed("pi-next-turn", "broken").await;
     assert!(sent.get("user_approved_steps").is_none());
