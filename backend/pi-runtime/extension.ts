@@ -200,6 +200,7 @@ export default function hexbot(pi: any) {
   // Only the daemon's safe Vault result crosses this bridge, never form data.
   type Card = {key: string, label: string, question: boolean, stopped?: boolean, reply?: {text: string, isError: boolean}};
   const cards = new Map<string, Card>();
+  const stopInProgress = () => [...cards.values()].some(card => card.stopped);
   let cardNumber = 0;
   let dialogs = new AbortController();
   let wakeForCard: (() => void) | undefined;
@@ -279,10 +280,11 @@ export default function hexbot(pi: any) {
     const active = !limitReached && event.outcome === 'completed';
     // A reply with no more work parks here without spending tokens. The
     // first answer wakes it, even if another card is still outstanding.
-    const stopping = [...cards.values()].some(card => card.stopped);
-    const waiting = active && !event.toolResults.length && !ctx.hasPendingMessages()
+    const waiting = () => !event.toolResults.length && !ctx.hasPendingMessages()
       && ![...cards.values()].some(card => card.reply);
-    if (active && !signal?.aborted && (stopping || waiting)) {
+    // An answer can arrive in the same batch as Stop. Recheck before
+    // continuing so the daemon can finish all accepted saves and abort.
+    while (active && !signal?.aborted && (stopInProgress() || waiting())) {
       await new Promise<void>(resolve => {
         wakeForCard = resolve;
         signal?.addEventListener('abort', resolve, {once:true});
@@ -297,7 +299,7 @@ export default function hexbot(pi: any) {
       sendCardReply(id, card);
       answered = true;
     }
-    if (answered && active && !signal?.aborted && !stopping) {
+    if (answered && active && !signal?.aborted) {
       return {continue: true};
     }
   });
@@ -985,7 +987,7 @@ export default function hexbot(pi: any) {
     if (!cards.size) return;
     // Stop can skip both the turn and retry boundaries. It already drains
     // accepted saves. A failure or Pi's own turn limit still needs to.
-    if ((!event.aborted || limitReached) && ![...cards.values()].some(card => card.stopped)) {
+    if ((!event.aborted || limitReached) && !stopInProgress()) {
       try { await bridge(ctx, 'hexbot_finish_cards'); } catch {}
     }
     for (const [id, card] of cards) sendCardReply(id, card);

@@ -94,7 +94,7 @@ test('a question for a bot asks the daemon and shows no card; one for a person s
     assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
   }
 });
-test('an answer wakes an idle bot once and a cancelled card never resumes it', async t => {
+test('an answer wakes an idle bot once unless Stop is still finishing a save', async t => {
   const f = fixture(t, 'smart', [], {canAsk:true, tools:[{name:'clarify'}, {name:'hexbot_vault'}]});
   const dialogs = [];
   f.ctx.ui.input = (_title, _placeholder, {signal}) => new Promise(resolve => {
@@ -114,14 +114,19 @@ test('an answer wakes an idle bot once and a cancelled card never resumes it', a
   assert.equal(result.continue, true);
   assert.deepEqual(f.sent.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
   assert.equal(f.sent[0].display, false);
-  assert.equal(await end([{}]), undefined);
+  const save = await f.run('hexbot_vault', {action:'ask', title:'Hotels'});
+  assert.equal(await end([save]), undefined);
   const stop = new AbortController();
   f.ctx.signal = stop.signal;
   const stopped = end();
-  dialogs[0](undefined);
-  await Promise.resolve();
+  // The answer and the first save drained by Stop arrive together.
+  dialogs[0]('Portland');
+  dialogs[2](JSON.stringify({stopped:true, result:{title:'Hotels'}}));
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 1);
   stop.abort();
   assert.equal(await stopped, undefined);
+  assert.deepEqual(f.sent.slice(1).map(e => e.details.text), ['Portland', '{"title":"Hotels"}']);
 });
 test('Stop during retry keeps an accepted answer and closes the unanswered request once', async t => {
   const f = fixture(t, 'smart', [], {tools:[{name:'clarify'}]});
