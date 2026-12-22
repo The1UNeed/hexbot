@@ -204,6 +204,60 @@ it('drops the card once another read loads the chat, even with the same live ses
   expect(screen.queryByTestId('missing-messages')).toBeNull()
   expect(screen.getByText('Newest answer')).toBeInTheDocument()
 })
+it('never stacks answered cards from older messages above the one just sent', async () => {
+  const start = 2_000_000_000_000
+
+  // One a minute: more than a chat shows at once, and the last is the one just sent.
+  const messages = Array.from({ length: 80 }, (_, index) => ({
+    attachments: [],
+    createdAt: index === 79 ? start + index * 60_000 : 0,
+    id: `message ${index}`,
+    role: 'user' as const,
+    sentAt: start + index * 60_000,
+    streaming: false,
+    text: `message ${index}`,
+    toolCalls: []
+  }))
+
+  const card = (requestId: string, minute: number, decision?: 'once') => ({
+    choices: ['once' as const, 'deny' as const],
+    decision,
+    receivedAt: start + minute * 60_000 + 1,
+    requestId,
+    sessionId: 'live-old',
+    title: requestId
+  })
+
+  useTranscripts.getState().open('live-old', 'old', messages)
+  useTranscripts.setState(({ bySession }) => ({
+    bySession: {
+      'live-old': {
+        ...bySession['live-old']!,
+        approvals: [
+          card('waiting step', 1),
+          card('older step', 2, 'once'),
+          card('recent step', 77, 'once')
+        ]
+      }
+    }
+  }))
+  render(<ConversationColumn />)
+  // The first page is in, and the oldest messages are not.
+  expect(await screen.findByText('message 20')).toBeInTheDocument()
+  expect(screen.queryByText('message 19')).toBeNull()
+  // A card you must answer never hides.
+  expect(screen.getByText('waiting step')).toBeInTheDocument()
+  expect(screen.queryByText('older step')).toBeNull()
+
+  const recent = screen.getByText('recent step')
+
+  const follows = (text: string) =>
+    Boolean(
+      recent.compareDocumentPosition(screen.getByText(text)) & Node.DOCUMENT_POSITION_FOLLOWING
+    )
+
+  expect([follows('message 77'), follows('message 78')]).toEqual([false, true])
+})
 it('redirects a genuinely deleted old ID to the canonical chat', async () => {
   call.mockImplementation((method: string, input: { id?: string }) => {
     if (method === 'hexbot.sections.open') {
