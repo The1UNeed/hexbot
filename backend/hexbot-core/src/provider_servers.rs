@@ -4,11 +4,13 @@
 //! A server is one `custom_providers` entry in the daemon's `config.yaml`,
 //! which `custom_profiles` already gives to every bot. Its key stays in the
 //! daemon's `.env` under a name of its own, never in the config, and a saved
-//! key is only ever sent to the address it was saved for.
+//! key is only ever sent to the address it was saved for. A server that made
+//! its own certificate is trusted by that certificate's fingerprint, for that
+//! address alone.
 use super::{
-    NATIVE, SERVER_FACTS, canonical_provider, client, credentials_lock, custom_key,
+    CERTIFICATE_REFUSED, NATIVE, SERVER_FACTS, canonical_provider, credentials_lock, custom_key,
     custom_profiles, edit_env, env_paths, pi_catalog, profiles, provider_json, read_json, recovery,
-    refresh_pi_mirrors, string, write_json,
+    refresh_pi_mirrors, server_client, string, write_json,
 };
 use crate::{Error, Result, common};
 use serde_json::{Value, json};
@@ -102,7 +104,11 @@ fn saved_key(home: &Path, entry: &Value) -> Result<Option<String>> {
 
 /// Models the server lists at `<base>/models`. An address without `/v1`
 /// is tried with it too, since Ollama and most servers serve the API there.
-async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Value)> {
+async fn probe(
+    client: &reqwest::Client,
+    base: &str,
+    key: Option<&str>,
+) -> Result<(String, Vec<String>, Value)> {
     let mut candidates = vec![base.to_owned()];
     if !base.ends_with("/v1") {
         candidates.push(format!("{base}/v1"));
@@ -118,7 +124,7 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Va
         }
     };
     for candidate in candidates {
-        let mut req = client()?.get(format!("{candidate}/models"));
+        let mut req = client.get(format!("{candidate}/models"));
         if let Some(key) = key {
             req = req.bearer_auth(key);
         }
@@ -144,6 +150,8 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Va
                 }
                 return Ok((candidate, models, data));
             }
+            // The same certificate answers every path.
+            Err(error) if error.message == CERTIFICATE_REFUSED => return Err(error),
             Err(error) => keep(error),
         }
     }
@@ -165,6 +173,39 @@ async fn probe(base: &str, key: Option<&str>) -> Result<(String, Vec<String>, Va
     Err(Error::new(error.code, message))
 }
 
+/// What to tell the user about a certificate Hexbot stopped at. `data` holds
+/// the fingerprint the server showed, so an app can offer to trust it.
+async fn certificate_error(base: &str, trusted: bool) -> Error {
+    let Some(fingerprint) = crate::http::read_certificate(base).await else {
+        return Error::new(
+            4211,
+            "Hexbot could not read the server's certificate, so it sent the server nothing. A version 1 certificate does not work: give the server a version 3 one.",
+        );
+    };
+    let message = if trusted {
+        "The server's certificate is not the one you trusted, so Hexbot sent it nothing. It may have been renewed. Check with whoever runs the server before you trust the new one."
+    } else {
+        "Hexbot does not recognize the server's certificate, so it sent the server nothing. Servers on your own network often make their own certificate."
+    };
+    Error::new(4211, message).with_data(json!({"certificate": fingerprint}))
+}
+
+/// The models a server lists, as `probe` finds them, over the certificate it
+/// is trusted by, if any.
+async fn reach(
+    client: &reqwest::Client,
+    base: &str,
+    key: Option<&str>,
+    certificate: Option<&str>,
+) -> Result<(String, Vec<String>, Value)> {
+    match probe(client, base, key).await {
+        Err(error) if error.message == CERTIFICATE_REFUSED => {
+            Err(certificate_error(base, certificate.is_some()).await)
+        }
+        result => result,
+    }
+}
+
 /// How long `learn` may spend asking a server's models for their levels.
 const LEARN_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -181,7 +222,13 @@ pub(super) struct Facts {
 /// Read a server's model list for what its models take, and ask llama.cpp
 /// which thinking levels each loaded model accepts. Levels already in `known`
 /// (what this address said before) are kept rather than asked again.
-pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known: &Value) -> Facts {
+pub(super) async fn learn(
+    client: &reqwest::Client,
+    base: &str,
+    key: Option<&str>,
+    listing: &Value,
+    known: &Value,
+) -> Facts {
     // Saving and the model picker wait for this, so asking stops in time for
     // them; a model left unasked is asked again when the picker next sees it.
     let deadline = tokio::time::Instant::now() + LEARN_BUDGET;
@@ -229,7 +276,7 @@ pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known:
             });
         let levels = match &known[&id]["levels"] {
             Value::Array(levels) => Some(Value::Array(levels.clone())),
-            _ if llama => thinking_levels(base, key, &id, deadline)
+            _ if llama => thinking_levels(client, base, key, &id, deadline)
                 .await
                 .map(Value::from),
             _ => None,
@@ -249,12 +296,12 @@ pub(super) async fn learn(base: &str, key: Option<&str>, listing: &Value, known:
 /// asked for once, one token long. None when the server stops answering or
 /// `deadline` passes.
 async fn thinking_levels(
+    client: &reqwest::Client,
     base: &str,
     key: Option<&str>,
     model: &str,
     deadline: tokio::time::Instant,
 ) -> Option<Vec<String>> {
-    let client = client().ok()?;
     let mut levels = vec![];
     for &level in crate::pi::THINKING_LEVELS {
         let mut req = client
@@ -330,6 +377,35 @@ fn key_for(home: &Path, p: &Value, base: &str) -> Result<Option<String>> {
     saved_key(home, entry)
 }
 
+/// The fingerprint of the certificate `server` is trusted by, only for a
+/// request to the origin it was trusted for.
+pub(super) fn certificate_at(server: &Value, base: &str) -> Option<String> {
+    (origin(string(server, "base_url")) == origin(base))
+        .then(|| crate::http::fingerprint(string(server, "certificate")))
+        .flatten()
+}
+
+/// The certificate to trust for a server: the one the user just chose (empty
+/// for none), else the one saved for the same address.
+fn certificate_for(home: &Path, p: &Value, base: &str) -> Result<Option<String>> {
+    if !base.to_lowercase().starts_with("https:") {
+        return Ok(None);
+    }
+    match p.get("certificate") {
+        None | Some(Value::Null) => {
+            let cfg = common::read_config(home)?;
+            Ok(find(&cfg, string(p, "id"))
+                .and_then(|index| certificate_at(&cfg["custom_providers"][index], base)))
+        }
+        Some(Value::String(chosen)) if chosen.is_empty() => Ok(None),
+        Some(chosen) => chosen
+            .as_str()
+            .and_then(crate::http::fingerprint)
+            .map(Some)
+            .ok_or_else(|| Error::new(4200, "certificate must be a SHA-256 fingerprint")),
+    }
+}
+
 /// The saved server `provider` names (its id or `custom:<id>`), read from the
 /// daemon's config, or the bot's when it has its own provider settings.
 fn server_entry(home: &Path, profile_home: Option<&Path>, provider: &str) -> Result<Option<Value>> {
@@ -382,7 +458,7 @@ pub(super) fn key_for_address(
 /// Headers for a request to a saved server at `base_url`, as Pi sends it:
 /// its key, only while the request goes to the origin the key was saved
 /// for. A running Pi keeps the address it started with, so a server moved
-/// since gets no key. Pi holds a placeholder key, so with no key to send the
+/// since gets no key and its certificate is not trusted. Pi holds a placeholder key, so with no key to send the
 /// header that would carry it is removed (null). None when `provider` is no
 /// saved server.
 pub(super) fn headers(
@@ -400,14 +476,20 @@ pub(super) fn headers(
     } else {
         json!({"authorization": key.map(|key| format!("Bearer {key}"))})
     };
-    Ok(Some(json!({ "headers": headers })))
+    let mut reply = json!({ "headers": headers });
+    if let Some(certificate) = base_url.and_then(|base| certificate_at(&server, base)) {
+        reply["certificate"] = json!(certificate);
+    }
+    Ok(Some(reply))
 }
 
 /// Check a server before saving it: its address as it answered, and its models.
 pub(super) async fn test(home: &Path, p: &Value) -> Result<Value> {
     let base = normalize(common::required(p, "base_url")?)?;
     let key = key_for(home, p, &base)?;
-    let (base, models, _) = probe(&base, key.as_deref()).await?;
+    let certificate = certificate_for(home, p, &base)?;
+    let client = server_client(certificate.as_deref())?;
+    let (base, models, _) = reach(&client, &base, key.as_deref(), certificate.as_deref()).await?;
     Ok(json!({"base_url": base, "models": models}))
 }
 
@@ -506,8 +588,11 @@ pub(super) async fn save(home: &Path, p: &Value) -> Result<Value> {
     }
     let key = key_for(home, p, &base)?;
     // The network call runs before the lock; the write below checks again.
-    let (base, models, listing) = probe(&base, key.as_deref()).await?;
-    let facts = learn(&base, key.as_deref(), &listing, &json!({})).await;
+    let certificate = certificate_for(home, p, &base)?;
+    let client = server_client(certificate.as_deref())?;
+    let (base, models, listing) =
+        reach(&client, &base, key.as_deref(), certificate.as_deref()).await?;
+    let facts = learn(&client, &base, key.as_deref(), &listing, &json!({})).await;
 
     let _lock = credentials_lock()
         .lock()
@@ -540,6 +625,9 @@ pub(super) async fn save(home: &Path, p: &Value) -> Result<Value> {
         if let Some(window) = window {
             entry["context_length"] = json!(window);
         }
+        if let Some(certificate) = &certificate {
+            entry["certificate"] = json!(certificate);
+        }
         if !cfg["custom_providers"].is_array() {
             cfg["custom_providers"] = json!([]);
         }
@@ -561,6 +649,7 @@ pub(super) async fn save(home: &Path, p: &Value) -> Result<Value> {
                             | "model"
                             | "default_model"
                             | "context_length"
+                            | "certificate"
                     ) {
                         entry[k] = v;
                     }
@@ -710,6 +799,99 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_server_with_its_own_certificate_is_trusted_by_fingerprint() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::rustls::{self, pki_types::pem::PemObject};
+        let pem = include_bytes!("../../pi-runtime/fixtures/own-certificate.crt.txt");
+        let key = include_bytes!("../../pi-runtime/fixtures/own-certificate.key.txt");
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![rustls::pki_types::CertificateDer::from_pem_slice(pem).unwrap()],
+            rustls::pki_types::PrivateKeyDer::from_pem_slice(key).unwrap(),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("https://{}/v1", listener.local_addr().unwrap());
+        // Requests that got past the handshake, with the key in them.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let Ok(mut stream) = acceptor.accept(tcp).await else {
+                    continue;
+                };
+                let mut request = [0; 4096];
+                if stream.read(&mut request).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"data":[{"id":"qwen"}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let home = tempfile::tempdir().unwrap();
+        crate::db::migrate(home.path()).unwrap();
+
+        let mut p = json!({"name": "Box", "base_url": base, "api_key": "secret"});
+        let error = test(home.path(), &p).await.unwrap_err();
+        assert!(error.message.contains("does not recognize"), "{error}");
+        let shown = error.data.unwrap()["certificate"].clone();
+        let trusted = shown.as_str().unwrap().to_owned();
+        p["certificate"] = json!(format!("00{}", &trusted[2..]));
+        let error = save(home.path(), &p).await.unwrap_err();
+        assert!(error.message.contains("not the one you trusted"), "{error}");
+        assert_eq!(error.data.unwrap()["certificate"], shown);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+        p["certificate"] = shown.clone();
+        save(home.path(), &p).await.unwrap();
+        // Kept for later requests to this address, and for no other.
+        let saved = json!({"id": "box", "base_url": base});
+        assert_eq!(
+            test(home.path(), &saved).await.unwrap()["models"],
+            json!(["qwen"])
+        );
+        let listed = super::super::list_models(home.path(), &json!({"provider": "box"}))
+            .await
+            .unwrap();
+        assert_eq!(listed["error"], Value::Null);
+        let sent = |base: &str| {
+            headers(
+                home.path(),
+                &home.path().join("profiles/owl"),
+                "box",
+                Some(base),
+            )
+            .unwrap()
+            .unwrap()["certificate"]
+                .clone()
+        };
+        assert_eq!(sent(&base), shown);
+        assert_eq!(sent("https://127.0.0.1:9/v1"), Value::Null);
+        // Forgotten, the server is a stranger again.
+        let mut forget = saved.clone();
+        forget["certificate"] = json!("");
+        assert!(test(home.path(), &forget).await.is_err());
+        server.abort();
     }
 
     #[tokio::test]

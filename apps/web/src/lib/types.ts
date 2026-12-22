@@ -1107,6 +1107,8 @@ export interface Provider {
 /** An OpenAI-compatible server: its address, never its key. */
 export interface ProviderServer {
   base_url: string
+  /** The fingerprint of the server's own certificate, when the user trusted it. */
+  certificate?: string
   /** Tokens; null when the daemon assumes its default. */
   context_length: null | number
   /** False for a server written into the daemon's config.yaml by hand. */

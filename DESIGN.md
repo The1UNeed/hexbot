@@ -498,7 +498,9 @@ the same on both apps.
   password only to OpenSSH, never to a bot's shell.
   Connector grants and keys live where bots' shells cannot read them,
   except in Bypass. The model never sees an OAuth token. An OpenAI-compatible
-  server's key stays in the daemon's `.env`.
+  server's key stays in the daemon's `.env`. Its own certificate is trusted
+  only by the user, by fingerprint and for one address; nothing is sent to
+  a server before its certificate is accepted.
 - **Windows daemons** have no tool sandbox yet, so Manual and Auto refuse
   local commands, file tools, local Computer Use and Vault fills there.
 - **Usage data** is anonymous counts sent to PostHog only after the user

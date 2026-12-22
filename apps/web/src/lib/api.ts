@@ -1252,6 +1252,7 @@ export function providersClearKey(
 export function providersServerTest(params: {
   api_key?: string
   base_url: string
+  certificate?: string
   id?: string
 }): Promise<{ base_url: string; models: string[] }> {
   return rpcCall<{ base_url: string; models: string[] }>('hexbot.providers.server_test', params)
@@ -1259,11 +1260,13 @@ export function providersServerTest(params: {
 
 /**
  * Add an OpenAI-compatible server, or change the one `id` names. An omitted
- * `api_key` keeps the saved key; an empty one removes it.
+ * `api_key` keeps the saved key; an empty one removes it. `certificate`, the
+ * fingerprint of the server's own certificate, works the same way.
  */
 export function providersServerSave(params: {
   api_key?: string
   base_url: string
+  certificate?: string
   context_length?: null | number
   id?: string
   name: string

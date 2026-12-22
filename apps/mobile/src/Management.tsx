@@ -102,18 +102,27 @@ import {
 import { DISCORD_MODES, discordModeLabel, discordModeListens } from '../../web/src/lib/discord-modes'
 import { MAC_APPS, macAppNames, withMacApp } from '../../web/src/lib/mac-apps'
 import {
+  certificateApplies,
+  FORGET_CERTIFICATE_NOTE,
   modelsSummary,
+  PROVIDERS_SAVED_TITLE,
+  refusedCertificate,
   SERVER_ADDRESS_HINT,
   SERVER_DESCRIPTION,
   SERVER_PROVIDER,
+  SERVER_STATUS_LABELS,
   SERVER_TITLE,
   SERVER_WINDOW_HINT,
   serverDraft,
   type ServerDraft,
   serverDraftProblem,
   serverSaveParams,
+  type ServerStatus,
   serverSubtitle,
-  serverTestParams
+  serverTestParams,
+  TRUST_CERTIFICATE,
+  TRUST_CERTIFICATE_HINT,
+  type TrustedCertificate
 } from '../../web/src/lib/servers'
 import { skillContent } from '../../web/src/lib/skill-file'
 import type {
@@ -1476,6 +1485,25 @@ export function Management({
     setExtra({})
     if (fresh) onNavigate({ ...panel, data: fresh as unknown as RowData })
   }
+  // Whether each server the user added answers now, asked when the list opens.
+  const [serverStates, setServerStates] = useState<Record<string, ServerStatus>>({})
+  useEffect(() => {
+    if (kind !== 'providers') return
+    let current = true
+    for (const { id, server } of rows as unknown as Provider[]) {
+      if (!server?.editable) continue
+      const found = (status: ServerStatus) =>
+        current && setServerStates(states => ({ ...states, [id]: status }))
+      found('checking')
+      rpc('hexbot.providers.server_test', { base_url: server.base_url, id }).then(
+        () => found('connected'),
+        () => found('unreachable')
+      )
+    }
+    return () => {
+      current = false
+    }
+  }, [kind, rows])
   // What the form holds now, for a sign-in that finishes later.
   const latestValues = useRef(values)
   latestValues.current = values
@@ -2632,7 +2660,12 @@ export function Management({
             adds(p)
               ? SERVER_DESCRIPTION
               : p.server
-                ? serverSubtitle(p as unknown as Provider)
+                ? [
+                    SERVER_STATUS_LABELS[serverStates[str(p.id)]],
+                    serverSubtitle(p as unknown as Provider)
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
                 : p.configured
                   ? 'Connected'
                   : 'Not connected'
@@ -2653,7 +2686,9 @@ export function Management({
           rpc('hexbot.settings.set', { patch: defaultPatch, expected_default_model: expectedModel })
       content = (
         <>
-          {connected.length ? <Group title="Connected">{connected.map(provider)}</Group> : null}
+          {connected.length ? (
+            <Group title={PROVIDERS_SAVED_TITLE}>{connected.map(provider)}</Group>
+          ) : null}
           {save ? defaultGroup() : null}
           {rest.length ? (
             <Group title={connected.length ? 'More providers' : 'All providers'}>
@@ -2710,8 +2745,12 @@ export function Management({
     case 'server': {
       const saved = panel?.data as unknown as Provider | undefined
       const id = saved?.id
+      // A certificate just trusted, null for one to forget, or the saved one.
+      const certificate = extra.certificate as null | TrustedCertificate | undefined
+      const refused = extra.refused as null | TrustedCertificate | undefined
       const draft: ServerDraft = {
         address: str(values.base_url),
+        certificate,
         forgetKey: false,
         key: str(values.key),
         name: str(values.name),
@@ -2724,14 +2763,38 @@ export function Management({
         )
         break
       }
+      // Keep the certificate the daemon stopped at, to offer to trust it.
+      const reach = async (method: string, params: RowData) => {
+        setExtra(e => ({ ...e, refused: null }))
+        try {
+          return await rpc(method, params)
+        } catch (e) {
+          setExtra(current => ({ ...current, refused: refusedCertificate(e, draft.address) }))
+          throw e
+        }
+      }
+      const test = async (form: ServerDraft) => {
+        const found = await reach('hexbot.providers.server_test', serverTestParams(form, id))
+        // The daemon may have found the API under /v1.
+        set('base_url', str(found.base_url))
+        setNotice(`Found ${modelsSummary((found.models as string[]) ?? [])}`)
+      }
       if (!problem) {
         save = async () => {
-          const result = await rpc('hexbot.providers.server_save', serverSaveParams(draft, id))
+          const result = await reach('hexbot.providers.server_save', serverSaveParams(draft, id))
           setNotice(`Saved. ${modelsSummary((result.models as string[]) ?? [])}`)
         }
       }
       content = (
         <>
+          {refused && certificateApplies(refused, draft.address) ? (
+            <Group footer={`${TRUST_CERTIFICATE_HINT}\n${refused.fingerprint}`}>
+              {action(TRUST_CERTIFICATE, () => {
+                setExtra(e => ({ ...e, certificate: refused }))
+                return test({ ...draft, certificate: refused })
+              })}
+            </Group>
+          ) : null}
           <Group>
             {field('name', 'Name', false, undefined, false, 40)}
             {field('base_url', 'Address', false, SERVER_ADDRESS_HINT)}
@@ -2744,19 +2807,22 @@ export function Management({
             )}
             {field('window', 'Context window', false, SERVER_WINDOW_HINT)}
           </Group>
-          <Group footer={problem ?? undefined}>
+          <Group footer={problem ?? (certificate === null ? FORGET_CERTIFICATE_NOTE : undefined)}>
             {action(
               'Test',
-              async () => {
-                const found = await rpc('hexbot.providers.server_test', serverTestParams(draft, id))
-                // The daemon may have found the API under /v1.
-                set('base_url', str(found.base_url))
-                setNotice(`Found ${modelsSummary((found.models as string[]) ?? [])}`)
-              },
+              () => test(draft),
               false,
               '',
               !draft.address.trim()
             )}
+            {saved?.server?.certificate && certificate !== null ? (
+              <Row
+                title="Forget certificate"
+                testID="action-forget-certificate"
+                disabled={busy}
+                onPress={() => setExtra(e => ({ ...e, certificate: null, refused: null }))}
+              />
+            ) : null}
             {saved?.server?.has_key
               ? action('Forget key', async () => {
                   await rpc(

@@ -20,6 +20,7 @@ import {
   daemonInfo,
   modelsList,
   pairingCode,
+  providersServerTest,
   userMemoryGet,
   userMemorySet
 } from '../../lib/api'
@@ -36,9 +37,12 @@ import { connectStatusMessage } from '../../lib/connect-status'
 import { connectBaseUrl } from '../../lib/connect-url'
 import { pairWithDaemon, targetOrigin } from '../../lib/connection'
 import {
+  PROVIDERS_SAVED_TITLE,
   SERVER_DESCRIPTION,
   SERVER_PROVIDER,
+  SERVER_STATUS_LABELS,
   SERVER_TITLE,
+  type ServerStatus,
   serverSubtitle
 } from '../../lib/servers'
 import type { DaemonInfo, PairingCode, Provider, Settings } from '../../lib/types'
@@ -549,7 +553,7 @@ export function ProvidersSettings(): React.JSX.Element {
         .includes(needle)
   )
 
-  // A row moves to Connected as soon as it connects. Its open editor, typed key,
+  // A row moves to Your providers as soon as it connects. Its open editor, typed key,
   // pending request and last result live here, so they survive the move.
   const [rows, setRows] = useState<Record<string, ProviderRowState>>({})
 
@@ -623,7 +627,9 @@ export function ProvidersSettings(): React.JSX.Element {
             value={query}
           />
         </label>
-        {connected.length ? <Group title="Connected">{connected.map(row)}</Group> : null}
+        {connected.length ? (
+          <Group title={PROVIDERS_SAVED_TITLE}>{connected.map(row)}</Group>
+        ) : null}
         {!needle ? <DefaultModels /> : null}
         {rest.length ? (
           <Group title={connected.length ? 'More providers' : 'All providers'}>
@@ -766,7 +772,16 @@ function AddServerRow({
   )
 }
 
-/** A server the user added: its address, and the form to change or remove it. */
+const SERVER_STATUS_TONES = {
+  checking: 'neutral',
+  connected: 'success',
+  unreachable: 'danger'
+} as const
+
+/**
+ * A server the user added: whether it answers now, its address, and the form
+ * to change or remove it.
+ */
 function ServerRow({
   open,
   provider,
@@ -779,10 +794,38 @@ function ServerRow({
   setOpen: (open: boolean) => void
 }) {
   const refreshSettings = useSettings(state => state.refresh)
+  const { id, server } = provider
+  const address = server?.editable ? server.base_url : null
+  const [status, setStatus] = useState<ServerStatus>('checking')
+  // Counts saves, as one that changes nothing here still reached the server.
+  const [saves, setSaves] = useState(0)
+
+  useEffect(() => {
+    if (!address) {
+      return
+    }
+
+    let current = true
+    setStatus('checking')
+    providersServerTest({ base_url: address, id }).then(
+      () => current && setStatus('connected'),
+      () => current && setStatus('unreachable')
+    )
+
+    return () => {
+      current = false
+    }
+  }, [address, id, saves])
 
   return (
     <ExpandableRow
-      control={<Chip tone="success">Connected</Chip>}
+      control={
+        address ? (
+          <Chip tone={SERVER_STATUS_TONES[status]}>{SERVER_STATUS_LABELS[status]}</Chip>
+        ) : (
+          <Chip>Saved</Chip>
+        )
+      }
       description={serverSubtitle(provider)}
       expanded={open}
       onToggle={() => setOpen(!open)}
@@ -795,7 +838,10 @@ function ServerRow({
             // The daemon drops a default or fallback model that ran on it.
             await refreshSettings()
           }}
-          onSaved={refresh}
+          onSaved={async () => {
+            await refresh()
+            setSaves(count => count + 1)
+          }}
           server={provider}
         />
       ) : (

@@ -2,7 +2,10 @@ import { useState } from 'react'
 
 import { providersServerRemove, providersServerSave, providersServerTest } from '../lib/api'
 import {
+  certificateApplies,
+  FORGET_CERTIFICATE_NOTE,
   modelsSummary,
+  refusedCertificate,
   SERVER_ADDRESS_HINT,
   SERVER_ADDRESS_PLACEHOLDER,
   SERVER_WINDOW_HINT,
@@ -10,7 +13,10 @@ import {
   type ServerDraft,
   serverDraftProblem,
   serverSaveParams,
-  serverTestParams
+  serverTestParams,
+  TRUST_CERTIFICATE,
+  TRUST_CERTIFICATE_HINT,
+  type TrustedCertificate
 } from '../lib/servers'
 import type { Provider } from '../lib/types'
 
@@ -41,18 +47,27 @@ export function ServerForm({
   const [draft, setDraft] = useState<ServerDraft>(() => serverDraft(server))
   const [busy, setBusy] = useState<'remove' | 'save' | 'test' | null>(null)
   const [result, setResult] = useState<{ error: boolean; text: string } | null>(null)
+
+  // The certificate a test or save stopped at, and which of them to run again.
+  const [refused, setRefused] = useState<
+    null | (TrustedCertificate & { kind: 'save' | 'test' })
+  >(null)
+
   const id = server?.id
   const hasKey = Boolean(server?.server?.has_key) && !draft.forgetKey
+  const hasCertificate = Boolean(server?.server?.certificate) && draft.certificate !== null
   const problem = serverDraftProblem(draft)
 
   const edit = (patch: Partial<ServerDraft>) => {
     setDraft(current => ({ ...current, ...patch }))
     setResult(null)
+    setRefused(null)
   }
 
   const run = async (kind: 'remove' | 'save' | 'test', action: () => Promise<void>) => {
     setBusy(kind)
     setResult(null)
+    setRefused(null)
 
     try {
       await action()
@@ -63,20 +78,37 @@ export function ServerForm({
     }
   }
 
-  const test = () =>
+  /** Keep the certificate the daemon stopped at, to offer to trust it. */
+  const reach = async <T,>(kind: 'save' | 'test', request: Promise<T>) => {
+    try {
+      return await request
+    } catch (error) {
+      const certificate = refusedCertificate(error, draft.address)
+      setRefused(certificate && { ...certificate, kind })
+      throw error
+    }
+  }
+
+  const test = (form = draft) =>
     run('test', async () => {
-      const found = await providersServerTest(serverTestParams(draft, id))
+      const found = await reach('test', providersServerTest(serverTestParams(form, id)))
       // The daemon may have found the API under /v1.
       setDraft(current => ({ ...current, address: found.base_url }))
       setResult({ error: false, text: `Found ${modelsSummary(found.models)}` })
     })
 
-  const save = () =>
+  const save = (form = draft) =>
     run('save', async () => {
-      const saved = await providersServerSave(serverSaveParams(draft, id))
+      const saved = await reach('save', providersServerSave(serverSaveParams(form, id)))
 
       if (server) {
-        setDraft(current => ({ ...current, address: saved.base_url, forgetKey: false, key: '' }))
+        setDraft(current => ({
+          ...current,
+          address: saved.base_url,
+          certificate: undefined,
+          forgetKey: false,
+          key: ''
+        }))
         setResult({ error: false, text: `Saved. ${modelsSummary(saved.models)}` })
       } else {
         setDraft(serverDraft())
@@ -84,6 +116,12 @@ export function ServerForm({
 
       await onSaved()
     })
+
+  const trust = ({ kind, ...certificate }: NonNullable<typeof refused>) => {
+    const trusting = { ...draft, certificate }
+    setDraft(trusting)
+    void (kind === 'test' ? test(trusting) : save(trusting))
+  }
 
   const remove = async () => {
     if (!server) {
@@ -183,6 +221,11 @@ export function ServerForm({
         </Button>
         {server ? (
           <div className="ml-auto flex gap-1">
+            {hasCertificate ? (
+              <Button onClick={() => edit({ certificate: null })} size="sm" variant="ghost">
+                Forget certificate
+              </Button>
+            ) : null}
             {hasKey ? (
               <Button onClick={() => edit({ forgetKey: true, key: '' })} size="sm" variant="ghost">
                 Forget key
@@ -208,10 +251,28 @@ export function ServerForm({
         >
           {result.text}
         </p>
-      ) : draft.forgetKey ? (
+      ) : draft.forgetKey || draft.certificate === null ? (
         <p className="text-[length:var(--text-secondary)] text-muted" role="status">
-          The key is removed when you save.
+          {[
+            draft.forgetKey ? 'The key is removed when you save.' : '',
+            draft.certificate === null ? FORGET_CERTIFICATE_NOTE : ''
+          ]
+            .filter(Boolean)
+            .join(' ')}
         </p>
+      ) : null}
+      {refused && certificateApplies(refused, draft.address) ? (
+        <div className="space-y-3" data-testid="server-certificate">
+          <div className="text-[length:var(--text-secondary)] text-muted">
+            {TRUST_CERTIFICATE_HINT}
+            <code className="mt-1.5 block font-mono text-[length:var(--text-meta)] break-all text-foreground select-text">
+              {refused.fingerprint}
+            </code>
+          </div>
+          <Button disabled={busy !== null} onClick={() => trust(refused)}>
+            {TRUST_CERTIFICATE}
+          </Button>
+        </div>
       ) : null}
     </form>
   )

@@ -80,6 +80,52 @@ describe('OpenAI-compatible server form', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The server refused the API key.')
   })
 
+  it('trusts the certificate a server showed, for that address only', async () => {
+    const refusal = Object.assign(new Error('Hexbot does not recognize the certificate.'), {
+      data: { certificate: 'AB:CD' }
+    })
+
+    vi.mocked(api.providersServerTest).mockRejectedValueOnce(refusal).mockResolvedValue({
+      base_url: 'https://10.0.0.5:8766/v1',
+      models: ['m']
+    })
+    vi.mocked(api.providersServerSave).mockResolvedValue({
+      base_url: 'https://10.0.0.5:8766/v1',
+      models: ['m'],
+      provider: 'studio'
+    })
+    render(<ServerForm onSaved={vi.fn()} server={saved} />)
+    type('Server address', 'https://10.0.0.5:8766')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Test' })))
+    expect(screen.getByText('AB:CD')).toBeVisible()
+
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Trust this certificate' }))
+    )
+    expect(api.providersServerTest).toHaveBeenLastCalledWith({
+      base_url: 'https://10.0.0.5:8766',
+      certificate: 'AB:CD',
+      id: 'studio'
+    })
+    expect(screen.getByRole('status')).toHaveTextContent('Found 1 model: m.')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+    expect(api.providersServerSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ certificate: 'AB:CD' })
+    )
+
+    const elsewhere = { address: 'https://10.0.0.5:8766/v1', fingerprint: 'AB:CD' }
+    expect(
+      serverSaveParams({
+        address: 'https://10.0.0.6:8766/v1',
+        certificate: elsewhere,
+        forgetKey: false,
+        key: '',
+        name: 'n',
+        window: ''
+      })
+    ).not.toHaveProperty('certificate')
+  })
+
   it('keeps a saved key unless one is typed or forgotten', async () => {
     vi.mocked(api.providersServerSave).mockResolvedValue({
       base_url: 'http://10.0.0.5:8000/v1',
