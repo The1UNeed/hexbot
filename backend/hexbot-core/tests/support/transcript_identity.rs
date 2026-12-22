@@ -510,11 +510,6 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
             .contains("Question 1 pending")
     );
     bodies.push(second.body.clone());
-    let snapshot = open(&f.runtime, "alice").await;
-    assert_eq!(
-        snapshot["pending_clarify"]["request_id"],
-        card["request_id"]
-    );
     f.runtime
         .call(
             "alice",

@@ -8874,7 +8874,10 @@ impl Runtime {
                         return Ok(());
                     }
                     tasks.spawn(async move {
-                        let result = if let Some(file_event) = file_event {
+                        let result = if request["name"] == "hexbot_resume_cards" {
+                            // Stop rejects new work before it drains accepted saves.
+                            Ok(json!(!source.state.lock().unwrap().dialogs_cancelled()))
+                        } else if let Some(file_event) = file_event {
                             runtime.pi_file(&source, &file_event, &request["args"])
                         } else {
                             // A card the tool shows names its call, as history does.

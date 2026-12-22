@@ -270,21 +270,15 @@ export default function hexbot(pi: any) {
   pi.on('turn_end', async (event: any, ctx: any) => {
     lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
     iterations++;
-    if (Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns && event.message?.stopReason === 'toolUse') {
-      limitReached = true;
-      await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_turn_limit', args: {limit: maxTurns}}));
-      ctx.abort();
-    }
-    if (!cards.size) return;
     const signal = ctx.signal;
-    const active = !limitReached && event.outcome === 'completed';
+    const active = event.outcome === 'completed';
     // A reply with no more work parks here without spending tokens. The
     // first answer wakes it, even if another card is still outstanding.
     const waiting = () => !event.toolResults.length && !ctx.hasPendingMessages()
       && ![...cards.values()].some(card => card.reply);
     // An answer can arrive in the same batch as Stop. Recheck before
     // continuing so the daemon can finish all accepted saves and abort.
-    while (active && !signal?.aborted && (stopInProgress() || waiting())) {
+    while (cards.size && active && !signal?.aborted && (stopInProgress() || waiting())) {
       await new Promise<void>(resolve => {
         wakeForCard = resolve;
         signal?.addEventListener('abort', resolve, {once:true});
@@ -292,12 +286,27 @@ export default function hexbot(pi: any) {
       signal?.removeEventListener('abort', wakeForCard);
       wakeForCard = undefined;
     }
-    let answered = false;
+    // Stop may be waiting for a Vault write before it can abort Pi. An
+    // earlier question answer must not start a request during that wait.
+    if (active && signal && !signal.aborted && [...cards.values()].some(card => !card.question && !card.reply)) {
+      const resume = await bridge(ctx, 'hexbot_resume_cards').catch(error => {
+        if (!error.interrupted) throw error;
+        return false;
+      });
+      if (!resume && !signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', resolve, {once:true}));
+    }
+    const answered = [...cards.values()].some(card => card.reply);
+    if (!signal?.aborted && Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns
+      && (event.message?.stopReason === 'toolUse' || (active && answered))) {
+      limitReached = true;
+      await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_turn_limit', args: {limit: maxTurns}}));
+      ctx.abort();
+      return;
+    }
     for (const [id, card] of cards) {
       if (!card.reply) continue;
       cards.delete(id);
       sendCardReply(id, card);
-      answered = true;
     }
     if (answered && active && !signal?.aborted) {
       return {continue: true};
