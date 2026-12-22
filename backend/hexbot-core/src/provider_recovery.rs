@@ -1274,12 +1274,15 @@ async fn check_minimal_inference_probe(
     else {
         return RecoveryStatus::Unknown;
     };
-    let Ok(http) = probe_client() else {
+    let profile = find_profile(home, profile_home, slug).unwrap_or_default();
+    let http = match servers::certificate_at(&profile, &base) {
+        Some(trusted) => crate::http::trusting_client(PROBE_TIMEOUT_SECS, &trusted),
+        None => probe_client(),
+    };
+    let Ok(http) = http else {
         return RecoveryStatus::Unknown;
     };
-    let api_mode = find_profile(home, profile_home, slug)
-        .and_then(|p| p["api_mode"].as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let api_mode = string(&profile, "api_mode").to_owned();
     let is_anthropic_api = matches!(api_mode.as_str(), "anthropic_messages" | "anthropic")
         || matches!(
             slug,

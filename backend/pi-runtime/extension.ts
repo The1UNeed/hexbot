@@ -7,6 +7,7 @@ import { createBashTool, createReadTool, createWriteTool, createEditTool, create
 import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, type WorkspaceScan, lockedGit, scanFailureReason} from './isolation.ts';
 import {commandPolicy} from './command-policy.ts';
 import { registerAcp } from './acp.ts';
+import { trustServer } from './server-certificate.ts';
 import { lazyStream } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 
@@ -866,11 +867,17 @@ export default function hexbot(pi: any) {
     if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider) && !server) return;
     // Pi holds a placeholder key for it; never send that, even if the daemon cannot answer.
     if (server) Object.assign(event.headers, {authorization: null, 'x-api-key': null});
-    const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_provider_auth', args: {provider, base_url: ctx.model?.baseUrl}}));
-    if (!raw) throw new Error('Provider authentication interrupted');
-    const reply = JSON.parse(raw);
-    if (reply.error) throw new Error(reply.error);
-    Object.assign(event.headers, reply.result?.headers ?? {});
+    let result: any;
+    try {
+      const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_provider_auth', args: {provider, base_url: ctx.model?.baseUrl}}));
+      if (!raw) throw new Error('Provider authentication interrupted');
+      const reply = JSON.parse(raw);
+      if (reply.error) throw new Error(reply.error);
+      result = reply.result;
+    } finally {
+      if (server) trustServer(ctx.model?.baseUrl, result?.certificate);
+    }
+    Object.assign(event.headers, result?.headers ?? {});
   });
   const selectModel = async (ctx: any) => {
     primary ??= ctx.model;

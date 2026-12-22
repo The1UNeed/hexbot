@@ -13,6 +13,7 @@ import {
   pairingCode,
   providerModels,
   providersList,
+  providersServerTest,
   updateRequest
 } from '../../lib/api'
 import type { UpdateState } from '../../lib/bridge'
@@ -45,6 +46,7 @@ vi.mock('../../lib/api', async importOriginal => ({
   modelsList: vi.fn(),
   providerModels: vi.fn().mockResolvedValue([]),
   providersList: vi.fn().mockRejectedValue(new Error('offline')),
+  providersServerTest: vi.fn(),
   connectStatus: vi.fn(),
   connectRegisterStart: vi.fn(),
   connectRegisterPoll: vi.fn(),
@@ -205,7 +207,7 @@ describe('settings', () => {
     fireEvent.change(screen.getByLabelText('OpenAI API key'), { target: { value: 'secret' } })
     fireEvent.click(screen.getByRole('button', { name: 'Test' }))
     await waitFor(() => expect(setProviderKey).toHaveBeenCalledWith('openai', 'secret'))
-    await waitFor(() => expect(within(group('Connected')).getByText('OpenAI')).toBeVisible())
+    await waitFor(() => expect(within(group('Your providers')).getByText('OpenAI')).toBeVisible())
     expect(screen.getByRole('button', { name: /Test/ })).toBeDisabled()
     act(() => models({ all: [{ id: 'gpt', label: 'GPT', provider: 'openai' }], curated: [] }))
     expect(await screen.findByText('1 models available.')).toBeVisible()
@@ -253,7 +255,7 @@ describe('settings', () => {
         providers: state.providers.map(item => ({ ...item, configured: true }))
       }))
     })
-    expect(within(group('Connected')).getByText('OpenAI Codex')).toBeVisible()
+    expect(within(group('Your providers')).getByText('OpenAI Codex')).toBeVisible()
     expect(screen.queryByText('More providers')).not.toBeInTheDocument()
     fireEvent.click(screen.getByText('OpenAI Codex'))
     fireEvent.click(screen.getByRole('button', { name: 'Sign out of OpenAI Codex' }))
@@ -262,7 +264,8 @@ describe('settings', () => {
     )
   })
 
-  it('lists saved servers as connected and keeps offering another', () => {
+  it('says whether a saved server answers and keeps offering another', async () => {
+    vi.mocked(providersServerTest).mockRejectedValue(new Error('connection failed'))
     useSettings.setState({
       providers: [
         {
@@ -292,8 +295,9 @@ describe('settings', () => {
       refreshProviders: vi.fn().mockResolvedValue(undefined)
     })
     render(<ProvidersSettings />)
-    expect(within(group('Connected')).getByText('Ollama')).toBeVisible()
-    expect(within(group('Connected')).getByText('http://127.0.0.1:11434/v1')).toBeVisible()
+    expect(within(group('Your providers')).getByText('Ollama')).toBeVisible()
+    expect(within(group('Your providers')).getByText('http://127.0.0.1:11434/v1')).toBeVisible()
+    expect(await screen.findByText("Can't connect")).toBeVisible()
     // The add row leads the providers still to add, and search finds it by server.
     const rest = within(group('More providers')).getAllByRole('button', { expanded: false })
     expect(rest[0]).toHaveTextContent('OpenAI-compatible server')

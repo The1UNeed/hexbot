@@ -1801,6 +1801,10 @@ impl Runtime {
             &self.home.join("runtime/acp.ts"),
             include_bytes!("../../pi-runtime/acp.ts"),
         )?;
+        common::atomic_write(
+            &self.home.join("runtime/server-certificate.ts"),
+            include_bytes!("../../pi-runtime/server-certificate.ts"),
+        )?;
         // Legacy import and log recovery read whole files; keep them off the
         // workers that serve the WebSocket and the other sections' events.
         {
@@ -5761,6 +5765,10 @@ impl Runtime {
             common::atomic_write(
                 &self.home.join("runtime/acp.ts"),
                 include_bytes!("../../pi-runtime/acp.ts"),
+            )?;
+            common::atomic_write(
+                &self.home.join("runtime/server-certificate.ts"),
+                include_bytes!("../../pi-runtime/server-certificate.ts"),
             )?;
             let mut options = PiOptions::new(&self.pi_executable, dir.path(), profile.join("pi"));
             options.stop_grace = Duration::from_millis(self.stop_grace.load(Ordering::Relaxed));

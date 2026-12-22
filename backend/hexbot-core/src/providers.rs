@@ -646,6 +646,7 @@ fn custom_profiles(cfg: &Value) -> Vec<Value> {
             "display_name": entry["display_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(name),
             "base_url": base,
             "context_length": entry["context_length"].as_u64().filter(|&n| n > 0),
+            "certificate": entry["certificate"].as_str().and_then(crate::http::fingerprint),
             "saved": saved,
             "api_key": entry["api_key"],
             "env_vars": entry["key_env"]
@@ -703,7 +704,7 @@ pub fn list_providers(home: &Path) -> Result<Value> {
         .collect::<Result<Vec<Value>>>()?;
     for p in custom_profiles(&common::read_config(home)?) {
         let has_key = custom_key(home, &p)?.is_some();
-        rows.push(json!({
+        let mut row = json!({
             "id": p["name"],
             "label": p["display_name"],
             "configured": true,
@@ -716,7 +717,11 @@ pub fn list_providers(home: &Path) -> Result<Value> {
                 "context_length": p["context_length"],
                 "editable": p["saved"],
             }
-        }));
+        });
+        if p["certificate"].is_string() {
+            row["server"]["certificate"] = p["certificate"].clone();
+        }
+        rows.push(row);
     }
     rows.sort_by_key(|p| {
         (
@@ -898,7 +903,21 @@ fn model_row(cache: &Value, cfg: &Value, provider: &str, id: &str, live: &Value)
 fn client() -> Result<reqwest::Client> {
     crate::http::client(20, 0).map_err(|_| Error::new(5200, "HTTP client unavailable"))
 }
+/// For a request to a server the user added: with a trusted certificate it
+/// accepts that one alone, else those from public authorities.
+fn server_client(certificate: Option<&str>) -> Result<reqwest::Client> {
+    match certificate {
+        Some(fingerprint) => crate::http::trusting_client(20, fingerprint),
+        None => client(),
+    }
+}
+/// What `http_error` says when the server's certificate is not trusted.
+const CERTIFICATE_REFUSED: &str =
+    "provider request failed: the server's certificate is not trusted";
 fn http_error(e: reqwest::Error) -> Error {
+    if crate::http::certificate_refused(&e) {
+        return Error::new(4211, CERTIFICATE_REFUSED);
+    }
     crate::http::error(
         e,
         4211,
@@ -985,7 +1004,8 @@ async fn live_models(home: &Path, p: &Value) -> Result<(Vec<String>, Value)> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Ok((vec![], json!({})));
     }
-    let mut req = client()?.get(url);
+    let http = server_client(servers::certificate_at(p, base).as_deref())?;
+    let mut req = http.get(url);
     if slug == "anthropic" {
         req = req.header("anthropic-version", "2023-06-01");
     }
@@ -1026,7 +1046,14 @@ async fn live_models(home: &Path, p: &Value) -> Result<(Vec<String>, Value)> {
     // loaded gets its thinking levels checked once.
     if p["saved"] == true || slug == "custom" {
         let saved = read_json(&home.join(SERVER_FACTS)).unwrap_or_else(|_| json!({}));
-        let facts = servers::learn(base, key.as_deref(), &data, learned(&saved, slug, base)).await;
+        let facts = servers::learn(
+            &http,
+            base,
+            key.as_deref(),
+            &data,
+            learned(&saved, slug, base),
+        )
+        .await;
         // Kept only while the server is still saved at this address, under
         // the lock that saving and removing it hold.
         let _lock = credentials_lock()

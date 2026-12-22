@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {lazyStream} from '@earendil-works/pi-ai';
 import {builtinProviders} from '@earendil-works/pi-ai/providers/all';
 import {registerAcp} from './acp.ts';
+import {trustServer} from './server-certificate.ts';
 
 export default function oneShotProvider(pi: any) {
   const config = JSON.parse(process.env.HEXBOT_ONE_SHOT_PROVIDER ?? '{}');
@@ -63,7 +64,9 @@ export default function oneShotProvider(pi: any) {
     if (!['nous', 'qwen-oauth', 'minimax-oauth'].includes(provider) && !server) return;
     // Pi holds a placeholder key for it; never send that, even if the daemon cannot answer.
     if (server) Object.assign(event.headers, {authorization: null, 'x-api-key': null});
-    const result = await bridge('hexbot_provider_auth', {provider, base_url: ctx.model?.baseUrl});
+    let result: any;
+    try { result = await bridge('hexbot_provider_auth', {provider, base_url: ctx.model?.baseUrl}); }
+    finally { if (server) trustServer(ctx.model?.baseUrl, result?.certificate); }
     Object.assign(event.headers, result?.headers ?? {});
   });
 }
