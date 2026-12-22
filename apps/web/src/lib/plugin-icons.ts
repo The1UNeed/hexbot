@@ -9,8 +9,8 @@ import type { PluginForm, PluginServer } from './types'
 
 /** The icon for a skill you or a bot wrote. */
 export const DEFAULT_SKILL_ICON = 'glyph:sparkles'
-/** The icon for a server no brand matches. */
-export const DEFAULT_SERVER_ICON = 'glyph:server'
+/** The icon for a server no brand matches: MCP's own. */
+export const DEFAULT_SERVER_ICON = 'modelcontextprotocol'
 
 /** Skills that come with Hexbot, by name. */
 const SKILL_ICONS: Record<string, string> = {
@@ -20,7 +20,7 @@ const SKILL_ICONS: Record<string, string> = {
   email: 'glyph:inbox',
   github: 'github',
   'google-workspace': 'google',
-  mcp: 'glyph:server',
+  mcp: DEFAULT_SERVER_ICON,
   'microsoft-365': 'microsoft',
   notion: 'notion',
   pdf: 'glyph:file-type',
@@ -46,17 +46,36 @@ export function skillIcon(skill: { category?: string; name: string; source?: str
   return SKILL_ICONS[skill.name] ?? CATEGORY_ICONS[skill.category ?? ''] ?? DEFAULT_SKILL_ICON
 }
 
+/** Skill collections in Plugins, Discover, by id. Those without a logo take a glyph. */
+const COLLECTION_ICONS = new Map([
+  ['agent-scripts', 'glyph:square-terminal'],
+  ['pstack', 'pstack'],
+  ['tstack', 'glyph:git-pull-request']
+])
+
+/** The icon of a collection by its id; any other package of skills takes a plain one. */
+export function packageIcon(collection: string): string {
+  return COLLECTION_ICONS.get(collection) ?? 'glyph:package'
+}
+
 /** Words a server's name, command or URL uses for a brand we have a glyph for. */
 const SERVER_WORDS: [RegExp, string][] = [
+  [/\bgithubcopilot\b/, 'github'],
   [/\bgoogle[-_ ]?drive\b|\bgdrive\b/, 'googledrive'],
   [/\bgoogle[-_ ]?calendar\b|\bgcal\b/, 'googlecalendar'],
   [/\bgoogle[-_ ]?maps\b/, 'googlemaps'],
   [/\bhome[-_ ]?assistant\b|\bhass\b/, 'homeassistant'],
+  [/\bhugging[-_ ]?face\b/, 'huggingface'],
+  [/\bmongo\b/, 'mongodb'],
+  [/\b1password\b/, 'onepassword'],
   [/\bpostgres(ql)?\b/, 'postgresql']
 ]
 
-/** Programs that run servers say nothing about what a server is for. */
-const RUNTIMES = new Set(['docker', 'nodedotjs', 'python'])
+/** Programs that run servers, and MCP itself, say nothing about what a server is for. */
+const RUNTIMES = new Set(['docker', 'modelcontextprotocol', 'nodedotjs', 'python'])
+
+/** Nor does the host a server is deployed on, such as `mine.up.railway.app`. */
+const HOSTS = /\.(netlify|up\.railway|vercel)\.app\b/g
 
 function brandIn(text: string): null | string {
   for (const [pattern, icon] of SERVER_WORDS) {
@@ -80,20 +99,35 @@ function brandIn(text: string): null | string {
  * one, such as `github` or `npx -y @notionhq/notion-mcp-server`; otherwise
  * a server.
  */
-export function serverIcon(name: string, server?: null | PluginServer): string {
+export function serverIcon(name: string, server?: null | Partial<PluginServer>): string {
   const rest = [server?.url, server?.command, ...(server?.args ?? [])].filter(Boolean).join(' ')
 
-  return brandIn(name.toLowerCase()) ?? brandIn(rest.toLowerCase()) ?? DEFAULT_SERVER_ICON
+  return (
+    brandIn(name.toLowerCase()) ??
+    brandIn(rest.toLowerCase().replace(HOSTS, '')) ??
+    DEFAULT_SERVER_ICON
+  )
 }
 
 /** A plugin card's icon: the daemon's for a connector, as Settings draws it otherwise. */
 export function pluginFormIcon(form: PluginForm): string {
-  if (form.icon) {
+  // The daemon sends this placeholder for an MCP server.
+  if (form.icon && form.icon !== 'glyph:server') {
     return form.icon
   }
 
   const [kind, ...rest] = form.id.split(':')
   const id = rest.join(':')
 
-  return kind === 'skill' ? skillIcon({ name: id }) : serverIcon(id.replace(/^mcp:/, ''))
+  if (kind === 'skill') {
+    return skillIcon({ name: id })
+  }
+
+  // Only an install says what it runs: its address or command comes first.
+  const icon = serverIcon(id.replace(/^mcp:/, ''), { command: form.run?.[0] })
+
+  // Neither the placeholder nor anything to run: a package of skills alone.
+  return kind === 'package' && !form.icon && !form.run?.length && icon === DEFAULT_SERVER_ICON
+    ? packageIcon(id)
+    : icon
 }

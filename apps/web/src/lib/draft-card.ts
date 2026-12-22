@@ -23,8 +23,10 @@ export function draftIcon(service: MailService) {
     : service === 'microsoft'
       ? 'microsoftoutlook'
       : service === 'messages'
-        ? 'glyph:message-circle'
-        : 'glyph:mail'
+        ? 'applemessages'
+        : service === 'mac'
+          ? 'applemail'
+          : 'glyph:mail'
 }
 
 /** The card settled or expired, here or on another app: its edits go. */

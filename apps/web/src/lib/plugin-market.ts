@@ -1,3 +1,4 @@
+import { packageIcon } from './plugin-icons'
 import type { Plugin, SkillCollection } from './types'
 
 const SERVERS = [
@@ -20,7 +21,7 @@ const SERVERS = [
     title: 'Context7',
     description: 'Look up library documentation and code examples.',
     url: 'https://mcp.context7.com/mcp',
-    icon: 'glyph:book-open'
+    icon: 'context7'
   }
 ]
 
@@ -129,12 +130,7 @@ export function marketOffers(plugins: Plugin[], collections: SkillCollection[], 
     packs.push({
       ...collection,
       kind: 'collection',
-      icon:
-        id === 'tstack'
-          ? 'glyph:git-pull-request'
-          : id === 'pstack'
-            ? 'glyph:code'
-            : 'glyph:square-terminal',
+      icon: packageIcon(id),
       skills:
         matches === skills ? skills : [...matches, ...skills.filter(s => !matches.includes(s))],
       available: skills.filter(available),

@@ -1,8 +1,8 @@
-import { LockKeyhole } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
+import { ConnectorIcon } from '../../components/ui/connector-icon'
 import { Input } from '../../components/ui/input'
 import { connectOnePassword } from '../../lib/api'
 import { ONEPASSWORD_ACCESS, ONEPASSWORD_DISCONNECT, ONEPASSWORD_SETUP } from '../../lib/vault'
@@ -51,7 +51,7 @@ export function OnePassword({ onChanged }: { onChanged?: (connected: boolean) =>
   return (
     <Group className="mb-6">
       <div className="flex items-center gap-3 px-4 py-3">
-        <LockKeyhole className="shrink-0 text-muted" size={20} />
+        <ConnectorIcon icon="onepassword" />
         <div className="min-w-0 flex-1">
           <div className="font-medium">1Password</div>
           <p className="text-[length:var(--text-secondary)] text-muted">

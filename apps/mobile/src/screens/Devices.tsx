@@ -45,13 +45,13 @@ import {
   confirm,
   Field,
   Group,
-  IconChip,
   Row,
   Segmented,
   SwitchRow,
   Text,
   useTheme
 } from '../ui'
+import { PluginIcon } from '../ui/PluginIcon'
 
 type Mobile = ReturnType<typeof useMobile>
 export type PhoneSharing = PhoneShares & {
@@ -73,7 +73,7 @@ export function HealthRow({
     <Row
       title="Apple Health"
       subtitle={subtitle}
-      leading={<IconChip name="heart-outline" />}
+      leading={<PluginIcon icon="applehealth" />}
       meta={phone && (phone.appleHealth ? (count ? selected : 'Choose data') : 'Off')}
       testID="apple-health"
       chevron

@@ -1,15 +1,16 @@
 # Brand files
 
-Google's and Microsoft's own logo and sign-in button files. Their brand
-guidelines allow them only whole and unaltered, so these are byte-for-byte
-copies and the apps draw them as images. Never edit one: when the owner
+Brands' own logo files, for those Simple Icons does not carry, and Google's
+and Microsoft's sign-in buttons. Brand guidelines allow them only whole and
+unaltered, so these are byte-for-byte copies (pstack's alone is resized) and
+the apps draw them as images. Never edit one: when the owner
 publishes a newer logo, replace the file with the owner's.
 
 The mobile app's copies are in `apps/mobile/assets/brands/` (PNG, since
 React Native draws PNG exactly) and `apps/mobile/src/ui/brandMarkup.ts`
 (the files Microsoft publishes as SVG only).
 
-Fetched 2026-11-11.
+Google's and Microsoft's fetched 2026-11-11, the others 2026-12-22.
 
 ## Google
 
@@ -51,3 +52,23 @@ Rules these follow:
   grey or white, not the product's colour.
 - Sign-in: the Microsoft logo with the words "Sign in with Microsoft", in
   the light or the dark version, unaltered.
+
+## Apple
+
+| File | From |
+| --- | --- |
+| `applecalendar.png`, `applecontacts.png`, `applehealth.png`, `applemail.png`, `applemessages.png`, `applenotes.png`, `applereminders.png` | The apps' own App Store icons, 128 px: `artworkUrl512` from `https://itunes.apple.com/lookup?bundleId=<id>` with `128x128bb.png` as the file name. Ids: `com.apple.mobilecal`, `com.apple.MobileAddressBook`, `com.apple.Health`, `com.apple.mobilemail`, `com.apple.MobileSMS`, `com.apple.mobilenotes`, `com.apple.reminders`. |
+
+The App Store serves them as full squares for the system to round, so they
+fill the tile, which rounds them. They only name the Apple app a connector
+reads, beside its name. Apple publishes no licence for its app icons, and its
+trademark guidelines (<https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html>)
+ask for permission before one is used.
+
+## Others
+
+| File | From |
+| --- | --- |
+| `context7.png` | `public/icon.png` in <https://github.com/upstash/context7> (MIT). |
+| `playwright.svg` | <https://playwright.dev/img/playwright-logo.svg>, from <https://github.com/microsoft/playwright.dev> (CC BY 4.0). Mobile: `brandMarkup.ts`. |
+| `pstack.png` | `pstack/assets/logo.png` in <https://github.com/cursor/plugins> (MIT, Lauren Tan), resized from 512 to 128 px. |

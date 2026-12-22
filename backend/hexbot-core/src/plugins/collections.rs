@@ -160,6 +160,7 @@ impl Collection {
             description: format!("{} by {}", self.title, self.author),
             server: None,
             skills,
+            collection: Some(self.id.clone()),
             files: Some(files),
         })
     }
@@ -247,6 +248,10 @@ mod tests {
         let package = source.package(&bytes, "demo".into(), &selected).unwrap();
         plugins::install(home, "alice", &package, None, Some(&[])).unwrap();
         let root = plugins::packages_root(home).join("demo");
+        assert_eq!(
+            plugins::find(home, "alice", "package", "demo").unwrap()["collection"],
+            "stack"
+        );
         assert!(root.join("LICENSE").is_file());
         assert!(root.join("skills/pick/scripts/helper").is_file());
         assert!(!root.join("skills/skip").exists());

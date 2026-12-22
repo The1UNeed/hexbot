@@ -452,6 +452,8 @@ pub(crate) struct Package {
     pub description: String,
     pub server: Option<Value>,
     pub skills: Vec<(String, String)>,
+    /// The collection it came from, whatever name the user gave it.
+    collection: Option<String>,
     /// Verified collection files, including scripts, references and license.
     files: Option<tempfile::TempDir>,
 }
@@ -564,6 +566,7 @@ pub(crate) fn parse(p: &Value) -> Result<Package> {
         description: description.to_owned(),
         server,
         skills: list,
+        collection: None,
         files: None,
     })
 }
@@ -649,6 +652,7 @@ pub(crate) fn install(
             "name": package.name,
             "description": package.description,
             "server": package.server.is_some(),
+            "collection": package.collection,
             "installed_by": installed_by,
             "installed_at": now(),
             "bots": bots,
@@ -1154,6 +1158,7 @@ fn package_rows_of(
             "state": state,
             "state_text": state_text,
             "bots": given,
+            "collection": manifest["collection"],
             "installed_by": manifest["installed_by"],
             "skills": parts.iter().map(|s| json!({"name": s.name, "description": s.description})).collect::<Vec<_>>(),
             "connector": server,

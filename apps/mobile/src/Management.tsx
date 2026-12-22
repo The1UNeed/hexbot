@@ -1617,10 +1617,12 @@ export function Management({
     fn: () => Promise<unknown>,
     destructive = false,
     detail = '',
-    unavailable = false
+    unavailable = false,
+    icon?: string
   ) => (
     <Row
       key={label}
+      leading={icon ? <PluginIcon icon={icon} /> : undefined}
       title={label}
       testID={`action-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
       destructive={destructive}
@@ -3600,7 +3602,9 @@ export function Management({
                 setPluginPage('discover')
               },
               true,
-              ONEPASSWORD_DISCONNECT
+              ONEPASSWORD_DISCONNECT,
+              false,
+              'onepassword'
             )
           ) : values.setupVault ? (
             <>
@@ -3648,6 +3652,7 @@ export function Management({
             <Row
               testID="onepassword-connect"
               title="Connect 1Password"
+              leading={<PluginIcon icon="onepassword" />}
               subtitle="Use a dedicated vault for your bots."
               chevron
               onPress={() => set('setupVault', true)}

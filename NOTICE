@@ -42,16 +42,25 @@ on T3 Code (https://github.com/pingdotgg/t3code), MIT License,
 Copyright (c) 2026 T3 Tools Inc. No T3 Code source is included.
 
 Connector icons in apps/web/src/assets/connectors/ are from Simple Icons
-(https://simpleicons.org), released under CC0 1.0 Universal. Brand names and
-logos remain the property of their respective owners.
+(https://simpleicons.org), released under CC0 1.0 Universal, except Sanity's,
+which is under the MIT license. Brand names and logos remain the property of
+their respective owners.
 
-The logos and sign-in buttons in apps/web/src/assets/brands/ and
-apps/mobile/assets/brands/ are Google's and Microsoft's own files, shown
-whole and unaltered as their brand guidelines require, to name the services
-Hexbot connects to. The README in the first folder says where each came from
+Google's and Microsoft's logos and sign-in buttons in
+apps/web/src/assets/brands/ and apps/mobile/assets/brands/ are their own
+files, shown whole and unaltered as their brand guidelines require, to name
+the services Hexbot connects to. The README in the first folder says where each came from
 and which terms cover it; Microsoft's app icons are used under the Microsoft
 Fabric Assets License Agreement. Hexbot is not affiliated with, sponsored by
 or endorsed by Google or Microsoft.
+
+The same folders hold the App Store icons of Apple's Calendar, Contacts,
+Health, Mail, Messages, Notes and Reminders, shown only to name the app a
+connector reads; the Context7 logo (MIT, Upstash, Inc.); the pstack logo (MIT,
+Copyright (c) 2026 Lauren Tan), resized; and the Playwright logo from
+playwright.dev (CC BY 4.0, Microsoft Corporation). Hexbot is not affiliated
+with, sponsored by or endorsed by any of them. Apple, Apple Health and
+Messages are trademarks of Apple Inc.
 
 Google, Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets,
 Google Slides and Google Tasks are trademarks of Google LLC. Microsoft,

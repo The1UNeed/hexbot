@@ -635,7 +635,12 @@ impl Runtime {
             "id": full,
             "name": plugin["name"].as_str().unwrap_or(id),
             "description": plugin["description"].as_str().unwrap_or(""),
-            "icon": plugin["icon"],
+            // Tells a package with an MCP server from one of skills alone.
+            "icon": if kind == "package" && plugin["server"].is_object() {
+                json!("glyph:server")
+            } else {
+                plugin["icon"].clone()
+            },
             "bot": whom,
             "fields": [],
         });

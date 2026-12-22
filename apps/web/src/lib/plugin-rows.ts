@@ -3,7 +3,7 @@
  * the mobile app reads the plugin list the same way.
  */
 
-import { serverIcon, skillIcon } from './plugin-icons'
+import { packageIcon, serverIcon, skillIcon } from './plugin-icons'
 import type {
   AccountProvider,
   ConnectorAccount,
@@ -228,7 +228,7 @@ export function pluginRows(list: PluginsList): Plugin[] {
       description:
         row.description ||
         (row.server ? (row.connector?.description ?? '') : 'Skills installed together.'),
-      icon: row.server ? serverIcon(row.name, row.server) : 'glyph:package',
+      icon: row.server ? serverIcon(row.name, row.server) : packageIcon(row.collection ?? row.name),
       id: row.id,
       installed_by: row.installed_by,
       kind: 'package',
