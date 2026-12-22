@@ -915,6 +915,13 @@ async fn a_bot_asks_for_a_plugins_keys_on_a_card() {
         "echo-secret"
     );
 
+    // Its card says it holds a server, which the apps draw the icon from.
+    let task = tool(json!({"action":"setup","id":"package:echo"}));
+    let shown = card(&mut events).await;
+    assert_eq!(shown["form"]["icon"], "glyph:server");
+    respond(&shown, json!({"choice":"deny"})).await.unwrap();
+    let _ = task.await.unwrap();
+
     // A failure after the user agreed says so, so the apps show the card
     // again from history as one that didn't work.
     let task = tool(json!({

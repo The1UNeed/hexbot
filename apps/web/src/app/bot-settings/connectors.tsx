@@ -9,6 +9,7 @@ import { SkeletonLines } from '../../components/ui/skeleton'
 import { Switch } from '../../components/ui/switch'
 import { connectorsTest } from '../../lib/api'
 import { cn } from '../../lib/cn'
+import { serverIcon } from '../../lib/plugin-icons'
 import type { Bot, Connector } from '../../lib/types'
 import { useConnectors, useConnectorsForBot } from '../../stores/connectors'
 import { PluginSources } from '../settings/devices'
@@ -233,7 +234,14 @@ function ConnectorRow({
   return (
     <div data-testid={`connector-${connector.id}`}>
       <div className="flex min-h-[56px] items-center gap-3 px-4 py-2.5">
-        <ConnectorIcon icon={connector.icon} />
+        <ConnectorIcon
+          icon={
+            // A server's description is its address or command.
+            connector.mcp
+              ? serverIcon(connector.name, { command: connector.description })
+              : connector.icon
+          }
+        />
         <button
           aria-expanded={expanded}
           className="min-w-0 flex-1 text-left outline-none"

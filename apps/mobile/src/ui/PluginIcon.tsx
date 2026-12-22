@@ -76,8 +76,7 @@ const GLYPHS: Record<string, IconName> = {
 }
 
 /**
- * A plugin's icon, as the web app draws it: Google's or Microsoft's own logo
- * on white, another brand's glyph on its colour, or a plain glyph.
+ * A plugin's icon, as the web app draws it: a brand's own logo on white, another brand's glyph on its colour, or a plain glyph.
  */
 export function PluginIcon({ icon, size = 28 }: { icon: string; size?: number }) {
   const theme = useTheme()
@@ -85,8 +84,9 @@ export function PluginIcon({ icon, size = 28 }: { icon: string; size?: number })
 
   // The owner's own file, whole and in its own colours on white: sized
   // inside the tile with clear space around it, so the tile never crops it.
+  // An app icon is a full square meant to be rounded, so it fills the tile.
   if (brand?.logo && (BRAND_LOGOS[icon] || BRAND_LOGO_XML[icon])) {
-    const inner = Math.round(size * 0.7)
+    const inner = brand.tile ? size : Math.round(size * 0.7)
     return (
       <View
         style={[
@@ -95,7 +95,8 @@ export function PluginIcon({ icon, size = 28 }: { icon: string; size?: number })
           {
             backgroundColor: '#ffffff',
             borderColor: theme.hairline,
-            borderWidth: StyleSheet.hairlineWidth
+            borderWidth: StyleSheet.hairlineWidth,
+            overflow: 'hidden'
           }
         ]}
       >
@@ -115,7 +116,7 @@ export function PluginIcon({ icon, size = 28 }: { icon: string; size?: number })
   if (brand?.path) {
     return (
       <View style={[styles.box, box(size), { backgroundColor: brand.color }]}>
-        <Svg fill="#ffffff" height={16} viewBox="0 0 24 24" width={16}>
+        <Svg fill={brand.ink ?? '#ffffff'} height={16} viewBox="0 0 24 24" width={16}>
           <Path d={brand.path} />
         </Svg>
       </View>

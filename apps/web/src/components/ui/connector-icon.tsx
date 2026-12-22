@@ -142,10 +142,16 @@ export function ConnectorIcon({ className, icon }: { className?: string; icon: s
 
   // The owner's own file, whole and in its own colours on white: sized
   // inside the tile with clear space around it, so the tile never crops it.
+  // An app icon is a full square meant to be rounded, so it fills the tile.
   if (logo) {
     return (
-      <span aria-hidden className={cn(box, 'border border-border bg-white', className)}>
-        <img alt="" className="size-[70%] object-contain" draggable={false} src={logo} />
+      <span aria-hidden className={cn(box, 'overflow-hidden border border-border bg-white', className)}>
+        <img
+          alt=""
+          className={brand?.tile ? 'size-full' : 'size-[70%] object-contain'}
+          draggable={false}
+          src={logo}
+        />
       </span>
     )
   }
@@ -153,7 +159,7 @@ export function ConnectorIcon({ className, icon }: { className?: string; icon: s
   if (brand?.path) {
     return (
       <span aria-hidden className={cn(box, className)} style={{ backgroundColor: brand.color }}>
-        <svg fill="#ffffff" height="16" viewBox="0 0 24 24" width="16">
+        <svg fill={brand.ink ?? '#ffffff'} height="16" viewBox="0 0 24 24" width="16">
           <path d={brand.path} />
         </svg>
       </span>

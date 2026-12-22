@@ -742,6 +742,8 @@ export interface PluginsList {
   /** Absent on daemons from before packages. */
   packages?: {
     bots: string[]
+    /** The skill collection it came from. Older daemons leave it out. */
+    collection?: null | string
     connector: Connector | null
     description: string
     id: string
