@@ -1447,6 +1447,7 @@ async fn admitted_vm_terminal_request_stopped_before_handler_starts_does_not_dis
         TOOL_CALL.scope(
             ToolCall {
                 id: Some("call-term-1".into()),
+                fragment: json!({}),
                 dialog: "dlg-term-1".into(),
                 dialog_cancelled: Arc::new(AtomicBool::new(false)),
                 stop_epoch: admitted_epoch,

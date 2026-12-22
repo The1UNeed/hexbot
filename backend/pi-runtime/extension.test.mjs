@@ -87,10 +87,61 @@ test('a question for a bot asks the daemon and shows no card; one for a person s
   assert.deepEqual(titles, ['__HEXBOT_TOOL__' + JSON.stringify({name:'clarify', args:{question:'Which colour?', to:'@fox'}, id:'call-1'})]);
   for (const args of [{question:'Which colour?'}, {question:'Which colour?', to:'user'}, {question:'Which colour?', to:'alice'}]) {
     titles.length = 0;
-    assert.equal(await ask(args), 'Blue');
+    assert.match(await ask(args), /pending/);
+    await f.handlers.turn_end({outcome:'completed', toolResults:[{}]}, f.ctx);
+    assert.equal(f.sent.at(-1).details.text, 'Blue');
     assert.equal(titles.at(-1), '__HEXBOT_CLARIFY__' + JSON.stringify(args));
     assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
   }
+});
+test('an answer wakes an idle bot once unless Stop is still finishing a save', async t => {
+  const f = fixture(t, 'smart', [], {canAsk:true, tools:[{name:'clarify'}, {name:'hexbot_vault'}]});
+  const dialogs = [];
+  f.ctx.ui.input = (_title, _placeholder, {signal}) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(undefined), {once:true});
+    dialogs.push(resolve);
+  });
+  f.ctx.hasPendingMessages = () => false;
+  const end = (tools = []) => f.handlers.turn_end({outcome:'completed', toolResults:tools}, f.ctx);
+  const question = await f.run('clarify', {question:'Which city?'});
+  const vault = await f.run('hexbot_vault', {action:'ask', title:'Tickets'});
+  await assert.rejects(f.run('clarify', {question:'Which city?'}), /already pending/);
+  assert.equal(dialogs.length, 2);
+  assert.equal(await end([question, vault]), undefined);
+  const waiting = end();
+  dialogs[1](JSON.stringify({error:'The user closed the sign-in card.'}));
+  const result = await waiting;
+  assert.equal(result.continue, true);
+  assert.deepEqual(f.sent.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
+  assert.equal(f.sent[0].display, false);
+  const save = await f.run('hexbot_vault', {action:'ask', title:'Hotels'});
+  assert.equal(await end([save]), undefined);
+  const stop = new AbortController();
+  f.ctx.signal = stop.signal;
+  const stopped = end();
+  // The answer and the first save drained by Stop arrive together.
+  dialogs[0]('Portland');
+  dialogs[2](JSON.stringify({stopped:true, result:{title:'Hotels'}}));
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 1);
+  stop.abort();
+  assert.equal(await stopped, undefined);
+  assert.deepEqual(f.sent.slice(1).map(e => e.details.text), ['Portland', '{"title":"Hotels"}']);
+});
+test('Stop during retry keeps an accepted answer and closes the unanswered request once', async t => {
+  const f = fixture(t, 'smart', [], {tools:[{name:'clarify'}]});
+  const dialogs = [];
+  f.ctx.ui.input = () => new Promise(resolve => dialogs.push(resolve));
+  await f.run('clarify', {question:'Which city?'});
+  await f.run('clarify', {question:'Which day?'});
+  await f.handlers.turn_end({outcome:'error', message:{stopReason:'error'}}, f.ctx);
+  assert.equal(f.sent.length, 0);
+  dialogs[1]('Friday');
+  await Promise.resolve();
+  await f.handlers.agent_settled({aborted:true}, f.ctx);
+  dialogs[0]('too late');
+  assert.deepEqual(f.sent.map(e => e.details.text), ['The question was cancelled.', 'Friday']);
+  assert.equal(await f.handlers.turn_end({outcome:'completed', toolResults:[]}, f.ctx), undefined);
 });
 test('a bot thread frozen before clarify took to is told once where its questions for the other bot go', () => {
   const old = [{name:'clarify', parameters:{type:'object', properties:{question:{type:'string'}}}}];

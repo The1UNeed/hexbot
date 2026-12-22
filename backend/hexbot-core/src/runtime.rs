@@ -83,6 +83,7 @@ mod lifecycle_tests;
 #[derive(Clone)]
 struct ToolCall {
     id: Option<String>,
+    fragment: Value,
     dialog: String,
     dialog_cancelled: Arc<AtomicBool>,
     stop_epoch: u64,
@@ -179,6 +180,8 @@ struct State {
     /// The bot-to-bot chain this turn belongs to; a fresh turn starts a fresh one.
     chain: Chain,
     completed_tool: bool,
+    // Completed for Pi, but the apps still need the outcome on the original step.
+    card_completions: HashMap<String, Value>,
     tool_started: HashMap<(String, String), VecDeque<std::time::Instant>>,
     /// Argument previews by tool call id, kept until the tool result row is written.
     tool_context: HashMap<String, String>,
@@ -357,6 +360,7 @@ impl State {
         self.on_computer = None;
         self.computer_calls.clear();
         self.turn_asks.clear();
+        self.card_completions.clear();
         self.live_tool_contexts.clear();
         self.announced_occurrences.clear();
         self.active_occurrences.clear();
@@ -1323,14 +1327,13 @@ impl Runtime {
             json!({"section_id":stored,"room_id":room,"message":message}),
         );
     }
-    /// What a session waits on, read at one moment: its approval and its
-    /// question as their events, every waiting request_id, and whether a turn runs.
-    fn pending_cards(s: &Live) -> (Option<Value>, Option<Value>, Vec<String>, bool) {
+    /// All outstanding cards and their ids at one point in the turn.
+    fn pending_cards(s: &Live) -> (Vec<Value>, Vec<Value>, Vec<String>, bool) {
         let state = s.state.lock().unwrap();
         let clarify = state
             .pending
             .iter()
-            .find(|(_, v)| v["kind"] == "clarify")
+            .filter(|(_, v)| v["kind"] == "clarify")
             .map(|(id, request)| {
                 if request["clarify_payload"].is_object() {
                     let mut payload = request["clarify_payload"].clone();
@@ -1339,12 +1342,14 @@ impl Runtime {
                 } else {
                     json!({"request_id":id,"question":request["title"],"choices":request["options"]})
                 }
-            });
+            })
+            .collect();
         let approval = state
             .pending
             .values()
-            .find(|v| v["kind"] == "approval" && v["approval_payload"].is_object())
-            .map(|v| v["approval_payload"].clone());
+            .filter(|v| v["kind"] == "approval" && v["approval_payload"].is_object())
+            .map(|v| v["approval_payload"].clone())
+            .collect();
         let ids = state.pending.keys().cloned().collect();
         (approval, clarify, ids, state.busy)
     }
@@ -1434,10 +1439,10 @@ impl Runtime {
         let _gate = s.event_gate.lock().unwrap();
         let (approval, clarify, _, _) = Self::pending_cards(&s);
         let emit = |kind, payload| self.emit(&s, kind, payload);
-        if let Some(payload) = approval {
+        for payload in approval {
             emit("approval.request", payload);
         }
-        if let Some(payload) = clarify {
+        for payload in clarify {
             emit("clarify.request", payload);
         }
     }
@@ -2025,6 +2030,7 @@ impl Runtime {
                 landing: 0,
                 chain: Chain::default(),
                 completed_tool: false,
+                card_completions: HashMap::new(),
                 tool_started: HashMap::new(),
                 tool_context: HashMap::new(),
                 live_tool_contexts: HashMap::new(),
@@ -3759,30 +3765,7 @@ impl Runtime {
                 going,
             )
         };
-        // A tool finishing what the user agreed to goes on until it hands Pi
-        // the outcome, so the chat's history and the bot keep it: an email
-        // that went, keys saved, a login saved. A refused send reopens its
-        // card, and Stop goes on. Every step gives up long before this.
-        let deadline = tokio::time::Instant::now() + FINISH_DEADLINE;
-        loop {
-            let replied = s.tool_replied.notified();
-            tokio::pin!(replied);
-            replied.as_mut().enable();
-            let waiting = {
-                let state = s.state.lock().unwrap();
-                going.iter().any(|dialog| {
-                    state.finishing.contains(dialog) && state.tool_dialogs.contains(dialog)
-                })
-            };
-            if !waiting {
-                break;
-            }
-            #[cfg(test)]
-            s.stop_waiting.notify_one();
-            if tokio::time::timeout_at(deadline, replied).await.is_err() {
-                break;
-            }
-        }
+        Self::wait_for_finishing(s, &going).await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         s.room_deliveries
@@ -3828,6 +3811,32 @@ impl Runtime {
             }
         }
         cards
+    }
+    async fn wait_for_finishing(s: &Live, going: &[String]) {
+        // A tool finishing what the user agreed to goes on until it hands Pi
+        // the outcome, so the chat's history and the bot keep it: an email
+        // that went, keys saved, a login saved. A refused send reopens its
+        // card, and Stop goes on. Every step gives up long before this.
+        let deadline = tokio::time::Instant::now() + FINISH_DEADLINE;
+        loop {
+            let replied = s.tool_replied.notified();
+            tokio::pin!(replied);
+            replied.as_mut().enable();
+            let waiting = {
+                let state = s.state.lock().unwrap();
+                going.iter().any(|dialog| {
+                    state.finishing.contains(dialog) && state.tool_dialogs.contains(dialog)
+                })
+            };
+            if !waiting {
+                break;
+            }
+            #[cfg(test)]
+            s.stop_waiting.notify_one();
+            if tokio::time::timeout_at(deadline, replied).await.is_err() {
+                break;
+            }
+        }
     }
     async fn abort_turn(&self, s: &Arc<Live>, deadline: Duration) -> Result<()> {
         crate::provider_acp::cancel(&self.home, &s.stored).await;
@@ -4490,12 +4499,18 @@ impl Runtime {
                     result["asks"] = json!(asks);
                 }
             }
-            if let Some(payload) = clarify {
+            // Keep the single-question snapshot for existing clients. Replay
+            // any further questions like approvals, deduplicated by request_id.
+            let mut questions = clarify.into_iter();
+            if let Some(payload) = questions.next() {
                 result["pending_clarify"] = payload;
+            }
+            for payload in questions {
+                self.emit(&s, "clarify.request", payload);
             }
             // A reloaded client has no replay watermark, so the approval card
             // it is waiting on goes out again. Clients dedupe on request_id.
-            if let Some(payload) = approval {
+            for payload in approval {
                 self.emit(&s, "approval.request", payload);
             }
             return Ok(result);
@@ -5679,7 +5694,15 @@ impl Runtime {
                 return Ok(None);
             }
             // The card sits under the message whose tool asked, live and in history.
-            payload = with_fields(payload, &state.identity.fragment_fields());
+            if let Some(call) = &call {
+                // The bot may already be working on a later fragment.
+                if call.dialog_cancelled.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                payload = with_fields(payload, &call.fragment);
+            } else {
+                payload = with_fields(payload, &state.identity.fragment_fields());
+            }
             state.native_approvals.insert(id.clone(), sender);
             let mut pending =
                 json!({"kind":"approval","method":"native","approval_payload":payload});
@@ -6890,6 +6913,26 @@ impl Runtime {
                     _ => Err(Error::new(4202, "unknown memory action")),
                 }
             }
+            "hexbot_finish_cards" => {
+                // Seal the set of accepted answers before waiting for saves.
+                // The last dialog response reaches Pi before this one does.
+                let going = {
+                    let _gate = s.event_gate.lock().unwrap();
+                    let mut state = s.state.lock().unwrap();
+                    for (id, flag) in &state.tool_dialog_cancelled {
+                        if !state.finishing.contains(id) {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                    let going = state.finishing.iter().cloned().collect::<Vec<_>>();
+                    let cards = std::mem::take(&mut state.pending);
+                    drop(state);
+                    self.expired(s, cards);
+                    going
+                };
+                Self::wait_for_finishing(s, &going).await;
+                Ok(json!({}))
+            }
             "hexbot_turn_limit" => {
                 s.state.lock().unwrap().error = Some(format!(
                     "Configured turn limit ({}) reached. Send another message to continue.",
@@ -7308,6 +7351,15 @@ impl Runtime {
             if superseded && state.error.as_deref() == Some("The turn was interrupted") {
                 state.error = None;
             }
+            // A terminal model error can now end a turn with a Vault
+            // request still in flight. Release its waiter and prevent a
+            // delayed lookup from posting a card in the next turn.
+            state
+                .native_approvals
+                .retain(|id, _| mail_tool::is_sending(&s.id, id));
+            for flag in state.tool_dialog_cancelled.values() {
+                flag.store(true, Ordering::Release);
+            }
             let last_provider = state.last_provider.take();
             let last_model = state.last_model.take();
             let completed_tool = state.completed_tool;
@@ -7628,9 +7680,16 @@ impl Runtime {
                                 .then(|| Self::configured_model(s))
                                 .flatten()
                             });
-                        {
+                        let card_open = {
                             let mut state = s.state.lock().unwrap();
-                            state.output = body.clone();
+                            // The clients keep interim progress as its own message.
+                            // Stop may end the turn before there is a final reply.
+                            let card_open = !state.card_completions.is_empty();
+                            if card_open {
+                                state.output.clear();
+                            } else {
+                                state.output.clone_from(&body);
+                            }
                             if resolved_provider.is_some() {
                                 state.last_provider = resolved_provider;
                                 state.last_model = resolved_model;
@@ -7656,11 +7715,13 @@ impl Runtime {
                                     state.error = Some("The turn was interrupted".into());
                                 }
                             }
-                        }
-                        if message["content"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|b| b["type"] == "toolCall"))
-                            && !body.is_empty()
+                            card_open
+                        };
+                        if !body.is_empty()
+                            && (message["content"]
+                                .as_array()
+                                .is_some_and(|a| a.iter().any(|b| b["type"] == "toolCall"))
+                                || card_open)
                         {
                             self.emit(
                                 s,
@@ -7670,6 +7731,27 @@ impl Runtime {
                                     &observed.fields,
                                 ),
                             );
+                        }
+                    }
+                    "custom" if message["customType"] == "hexbot_card_reply" => {
+                        self.persist_message(s, message, None, None);
+                        let details = &message["details"];
+                        let failed = details["isError"] == true;
+                        let card = required(details, "cardId")?;
+                        let completion = {
+                            let mut state = s.state.lock().unwrap();
+                            state.completed_tool |= !failed && details["cancelled"] != true;
+                            state.card_completions.remove(card)
+                        };
+                        if let Some(mut payload) = completion {
+                            let text = &details["text"];
+                            payload["result_text"] = text.clone();
+                            payload["result"] = if failed {
+                                json!({"error":text})
+                            } else {
+                                json!({"content":[{"type":"text","text":text}]})
+                            };
+                            self.emit(s, "tool.complete", payload);
                         }
                     }
                     // Heartbeat messages entered the chat's context (heartbeat.rs).
@@ -8210,6 +8292,8 @@ impl Runtime {
             "tool_execution_end" => {
                 let text = store::text(&event["result"]["content"]);
                 let failed = event["isError"] == true || event["result"]["isError"] == true;
+                let card =
+                    store::pending_card(event["toolName"].as_str().unwrap_or(""), &event["result"]);
                 let mut result = event["result"].clone();
                 if failed {
                     if !result.is_object() {
@@ -8230,7 +8314,8 @@ impl Runtime {
                     left_computer,
                 ) = {
                     let mut state = s.state.lock().unwrap();
-                    state.completed_tool |= !failed;
+                    // A pending receipt is not a completed task.
+                    state.completed_tool |= !failed && card.is_none();
                     let id = event["toolCallId"].as_str().unwrap_or("");
                     let parent_tool_call_id = event["parentToolCallId"]
                         .as_str()
@@ -8680,11 +8765,16 @@ impl Runtime {
                 if let Some(pocc) = parent_occurrence_id {
                     complete_payload["parent_occurrence_id"] = json!(pocc);
                 }
-                self.emit(
-                    s,
-                    "tool.complete",
-                    with_fields(complete_payload, &observed.fields),
-                );
+                let payload = with_fields(complete_payload, &observed.fields);
+                if let Some(card) = card {
+                    s.state
+                        .lock()
+                        .unwrap()
+                        .card_completions
+                        .insert(card.to_owned(), payload);
+                } else {
+                    self.emit(s, "tool.complete", payload);
+                }
                 if left_computer {
                     self.events
                         .emit(&s.owner, None, "hexbot.bots.changed", json!({"name":s.bot}));
@@ -8784,7 +8874,10 @@ impl Runtime {
                         return Ok(());
                     }
                     tasks.spawn(async move {
-                        let result = if let Some(file_event) = file_event {
+                        let result = if request["name"] == "hexbot_resume_cards" {
+                            // Stop rejects new work before it drains accepted saves.
+                            Ok(json!(!source.state.lock().unwrap().dialogs_cancelled()))
+                        } else if let Some(file_event) = file_event {
                             runtime.pi_file(&source, &file_event, &request["args"])
                         } else {
                             // A card the tool shows names its call, as history does.
@@ -8792,6 +8885,7 @@ impl Runtime {
                                 .scope(
                                     ToolCall {
                                         id: request["id"].as_str().map(str::to_owned),
+                                        fragment: observed.fields,
                                         dialog: id.clone(),
                                         dialog_cancelled,
                                         stop_epoch,
@@ -8808,10 +8902,21 @@ impl Runtime {
                                 )
                                 .await
                         };
-                        let response = match result {
+                        let mut response = match result {
                             Ok(result) => json!({"result":result}),
                             Err(error) => json!({"error":error.message}),
                         };
+                        if request["card"] == true {
+                            let state = source.state.lock().unwrap();
+                            if state.dialogs_cancelled() {
+                                // Dropping the waiter on Stop looks like a refusal.
+                                // Only an already accepted save has a real outcome.
+                                if !state.finishing.contains(&id) {
+                                    response = json!({});
+                                }
+                                response["stopped"] = json!(true);
+                            }
+                        }
                         if let Err(error) = source
                             .process
                             .respond_extension(&id, json!({"value":response.to_string()}), DEADLINE)
@@ -9264,7 +9369,7 @@ fn base_tools() -> Vec<Value> {
     ]
 }
 
-const CLARIFY_DESCRIPTION: &str = "Ask one question or a batch of questions and wait for the answer. A question for the user shows them a card and notifies them, so ask them only what they alone can answer. When another bot messaged you, or you are in a room, set `to` to a bot's @handle to ask that bot instead: the user is not notified.";
+const CLARIFY_DESCRIPTION: &str = "Ask one question or a batch of questions. The answer arrives later. Continue independent work while you wait. A question for the user shows them a card and notifies them, so ask them only what they alone can answer. When another bot messaged you, or you are in a room, set `to` to a bot's @handle to ask that bot instead: the user is not notified.";
 
 /// Largest visual the tool takes, in bytes of HTML.
 const SHOW_HTML_MAX: usize = 512 * 1024;

@@ -813,11 +813,12 @@ const stopSteps = <T extends Message>(messages: T[], status: ToolCallStatus): T[
  * progress so the bot's next words start a new one under the card. The
  * closed bubble's text is remembered for `messageComplete`.
  */
-function closeForCard(transcript: Transcript): Transcript {
+function closeForCard(transcript: Transcript, source?: string): Transcript {
   const currentId = transcript.streamingMessageId
   const current = currentId ? transcript.messages.find(item => item.id === currentId) : undefined
 
-  if (!current) {
+  // A Vault lookup may finish after a newer message has started streaming.
+  if (!current || (source && current.textId && current.textId !== source)) {
     return transcript
   }
 
@@ -2265,7 +2266,10 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
         added = true
 
-        return { ...closeForCard(transcript), approvals: [...transcript.approvals, approval] }
+        return {
+          ...closeForCard(transcript, payload.message_id),
+          approvals: [...transcript.approvals, approval]
+        }
       })
 
       const transcript = get().bySession[sessionId]

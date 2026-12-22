@@ -154,8 +154,10 @@ const model = createServer(async (req, res) => {
       ? 'The mobile room is working. @user your team is ready.'
       : /native|Hello from/i.test(prompt)
         ? 'Your native message reached the daemon and Pi.'
-        : prompt.includes('Ask two questions')
+        : /^Question \d+ answered: /.test(prompt)
           ? 'Questions answered on mobile.'
+          : prompt.includes('Ask two questions')
+            ? 'I have prepared the outline.'
           : prompt.includes('Show a visual')
             ? 'The mobile visual is ready.'
             : prompt.startsWith('Read the other app attachment')
@@ -165,8 +167,10 @@ const model = createServer(async (req, res) => {
                 ? 'The mobile attachment reached Pi.'
                 : prompt.includes('Ask for approval')
                   ? 'The mobile approval reached Pi.'
-                  : prompt.includes('Sign in to the school site')
+                  : /^Vault request \d+ answered: /.test(prompt)
                     ? 'The school sign-in is saved.'
+                  : prompt.includes('Sign in to the school site')
+                    ? 'I have found the school site.'
                   : prompt.includes('Draft an email to Ana')
                     ? 'Sent. Ana has your reply.'
                   : prompt.includes('Set up X search')
@@ -586,6 +590,7 @@ try {
   await page.getByTestId('chat-send').click()
   await expect(page.getByTestId('question-choice-Morning')).toBeVisible({ timeout: 30000 })
   await page.getByTestId('question-sheet-close').click()
+  await expect(message('I have prepared the outline.', { exact: true })).toBeVisible()
   const answerFile = page.waitForEvent('filechooser')
   // The + includes screenshots and the bot’s tools alongside files and photos.
   await page.getByTestId('chat-attach').click()
@@ -618,7 +623,8 @@ try {
   const answerRequest = modelRequests.at(-1)
   assert.match(JSON.stringify(answerRequest.messages), /Morning/)
   // Multiple choices reach the bot as a JSON array, as from the web.
-  const answers = JSON.parse(answerRequest.messages.findLast(m => m.role === 'tool').content)
+  const reply = textOf(answerRequest.messages.at(-1).content)
+  const answers = JSON.parse(reply.replace(/^Question \d+ answered: /, ''))
   assert.deepEqual(JSON.parse(answers.topics), ['One', 'Two'])
   assert.doesNotMatch(JSON.stringify(answerRequest.messages), /answer-notes\.txt/)
   await expect(page.getByText('answer-notes.txt', { exact: true })).toBeVisible()

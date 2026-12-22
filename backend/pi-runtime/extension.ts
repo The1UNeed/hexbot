@@ -195,13 +195,123 @@ export default function hexbot(pi: any) {
   let iterations = 0;
   let limitReached = false;
   const maxTurns = Number(config.maxTurns);
+  // Pi needs a result for every tool before it can do more work. Leave the
+  // dialog open and append its answer after a complete batch of tool results.
+  // Only the daemon's safe Vault result crosses this bridge, never form data.
+  type Card = {key: string, label: string, question: boolean, stopped?: boolean, reply?: {text: string, isError: boolean}};
+  const cards = new Map<string, Card>();
+  const stopInProgress = () => [...cards.values()].some(card => card.stopped);
+  let cardNumber = 0;
+  let dialogs = new AbortController();
+  let wakeForCard: (() => void) | undefined;
+  async function readCard(ctx: any, title: string, card: Card) {
+    const {signal} = dialogs;
+    try {
+      const raw = await ctx.ui.input(title, undefined, {signal});
+      if (raw === undefined) {
+        // Stop cancels dialogs before Pi receives the abort.
+        card.stopped = true;
+      } else if (card.question) {
+        card.reply = {text: raw, isError: false};
+      } else {
+        const {result, error, stopped} = JSON.parse(raw);
+        card.stopped = stopped;
+        if (stopped && result === undefined && !error) return;
+        card.reply = {text: error ?? JSON.stringify(result), isError: !!error};
+      }
+    } catch {
+      card.reply = {text: 'Could not read the card response.', isError: true};
+    } finally {
+      // Stop sends accepted saves one by one, then aborts Pi. Only the
+      // abort can wake a parked turn once that drain has started.
+      if (!signal.aborted && !card.stopped) wakeForCard?.();
+    }
+  }
+  function askOnCard(ctx: any, name: string, args: any, id: string) {
+    const question = name === 'clarify';
+    const key = JSON.stringify([name, args]);
+    const existing = [...cards.values()].find(card => card.key === key);
+    if (existing) throw new Error(`${existing.label} is already pending. Do not ask again.`);
+    const cardId = randomUUID();
+    const label = `${question ? 'Question' : 'Vault request'} ${++cardNumber}`;
+    const card: Card = {key, label, question};
+    cards.set(cardId, card);
+    const title = question ? '__HEXBOT_CLARIFY__' + JSON.stringify(args)
+      : '__HEXBOT_TOOL__' + JSON.stringify({name, args, id, card: true});
+    void readCard(ctx, title, card);
+    const text = `${label} pending. Continue independent work now. Do not assume an answer, repeat the request or poll. When blocked, end your response. Hexbot will resume you with the result.`;
+    return {content: [{type: 'text', text}], details: {hexbotCard: cardId, label}};
+  }
+  function sendCardReply(cardId: string, card: Pick<Card, 'label' | 'question' | 'reply'>) {
+    // Preserve the cancelled-question result the apps use for expired cards.
+    const reply = card.reply ?? {cancelled: true, isError: !card.question,
+      text: card.question ? 'The question was cancelled.' : 'The Vault request was cancelled.'};
+    const status = !card.reply ? 'cancelled' : reply.isError ? 'failed' : 'answered';
+    pi.sendMessage({customType: 'hexbot_card_reply', display: false,
+      content: `${card.label} ${status}: ${reply.text}`, details: {cardId, ...reply}}, {triggerTurn: false});
+  }
+  // A crashed Pi cannot finish its dialogs. Close only unmatched receipts
+  // on the branch we actually resumed, before the next model request.
+  let resumed = false;
+  function closeInterruptedCards(ctx: any) {
+    if (resumed) return;
+    resumed = true;
+    const pending = new Map<string, Pick<Card, 'label' | 'question'>>();
+    for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+      const message = entry.message;
+      if (message?.role === 'toolResult' && message.details?.hexbotCard) {
+        pending.set(message.details.hexbotCard, {label: message.details.label, question: message.toolName === 'clarify'});
+      } else if (entry.customType === 'hexbot_card_reply') {
+        pending.delete(entry.details.cardId);
+      }
+    }
+    for (const [id, card] of pending) sendCardReply(id, card);
+  }
   pi.on('turn_end', async (event: any, ctx: any) => {
     lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
     iterations++;
-    if (Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns && event.message?.stopReason === 'toolUse') {
+    const signal = ctx.signal;
+    const active = event.outcome === 'completed';
+    // A reply with no more work parks here without spending tokens. The
+    // first answer wakes it, even if another card is still outstanding.
+    const waiting = () => !event.toolResults.length && !ctx.hasPendingMessages()
+      && ![...cards.values()].some(card => card.reply);
+    // An answer can arrive in the same batch as Stop. Recheck before
+    // continuing so the daemon can finish all accepted saves and abort.
+    while (cards.size && active && !signal?.aborted && (stopInProgress() || waiting())) {
+      await new Promise<void>(resolve => {
+        wakeForCard = resolve;
+        signal?.addEventListener('abort', resolve, {once:true});
+      });
+      signal?.removeEventListener('abort', wakeForCard);
+      wakeForCard = undefined;
+    }
+    // Stop may be waiting for a Vault write before it can abort Pi. An
+    // earlier question answer must not start a request during that wait.
+    if (active && signal && !signal.aborted && [...cards.values()].some(card => !card.question && !card.reply)) {
+      const resume = await bridge(ctx, 'hexbot_resume_cards').catch(error => {
+        if (!error.interrupted) throw error;
+        return false;
+      });
+      if ((!resume || stopInProgress()) && !signal.aborted) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', resolve, {once:true}));
+      }
+    }
+    const answered = [...cards.values()].some(card => card.reply);
+    if (!signal?.aborted && Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns
+      && (event.message?.stopReason === 'toolUse' || (active && answered))) {
       limitReached = true;
       await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_turn_limit', args: {limit: maxTurns}}));
       ctx.abort();
+      return;
+    }
+    for (const [id, card] of cards) {
+      if (!card.reply) continue;
+      cards.delete(id);
+      sendCardReply(id, card);
+    }
+    if (answered && active && !signal?.aborted) {
+      return {continue: true};
     }
   });
   const bridge = async (ctx: any, name: string, args: any = {}) => {
@@ -780,7 +890,11 @@ export default function hexbot(pi: any) {
     compactSignal = event.signal;
   });
   pi.on('input', async (event: any, ctx: any) => {
-    if (event.streamingBehavior) return;
+    if (event.streamingBehavior) {
+      // Give Pi time to enqueue the input before leaving the turn boundary.
+      setImmediate(() => { if (ctx.hasPendingMessages()) wakeForCard?.(); });
+      return;
+    }
     stopped = false;
     if ((ctx.getContextUsage()?.tokens ?? 0) < COLD_CHAT_TOKENS) return;
     try {
@@ -811,6 +925,7 @@ export default function hexbot(pi: any) {
     } catch (error: any) {
       if (!error?.interrupted) ctx.ui.notify(`Could not load this bot's latest settings, so this message uses the previous ones.\n${error?.message ?? error}`, 'warning');
     }
+    closeInterruptedCards(ctx);
     fallbackUsed = false; recovered = false; lastError = undefined; iterations = 0; limitReached = false;
 
     if (pendingPrompt !== undefined) {
@@ -878,7 +993,19 @@ export default function hexbot(pi: any) {
       pi.appendEntry('hexbot_recall', {entryId: id});
     },
   });
-  pi.on('agent_settled', () => { requested = false; });
+  pi.on('agent_settled', async (event: any, ctx: any) => {
+    requested = false;
+    if (!cards.size) return;
+    // Stop can skip both the turn and retry boundaries. It already drains
+    // accepted saves. A failure or Pi's own turn limit still needs to.
+    if ((!event.aborted || limitReached) && !stopInProgress()) {
+      try { await bridge(ctx, 'hexbot_finish_cards'); } catch {}
+    }
+    for (const [id, card] of cards) sendCardReply(id, card);
+    dialogs.abort();
+    dialogs = new AbortController();
+    cards.clear();
+  });
   // A run whose model request failed, after Pi's own retries for transient
   // errors, carries on once with the same model, which keeps its cache, and
   // then once with the fallback model. Pi leaves the failed reply out of the
@@ -929,10 +1056,12 @@ export default function hexbot(pi: any) {
             if (result.error) throw new Error(result.error);
             if (result.result?.person !== true) return { content: [{ type: 'text', text: String(result.result?.text ?? '') }], details: result.result ?? {} };
           }
-          const answer = await ctx.ui.input('__HEXBOT_CLARIFY__' + JSON.stringify(args));
-          return { content: [{ type: 'text', text: answer ?? 'The question was cancelled.' }], details: {} };
+          return askOnCard(ctx, tool.name, args, id);
         }
         let name = tool.name;
+        if ((name === 'hexbot_vault' || name === 'hexbot_passwords') && args.action === 'ask' && interactive()) {
+          return askOnCard(ctx, name, args, id);
+        }
         if (name === 'hexbot_connector_write') {
           const allowed = allowedCalls.get(id);
           allowedCalls.delete(id);
