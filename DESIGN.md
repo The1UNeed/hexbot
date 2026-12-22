@@ -447,7 +447,16 @@ the same on both apps.
   bot and per room. On the daemon computer, chats and rooms can write
   ordinary files outside the workspace and use the network in all modes.
   Check local commands for dangerous operations before running them.
-  Auto has a model review flagged steps and asks on risk or uncertainty.
+  In Auto the sandbox contains ordinary commands and inline code, so they run
+  at once. A model reviews flagged commands, uploads, anything that reaches
+  outside the workspace, and, once a step was stopped, every later command
+  on the daemon computer in that turn. A reviewed step runs, goes back to the bot with the reason, or
+  asks the owner. Auto asks only about a consequence the owner has not
+  agreed to, an Ask first rule, a step it would block after three others in
+  the turn, or a step no review could judge. What the owner asked for covers
+  the ordinary steps to it, and signing in with a saved key where it
+  belongs. It never covers losing data, reaching other services or going
+  public.
   Manual asks the owner directly. Bypass skips ordinary checks and removes
   the OS sandbox. All modes block recognized catastrophic commands and ask
   before file tools change agent instructions. Command detection and model

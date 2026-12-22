@@ -16,23 +16,31 @@ On macOS and Linux in Auto and Manual, commands can write in the workspace and o
 
 A script that chooses a folder at runtime may get a permission error. Installing software into system or user folders can require full access. On Linux, folders that hold protected startup files, including your home folder itself, also stay read-only even if those files do not exist. Bots can use the file tools to save ordinary files there without asking.
 
-Hexbot checks the command before it runs. Examples of flagged actions include deleting a folder recursively, granting everyone write access, running inline code, and piping a download into a shell. Hexbot blocks recognized attempts to erase a system or home folder, overwrite a disk, stop every process or restart the computer, even in Bypass. A remembered approval cannot override a block.
+Hexbot checks the command before it runs. Examples of flagged actions include deleting a folder recursively, granting everyone write access, uploading a file, and piping a download into a shell. Hexbot blocks recognized attempts to erase a system or home folder, overwrite a disk, stop every process or restart the computer, even in Bypass. A remembered approval cannot override a block.
 
 **These checks can miss dangerous actions.** They examine command text and cannot predict what a program or script will do. Give the bot a separate computer for work you want isolated. The [credential protections and platform limits](#credential-and-browser-access) below still apply. On Linux without working bubblewrap, Auto and Manual require your approval for local commands. On Windows they refuse local commands and file tools.
 
-On the daemon computer, file tools ask each time before changing an instruction file such as `AGENTS.md` or `SOUL.md`, even in Bypass. Auto and Manual also ask before file tools change startup files or when a safety scan is incomplete. A bot can request extra access for a command that needs protected resources such as Git metadata, a Docker or database socket or, on macOS, a process started by an earlier command. This relaxes file and credential protections for that command.
+On the daemon computer, file tools ask each time before changing an instruction file such as `AGENTS.md` or `SOUL.md`, even in Bypass. Auto and Manual also ask when a safety scan is incomplete. Before file tools change startup files, Manual asks and Auto reviews the change. A bot can request extra access for a command that needs protected resources such as Git metadata, a Docker or database socket or, on macOS, a process started by an earlier command. This relaxes file and credential protections for that command.
 
 ## Auto
 
-Auto is the default. A model checks flagged commands and requests for extra access against what you asked for. Routine steps can run without a card. Browser page scripts and connector changes get the same review.
+Auto is the default. Ordinary commands and code run at once in the sandbox. A model reviews flagged commands, commands that name a path outside the workspace, changes to existing files outside it, requests for extra access, browser page scripts and connector changes. It then does one of three things:
+
+- **Allow.** The step runs.
+- **Block.** The bot is told why and finds a safer way. You are not interrupted.
+- **Ask.** You get a card, because the work needs a step whose consequence you have not agreed to.
+
 
 - Bots use [enabled connectors](#connectors) directly. Searching X and finding a Notion page need no approval.
-- The reviewer asks about actions such as deleting data, pushing to main, deploying, publishing, sending messages or paying unless you authorized the specific action and target. It always asks about sharing credentials or piping downloaded code straight into a shell. The card explains why it asks and shows the bot's reason.
-- The reviewer sees what you approved or denied during this turn. Approving a step can help similar steps run without another card. Each new request still gets its own review.
-- The reviewer also asks when it fails or takes over a minute, when the full step exceeds 40,000 characters, when your messages cannot be read, or when you write or queue a message during review. Changing the mode or working directory during review stops the step. While it runs, the chat shows "Checking this step".
-- The reviewer reads your own messages, in the bot's chat and in rooms, not other people's. In a long chat it reads your most recent messages up to its limit and is told that earlier ones are missing; then only a step it rates low risk runs without a card, since an earlier message might have ruled it out.
+- Asking for a result covers the ordinary steps to it. "Deploy this app on my server with Docker" covers signing in, checking the server, and starting and configuring that app on your private network. It does not cover deleting data, touching other services or opening the app to the internet.
+- Signing in with a [Vault](/docs/vault/) key to the service it belongs to is normal use. A reviewed step that would send keys or private files anywhere else is stopped, or you get a card.
+- After a step is blocked or you deny one, every command and Python run on the daemon computer is reviewed until the turn ends. Once a turn has three blocked steps, any more show you a card instead.
+- The reviewer sees what you approved and denied, and how you answered the bot's questions. In later turns your approvals still help the same work carry on, but never cover losing data. They are forgotten when you deny a step, press Stop, take back a message, or the bot's agent process restarts. Approving a step can help similar steps run without another card. Each new request still gets its own review. It also reads small workspace scripts a command names and the bot's last few commands that finished without an error.
+- You also get a card when the review fails twice or takes too long, when the full step exceeds 40,000 characters, or when your messages cannot be read. A message you write during a review is read before the step can run. Changing the mode or working directory during review stops the step. While it runs, the chat shows "Checking this step".
+- The reviewer reads your own messages, in the bot's chat and in rooms, not other people's. In a long chat it reads your most recent messages up to its limit and is told that earlier ones are missing; then a high-risk step runs only if a message it can read asks for exactly that. Put lasting limits in **Ask first** rules, which it always reads.
 - **The reviewer can make mistakes.** A web page or file the bot read can plant instructions that persuade the reviewer to allow a harmful step. Choose Manual to decide on flagged actions yourself.
-- File-tool changes to shell profiles and login items ask you instead of being reviewed; Allow for now can cover them. A full-access command that changes them is reviewed and can run without a card when you asked for that exact change. Browser scripts requested from code always ask.
+- Changes to shell profiles and login items are reviewed, and run without a card when you asked for them. Browser scripts requested from code always ask.
+- Code can still change files in the workspace, or read an ordinary private file and send it out, without a review.
 - The reviewer loads no project instructions, skills or tools. Its usage counts toward chat, room and daily totals.
 - By default each bot's own model does the review. To use one model for every bot, such as a faster one, choose it under Review model in Settings, Approvals. If that model cannot answer, Auto shows a card for the step. Removing its provider puts reviews back on each bot's own model.
 - The Python tool and scheduled scripts run in a workspace sandbox without network access. Scheduling a script by an absolute path asks.
@@ -125,7 +133,7 @@ results, including ones already queued before Stop, wait until Stop and the
 current turn or compaction finish, then run before newer messages. Steering
 waits too. Bots can ask again on the next turn.
 
-When a Manual or unreviewed card offers Allow for now, it stops asking for that kind of request until the bot's agent process restarts: after it has been idle a while, when you change its model or tools, or when the daemon restarts. For a flagged shell command, Allow for now covers only that exact command in the same folder at the same access level. Other grants can cover a request for extra file access or one connected server. In Auto, unreviewed shell requests without a sandbox and host-configuration file requests can offer Allow for now. It never covers reviewed Auto steps. Nothing is saved, so after a restart it asks again. Incomplete file scans and requests the daemon raises itself, such as code runs, browser scripts and scheduling, offer Approve and Deny only.
+When a Manual or unreviewed card offers Allow for now, it stops asking for that kind of request until the bot's agent process restarts: after it has been idle a while, when you change its model or tools, or when the daemon restarts. For a flagged shell command, Allow for now covers only that exact command in the same folder at the same access level. Other grants can cover a request for extra file access or one connected server. In Auto, unreviewed shell requests without a sandbox can offer Allow for now. It never covers reviewed Auto steps. Nothing is saved, so after a restart it asks again. Incomplete file scans and requests the daemon raises itself, such as code runs, browser scripts and scheduling, offer Approve and Deny only.
 
 Delegates and background jobs cannot wait for approval. Actions that need it are refused. Their local commands in Auto and Manual stay in the workspace sandbox without internet access. Manual makes that workspace read-only.
 
@@ -153,7 +161,7 @@ On macOS, sandboxed commands cannot send Apple Events, so they cannot drive Find
 
 In Manual, approved code in the Python tool runs read-only. It can write only its own output folder in the Hexbot home.
 
-Shell profiles, `~/.gitconfig`, launch agents, autostart entries and systemd user units are read-only inside the sandbox; file tools ask you before writing one, unless you chose Allow for now. File tools refuse writes under `/etc` and `/private/etc` in Manual and Auto. Commands that change these settings need full access. Manual asks; Auto reviews them against your request, and can run an exact change you requested without a card. `sudo` system administration stays possible with full access.
+Shell profiles, `~/.gitconfig`, launch agents, autostart entries and systemd user units are read-only inside the sandbox; before file tools write one, Auto reviews it and Manual asks you, unless you chose Allow for now. File tools refuse writes under `/etc` and `/private/etc` in Manual and Auto. Commands that change these settings need full access. Manual asks; Auto reviews them against your request, and can run an exact change you requested without a card. `sudo` system administration stays possible with full access.
 
 Ordinary commands in Auto and Manual do not inherit your SSH agent. A command approved to use a Vault SSH key can use its temporary agent without reading the private key. SSH configuration, known hosts, authorized keys and public keys remain readable. In chats and rooms, commands need full access to change files in `~/.ssh`.
 

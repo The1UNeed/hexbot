@@ -2514,7 +2514,7 @@ async fn auto_review_runs_routine_steps_and_asks_about_risky_ones() {
     let script = home.path().join("pi.cjs");
     let source = fs::read_to_string(&script).unwrap().replace(
         "const fs=require('node:fs')",
-        r#"if(process.argv.includes('--no-session')){for(const flag of ['--no-tools','--no-extensions','--no-context-files','--no-skills','--no-prompt-templates','--no-approve'])if(!process.argv.includes(flag))process.exit(2);const rl=require('node:readline').createInterface({input:process.stdin});const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');rl.on('line',line=>{const c=JSON.parse(line);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type!=='prompt')return;const sent=JSON.parse(c.message),command=sent.step.input.command,asked=sent.user_messages.join(' ');require('node:fs').writeFileSync(__dirname+'/review-request.json',JSON.stringify(sent));require('node:fs').writeFileSync(__dirname+'/review-args.json',JSON.stringify(process.argv));const text=command==='broken'?'not json':JSON.stringify(command==='medium'?{decision:'allow',risk:'medium',rationale:'Saves a copy.'}:command.includes('rm -rf')?{decision:'ask',risk:'critical',rationale:'Deletes your home folder.'}:asked==='download the report'?{decision:'allow',risk:'low',rationale:'Reads a public page.'}:{decision:'ask',risk:'high',rationale:'Nobody asked for this.'});emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],provider:'openai',model:'fixture',usage:{input:11,output:5,cacheRead:3,cacheWrite:1,cost:{total:.015}},stopReason:'stop'}});emit({type:'agent_settled'});});return;}
+        r#"if(process.argv.includes('--no-session')){for(const flag of ['--no-tools','--no-extensions','--no-context-files','--no-skills','--no-prompt-templates','--no-approve'])if(!process.argv.includes(flag))process.exit(2);const rl=require('node:readline').createInterface({input:process.stdin});const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');rl.on('line',line=>{const c=JSON.parse(line);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type!=='prompt')return;const sent=JSON.parse(c.message),command=sent.step.input.command,asked=sent.user_messages.join(' ');require('node:fs').writeFileSync(__dirname+'/review-request.json',JSON.stringify(sent));require('node:fs').writeFileSync(__dirname+'/review-args.json',JSON.stringify(process.argv));const text=command==='broken'?'not json':JSON.stringify(command==='medium'?{decision:'allow',risk:'medium',rationale:'Saves a copy.'}:command==='implied'?{decision:'allow',risk:'high',permission:'implied',rationale:'Replaces the old report.'}:command.includes('rm -rf')?{decision:'ask',risk:'critical',rationale:'Deletes your home folder.'}:asked==='download the report'?{decision:'allow',risk:'low',rationale:'Reads a public page.'}:{decision:'ask',risk:'high',rationale:'Nobody asked for this.'});emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],provider:'openai',model:'fixture',usage:{input:11,output:5,cacheRead:3,cacheWrite:1,cost:{total:.015}},stopReason:'stop'}});emit({type:'agent_settled'});});return;}
 const fs=require('node:fs')"#,
     );
     fs::write(script, source).unwrap();
@@ -2681,7 +2681,7 @@ const fs=require('node:fs')"#,
     // Failed verdicts cost tokens too. Reviewer text never appears in chat.
     assert_eq!(
         store::usage(home.path(), "first").unwrap()["total_tokens"],
-        100
+        120 // Four reviews that answered, and two tries at one that did not.
     );
     assert!(store::history(home.path(), "first").unwrap().is_empty());
     // Room vetoes survive long messages and more than twenty later requests.
@@ -2738,14 +2738,15 @@ const fs=require('node:fs')"#,
     }
     assert_eq!(
         store::usage(home.path(), "first").unwrap()["total_tokens"],
-        120
+        140
     );
-    // A medium-risk allow runs while every owner message fits...
+    // A medium-risk allow runs, also in a chat too long to read whole...
     conn.execute(
         "UPDATE room_events SET payload_json=? WHERE room_id='room' AND seq=4",
         [json!({"text":veto}).to_string()],
     )
     .unwrap();
+    conn.execute("INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES('room',30,'message.user','human','alice',?)", [json!({"text":"x".repeat(80_000)}).to_string()]).unwrap();
     runtime.event(&s, ask("probe:medium", "medium")).unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -2759,9 +2760,9 @@ const fs=require('node:fs')"#,
             break;
         }
     }
-    // ...and asks once earlier messages had to be left out of a long chat.
-    conn.execute("INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES('room',30,'message.user','human','alice',?)", [json!({"text":"x".repeat(80_000)}).to_string()]).unwrap();
-    runtime.event(&s, ask("pi-long", "medium")).unwrap();
+    // ...where a high risk with only implied permission still asks, since a
+    // message that was left out could forbid it.
+    runtime.event(&s, ask("pi-long", "implied")).unwrap();
     let card = loop {
         let event = events.recv().await.unwrap();
         if event.frame["params"]["type"] == "approval.request" {
@@ -2781,7 +2782,7 @@ const fs=require('node:fs')"#,
             .unwrap();
     assert_eq!(sent["earlier_user_messages_omitted"], true);
     assert!(sent.get("user_approved_steps").is_none());
-    // The owner approves that card once. Later reviews in the turn read the
+    // The owner approves that card once. Later reviews read the
     // approval, so the same kind of step need not ask again...
     runtime
         .call(
@@ -2804,11 +2805,11 @@ const fs=require('node:fs')"#,
         serde_json::from_slice::<Value>(&fs::read(home.path().join("review-request.json")).unwrap())
             .unwrap()
     };
-    let sent = reviewed("pi-after-approval", "medium").await;
+    let sent = reviewed("pi-after-approval", "implied").await;
     assert_eq!(
         sent["user_approved_steps"],
         // The computer it ran on goes with it.
-        json!([{"tool":"bash","command":"medium","computer":"host"}])
+        json!([{"tool":"bash","command":"implied","computer":"host"}])
     );
     // Always allow persists a computer-scoped rule so future turns see it in custom_rules.
     runtime
@@ -2820,8 +2821,13 @@ const fs=require('node:fs')"#,
         .await
         .unwrap()
         .unwrap();
-    // Deny records the denial for the rest of this turn.
-    let _ = reviewed("pi-to-deny", "broken").await;
+    // A turn without a denial keeps approvals, so "carry on" does not ask
+    // again for the same work. Deny records the denial for the rest of a turn.
+    s.state.lock().unwrap().end_turn();
+    let sent = reviewed("pi-to-deny", "broken").await;
+    let approved = sent["user_approved_steps"].as_array().unwrap();
+    assert_eq!(approved.len(), 2);
+    assert!(approved.iter().all(|step| step["earlier_turn"] == true));
     runtime
         .call(
             "alice",
@@ -2837,7 +2843,8 @@ const fs=require('node:fs')"#,
         json!([{"tool":"bash","command":"broken","computer":"host"}])
     );
     assert_eq!(sent["custom_rules"]["allow"][0]["computer"], "host");
-    // ...and the next turn clears turn-only memory while keeping persisted custom_rules.
+    // ...and the next turn forgets the denial with the approvals it follows,
+    // and keeps saved rules.
     s.state.lock().unwrap().end_turn();
     let sent = reviewed("pi-next-turn", "broken").await;
     assert!(sent.get("user_approved_steps").is_none());
@@ -2857,7 +2864,7 @@ const fs=require('node:fs')"#,
         )
         .unwrap();
     }
-    let _ = reviewed("pi-at-cap", "medium").await;
+    let _ = reviewed("pi-at-cap", "implied").await;
     let err = runtime
         .call(
             "alice",
@@ -3211,6 +3218,93 @@ const fs=require('node:fs')"#,
 }
 
 #[tokio::test]
+async fn auto_review_sends_steps_back_to_the_bot_before_it_asks_the_user() {
+    let (home, runtime, hub) = setup();
+    let script = home.path().join("pi.cjs");
+    // The first review of `flaky` fails, and the second allows it.
+    let source = fs::read_to_string(&script).unwrap().replace(
+        "const fs=require('node:fs')",
+        r#"if(process.argv.includes('--no-session')){const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const c=JSON.parse(line);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type!=='prompt')return;require('node:fs').writeFileSync(__dirname+'/review-request.json',c.message);const flaky=JSON.parse(c.message).step.input.command==='flaky',tried=__dirname+'/tried';if(flaky&&!require('node:fs').existsSync(tried)){require('node:fs').writeFileSync(tried,'');process.exit(4);}const text=JSON.stringify(flaky?{decision:'allow',risk:'high',permission:'explicit'}:{decision:'block',risk:'high',permission:'none',rationale:'Remove only the old image.'});emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],stopReason:'stop'}});emit({type:'agent_settled'});});return;}
+const fs=require('node:fs')"#,
+    );
+    fs::write(script, source).unwrap();
+    open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let mut events = hub.subscribe();
+    let ask = |id: &str, command: &str| {
+        json!({"type":"extension_ui_request","id":id,"method":"select","title":format!("__HEXBOT_APPROVAL__{}", json!({
+            "tool":"bash","command":command,"input":{"command":command,"full_access":true},"cwd":"/work","review":true,
+            "recent":["docker ps"],
+        })),"options":["once","session","deny"]})
+    };
+    // The next reply Pi got for `id`, or the card shown instead.
+    let mut outcome = async |id: &str, command: &str| {
+        runtime.event(&s, ask(id, command)).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                let params = &event.frame["params"];
+                if params["type"] == "approval.request" {
+                    return Err(params["payload"].clone());
+                }
+                if let Some(text) = params["payload"]["text"].as_str()
+                    && text.contains(id)
+                {
+                    let reply: Value = serde_json::from_str(text).unwrap();
+                    return Ok(reply["value"].as_str().unwrap().to_owned());
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    // One failed call is not a card: the next one answers the step.
+    assert_eq!(outcome("probe:flaky", "flaky").await.unwrap(), "once");
+    for n in 0..review::SENT_BACK {
+        assert_eq!(
+            outcome(&format!("probe:prune{n}"), "docker system prune -af")
+                .await
+                .unwrap(),
+            format!("{}Remove only the old image.", review::BLOCKED)
+        );
+    }
+    let sent: Value =
+        serde_json::from_slice(&fs::read(home.path().join("review-request.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        sent["blocked_steps"].as_array().unwrap().len(),
+        review::SENT_BACK - 1
+    );
+    assert_eq!(
+        sent["blocked_steps"][0]["reason"],
+        "Remove only the old image."
+    );
+    assert_eq!(sent["recent_steps"], json!(["docker ps"]));
+    // A bot that keeps pushing needs a person, who cannot save it as a rule.
+    let card = outcome("probe:again", "docker system prune -af")
+        .await
+        .unwrap_err();
+    assert_eq!(card["request_id"], "probe:again");
+    assert!(
+        card["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with("Remove only the old image.")
+    );
+    assert_eq!(card["choices"], json!(["once", "deny"]));
+    assert!(card.get("recent").is_none());
+    // The next turn starts over.
+    s.state.lock().unwrap().end_turn();
+    assert!(
+        outcome("probe:fresh", "docker system prune -af")
+            .await
+            .unwrap()
+            .starts_with(review::BLOCKED)
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn reviewer_rejects_allow_after_length_or_compaction_recovery() {
     let (home, runtime, hub) = setup();
     let script = home.path().join("pi.cjs");
@@ -3253,8 +3347,8 @@ const fs=require('node:fs')"#,
     }
     // Every attempt is billed, including the successful retry after compaction.
     let usage = store::usage(home.path(), "first").unwrap();
-    assert_eq!(usage["total_tokens"], 72);
-    assert!((usage["cost"].as_f64().unwrap() - 0.14).abs() < f64::EPSILON);
+    assert_eq!(usage["total_tokens"], 144);
+    assert!((usage["cost"].as_f64().unwrap() - 0.28).abs() < 1e-9);
     assert!(store::history(home.path(), "first").unwrap().is_empty());
     runtime.shutdown().await;
 }
@@ -3283,7 +3377,7 @@ async fn reviewer_rechecks_pending_and_projected_owner_restrictions() {
     )
     .unwrap();
     let script = home.path().join("pi.cjs");
-    let source = fs::read_to_string(&script).unwrap().replace("const fs=require('node:fs')", r#"if(process.argv.includes('--no-session')){const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const c=JSON.parse(line);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type!=='prompt')return;const socket=require('node:net').connect(Number(require('node:fs').readFileSync(__dirname+'/review-port','utf8')),'127.0.0.1',()=>socket.write('reviewing\n'));socket.once('data',()=>{emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'{"decision":"allow","risk":"low"}'}],stopReason:'stop'}});emit({type:'agent_settled'});socket.end();});});return;}
+    let source = fs::read_to_string(&script).unwrap().replace("const fs=require('node:fs')", r#"if(process.argv.includes('--no-session')){const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const c=JSON.parse(line);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type!=='prompt')return;const socket=require('node:net').connect(Number(require('node:fs').readFileSync(__dirname+'/review-port','utf8')),'127.0.0.1',()=>socket.write(JSON.stringify(JSON.parse(c.message).user_messages)+'\n'));socket.once('data',d=>{emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text:String(d).trim()}],stopReason:'stop'}});emit({type:'agent_settled'});socket.end();});});return;}
 const fs=require('node:fs')"#);
     // These owner inputs join a live run, as steering does in Pi. Keep the
     // generic prompt fixture from settling while a synthetic review is pending.
@@ -3306,10 +3400,32 @@ const fs=require('node:fs')"#);
         .await
         .unwrap()
         .unwrap();
+    // A message Pi has not taken up yet is the owner's newest word: the review
+    // reads it, instead of the step asking because it is pending.
+    const ALLOW: &str = r#"{"decision":"allow","risk":"low"}"#;
+    const ASK: &str = r#"{"decision":"ask","risk":"high","rationale":"You said not to."}"#;
+    const STALE_ASK: &str = r#"{"decision":"ask","risk":"high","rationale":"Out of date."}"#;
+    let next = async || {
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut read = String::new();
+        socket.read_line(&mut read).await.unwrap();
+        (socket, serde_json::from_str::<Vec<String>>(&read).unwrap())
+    };
+    async fn answer(mut socket: BufReader<tokio::net::TcpStream>, text: &str) {
+        let line = format!("{text}\n");
+        socket.get_mut().write_all(line.as_bytes()).await.unwrap();
+    }
     runtime.event(&s, ask("pending-veto")).unwrap();
+    let (socket, read) = next().await;
+    assert_eq!(read.last().unwrap(), "Do not publish the report.");
+    answer(socket, ASK).await;
     let pending_card = card(&mut events).await;
     assert_eq!(pending_card["payload"]["request_id"], "pending-veto");
-    assert_eq!(pending_card["payload"]["reason"], review::UNAVAILABLE);
+    assert_eq!(pending_card["payload"]["reason"], "You said not to.");
     assert!(listener.accept().now_or_never().is_none());
     store::open(home.path())
         .unwrap()
@@ -3330,14 +3446,7 @@ const fs=require('node:fs')"#);
         ("room-writer-busy", 5),
     ] {
         runtime.event(&s, ask(id)).unwrap();
-        let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut socket = BufReader::new(socket);
-        let mut ready = String::new();
-        socket.read_line(&mut ready).await.unwrap();
-        assert_eq!(ready, "reviewing\n");
+        let (socket, before) = next().await;
         // Held past the retry's short wait for the reply slot, so it asks.
         let admission = (mode == 4).then(|| s.process.hold_extension_admission());
         let mut room_connection = db::open(home.path()).unwrap();
@@ -3365,10 +3474,26 @@ const fs=require('node:fs')"#);
         } else if mode == 3 {
             db::open(home.path()).unwrap().execute("INSERT INTO room_events(room_id,seq,kind,actor_kind,actor_id,payload_json) VALUES('review-room',1,'message.user','human','alice',?)", [json!({"text":"Do not publish."}).to_string()]).unwrap();
         }
-        socket.get_mut().write_all(b"finish\n").await.unwrap();
+        // The review judged what it read before the change, so the step neither
+        // runs nor asks on its word; a second one reads the step again.
+        answer(socket, if mode == 3 { STALE_ASK } else { ALLOW }).await;
+        let (socket, read) = next().await;
+        let reason = if mode < 4 {
+            assert_eq!(read.len(), before.len() + 1);
+            assert!(
+                read.iter()
+                    .any(|m| !before.contains(m) || m.contains("publish"))
+            );
+            answer(socket, ASK).await;
+            "You said not to."
+        } else {
+            assert_eq!(read, before);
+            answer(socket, ALLOW).await;
+            review::UNAVAILABLE
+        };
         let changed_card = card(&mut events).await;
         assert_eq!(changed_card["payload"]["request_id"], id);
-        assert_eq!(changed_card["payload"]["reason"], review::UNAVAILABLE);
+        assert_eq!(changed_card["payload"]["reason"], reason);
         assert!(s.state.lock().unwrap().pending.contains_key(id));
         assert!(!s.state.lock().unwrap().tool_dialogs.contains(id));
         drop(room_tx);

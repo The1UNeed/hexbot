@@ -238,8 +238,15 @@ impl FileAccess {
         }
         Ok(bytes)
     }
-    pub(super) fn pi_write(&self, bytes: &[u8]) -> Result<()> {
+    /// `create` refuses a file that is already there.
+    pub(super) fn pi_write(&self, bytes: &[u8], create: bool) -> Result<()> {
         let mode = self.pi_mode(false, true)?;
+        if create && mode.is_some() {
+            return Err(Error::new(
+                4209,
+                "The file changed after it was reviewed. Try again.",
+            ));
+        }
         self.replace(bytes, mode)
     }
     pub(super) fn open_regular(&self) -> Result<File> {
@@ -407,7 +414,7 @@ mod tests {
             std::fs::rename(&parent, root.join("moved")).unwrap();
             std::fs::create_dir(&parent).unwrap();
             std::fs::write(&target, "replacement").unwrap();
-            access.pi_write(b"changed").unwrap();
+            access.pi_write(b"changed", false).unwrap();
             assert_eq!(std::fs::read_to_string(&source).unwrap(), "keep");
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement");
             assert_eq!(

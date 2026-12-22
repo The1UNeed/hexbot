@@ -4,10 +4,11 @@ import {homedir} from 'node:os';
 import {posix, win32} from 'node:path';
 import credentialPolicy from './credential-policy.json' with {type: 'json'};
 
-type Finding = {block: boolean, reason: string};
+// `inline` marks code the sandbox already contains; any other finding wins over it.
+type Finding = {block: boolean, reason: string, inline?: boolean};
 const stop = (reason: string): Finding => ({block:true, reason});
 const flag = (reason: string): Finding => ({block:false, reason});
-const unreadable = stop('Hexbot could not safely check the whole command. Rewrite it with simpler quoting.');
+export const unreadable = stop('Hexbot could not safely check the whole command. Rewrite it with simpler quoting.');
 const disk = /^\/dev\/(?:(?:[shv]d|xvd)[a-z]+\d*|nvme\d+(?:n\d+)?(?:p\d+)?|mmcblk\d+(?:p\d+|boot\d+|rpmb)?|r?disk\d+(?:s\d+)*)$/i;
 const diskutilErase = /^(?:quiet\s+)?(?:erase(?:disk|volume|optical)|partitiondisk|mergepartitions|zerodisk|randomdisk|secureerase|resetfusion|reformat|ap(?:fs)?\s+(?:create(?:container)?|delete(?:container|volume(?:group)?|snapshot)|erasevolume)|(?:cs|corestorage|ar|appleraid)\s+(?:create|delete))(?:\s|$)/i;
 const system = /^\/(?:home|root|etc|usr|var|bin|sbin|boot|lib|private|users|system|library)?$/i;
@@ -75,6 +76,27 @@ function xargsProgram(args: string[]) {
   return i;
 }
 
+// An upload named on the command line. Typed data and `@-` (standard input) are
+// ordinary API calls; a program can still send a file it opens itself.
+function sendsFile(name: string, args: string[]) {
+  if (name === 'wget') return args.some(a => /^--(?:post|body)-file(?:=|$)/.test(a));
+  if (name === 'scp' || name === 'rsync') {
+    // The source comes first, so a remote place after it is where files go.
+    const valued = name === 'scp' ? /^-[346ABCOpqRrsTv]*[iPoFcJlSDX]$/ : /^(?:-[^-efBTM]*[efBTM]|--(?:rsh|port|timeout|bwlimit|exclude|include|filter|exclude-from|include-from|files-from))$/;
+    const end = args.includes('--') ? args.indexOf('--') : args.length;
+    return args.filter((a, i) => i > end || !a.startsWith('-') && !valued.test(args[i-1] ?? '')).slice(1)
+      .some(a => /^(?:[\w.-]+@)?(?:[\w.-]+|\[[^\]]+\]):|^(?:scp|rsync):\/\//.test(a));
+  }
+  return name === 'curl' && args.some((arg, i) => {
+    const [, flag, inline] = /^(-[a-zA-Z0-6#]*?[TdFH]|--(?:upload-file|form|header|proxy-header|json|url-query|data(?:-ascii|-binary|-urlencode)?)(?==|$))=?(.*)$/s.exec(arg) ?? [];
+    // In a cluster such as -sST, only options without a value come first.
+    if (!flag || !flag.startsWith('--') && /[^-0-6aBfgGiIjJklLMnNOpqRsSvVZ#]/.test(flag.slice(0, -1))) return false;
+    const value = inline || (args[i+1] ?? '');
+    if (/(?:T|^--upload-file)$/.test(flag)) return !/^[-.]$/.test(value);
+    return /(?:F|^--form)$/.test(flag) ? /=[@<](?!-(?:;|$))/.test(value) : /^[^=@]*@(?!-$)/.test(value) && (value.startsWith('@') || /^--(?:data-urlencode|url-query)$/.test(flag));
+  });
+}
+
 // A here-document starts after the entire command line. Its delimiter
 // controls tab stripping and whether the producing shell expands its body.
 type HereDoc = {delimiter: string, strip: boolean, expand: boolean, shellInput: boolean, length: number};
@@ -100,11 +122,12 @@ function documentEnd(source: string, newline: number, doc: HereDoc) {
 export function commandPolicy(command: string, cwd: string, depth = 0, paths?: Set<string>): Finding | undefined {
   if (typeof command !== 'string' || command.length > 128_000 || depth > 8 || command.includes('\0')) return unreadable;
   let risk: Finding | undefined;
-  const note = (reason: string) => { risk ??= flag(reason); };
+  const keep = (found: Finding) => { if (!risk || risk.inline) risk = found; };
+  const note = (reason: string) => keep(flag(reason));
   const nested = (payload: string) => {
     const result = commandPolicy(payload, cwd, depth + 1, paths);
     if (result?.block) return result;
-    if (result) risk ??= result;
+    if (result) keep(result);
   };
   const substitution = (source: string, at: number) => {
     const parens = source[at] === '$';
@@ -186,7 +209,7 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       if (piped || !tail.length || tail.includes('-s') || tail.includes('-')) note('This runs shell code from input.');
     }
     if (interpreter.test(name) && (!tail.length || inlineOption(name, tail) >= 0 || tail.some(a => /^-$|^\/(?:dev\/fd|dev\/stdin)/i.test(a))))
-      note('This runs inline code.');
+      keep({...flag('This runs inline code.'), inline: true});
     if (name === 'find' || name === 'xargs') {
       if (tail.includes('-delete')) note('This can remove many files.');
       const index = name === 'find' ? tail.findIndex(a => /^-exec(dir)?$/.test(a)) + 1 : xargsProgram(tail);
@@ -205,9 +228,10 @@ export function commandPolicy(command: string, cwd: string, depth = 0, paths?: S
       if (/\b(?:169\.254\.169\.254|metadata\.google\.internal)\b/i.test(text)) note('This requests cloud instance metadata.');
       if (tail.some(a => config.test(a.replace(/^.*@/, '')))) note('This request uses a sensitive file.');
     }
+    if (sendsFile(name, tail)) note('This sends a file to another computer.');
     if (/^(?:nc|ncat|netcat)$/.test(name) && tail.some(a => /^-(?:e|c|-exec|-sh-exec)/.test(a))
         || name === 'socat' && /\b(?:exec|system):/i.test(text)) note('This connects a program to a network socket.');
-    if (name === 'rm' && tail.some(a => a.startsWith('/') || a.includes('*'))) note('This removes files by absolute path or wildcard.');
+    if (name === 'rm' && tail.some(a => /^(?:\/|~|\$HOME|\$\{HOME\})/.test(a) || a.includes('*'))) note('This removes files by absolute path or wildcard.');
     if (name === 'chmod' && /(?:^|\s)(?:[0-7]{2,3}[2367]|[oa]\+[rwx]*w)/.test(text) || name === 'chown' && recursive && /\broot\b/.test(text))
       note('This changes access to files.');
     if (name === 'dd' || name === 'systemctl' && /\b(?:stop|restart|disable|mask)\b/.test(text)

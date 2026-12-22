@@ -488,7 +488,7 @@ impl Runtime {
             "list_folder" => Ok(json!({"entries":file.entries(false)?})),
             "read_file" => Ok(json!({"content":file.shared_text()?})),
             "write_file" => {
-                file.pi_write(args["content"].as_str().unwrap().as_bytes())?;
+                file.pi_write(args["content"].as_str().unwrap().as_bytes(), false)?;
                 Ok(json!({"written":true}))
             }
             _ => Err(Error::new(4202, "Unknown folder operation.")),

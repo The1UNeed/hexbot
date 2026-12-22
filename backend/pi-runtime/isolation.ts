@@ -729,6 +729,20 @@ function localFolders(command: string, cwd: string, workspace: string[], protect
   }
   return {writable, extra: [...extra].sort(), direct: [...direct], named: [...named], parents};
 }
+// What a command's sandbox would open for writing outside its workspace. These
+// are the only outside paths it can change, so Auto reviews a command that has any.
+export function outsidePaths(command: string, home: string, outputs: string[], searchRoots: string[]): string[] {
+  const {writable, config} = confined('local', searchRoots);
+  const {roots, denied} = layout(home, outputs);
+  // Temporary files are free to use, and Hexbot's own data stays read-only.
+  const ignored = [...['/tmp', tmpdir()].map(path => realRoot(path)), ...roots];
+  const canWrite = (path: string) => { try { accessSync(path, constants.W_OK); return true; } catch { return false; } };
+  // An owner can make a read-only file writable again.
+  const owned = (path: string) => statSync(path, {throwIfNoEntry: false})?.uid === process.getuid?.();
+  const {extra, direct} = localFolders(command, searchRoots[0] ?? home, writable,
+    [...config, ...denied, ...credentialPolicy.write.fileDeny], process.platform === 'darwin');
+  return [...extra, ...direct].filter(path => !within(path, ignored) && (owned(path) || canWrite(path) || canWrite(dirname(path))));
+}
 export function bwrapArguments(home: string, outputs: string[] = [], workspace?: Access, searchRoots: string[] = Array.isArray(workspace) ? workspace : [], sshSocket?: string, command = '', shallow = false): string[] {
   const {roots, paths, writable, denied} = layout(home, outputs);
   const confine = workspace && confined(workspace, searchRoots);

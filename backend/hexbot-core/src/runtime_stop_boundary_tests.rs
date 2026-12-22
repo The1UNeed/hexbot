@@ -722,6 +722,10 @@ async fn final_clarification_enqueue_error_keeps_partial_answers_retryable() {
             .0["remaining"],
         json!(["b"])
     );
+    // A review reads the first answer while the second question waits.
+    let answered = || json!(s.state.lock().unwrap().answered);
+    let first = json!({"question":"A?","answer":"first"});
+    assert_eq!(answered(), json!([first]));
     assert_eq!(
         runtime
             .claim_answer(&s, "clarify.respond", &a, None)
@@ -746,6 +750,10 @@ async fn final_clarification_enqueue_error_keeps_partial_answers_retryable() {
         .claim_answer(&s, "clarify.respond", &b, None)
         .unwrap();
     write.unwrap().wait().await.unwrap();
+    assert_eq!(
+        answered(),
+        json!([first, {"question":"B?","answer":"second"}])
+    );
     Runtime::command(&s, json!({"type":"get_state"}))
         .await
         .unwrap();
@@ -756,6 +764,10 @@ async fn final_clarification_enqueue_error_keeps_partial_answers_retryable() {
         serde_json::from_str::<Value>(reply["value"].as_str().unwrap()).unwrap(),
         json!({"a":"first","b":"second"})
     );
+    // Stop is the newer word: what was answered before it permits nothing.
+    let stop = StopGuard::start(&s).unwrap();
+    assert_eq!(answered(), json!([]));
+    drop(stop);
     runtime.shutdown().await;
 }
 

@@ -158,12 +158,16 @@ struct State {
     /// moment the user agrees until the tool hands Pi the outcome. Stop waits.
     finishing: std::collections::HashSet<String>,
     native_approvals: HashMap<String, tokio::sync::oneshot::Sender<String>>,
-    /// Steps the owner approved on a reviewed Auto card this turn, which
-    /// later reviews read; see `review::remember`.
+    /// Steps the owner approved on a reviewed Auto card, which later reviews
+    /// in this conversation read; see `review::remember`.
     approved: Vec<Value>,
+    /// The owner's answers to question cards, read by later reviews too.
+    answered: Vec<Value>,
     /// Steps the owner denied on a reviewed Auto card this turn, so retries
     /// are not silently auto-allowed.
     denied: Vec<Value>,
+    /// Steps Auto's review sent back to the bot this turn.
+    sent_back: Vec<Value>,
     denied_services: Vec<String>,
     /// Paired screens the owner added from an approval during this turn.
     /// The prompt and the default computer stay frozen until the next message.
@@ -347,6 +351,11 @@ struct TurnAsk {
 }
 
 impl State {
+    /// Drops what the user approved and answered, for when newer words undo it.
+    pub(super) fn forget_permissions(&mut self) {
+        self.approved.clear();
+        self.answered.clear();
+    }
     /// Ends the turn, however it ends: settled, compacted, refused or cut
     /// off. True when clients should read the section again for what was
     /// added outside it meanwhile.
@@ -365,9 +374,17 @@ impl State {
         self.announced_occurrences.clear();
         self.active_occurrences.clear();
         self.result_entries.clear();
-        // Turn-local approval and denial memory resets when the turn ends.
-        self.approved.clear();
+        // Refusals reset when the turn ends. Approvals and answers stay as
+        // weaker evidence, so "carry on" need not ask again. A refusal is the
+        // newer word, so they never outlive one, and Stop drops them itself.
+        if !self.denied.is_empty() {
+            self.forget_permissions();
+        }
+        for given in self.approved.iter_mut().chain(&mut self.answered) {
+            given["earlier_turn"] = json!(true);
+        }
         self.denied.clear();
+        self.sent_back.clear();
         self.denied_services.clear();
         self.approved_screens.clear();
         self.denied_transfers.clear();
@@ -473,6 +490,7 @@ impl StopGuard {
         state.stops += 1;
         state.recovering = true;
         state.stop_epoch += 1;
+        state.forget_permissions();
         s.stops_atomic.fetch_add(1, Ordering::AcqRel);
         s.stop_epoch_atomic
             .store(state.stop_epoch, Ordering::Release);
@@ -2024,6 +2042,8 @@ impl Runtime {
                 finishing: std::collections::HashSet::new(),
                 native_approvals: HashMap::new(),
                 approved: Vec::new(),
+                answered: Vec::new(),
+                sent_back: Vec::new(),
                 denied: Vec::new(),
                 denied_services: Vec::new(),
                 approved_screens: Vec::new(),
@@ -3580,7 +3600,8 @@ impl Runtime {
                 if pending["answers"].get(question_id).is_some() {
                     return Err(Error::new(4202, "question was already answered"));
                 }
-                pending["answers"][question_id] = json!(p["answer"].as_str().unwrap_or(""));
+                let given = json!({question_id: p["answer"].as_str().unwrap_or("")});
+                pending["answers"][question_id] = given[question_id].clone();
                 let remaining = questions
                     .iter()
                     .filter_map(|q| q["qid"].as_str())
@@ -3588,6 +3609,8 @@ impl Runtime {
                     .collect::<Vec<_>>();
                 if !remaining.is_empty() {
                     let result = json!({"status":"waiting","remaining":remaining});
+                    // An answer counts at once, not when the card is complete.
+                    review::remember_answers(&mut state.answered, &request, &given);
                     state.pending.insert(id.into(), request);
                     return Ok((result, None));
                 }
@@ -3663,16 +3686,24 @@ impl Runtime {
             )
         };
         state.pending.remove(id);
-        if request["reviewed"] == true {
-            match settled["choice"].as_str() {
-                Some("once" | "always") => {
-                    review::remember(&mut state.approved, &request["approval_payload"]);
-                }
-                Some("deny") => {
-                    review::remember(&mut state.denied, &request["approval_payload"]);
-                }
-                _ => {}
+        match settled["choice"].as_str() {
+            Some("once" | "always") if request["reviewed"] == true => {
+                review::remember(&mut state.approved, &request["approval_payload"]);
             }
+            // Any refusal counts, also one of a tool's own cards.
+            Some("deny") => {
+                review::remember(&mut state.denied, &request["approval_payload"]);
+            }
+            _ => {}
+        }
+        if request["kind"] == "clarify" {
+            // The answers before a card's last one are already remembered.
+            let last = p["question_id"]
+                .as_str()
+                .filter(|question| settled["answers"][*question].is_string())
+                .unwrap_or(id);
+            let given = json!({last: settled["answers"][last]});
+            review::remember_answers(&mut state.answered, &request, &given);
         }
         drop(state);
         if rule_saved {
@@ -5354,7 +5385,17 @@ impl Runtime {
         saved["fileWorkdir"] = json!(configured);
         // What the bot may use now: a grant taken away applies at once.
         saved["computersNow"] = crate::machines::session_list(&self.home, &s.owner, &s.bot)?;
-        saved["fileEpoch"] = json!(s.state.lock().unwrap().stop_epoch);
+        {
+            let state = s.state.lock().unwrap();
+            saved["fileEpoch"] = json!(state.stop_epoch);
+            // What the user refused in this turn, so Auto reviews what follows.
+            saved["stepDenied"] = json!(state.denied.last().and_then(|step| {
+                ["command", "title", "tool"]
+                    .iter()
+                    .filter_map(|key| step[*key].as_str())
+                    .find(|text| !text.is_empty())
+            }));
+        }
         saved["cwd"] = json!(cwd);
         saved["home"] = json!(self.home);
         // Hash expanded entries, not just YAML: credential edits revoke old clients too.

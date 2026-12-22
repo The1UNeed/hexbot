@@ -33,6 +33,8 @@ pub(super) struct Request {
     pub parent: Option<[String; 2]>,
     /// For an edit, the version `edit_open` returned with the bytes it opened.
     pub opened: Option<String>,
+    /// A write the gate let through only because the file was new.
+    pub create: bool,
 }
 pub(super) fn parse(event: &Value, args: &Value) -> Result<Request> {
     if event["type"] != "extension_ui_request" || event["method"] != "input" {
@@ -94,6 +96,7 @@ pub(super) fn parse(event: &Value, args: &Value) -> Result<Request> {
     };
     Ok(Request {
         operation: operation.into(),
+        create: args["create"] == true,
         tool,
         path,
         bytes,
@@ -149,7 +152,7 @@ pub(super) fn perform(request: &Request, id: &str) -> Result<Value> {
             "The file changed after it was read. Read it again and redo the edit.",
         ));
     }
-    access.pi_write(&request.bytes)?;
+    access.pi_write(&request.bytes, request.create)?;
     Ok(success)
 }
 
@@ -262,6 +265,12 @@ mod tests {
         call(json!({"operation":"write","path":path,"content":STANDARD.encode("ordinary")}))
             .unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ordinary");
+        // A write allowed for a new file never replaces one that appeared.
+        let create = json!({"operation":"write","path":path,"create":true,"content":STANDARD.encode("changed")});
+        assert_eq!(call(create.clone()).unwrap_err().code, 4209);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ordinary");
+        std::fs::remove_file(&path).unwrap();
+        call(create).unwrap();
         let source = root.join("protected");
         std::fs::write(&source, "keep").unwrap();
         std::fs::remove_file(&path).unwrap();

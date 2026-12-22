@@ -4,8 +4,8 @@ import { readFileSync, realpathSync, lstatSync, readlinkSync, statSync, existsSy
 import { resolve, dirname, basename, relative, sep, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createBashTool, createReadTool, createWriteTool, createEditTool, createGrepTool, createFindTool, createLsTool, createLocalBashOperations } from '@earendil-works/pi-coding-agent';
-import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, type WorkspaceScan, lockedGit, scanFailureReason} from './isolation.ts';
-import {commandPolicy} from './command-policy.ts';
+import {credentialPolicy, fold, isolatedCommand, isolationAvailable, policyRegex, policyRoots, userHomes, managedRuntimeRoots, outsidePaths, requireSupportedExecution, WINDOWS_ISOLATION_UNAVAILABLE, privateKeyName, probeIsolation, readDenied, secretFileName, gitDirectory, SCAN_REASON, SCAN_FILE_REASON, within, workspaceProtected, type WorkspaceScan, lockedGit, scanFailureReason} from './isolation.ts';
+import {commandPolicy, unreadable} from './command-policy.ts';
 import { registerAcp } from './acp.ts';
 import { trustServer } from './server-certificate.ts';
 import { lazyStream } from '@earendil-works/pi-ai';
@@ -70,7 +70,7 @@ export function fileRequestTitle(args: any): string {
   if (Buffer.byteLength(JSON.stringify(record),'utf8') > FILE_TRANSPORT_LIMIT) throw new Error(FILE_SIZE_ERROR);
   return title;
 }
-function fileOperations(ctx: any, callId: string, tool: string, target: string, snapshot: any) {
+function fileOperations(ctx: any, callId: string, tool: string, target: string, snapshot: any, create = false) {
   let opened: {bytes: Buffer, parent: string[], version: string} | undefined;
   const checked = (path: string) => { if (path !== target) throw new Error('The file changed after it was checked. Try again.'); };
   const request = async (operation: string, extra: any = {}) => {
@@ -106,7 +106,7 @@ function fileOperations(ctx: any, callId: string, tool: string, target: string, 
       const parent = opened?.parent, version = opened?.version;
       opened = undefined;
       // The daemon refuses the edit if the file changed since it was opened.
-      const result = await request(tool === 'edit' ? 'edit_commit' : 'write', {content:Buffer.from(content,'utf8').toString('base64'), ...(parent ? {parent, opened:version} : {})});
+      const result = await request(tool === 'edit' ? 'edit_commit' : 'write', {content:Buffer.from(content,'utf8').toString('base64'), ...(create ? {create} : {}), ...(parent ? {parent, opened:version} : {})});
       if (result.success !== true) throw new Error('Invalid private file reply');
     },
   };
@@ -400,6 +400,9 @@ export default function hexbot(pi: any) {
   const allowedCalls = new Map<string, AllowedCall>();
   const wrapped = new Set<string>();
   const sessionAllowed = new Set<string>();
+  // The step last blocked or denied in this turn. Auto then reviews each later
+  // command and Python run, so the same effect cannot come back unseen.
+  let stepStopped = '';
   const computerOf = (input: any) => terminalComputer(input, config.computers);
   const terminalAllowed = (computer: string) => frozenTerminal(computer, config.computers)
     && (!Array.isArray(live.computersNow) || live.computersNow.some((item: any) => item?.id === computer && item?.terminal === true));
@@ -419,6 +422,43 @@ export default function hexbot(pi: any) {
     if (!denial && event.toolCallId && (wrapped.has(event.toolName) || allowed.connector)) allowedCalls.set(event.toolCallId, allowed);
     return denial;
   };
+  // What Auto's reviewer reads beside the step: workspace scripts the command
+  // names, so a helper is judged by what it does, and the bot's last commands.
+  // `cwd` is left out for a command on another computer, whose files are not here.
+  const reviewContext = (event: any, ctx: any, cwd?: string) => {
+    if (event.toolName !== 'bash') return {};
+    const scripts: {path: string, content: string}[] = [];
+    let room = 12_000;
+    for (const name of cwd ? new Set<string>(event.input.command.match(/[\w.~/+-]+/g) ?? []) : []) {
+      if (scripts.length === 4) break;
+      try {
+        const path = canonicalPath(name, cwd!);
+        const file = statSync(path);
+        if (!file.isFile() || file.size > room || !inWorkspace(path) || credentialPath(path, live.home)) continue;
+        const content = readFileSync(path, 'utf8');
+        if (content.includes('\0') || !content.startsWith('#!') && !/\.(?:[cm]?[jt]s|sh|bash|zsh|py|rb|pl|php)$/.test(path) && !(file.mode & 0o111)) continue;
+        room -= content.length;
+        scripts.push({path: name, content});
+      } catch { /* Not a file here. */ }
+    }
+    // Only what finished without an error on this computer: a failed, waiting or
+    // distant backup is no backup. Call ids can repeat, so go in order.
+    const waiting = new Map<string, string>(), recent: string[] = [];
+    for (const {type, message} of (ctx.sessionManager?.getBranch?.() ?? []).slice(-60)) {
+      if (type !== 'message') continue;
+      if (message.role === 'toolResult') {
+        const command = waiting.get(message.toolCallId);
+        waiting.delete(message.toolCallId);
+        if (command !== undefined && !message.isError) recent.push(command.slice(0, 500));
+      }
+      if (message.role === 'assistant' && Array.isArray(message.content)) for (const part of message.content) {
+        if (part.type !== 'toolCall') continue;
+        waiting.delete(part.id);
+        if (part.name === 'bash' && typeof part.arguments?.command === 'string' && computerOf(part.arguments) === computerOf(event.input)) waiting.set(part.id, part.arguments.command);
+      }
+    }
+    return {...scripts.length ? {scripts} : {}, ...recent.length ? {recent: recent.slice(-8)} : {}};
+  };
   const check = async (event: any, ctx: any, checked: (call: Partial<AllowedCall>) => void = () => {}) => {
     let flag: string | undefined;
     const askUser = async (event: any, ctx: any, ask: {key: string, command: string, reason: string, once?: boolean, input?: any}) => {
@@ -428,7 +468,7 @@ export default function hexbot(pi: any) {
       const mode = live.approvalMode;
       // In Auto the daemon's reviewer checks flagged steps
       // one at a time, so a grant remembered in another mode does not cover them.
-      // Host configuration uses user approvals; incomplete scans ask every time.
+      // Incomplete scans ask the user every time.
       const review = mode === 'smart' && !ask.once && (REVIEWED.includes(ask.key) || ask.key.startsWith('mcp:') || ask.key.startsWith('connector:') || ask.key.endsWith(':review'));
       if (sessionAllowed.has(ask.key) && !ask.once && !review) return;
       // The reviewer reads the whole input the tool will run with, not the card's preview,
@@ -442,7 +482,7 @@ export default function hexbot(pi: any) {
       const input = ask.input ?? event.input;
       const reviewInput = elsewhere === 'host' ? input : {...input, computer: elsewhere};
       const reviewCwd = elsewhere === 'host' ? cwd : `${live.computersNow?.find((item: any) => item?.id === elsewhere)?.name ?? elsewhere} (computer ${elsewhere}), from its home folder`;
-      const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, flag, ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
+      const reviewed = review ? {review: true, input: reviewInput, cwd: reviewCwd, flag, ...reviewContext(event, ctx, elsewhere === 'host' ? cwd : undefined), ...model, ...overwrites !== undefined ? {overwrites} : {}} : {};
       const choice = await ctx.ui.select('__HEXBOT_APPROVAL__' + JSON.stringify({tool: event.toolName, command: ask.command, reason: ask.reason, ...reviewed}),
         ask.once ? ['once', 'deny'] : ['once', 'session', 'deny']);
       if (mcp || review) {
@@ -455,8 +495,16 @@ export default function hexbot(pi: any) {
         const reason = mcp && mcpDenial(event.toolName);
         if (reason) return {block: true, reason};
       }
+      // Auto's review sent the step back: the bot goes on without the user.
+      if (review && choice?.startsWith(BLOCKED)) {
+        stepStopped = ask.command || event.toolName;
+        return {block: true, reason: `Auto mode stopped this step. The reviewer says: ${choice.slice(BLOCKED.length)} The user was not asked. Do not get the same effect another way. Take a safer step, go on without this one, or ask the user if only they can decide.`};
+      }
       if (choice === 'session' && !ask.once && !review) sessionAllowed.add(ask.key);
-      else if (choice !== 'once' && choice !== 'session' && choice !== 'always') return {block: true, reason: 'The user denied this action.'};
+      else if (choice !== 'once' && choice !== 'session' && choice !== 'always') {
+        stepStopped = ask.command || event.toolName;
+        return {block: true, reason: 'The user denied this action.'};
+      }
     };
     const browser = event.toolName === 'browser_console' && typeof event.input.expression === 'string';
     const mcp = event.toolName.startsWith('mcp__');
@@ -468,9 +516,11 @@ export default function hexbot(pi: any) {
     // action of these tools that is not one of its reads.
     const reads = ACCOUNT_READS[event.toolName];
     const account = reads !== undefined && !reads.includes(event.input?.action);
-    if (!['bash', 'read', 'grep', 'find', 'ls', 'write', 'edit'].includes(event.toolName) && !browser && !mcp && !resource && !script && !connector && !account) return;
+    if (!['bash', 'read', 'grep', 'find', 'ls', 'write', 'edit'].includes(event.toolName) && !browser && !mcp && !resource && !script && !connector && !account && event.toolName !== 'execute_code') return;
     try {
       await refresh(ctx);
+      // A tool's own card can be refused too; only the daemon sees that.
+      stepStopped ||= live.stepDenied ?? '';
       // Retain what this check saw, even if another gate refreshes live settings.
       const modeChecked = live.approvalMode;
       checked({mode: live.approvalMode, cwd: live.cwd ?? config.cwd, level: levelFor(event.input)});
@@ -516,8 +566,10 @@ export default function hexbot(pi: any) {
       // The local hard blocks run before Bypass, saved grants or any review.
       const cwd = live.cwd ?? config.cwd;
       const local = interactive() && !event.fromCode;
+      // Code's own terminal calls stay confined; they are reviewed once a step was stopped.
+      const watched = local || !!stepStopped && interactive() && live.approvalMode === 'smart';
       const finding = computer === 'host' ? commandPolicy(event.input.command, cwd) : undefined;
-      if (finding?.block) return {block:true, reason:finding.reason};
+      if (finding?.block) { if (finding !== unreadable) stepStopped = event.input.command; return {block:true, reason:finding.reason}; }
       // Saved keys a command asks for: checked even in Bypass, asked or
       // reviewed every time otherwise, and never covered by Allow for now.
       const vault = event.toolName === 'bash' ? vaultIds(event.input) : [];
@@ -616,7 +668,11 @@ export default function hexbot(pi: any) {
           const denial = writeDenial(input, cwd, live.home, live.outputDirs, scan);
           if (denial) return {block: true, reason: denial};
           if (instructionFile(input, path)) ask = instructionApproval(path);
-          else if (hostWriteTier(input, cwd) === 'ask') ask = {key: 'file:host-config', command: path, reason: 'This changes a shell profile, login item or other host configuration file.'};
+          else if (hostWriteTier(input, cwd) === 'ask') ask = {key: 'file:host-config', command: path, reason: flag = 'This changes a shell profile, login item or other host configuration file.'};
+          else if (interactive() && modeChecked === 'smart' && !inWorkspace(path)) {
+            if (existsSync(path)) ask = {key: 'file:outside', command: path, reason: 'This changes a file outside the workspace.'};
+            else checked({overwrites: false});
+          }
           else if (!interactive() && (modeChecked === 'manual' || !inWorkspace(path))) {
             return {block:true, reason:'This action needs approval. Run it in a visible section.'};
           }
@@ -637,12 +693,23 @@ export default function hexbot(pi: any) {
           const why = typeof event.input.reason === 'string' && event.input.reason.trim() ? event.input.reason.trim() : 'No reason given.';
           ask = {key: 'shell:full-access', command: event.input.command, reason: 'Run with fewer file and credential protections. ' + why};
         }
-        if (finding && (local || !isolationAvailable())) {
-          flag = finding.reason;
+        let risk = finding?.reason;
+        if (live.approvalMode === 'smart' && watched && isolationAvailable() && event.input.full_access !== true) {
+          // The sandbox contains inline code as it does a script. What it opens
+          // outside the workspace is what a review must see.
+          if (finding?.inline) risk = undefined;
+          if (!risk && stepStopped) risk = stoppedReason();
+          let outside: string[] = [];
+          try { if (!risk) outside = outsidePaths(event.input.command, live.home, live.outputDirs ?? [], [cwd, ...live.outputDirs ?? []]); }
+          catch (error: any) { return {block: true, reason: error.message}; }
+          if (outside.length) risk = `This names a path outside the workspace: ${outside.slice(0, 3).join(', ')}.`;
+        }
+        if (risk && (watched || !isolationAvailable())) {
+          flag = risk;
           // Remember a flagged command only for this exact command, working
           // folder and access level. An earlier broad grant cannot cover it.
           const key = createHash('sha256').update(JSON.stringify([cwd, event.input.command, levelFor(event.input)])).digest('hex');
-          ask = {key: `shell:${key}:review`, command:event.input.command, reason:[finding.reason, ask?.reason].filter(Boolean).join(' '),
+          ask = {key: `shell:${key}:review`, command:event.input.command, reason:[risk, ask?.reason].filter(Boolean).join(' '),
             ...(!isolationAvailable() ? {once:true} : {})};
         }
       }
@@ -662,6 +729,10 @@ export default function hexbot(pi: any) {
         }
         catch (error: any) { return {block: true, reason: error.message}; }
       }
+      if (event.toolName === 'execute_code' && stepStopped && watched && live.approvalMode === 'smart' && isolationAvailable()) {
+        flag = stoppedReason();
+        ask = {key: 'code:review', command: String(event.input?.code ?? ''), reason: flag};
+      }
       if (browser) ask = {key: 'browser_console', command: event.input.expression, reason: 'This runs code in a web page.'};
       if (!ask) return;
       return await askUser(event, ctx, ask);
@@ -669,6 +740,7 @@ export default function hexbot(pi: any) {
       return {block: true, reason: 'The approval settings could not be checked. Try again.'};
     }
   };
+  const stoppedReason = () => `Another step was stopped in this turn: ${stepStopped.slice(0, 300)}`;
   // The user's own commands and the code runtime's terminal have no full_access.
   const spawnFor = (level: Level, command: string, sshSocket?: string) => level === 'none' ? command :
     isolatedCommand(command, live.home, live.outputDirs, level === 'local' ? 'local' : level === 'confined' ? workspace() : undefined, [live.cwd ?? config.cwd, ...live.outputDirs ?? []], sshSocket);
@@ -795,7 +867,7 @@ export default function hexbot(pi: any) {
       const operations = write ? {operations:fileOperations(ctx, id, name, path, {
         approvalMode:live.approvalMode, cwd, outputDirs:live.outputDirs ?? [], fileWorkdir:live.fileWorkdir, fileEpoch:live.fileEpoch, scanApproved:allowed.scanApproved,
         namedPath:named !== path ? named : undefined,
-      })} : options();
+      }, allowed.overwrites === false)} : options();
       const result = await factory(cwd, operations).execute(id, args, signal, ['grep', 'find', 'ls'].includes(name) ? undefined : update);
       if (['grep', 'find', 'ls'].includes(name)) {
         const base = statSync(path).isDirectory() ? path : dirname(path);
@@ -933,6 +1005,7 @@ export default function hexbot(pi: any) {
       if (!error?.interrupted) ctx.ui.notify(`Could not load this bot's latest settings, so this message uses the previous ones.\n${error?.message ?? error}`, 'warning');
     }
     closeInterruptedCards(ctx);
+    stepStopped = '';
     fallbackUsed = false; recovered = false; lastError = undefined; iterations = 0; limitReached = false;
 
     if (pendingPrompt !== undefined) {
@@ -1161,7 +1234,8 @@ function credentialName(path: string, home: string, denied: string[]): boolean {
   return !local.startsWith('../') && (policyRegex(credentialPolicy.basename).test(name) || policyRegex(credentialPolicy.home).test(local));
 }
 // Steps outside the sandbox that Auto's reviewer may let through; connected tools and connector changes too.
-const REVIEWED = ['shell:full-access', 'browser_console'];
+const REVIEWED = ['shell:full-access', 'browser_console', 'file:host-config', 'file:outside'];
+const BLOCKED = '__HEXBOT_BLOCKED__';
 const instructionFile = (...paths: string[]) => paths.some(path =>
   credentialPolicy.instructions.some(name => basename(path).toLowerCase() === name.toLowerCase()));
 const instructionApproval = (path: string) => ({key:'file:instructions', command:path, once:true,
