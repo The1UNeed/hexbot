@@ -2559,6 +2559,14 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
         }
         "toolResult" => {
             let name = client_tool_name(message["toolName"].as_str().unwrap_or(""));
+            // The live card already shows this request. Its pending receipt
+            // is for the model only, never an answer in the chat.
+            if matches!(name, "clarify" | "hexbot_vault" | "hexbot_passwords")
+                && let Some(card) = message["details"]["hexbotCard"].as_str()
+            {
+                result["pending_card"] = json!(card);
+                result["display_kind"] = json!("hidden");
+            }
             result["name"] = json!(name);
             result["tool_name"] = json!(name);
             result["tool_id"] = message["toolCallId"].clone();
@@ -2572,6 +2580,7 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
             }
             result["content"] = message["content"].clone();
         }
+        "custom" if message["customType"] == "hexbot_card_reply" => return None,
         "custom" => {
             result["display_kind"] = json!(if message["display"] == false {
                 "hidden"
@@ -2738,6 +2747,25 @@ fn persist_pi_message(
                 }
             }
         }
+    }
+    // A reply appends to Pi's cached conversation. Only the display row
+    // changes, in place so it stays beside its call through reload and
+    // recovery. Provider tool ids can repeat, even within one turn.
+    if message["role"] == "custom" && message["customType"] == "hexbot_card_reply" {
+        let details = &message["details"];
+        let card = common::required(details, "cardId")?;
+        let text = details["text"].as_str().unwrap_or_default();
+        let answer = json!({
+            "pending_card": null, "display_kind": null, "text": text,
+            "content": [{"type":"text","text":text}], "is_error": details["isError"] == true
+        });
+        conn.execute(
+            "UPDATE native_messages SET message_json=json_patch(message_json,?3)
+             WHERE session_id=?1 AND seq=(SELECT seq FROM native_messages
+               WHERE session_id=?1 AND json_extract(message_json,'$.pending_card')=?2
+               ORDER BY seq DESC LIMIT 1)",
+            params![stored, card, answer.to_string()],
+        )?;
     }
     let mut projected = projection(message, display.as_deref());
     if let (Some(projected), Some(seed)) = (&mut projected, seed.and_then(Value::as_object)) {
@@ -3296,7 +3324,7 @@ pub fn summarised_before(home: &Path, stored: &str) -> Result<Option<i64>> {
     Ok(Some(cutoff))
 }
 /// The message a Pi entry journals while its section runs, if any.
-fn entry_message(entry: &Value) -> Option<Value> {
+pub(super) fn entry_message(entry: &Value) -> Option<Value> {
     match entry["type"].as_str() {
         Some("message") => Some(entry["message"].clone()),
         Some("custom_message") => Some(

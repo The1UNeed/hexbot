@@ -44,6 +44,13 @@ fn sse(delta: Value, tools: bool) -> String {
     format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
 }
 impl ProviderRequest {
+    fn tool(self, id: &str, name: &str, args: Value) {
+        let delta = json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":id,"type":"function",
+            "function":{"name":name,"arguments":args.to_string()}
+        }]});
+        self.reply.send((200, sse(delta, true))).unwrap();
+    }
     fn answer(self, text: &str) {
         self.reply
             .send((200, sse(json!({"role":"assistant","content":text}), false)))
@@ -196,7 +203,15 @@ impl PiFixture {
             .unwrap();
         }
         let mut executable = PathBuf::from(std::env::var_os("HEXBOT_TEST_PI").unwrap());
-        if !instrument.is_empty() && instrument != "nested" {
+        if instrument == "cards" {
+            let config = home.path().join("profiles/owl/config.yaml");
+            let text = fs::read_to_string(&config).unwrap();
+            fs::write(
+                config,
+                text.replace("enabled_toolsets: []", "enabled_toolsets: [terminal]"),
+            )
+            .unwrap();
+        } else if !instrument.is_empty() && instrument != "nested" {
             // Only the owned launcher is instrumented. All dependency files and
             // the private extension remain unchanged. Holds await HTTP barriers.
             let (modules, staged) = instrumented_pi_modules(&executable).unwrap();
@@ -346,6 +361,103 @@ if (!{staged}) await import({cli});
 
 #[tokio::test]
 #[ignore = "requires HEXBOT_TEST_PI to the pinned Pi executable"]
+async fn actual_pi_works_through_open_cards_and_resumes_as_each_is_answered() {
+    let mut f = PiFixture::new("cards").await;
+    f.submit(INPUT, false, false).await;
+    receive(&mut f.requests).await.tool(
+        "v",
+        "hexbot_vault",
+        json!({
+            "action":"ask","title":"Tickets","url":"https://tickets.example/login"
+        }),
+    );
+    let vault = f.until("approval.request").await.pop().unwrap()["payload"].clone();
+    assert_eq!(vault["form"]["kind"], "sign_in");
+    let next = receive(&mut f.requests).await;
+    assert!(
+        next.body["messages"]
+            .to_string()
+            .contains("Vault request 1 pending")
+    );
+    next.tool("q", "clarify", json!({"question":"Which city?"}));
+    let question = f.until("clarify.request").await.pop().unwrap()["payload"].clone();
+    receive(&mut f.requests)
+        .await
+        .tool("notes", "memory", json!({"action":"read"}));
+    let working = receive(&mut f.requests).await;
+    let progress = f
+        .until_event(|event| {
+            event["type"] == "tool.complete" && event["payload"]["name"] == "memory"
+        })
+        .await;
+    assert!(!progress.iter().any(|e| e["type"] == "message.complete"));
+    let snapshot = open(&f.runtime, "alice").await;
+    assert_eq!(snapshot["pending_requests"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        snapshot["pending_clarify"]["request_id"],
+        question["request_id"]
+    );
+    // A response during work is delivered along with the next tool result.
+    f.runtime
+        .call(
+            "alice",
+            "clarify.respond",
+            &json!({
+                "session_id":f.live,"request_id":question["request_id"],"answer":"Portland"
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    working.tool("more", "memory", json!({"action":"read"}));
+    let informed = receive(&mut f.requests).await;
+    assert!(
+        informed.body["messages"]
+            .to_string()
+            .contains("Question 2 answered: Portland")
+    );
+    informed.answer("The itinerary is ready.");
+    f.until("message.delta").await;
+    // With no independent work left, Pi waits for the remaining card.
+    assert_eq!(
+        open(&f.runtime, "alice").await["pending_requests"],
+        json!([vault["request_id"]])
+    );
+    f.runtime
+        .call(
+            "alice",
+            "approval.respond",
+            &json!({
+                "session_id":f.live,"request_id":vault["request_id"],"choice":"deny"
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let last = receive(&mut f.requests).await;
+    let messages = last.body["messages"].to_string();
+    assert_eq!(messages.matches("Question 2 answered: Portland").count(), 1);
+    assert!(messages.contains("The user closed the sign-in card."));
+    last.answer("No booking made.");
+    f.until("message.complete").await;
+    let rows = f.rows();
+    let login = rows.iter().find(|r| r["name"] == "hexbot_vault").unwrap();
+    assert_eq!(login["is_error"], true);
+    assert!(
+        login["text"]
+            .as_str()
+            .unwrap()
+            .contains("closed the sign-in card")
+    );
+    assert_eq!(
+        rows.iter().find(|r| r["name"] == "clarify").unwrap()["text"],
+        "Portland"
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires HEXBOT_TEST_PI to the pinned Pi executable"]
 async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
     let mut f = PiFixture::new("").await;
     let conn = runtime_store::open(f.home.path()).unwrap();
@@ -373,6 +485,24 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
     // The card names the fragment whose tool asked, checked against its row below.
     let card_fragment = card["message_id"].clone();
     assert!(card_fragment.is_string());
+    // Pi is already free to work. The receipt is never shown as an answer.
+    let second = receive(&mut f.requests).await;
+    assert!(
+        second.body["messages"]
+            .to_string()
+            .contains("Question 1 pending")
+    );
+    bodies.push(second.body.clone());
+    let snapshot = open(&f.runtime, "alice").await;
+    assert_eq!(
+        snapshot["pending_clarify"]["request_id"],
+        card["request_id"]
+    );
+    assert!(
+        f.rows()
+            .iter()
+            .any(|row| row["name"] == "clarify" && row["display_kind"] == "hidden")
+    );
     f.runtime
         .call(
             "alice",
@@ -382,8 +512,6 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         .await
         .unwrap()
         .unwrap();
-    let second = receive(&mut f.requests).await;
-    bodies.push(second.body.clone());
     let before_terminal = f.rows();
     assert_eq!(
         before_terminal
@@ -399,7 +527,15 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
             .unwrap()["input_id"],
         INPUT
     );
-    second.answer("final");
+    second.answer("I have the notes.");
+    let third = receive(&mut f.requests).await;
+    assert!(
+        third.body["messages"]
+            .to_string()
+            .contains("Question 1 answered: first")
+    );
+    bodies.push(third.body.clone());
+    third.answer("final");
     events.extend(f.until("message.complete").await);
     let starts = events
         .iter()
@@ -418,7 +554,10 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         .iter()
         .filter(|r| r["role"] == "assistant")
         .collect::<Vec<_>>();
-    assert_eq!(assistants.len(), 2);
+    assert_eq!(assistants.len(), 3);
+    let answer = rows.iter().find(|r| r["name"] == "clarify").unwrap();
+    assert_eq!(answer["text"], "first");
+    assert!(answer.get("display_kind").is_none());
     assert_eq!(assistants[0]["reasoning"], "consider");
     assert_ne!(assistants[0]["row_id"], assistants[1]["row_id"]);
     assert_eq!(card_fragment, assistants[0]["row_id"]);
@@ -439,11 +578,14 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         )
     }) {
         assert_eq!(event["payload"]["turn_id"], *turn, "{event}");
-        let final_fragment =
-            event["type"] == "message.complete" || event["payload"]["text"] == "final";
+        let fragment = match event["payload"]["text"].as_str() {
+            Some("I have the notes.") => 1,
+            Some("final") => 2,
+            _ if event["type"] == "message.complete" => 2,
+            _ => 0,
+        };
         assert_eq!(
-            event["payload"]["message_id"],
-            assistants[usize::from(final_fragment)]["row_id"],
+            event["payload"]["message_id"], assistants[fragment]["row_id"],
             "{event}"
         );
     }
@@ -490,7 +632,14 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         .unwrap();
     for journal in stmt.query_map([], |r| r.get::<_, String>(0)).unwrap() {
         let message: Value = serde_json::from_str(&journal.unwrap()).unwrap();
-        assert!(entries.iter().any(|entry| entry["message"] == message));
+        if message["customType"] == "hexbot_card_reply" {
+            assert!(entries.iter().any(|entry| entry["type"] == "custom_message"
+                && entry["customType"] == message["customType"]
+                && entry["content"] == message["content"]
+                && entry["details"] == message["details"]));
+        } else {
+            assert!(entries.iter().any(|entry| entry["message"] == message));
+        }
     }
     runtime_store::reconcile(f.home.path(), "owl", "section-a", "alice").unwrap();
     assert_eq!(fs::read(&path).unwrap(), raw);

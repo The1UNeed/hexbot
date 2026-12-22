@@ -151,6 +151,8 @@ Close a Stopped card with its **×** once you have read it. If the bot shows Sto
 
 When a bot needs an answer or approval, a purple **Waiting** indicator appears in the chat list. It clears as soon as you answer the last request or the bot stops waiting, even if the bot is still writing.
 
+While a question or Vault card is open, the bot can keep working on other parts of your request. For example, it can put together an itinerary while you enter a password for a booking site. If it runs out of things to do, it waits and picks up where it left off when you answer. Enter passwords and keys only on the Vault card. The bot never sees them. Any action that needs your approval still waits for it.
+
 Notices such as "Waiting on you", a stopped turn, tools that did not connect or the offer to turn on notifications appear above the message box. When there are several, the most urgent is in front and the others peek out behind it. Choose **N more** to see them all.
 
 ## Files beside the chat

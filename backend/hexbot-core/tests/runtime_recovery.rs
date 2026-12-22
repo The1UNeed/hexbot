@@ -56,6 +56,48 @@ fn texts(home: &Path) -> Vec<String> {
 }
 
 #[test]
+fn out_of_order_card_answers_recover_once_even_when_the_model_reuses_a_call_id() {
+    let home = setup();
+    let h = home.path();
+    let receipt = |card: &str| {
+        json!({
+            "role":"toolResult","toolName":"clarify","toolCallId":"reused","timestamp":1000,
+            "content":[{"type":"text","text":"pending"}],"details":{"hexbotCard":card}
+        })
+    };
+    let reply = |card: &str, answer: &str, parent: &str| {
+        json!({
+            "type":"custom_message","customType":"hexbot_card_reply","display":false,
+            "timestamp":"2026-09-24T00:00:00.000Z","id":card,"parentId":parent,
+            "content":answer,"details":{"cardId":card,"text":answer,"isError":false}
+        })
+    };
+    for id in ["city", "month"] {
+        store::project_seeded(h, "chat", "alice", "owl", &receipt(id), None, None).unwrap();
+    }
+    let (_, cursor, _) = store::history_since(h, "chat", None).unwrap();
+    // Pi appended the answers before the daemon could project them.
+    file(
+        h,
+        &[
+            entry("a", None, receipt("city")),
+            entry("b", Some("a"), receipt("month")),
+            reply("month", "June", "b"),
+            reply("city", "Berlin", "month"),
+        ],
+    );
+    reconcile(h);
+    reconcile(h);
+    let (rows, _, delta) = store::history_since(h, "chat", Some(&cursor)).unwrap();
+    assert!(!delta);
+    assert_eq!(texts(h), ["Berlin", "June"]);
+    assert!(
+        rows.iter()
+            .all(|r| r["role"] == "tool" && r["display_kind"] != "hidden")
+    );
+}
+
+#[test]
 fn recovers_missing_projection_and_usage_once_with_tool_and_hidden_metadata() {
     let home = setup();
     store::stage_prompt(home.path(), "chat", "Hidden instruction", "hidden").unwrap();

@@ -87,10 +87,64 @@ test('a question for a bot asks the daemon and shows no card; one for a person s
   assert.deepEqual(titles, ['__HEXBOT_TOOL__' + JSON.stringify({name:'clarify', args:{question:'Which colour?', to:'@fox'}, id:'call-1'})]);
   for (const args of [{question:'Which colour?'}, {question:'Which colour?', to:'user'}, {question:'Which colour?', to:'alice'}]) {
     titles.length = 0;
-    assert.equal(await ask(args), 'Blue');
+    assert.match(await ask(args), /pending/);
+    const {entries} = await f.handlers.turn_end({outcome:'completed', toolResults:[{}]}, f.ctx);
+    assert.equal(entries[0].details.text, 'Blue');
     assert.equal(titles.at(-1), '__HEXBOT_CLARIFY__' + JSON.stringify(args));
     assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
   }
+});
+test('a card wakes an idle bot once, without blocking other tools or leaking into a later run', async t => {
+  const f = fixture(t, 'smart', [], {canAsk:true, tools:[{name:'clarify'}, {name:'hexbot_vault'}]});
+  const dialogs = [];
+  f.ctx.ui.input = (_title, _placeholder, {signal}) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(undefined), {once:true});
+    dialogs.push(resolve);
+  });
+  f.ctx.hasPendingMessages = () => false;
+  const end = (tools = []) => f.handlers.turn_end({outcome:'completed', toolResults:tools}, f.ctx);
+  const question = await f.run('clarify', {question:'Which city?'});
+  const vault = await f.run('hexbot_vault', {action:'ask', title:'Tickets'});
+  await assert.rejects(f.run('clarify', {question:'Which city?'}), /already pending/);
+  assert.equal(dialogs.length, 2);
+  assert.equal(await end([question, vault]), undefined);
+  const waiting = end();
+  dialogs[1](JSON.stringify({error:'The user closed the sign-in card.'}));
+  const result = await waiting;
+  assert.equal(result.continue, true);
+  assert.deepEqual(result.entries.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
+  assert.equal(result.entries[0].display, false);
+  assert.equal(await end([{}]), undefined);
+  const stopped = end();
+  dialogs[0](undefined);
+  assert.equal(await stopped, undefined);
+  f.handlers.agent_settled();
+  assert.equal(await end(), undefined);
+});
+test('Stop and provider failure never let a pending card answer the next turn', async t => {
+  const f = fixture(t, 'smart', [], {tools:[{name:'clarify'}]});
+  const controller = new AbortController();
+  f.ctx.signal = controller.signal;
+  f.ctx.hasPendingMessages = () => false;
+  let answer;
+  f.ctx.ui.input = () => new Promise(resolve => { answer = resolve; });
+  await f.run('clarify', {question:'First?'});
+  const end = () => f.handlers.turn_end({outcome:'completed', toolResults:[]}, f.ctx);
+  const waiting = end();
+  controller.abort();
+  assert.equal(await waiting, undefined);
+  f.handlers.agent_settled();
+  answer('too late');
+  f.ctx.signal = undefined;
+  assert.equal(await end(), undefined);
+
+  f.ctx.ui.input = async () => 'Berlin';
+  await f.run('clarify', {question:'Where?'});
+  const result = await f.handlers.turn_end({outcome:'error', message:{stopReason:'error'}}, f.ctx);
+  assert.equal(result.continue, false);
+  assert.equal(result.entries[0].details.text, 'Berlin');
+  f.handlers.agent_settled();
+  assert.equal(await end(), undefined);
 });
 test('a bot thread frozen before clarify took to is told once where its questions for the other bot go', () => {
   const old = [{name:'clarify', parameters:{type:'object', properties:{question:{type:'string'}}}}];

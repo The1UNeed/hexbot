@@ -83,6 +83,7 @@ mod lifecycle_tests;
 #[derive(Clone)]
 struct ToolCall {
     id: Option<String>,
+    fragment: Value,
     dialog: String,
     dialog_cancelled: Arc<AtomicBool>,
     stop_epoch: u64,
@@ -1323,14 +1324,13 @@ impl Runtime {
             json!({"section_id":stored,"room_id":room,"message":message}),
         );
     }
-    /// What a session waits on, read at one moment: its approval and its
-    /// question as their events, every waiting request_id, and whether a turn runs.
-    fn pending_cards(s: &Live) -> (Option<Value>, Option<Value>, Vec<String>, bool) {
+    /// All outstanding cards and their ids at one point in the turn.
+    fn pending_cards(s: &Live) -> (Vec<Value>, Vec<Value>, Vec<String>, bool) {
         let state = s.state.lock().unwrap();
         let clarify = state
             .pending
             .iter()
-            .find(|(_, v)| v["kind"] == "clarify")
+            .filter(|(_, v)| v["kind"] == "clarify")
             .map(|(id, request)| {
                 if request["clarify_payload"].is_object() {
                     let mut payload = request["clarify_payload"].clone();
@@ -1339,12 +1339,14 @@ impl Runtime {
                 } else {
                     json!({"request_id":id,"question":request["title"],"choices":request["options"]})
                 }
-            });
+            })
+            .collect();
         let approval = state
             .pending
             .values()
-            .find(|v| v["kind"] == "approval" && v["approval_payload"].is_object())
-            .map(|v| v["approval_payload"].clone());
+            .filter(|v| v["kind"] == "approval" && v["approval_payload"].is_object())
+            .map(|v| v["approval_payload"].clone())
+            .collect();
         let ids = state.pending.keys().cloned().collect();
         (approval, clarify, ids, state.busy)
     }
@@ -1434,10 +1436,10 @@ impl Runtime {
         let _gate = s.event_gate.lock().unwrap();
         let (approval, clarify, _, _) = Self::pending_cards(&s);
         let emit = |kind, payload| self.emit(&s, kind, payload);
-        if let Some(payload) = approval {
+        for payload in approval {
             emit("approval.request", payload);
         }
-        if let Some(payload) = clarify {
+        for payload in clarify {
             emit("clarify.request", payload);
         }
     }
@@ -4490,12 +4492,18 @@ impl Runtime {
                     result["asks"] = json!(asks);
                 }
             }
-            if let Some(payload) = clarify {
+            // Keep the single-question snapshot for existing clients. Replay
+            // any further questions like approvals, deduplicated by request_id.
+            let mut questions = clarify.into_iter();
+            if let Some(payload) = questions.next() {
                 result["pending_clarify"] = payload;
+            }
+            for payload in questions {
+                self.emit(&s, "clarify.request", payload);
             }
             // A reloaded client has no replay watermark, so the approval card
             // it is waiting on goes out again. Clients dedupe on request_id.
-            if let Some(payload) = approval {
+            for payload in approval {
                 self.emit(&s, "approval.request", payload);
             }
             return Ok(result);
@@ -5679,7 +5687,15 @@ impl Runtime {
                 return Ok(None);
             }
             // The card sits under the message whose tool asked, live and in history.
-            payload = with_fields(payload, &state.identity.fragment_fields());
+            if let Some(call) = &call {
+                // The bot may already be working on a later fragment.
+                if call.dialog_cancelled.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                payload = with_fields(payload, &call.fragment);
+            } else {
+                payload = with_fields(payload, &state.identity.fragment_fields());
+            }
             state.native_approvals.insert(id.clone(), sender);
             let mut pending =
                 json!({"kind":"approval","method":"native","approval_payload":payload});
@@ -7308,6 +7324,15 @@ impl Runtime {
             if superseded && state.error.as_deref() == Some("The turn was interrupted") {
                 state.error = None;
             }
+            // A terminal model error can now end a turn with a Vault
+            // request still in flight. Release its waiter and prevent a
+            // delayed lookup from posting a card in the next turn.
+            state
+                .native_approvals
+                .retain(|id, _| mail_tool::is_sending(&s.id, id));
+            for flag in state.tool_dialog_cancelled.values() {
+                flag.store(true, Ordering::Release);
+            }
             let last_provider = state.last_provider.take();
             let last_model = state.last_model.take();
             let completed_tool = state.completed_tool;
@@ -7501,6 +7526,13 @@ impl Runtime {
                         with_fields(json!({"text":update["delta"]}), &observed.fields),
                     ),
                     _ => {}
+                }
+            }
+            "entry_appended" if event["entry"]["customType"] == "hexbot_card_reply" => {
+                if let Some(message) = store::entry_message(&event["entry"]) {
+                    s.state.lock().unwrap().completed_tool |=
+                        message["details"]["isError"] == false;
+                    self.persist_message(s, &message, None, None);
                 }
             }
             "message_end" => {
@@ -8230,7 +8262,8 @@ impl Runtime {
                     left_computer,
                 ) = {
                     let mut state = s.state.lock().unwrap();
-                    state.completed_tool |= !failed;
+                    // A pending receipt is not a completed task.
+                    state.completed_tool |= !failed && result["details"]["hexbotCard"].is_null();
                     let id = event["toolCallId"].as_str().unwrap_or("");
                     let parent_tool_call_id = event["parentToolCallId"]
                         .as_str()
@@ -8792,6 +8825,7 @@ impl Runtime {
                                 .scope(
                                     ToolCall {
                                         id: request["id"].as_str().map(str::to_owned),
+                                        fragment: observed.fields,
                                         dialog: id.clone(),
                                         dialog_cancelled,
                                         stop_epoch,
@@ -9264,7 +9298,7 @@ fn base_tools() -> Vec<Value> {
     ]
 }
 
-const CLARIFY_DESCRIPTION: &str = "Ask one question or a batch of questions and wait for the answer. A question for the user shows them a card and notifies them, so ask them only what they alone can answer. When another bot messaged you, or you are in a room, set `to` to a bot's @handle to ask that bot instead: the user is not notified.";
+const CLARIFY_DESCRIPTION: &str = "Ask one question or a batch of questions. The answer arrives later. Continue independent work while you wait. A question for the user shows them a card and notifies them, so ask them only what they alone can answer. When another bot messaged you, or you are in a room, set `to` to a bot's @handle to ask that bot instead: the user is not notified.";
 
 /// Largest visual the tool takes, in bytes of HTML.
 const SHOW_HTML_MAX: usize = 512 * 1024;

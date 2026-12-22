@@ -195,6 +195,48 @@ export default function hexbot(pi: any) {
   let iterations = 0;
   let limitReached = false;
   const maxTurns = Number(config.maxTurns);
+  // Pi needs a result for every tool before it can do more work. Leave the
+  // dialog open and append its answer after a complete batch of tool results.
+  // Only the daemon's safe Vault result crosses this bridge, never form data.
+  type Card = {key: string, label: string, reply?: {text: string, isError: boolean}};
+  const cards = new Map<string, Card>();
+  let cardNumber = 0;
+  let dialogs = new AbortController();
+  let wakeForCard: (() => void) | undefined;
+  async function readCard(ctx: any, title: string, question: boolean, cardId: string, card: Card) {
+    const {signal} = dialogs;
+    try {
+      const raw = await ctx.ui.input(title, undefined, {signal});
+      if (raw === undefined) {
+        // Stop cancels dialogs before Pi receives the abort.
+        cards.delete(cardId);
+      } else if (question) {
+        card.reply = {text: raw, isError: false};
+      } else {
+        const {result, error} = JSON.parse(raw);
+        card.reply = {text: error ?? JSON.stringify(result), isError: !!error};
+      }
+    } catch {
+      card.reply = {text: 'Could not read the card response.', isError: true};
+    } finally {
+      if (!signal.aborted) wakeForCard?.();
+    }
+  }
+  function askOnCard(ctx: any, name: string, args: any, id: string) {
+    const question = name === 'clarify';
+    const key = JSON.stringify([name, args]);
+    const existing = [...cards.values()].find(card => card.key === key);
+    if (existing) throw new Error(`${existing.label} is already pending. Do not ask again.`);
+    const cardId = randomUUID();
+    const label = `${question ? 'Question' : 'Vault request'} ${++cardNumber}`;
+    const card: Card = {key, label};
+    cards.set(cardId, card);
+    const title = question ? '__HEXBOT_CLARIFY__' + JSON.stringify(args)
+      : '__HEXBOT_TOOL__' + JSON.stringify({name, args, id});
+    void readCard(ctx, title, question, cardId, card);
+    const text = `${label} pending. Continue independent work now. Do not assume an answer, repeat the request or poll. When blocked, end your response. Hexbot will resume you with the result.`;
+    return {content: [{type: 'text', text}], details: {hexbotCard: cardId}};
+  }
   pi.on('turn_end', async (event: any, ctx: any) => {
     lastError = event.message?.stopReason === 'error' ? String(event.message.errorMessage ?? '') : undefined;
     iterations++;
@@ -203,6 +245,31 @@ export default function hexbot(pi: any) {
       await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name: 'hexbot_turn_limit', args: {limit: maxTurns}}));
       ctx.abort();
     }
+    if (!cards.size) return;
+    const signal = ctx.signal;
+    const active = !limitReached && event.outcome === 'completed';
+    // A reply with no more work parks here without spending tokens. The
+    // first answer wakes it, even if another card is still outstanding.
+    if (active && !signal?.aborted && !event.toolResults.length && !ctx.hasPendingMessages()
+      && ![...cards.values()].some(card => card.reply)) {
+      await new Promise<void>(resolve => {
+        wakeForCard = resolve;
+        signal?.addEventListener('abort', resolve, {once:true});
+      });
+      signal?.removeEventListener('abort', wakeForCard);
+      wakeForCard = undefined;
+    }
+    // Keep answers that arrived before an error or Stop in history too,
+    // without restarting a failed or interrupted run.
+    const entries = [];
+    for (const [cardId, card] of cards) {
+      if (!card.reply) continue;
+      cards.delete(cardId);
+      entries.push({type: 'custom_message', customType: 'hexbot_card_reply', display: false,
+        content: `${card.label} ${card.reply.isError ? 'failed' : 'answered'}: ${card.reply.text}`,
+        details: {cardId, ...card.reply}});
+    }
+    if (entries.length) return {entries, continue: active && !signal?.aborted};
   });
   const bridge = async (ctx: any, name: string, args: any = {}) => {
     const raw = await ctx.ui.input('__HEXBOT_TOOL__' + JSON.stringify({name, args}));
@@ -780,7 +847,11 @@ export default function hexbot(pi: any) {
     compactSignal = event.signal;
   });
   pi.on('input', async (event: any, ctx: any) => {
-    if (event.streamingBehavior) return;
+    if (event.streamingBehavior) {
+      // Give Pi time to enqueue the input before leaving the turn boundary.
+      if (wakeForCard) setImmediate(wakeForCard);
+      return;
+    }
     stopped = false;
     if ((ctx.getContextUsage()?.tokens ?? 0) < COLD_CHAT_TOKENS) return;
     try {
@@ -878,7 +949,12 @@ export default function hexbot(pi: any) {
       pi.appendEntry('hexbot_recall', {entryId: id});
     },
   });
-  pi.on('agent_settled', () => { requested = false; });
+  pi.on('agent_settled', () => {
+    requested = false;
+    dialogs.abort();
+    dialogs = new AbortController();
+    cards.clear();
+  });
   // A run whose model request failed, after Pi's own retries for transient
   // errors, carries on once with the same model, which keeps its cache, and
   // then once with the fallback model. Pi leaves the failed reply out of the
@@ -929,10 +1005,12 @@ export default function hexbot(pi: any) {
             if (result.error) throw new Error(result.error);
             if (result.result?.person !== true) return { content: [{ type: 'text', text: String(result.result?.text ?? '') }], details: result.result ?? {} };
           }
-          const answer = await ctx.ui.input('__HEXBOT_CLARIFY__' + JSON.stringify(args));
-          return { content: [{ type: 'text', text: answer ?? 'The question was cancelled.' }], details: {} };
+          return askOnCard(ctx, tool.name, args, id);
         }
         let name = tool.name;
+        if ((name === 'hexbot_vault' || name === 'hexbot_passwords') && args.action === 'ask' && interactive()) {
+          return askOnCard(ctx, name, args, id);
+        }
         if (name === 'hexbot_connector_write') {
           const allowed = allowedCalls.get(id);
           allowedCalls.delete(id);
