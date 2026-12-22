@@ -88,8 +88,8 @@ test('a question for a bot asks the daemon and shows no card; one for a person s
   for (const args of [{question:'Which colour?'}, {question:'Which colour?', to:'user'}, {question:'Which colour?', to:'alice'}]) {
     titles.length = 0;
     assert.match(await ask(args), /pending/);
-    const {entries} = await f.handlers.turn_end({outcome:'completed', toolResults:[{}]}, f.ctx);
-    assert.equal(entries[0].details.text, 'Blue');
+    await f.handlers.turn_end({outcome:'completed', toolResults:[{}]}, f.ctx);
+    assert.equal(f.sent.at(-1).details.text, 'Blue');
     assert.equal(titles.at(-1), '__HEXBOT_CLARIFY__' + JSON.stringify(args));
     assert.equal(titles.some(title => title.startsWith('__HEXBOT_TOOL__')), args.to === 'alice');
   }
@@ -112,50 +112,31 @@ test('a card wakes an idle bot once, without blocking other tools or leaking int
   dialogs[1](JSON.stringify({error:'The user closed the sign-in card.'}));
   const result = await waiting;
   assert.equal(result.continue, true);
-  assert.deepEqual(result.entries.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
-  assert.equal(result.entries[0].display, false);
+  assert.deepEqual(f.sent.map(e => e.details), [{cardId:vault.details.hexbotCard, text:'The user closed the sign-in card.', isError:true}]);
+  assert.equal(f.sent[0].display, false);
   assert.equal(await end([{}]), undefined);
   const stopped = end();
   dialogs[0](undefined);
-  const cancelled = await stopped;
-  assert.equal(cancelled.continue, false);
-  assert.equal(cancelled.entries[0].details.text, 'The question was cancelled.');
-  assert.equal(cancelled.entries[0].details.cardId, question.details.hexbotCard);
-  f.handlers.agent_settled();
+  assert.equal(await stopped, undefined);
+  await f.handlers.agent_settled({aborted:true}, f.ctx);
+  assert.equal(f.sent[1].details.text, 'The question was cancelled.');
+  assert.equal(f.sent[1].details.cardId, question.details.hexbotCard);
   assert.equal(await end(), undefined);
 });
-test('Stop and provider failure never let a pending card answer the next turn', async t => {
+test('Stop during retry keeps an accepted answer and closes the unanswered request once', async t => {
   const f = fixture(t, 'smart', [], {tools:[{name:'clarify'}]});
-  const controller = new AbortController();
-  f.ctx.signal = controller.signal;
-  f.ctx.hasPendingMessages = () => false;
-  const input = f.ctx.ui.input;
-  let answer;
-  f.ctx.ui.input = () => new Promise(resolve => { answer = resolve; });
-  await f.run('clarify', {question:'First?'});
-  const end = () => f.handlers.turn_end({outcome:'completed', toolResults:[]}, f.ctx);
-  const waiting = end();
-  controller.abort();
-  const aborted = await waiting;
-  assert.equal(aborted.continue, false);
-  assert.equal(aborted.entries[0].details.cancelled, true);
-  f.handlers.agent_settled();
-  answer('too late');
-  f.ctx.signal = undefined;
-  assert.equal(await end(), undefined);
-
-  await f.run('clarify', {question:'Still open?'});
-  f.ctx.ui.input = async () => 'Berlin';
-  await f.run('clarify', {question:'Where?'});
-  f.ctx.ui.input = input;
-  const result = await f.handlers.turn_end({outcome:'error', message:{stopReason:'error', errorMessage:'Unauthorized'}}, f.ctx);
-  assert.equal(result.continue, false);
-  assert.equal(result.entries[0].details.text, 'Berlin');
-  const settled = await f.handlers.agent_before_settle({outcome:'error'}, f.ctx);
-  assert.equal(settled.continue, false);
-  assert.equal(settled.entries[0].details.cancelled, true);
-  f.handlers.agent_settled();
-  assert.equal(await end(), undefined);
+  const dialogs = [];
+  f.ctx.ui.input = () => new Promise(resolve => dialogs.push(resolve));
+  await f.run('clarify', {question:'Which city?'});
+  await f.run('clarify', {question:'Which day?'});
+  await f.handlers.turn_end({outcome:'error', message:{stopReason:'error'}}, f.ctx);
+  assert.equal(f.sent.length, 0);
+  dialogs[1]('Friday');
+  await Promise.resolve();
+  await f.handlers.agent_settled({aborted:true}, f.ctx);
+  dialogs[0]('too late');
+  assert.deepEqual(f.sent.map(e => e.details.text), ['The question was cancelled.', 'Friday']);
+  assert.equal(await f.handlers.turn_end({outcome:'completed', toolResults:[]}, f.ctx), undefined);
 });
 test('a bot thread frozen before clarify took to is told once where its questions for the other bot go', () => {
   const old = [{name:'clarify', parameters:{type:'object', properties:{question:{type:'string'}}}}];

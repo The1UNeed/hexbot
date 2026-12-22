@@ -445,7 +445,18 @@ async fn actual_pi_works_through_open_cards_and_resumes_as_each_is_answered() {
     assert_eq!(messages.matches("Question 2 answered: Portland").count(), 1);
     assert!(messages.contains("The user closed the sign-in card."));
     last.answer("No booking made.");
-    f.until("message.complete").await;
+    let events = f.until("message.complete").await;
+    let step = events
+        .iter()
+        .find(|e| e["type"] == "tool.complete" && e["payload"]["name"] == "hexbot_vault")
+        .unwrap();
+    assert_eq!(step["payload"]["message_id"], vault["message_id"]);
+    assert!(
+        step["payload"]["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("closed the sign-in card")
+    );
     let rows = f.rows();
     let login = rows.iter().find(|r| r["name"] == "hexbot_vault").unwrap();
     assert_eq!(login["is_error"], true);
@@ -633,14 +644,7 @@ async fn actual_pi_transcript_identity_fragments_tools_hidden_and_reconcile() {
         .unwrap();
     for journal in stmt.query_map([], |r| r.get::<_, String>(0)).unwrap() {
         let message: Value = serde_json::from_str(&journal.unwrap()).unwrap();
-        if message["customType"] == "hexbot_card_reply" {
-            assert!(entries.iter().any(|entry| entry["type"] == "custom_message"
-                && entry["customType"] == message["customType"]
-                && entry["content"] == message["content"]
-                && entry["details"] == message["details"]));
-        } else {
-            assert!(entries.iter().any(|entry| entry["message"] == message));
-        }
+        assert!(entries.iter().any(|entry| entry["message"] == message));
     }
     runtime_store::reconcile(f.home.path(), "owl", "section-a", "alice").unwrap();
     assert_eq!(fs::read(&path).unwrap(), raw);

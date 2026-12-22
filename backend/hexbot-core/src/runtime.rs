@@ -180,6 +180,8 @@ struct State {
     /// The bot-to-bot chain this turn belongs to; a fresh turn starts a fresh one.
     chain: Chain,
     completed_tool: bool,
+    // Completed for Pi, but the apps still need the outcome on the original step.
+    card_completions: HashMap<String, Value>,
     tool_started: HashMap<(String, String), VecDeque<std::time::Instant>>,
     /// Argument previews by tool call id, kept until the tool result row is written.
     tool_context: HashMap<String, String>,
@@ -358,6 +360,7 @@ impl State {
         self.on_computer = None;
         self.computer_calls.clear();
         self.turn_asks.clear();
+        self.card_completions.clear();
         self.live_tool_contexts.clear();
         self.announced_occurrences.clear();
         self.active_occurrences.clear();
@@ -2027,6 +2030,7 @@ impl Runtime {
                 landing: 0,
                 chain: Chain::default(),
                 completed_tool: false,
+                card_completions: HashMap::new(),
                 tool_started: HashMap::new(),
                 tool_context: HashMap::new(),
                 live_tool_contexts: HashMap::new(),
@@ -3761,30 +3765,7 @@ impl Runtime {
                 going,
             )
         };
-        // A tool finishing what the user agreed to goes on until it hands Pi
-        // the outcome, so the chat's history and the bot keep it: an email
-        // that went, keys saved, a login saved. A refused send reopens its
-        // card, and Stop goes on. Every step gives up long before this.
-        let deadline = tokio::time::Instant::now() + FINISH_DEADLINE;
-        loop {
-            let replied = s.tool_replied.notified();
-            tokio::pin!(replied);
-            replied.as_mut().enable();
-            let waiting = {
-                let state = s.state.lock().unwrap();
-                going.iter().any(|dialog| {
-                    state.finishing.contains(dialog) && state.tool_dialogs.contains(dialog)
-                })
-            };
-            if !waiting {
-                break;
-            }
-            #[cfg(test)]
-            s.stop_waiting.notify_one();
-            if tokio::time::timeout_at(deadline, replied).await.is_err() {
-                break;
-            }
-        }
+        Self::wait_for_finishing(s, &going).await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         s.room_deliveries
@@ -3830,6 +3811,32 @@ impl Runtime {
             }
         }
         cards
+    }
+    async fn wait_for_finishing(s: &Live, going: &[String]) {
+        // A tool finishing what the user agreed to goes on until it hands Pi
+        // the outcome, so the chat's history and the bot keep it: an email
+        // that went, keys saved, a login saved. A refused send reopens its
+        // card, and Stop goes on. Every step gives up long before this.
+        let deadline = tokio::time::Instant::now() + FINISH_DEADLINE;
+        loop {
+            let replied = s.tool_replied.notified();
+            tokio::pin!(replied);
+            replied.as_mut().enable();
+            let waiting = {
+                let state = s.state.lock().unwrap();
+                going.iter().any(|dialog| {
+                    state.finishing.contains(dialog) && state.tool_dialogs.contains(dialog)
+                })
+            };
+            if !waiting {
+                break;
+            }
+            #[cfg(test)]
+            s.stop_waiting.notify_one();
+            if tokio::time::timeout_at(deadline, replied).await.is_err() {
+                break;
+            }
+        }
     }
     async fn abort_turn(&self, s: &Arc<Live>, deadline: Duration) -> Result<()> {
         crate::provider_acp::cancel(&self.home, &s.stored).await;
@@ -6906,6 +6913,26 @@ impl Runtime {
                     _ => Err(Error::new(4202, "unknown memory action")),
                 }
             }
+            "hexbot_finish_cards" => {
+                // Seal the set of accepted answers before waiting for saves.
+                // The last dialog response reaches Pi before this one does.
+                let going = {
+                    let _gate = s.event_gate.lock().unwrap();
+                    let mut state = s.state.lock().unwrap();
+                    for (id, flag) in &state.tool_dialog_cancelled {
+                        if !state.finishing.contains(id) {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                    let going = state.finishing.iter().cloned().collect::<Vec<_>>();
+                    let cards = std::mem::take(&mut state.pending);
+                    drop(state);
+                    self.expired(s, cards);
+                    going
+                };
+                Self::wait_for_finishing(s, &going).await;
+                Ok(json!({}))
+            }
             "hexbot_turn_limit" => {
                 s.state.lock().unwrap().error = Some(format!(
                     "Configured turn limit ({}) reached. Send another message to continue.",
@@ -7528,14 +7555,6 @@ impl Runtime {
                     _ => {}
                 }
             }
-            "entry_appended" if event["entry"]["customType"] == "hexbot_card_reply" => {
-                if let Some(message) = store::entry_message(&event["entry"]) {
-                    s.state.lock().unwrap().completed_tool |= message["details"]["isError"]
-                        == false
-                        && message["details"]["cancelled"] != true;
-                    self.persist_message(s, &message, None, None);
-                }
-            }
             "message_end" => {
                 let message = &event["message"];
                 let body = store::text(&message["content"]);
@@ -7690,10 +7709,11 @@ impl Runtime {
                                 }
                             }
                         }
-                        if message["content"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|b| b["type"] == "toolCall"))
-                            && !body.is_empty()
+                        if !body.is_empty()
+                            && (message["content"]
+                                .as_array()
+                                .is_some_and(|a| a.iter().any(|b| b["type"] == "toolCall"))
+                                || !s.state.lock().unwrap().card_completions.is_empty())
                         {
                             self.emit(
                                 s,
@@ -7703,6 +7723,27 @@ impl Runtime {
                                     &observed.fields,
                                 ),
                             );
+                        }
+                    }
+                    "custom" if message["customType"] == "hexbot_card_reply" => {
+                        self.persist_message(s, message, None, None);
+                        let details = &message["details"];
+                        let failed = details["isError"] == true;
+                        let card = required(details, "cardId")?;
+                        let completion = {
+                            let mut state = s.state.lock().unwrap();
+                            state.completed_tool |= !failed && details["cancelled"] != true;
+                            state.card_completions.remove(card)
+                        };
+                        if let Some(mut payload) = completion {
+                            let text = &details["text"];
+                            payload["result_text"] = text.clone();
+                            payload["result"] = if failed {
+                                json!({"error":text})
+                            } else {
+                                json!({"content":[{"type":"text","text":text}]})
+                            };
+                            self.emit(s, "tool.complete", payload);
                         }
                     }
                     // Heartbeat messages entered the chat's context (heartbeat.rs).
@@ -8243,6 +8284,8 @@ impl Runtime {
             "tool_execution_end" => {
                 let text = store::text(&event["result"]["content"]);
                 let failed = event["isError"] == true || event["result"]["isError"] == true;
+                let card =
+                    store::pending_card(event["toolName"].as_str().unwrap_or(""), &event["result"]);
                 let mut result = event["result"].clone();
                 if failed {
                     if !result.is_object() {
@@ -8264,7 +8307,7 @@ impl Runtime {
                 ) = {
                     let mut state = s.state.lock().unwrap();
                     // A pending receipt is not a completed task.
-                    state.completed_tool |= !failed && result["details"]["hexbotCard"].is_null();
+                    state.completed_tool |= !failed && card.is_none();
                     let id = event["toolCallId"].as_str().unwrap_or("");
                     let parent_tool_call_id = event["parentToolCallId"]
                         .as_str()
@@ -8714,11 +8757,16 @@ impl Runtime {
                 if let Some(pocc) = parent_occurrence_id {
                     complete_payload["parent_occurrence_id"] = json!(pocc);
                 }
-                self.emit(
-                    s,
-                    "tool.complete",
-                    with_fields(complete_payload, &observed.fields),
-                );
+                let payload = with_fields(complete_payload, &observed.fields);
+                if let Some(card) = card {
+                    s.state
+                        .lock()
+                        .unwrap()
+                        .card_completions
+                        .insert(card.to_owned(), payload);
+                } else {
+                    self.emit(s, "tool.complete", payload);
+                }
                 if left_computer {
                     self.events
                         .emit(&s.owner, None, "hexbot.bots.changed", json!({"name":s.bot}));

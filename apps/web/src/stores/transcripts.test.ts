@@ -185,6 +185,18 @@ describe('transcript reducer', () => {
       text: 'hello'
     })
   })
+  it('keeps the whole reply when an earlier Vault card arrives mid-sentence', () => {
+    const actions = useTranscripts.getState()
+    actions.messageStart('s')
+    actions.eventIdentity('s', { messageId: 'first' })
+    actions.toolStart('s', { name: 'hexbot_vault', tool_id: 'login' })
+    actions.eventIdentity('s', { messageId: 'next' })
+    actions.messageDelta('s', 'I checked')
+    actions.approvalRequest('s', { message_id: 'first', request_id: 'card', tool_id: 'login' })
+    actions.messageDelta('s', ' your notes.')
+    actions.messageComplete('s', { text: 'I checked your notes.' })
+    expect(useTranscripts.getState().bySession.s?.messages.at(-1)?.text).toBe('I checked your notes.')
+  })
   it('keeps nested steps on their parent when an approval splits the turn', () => {
     const actions = useTranscripts.getState()
     actions.messageStart('s')

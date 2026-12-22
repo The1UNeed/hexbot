@@ -2476,16 +2476,48 @@ pub fn project_seeded(
     let mut conn = open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     check_deleted(&tx, stored)?;
-    persist_pi_message(
-        &tx,
-        PiRoute { stored, owner, bot },
-        message,
-        display,
-        None,
-        seed,
-        false,
-    )?;
+    if message["role"] == "custom" && message["customType"] == "hexbot_card_reply" {
+        // Pi timestamps the live custom message separately from its log entry.
+        // Journal the exact entry at recovery, as for other hidden context.
+        apply_card_reply(&tx, stored, &message["details"])?;
+    } else {
+        persist_pi_message(
+            &tx,
+            PiRoute { stored, owner, bot },
+            message,
+            display,
+            None,
+            seed,
+            false,
+        )?;
+    }
     tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn pending_card<'a>(name: &str, result: &'a Value) -> Option<&'a str> {
+    match name {
+        "clarify" | "hexbot_vault" | "hexbot_passwords" => result["details"]["hexbotCard"].as_str(),
+        _ => None,
+    }
+}
+fn apply_card_reply(conn: &Connection, stored: &str, details: &Value) -> Result<()> {
+    // A reply appends to Pi's cached conversation. Only the display row
+    // changes, in place so it stays beside its call through reload and
+    // recovery. Provider tool ids can repeat, even within one turn.
+    let card = common::required(details, "cardId")?;
+    let text = details["text"].as_str().unwrap_or_default();
+    let answer = json!({
+        "pending_card": null, "display_kind": null, "text": text,
+        "content": [{"type":"text","text":text}], "is_error": details["isError"] == true
+    });
+    conn.execute(
+        "UPDATE native_messages SET message_json=json_patch(message_json,?3)
+             WHERE session_id=?1 AND seq=(SELECT seq FROM native_messages
+               WHERE session_id=?1 AND json_extract(message_json,'$.pending_card')=?2
+               ORDER BY seq DESC LIMIT 1)",
+        params![stored, card, answer.to_string()],
+    )?;
     Ok(())
 }
 
@@ -2561,9 +2593,7 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
             let name = client_tool_name(message["toolName"].as_str().unwrap_or(""));
             // The live card already shows this request. Its pending receipt
             // is for the model only, never an answer in the chat.
-            if matches!(name, "clarify" | "hexbot_vault" | "hexbot_passwords")
-                && let Some(card) = message["details"]["hexbotCard"].as_str()
-            {
+            if let Some(card) = pending_card(name, message) {
                 result["pending_card"] = json!(card);
                 result["display_kind"] = json!("hidden");
             }
@@ -2600,12 +2630,16 @@ fn projection(message: &Value, display: Option<&str>) -> Option<Value> {
 /// after a compaction, the note that carries a run on after a model
 /// failure, with the same model or the fallback, and the note that tells an
 /// older bot-to-bot thread where its questions for the other bot go.
-/// Neither the user nor the bot said them.
+/// Card replies also live in this context, with the answer already on the
+/// original tool row. None is a separate message from the user or bot.
 pub(crate) fn hexbot_instruction(kind: &Value, hidden: bool) -> bool {
     hidden
-        && kind
-            .as_str()
-            .is_some_and(|kind| matches!(kind, "hexbot_todo" | "hexbot_fallback" | "hexbot_peer"))
+        && kind.as_str().is_some_and(|kind| {
+            matches!(
+                kind,
+                "hexbot_todo" | "hexbot_fallback" | "hexbot_peer" | "hexbot_card_reply"
+            )
+        })
 }
 /// Pi log records the live runtime never journals: Pi's empty system/tool
 /// catalog updates and Hexbot's hidden instructions. Only recovery records
@@ -2748,24 +2782,8 @@ fn persist_pi_message(
             }
         }
     }
-    // A reply appends to Pi's cached conversation. Only the display row
-    // changes, in place so it stays beside its call through reload and
-    // recovery. Provider tool ids can repeat, even within one turn.
-    if message["role"] == "custom" && message["customType"] == "hexbot_card_reply" {
-        let details = &message["details"];
-        let card = common::required(details, "cardId")?;
-        let text = details["text"].as_str().unwrap_or_default();
-        let answer = json!({
-            "pending_card": null, "display_kind": null, "text": text,
-            "content": [{"type":"text","text":text}], "is_error": details["isError"] == true
-        });
-        conn.execute(
-            "UPDATE native_messages SET message_json=json_patch(message_json,?3)
-             WHERE session_id=?1 AND seq=(SELECT seq FROM native_messages
-               WHERE session_id=?1 AND json_extract(message_json,'$.pending_card')=?2
-               ORDER BY seq DESC LIMIT 1)",
-            params![stored, card, answer.to_string()],
-        )?;
+    if recover && message["customType"] == "hexbot_card_reply" {
+        apply_card_reply(conn, stored, &message["details"])?;
     }
     let mut projected = projection(message, display.as_deref());
     if let (Some(projected), Some(seed)) = (&mut projected, seed.and_then(Value::as_object)) {
@@ -3324,7 +3342,7 @@ pub fn summarised_before(home: &Path, stored: &str) -> Result<Option<i64>> {
     Ok(Some(cutoff))
 }
 /// The message a Pi entry journals while its section runs, if any.
-pub(super) fn entry_message(entry: &Value) -> Option<Value> {
+fn entry_message(entry: &Value) -> Option<Value> {
     match entry["type"].as_str() {
         Some("message") => Some(entry["message"].clone()),
         Some("custom_message") => Some(
