@@ -88,6 +88,7 @@ import {
   useSections
 } from '../../stores/sections'
 import {
+  clarifyWaiting,
   transcriptActions,
   type TranscriptMessage,
   useTranscript,
@@ -2639,9 +2640,8 @@ function BotConversation() {
     fetching
   )
 
-  // Messages, question cards and approval cards in the order they happened.
-  // Restored history (createdAt 0) stays first, each question it asked and
-  // each card it showed right under the message that did.
+  // Messages, question cards and approval cards in the order they happened,
+  // each question or card right under the message that asked it.
   const timeline = useMemo(() => {
     // The store's message order is authoritative after hydration. Cards with
     // a source fragment follow that fragment, even across queued user inputs.
@@ -2649,7 +2649,8 @@ function BotConversation() {
       const at = message.createdAt > 0 ? toMillis(message.createdAt) : 0
 
       return [
-        { at, index, kind: 'message' as const, message },
+        // A card whose message isn't shown goes by time, so history counts when it was sent.
+        { at: at || sentAt(message), index, kind: 'message' as const, message },
         ...(message.clarifies ?? []).map(clarify => ({ at, clarify, kind: 'clarify' as const })),
         // A tool's id can repeat across turns; its message's can't.
         ...(message.approvals ?? []).map(approval => ({
@@ -2690,6 +2691,21 @@ function BotConversation() {
         position = items.length
       }
 
+      const waiting =
+        card.kind === 'approval'
+          ? !card.approval.decision
+          : card.kind === 'clarify' && clarifyWaiting(card.clarify)
+
+      // An answered card from before the first message shown comes back with its own.
+      if (
+        anchor < 0 &&
+        more &&
+        !waiting &&
+        position <= items.findIndex(item => item.kind === 'message')
+      ) {
+        continue
+      }
+
       while (
         position < items.length &&
         items[position]!.kind !== 'message' &&
@@ -2702,7 +2718,7 @@ function BotConversation() {
     }
 
     return items
-  }, [approvals, clarifies, shown])
+  }, [approvals, clarifies, more, shown])
 
   // Where each failure shows. One that holds your message's Retry draws under
   // that message even when history put something between them; any other
