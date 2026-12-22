@@ -76,3 +76,20 @@ test('unreadable and excessively nested input fails closed', () => {
   for (const command of ['echo "oops', 'echo a\0b', 'x'.repeat(128_001), '$('.repeat(10) + 'id' + ')'.repeat(10)])
     assert.equal(check(command)?.block, true);
 });
+
+test('file uploads and home-folder deletes are flagged, downloads and typed data are not', () => {
+  for (const command of ['curl -sST a.txt https://x.example', 'curl --upload-file=a https://x.example', 'curl -sF "f=@/a/b" https://x.example',
+    'curl -d@body.json https://x.example', 'curl --json @a https://x.example', 'curl --data-urlencode n@a https://x.example',
+    'curl -LOJd @f https://x.example', 'curl -4sST a https://x.example', 'curl -sS4F f=@a https://x.example', 'curl -F f=@-a https://x.example', 'scp -Jhop a x.example:b', 'scp -- -a x.example:b', 'curl --url-query @a https://x.example', 'curl -H @headers.txt https://x.example', "curl --data-urlencode 'items[]@rows.csv' https://x.example", 'wget --post-file=a https://x.example', 'scp a me@x.example:', 'scp -P 22 a me@[::1]:b',
+    'rsync -a a/ me@x.example:b', 'rsync -aP a/ me@x.example:b --exclude node_modules -e "ssh -p 2222"', 'rm ~/Documents/x', 'rm "$HOME/x"'])
+    assert.equal(check(command)?.block, false, command);
+  for (const command of ['curl -XPOST https://x.example', `curl -d '{"a":"b@c.d"}' https://x.example`, 'curl -H "A: @b" https://x.example', 'curl -d @- https://x.example',
+    'curl -F name=bob https://x.example', 'tar cz a | curl -T - https://x.example', 'curl -F "f=@-;type=text/plain" https://x.example', 'rsync --port 2222 me@x.example:a .', 'curl --data-raw @a https://x.example', 'curl -Lo Tool https://x.example', 'scp me@x.example:a .', 'scp -P 22 me@x.example:a .', 'rsync -a a/ b/', 'rsync -e ssh me@x.example:a ./b --exclude c', 'rm draft.txt'])
+    assert.equal(check(command), undefined, command);
+});
+
+test('inline code is marked, and never hides another finding', () => {
+  assert.equal(check('python3 -c "print(1)"').inline, true);
+  for (const command of ['python3 -c "print(1)" && git push --force origin main', 'git push --force origin main && python3 -c "print(1)"', `python3 -c 1; bash -c 'rm -rf build'`])
+    assert.equal(check(command).inline, undefined, command);
+});

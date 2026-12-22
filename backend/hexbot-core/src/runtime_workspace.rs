@@ -1525,7 +1525,7 @@ fn save_new(session: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
 
 #[cfg(unix)]
 fn create_new(path: &Path, bytes: &[u8]) -> Result<bool> {
-    files::FileAccess::open(path, true)?.create_new(bytes)
+    files::FileAccess::open(path, true)?.create_new(bytes, 0o644)
 }
 
 #[cfg(not(unix))]

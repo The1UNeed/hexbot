@@ -1219,7 +1219,11 @@ async fn paired_screen_approvals() {
     assert_eq!(result.unwrap_err().code, 4302);
     assert_eq!(step(&shot).await.unwrap_err().code, 4302);
     assert!(rx.try_recv().is_err());
+    // Auto reviews the rest of the turn after a tool's own card is refused.
+    let denied = || runtime.session_settings(&s).unwrap()["stepDenied"].clone();
+    assert!(denied().as_str().is_some_and(|step| !step.is_empty()));
     s.state.lock().unwrap().end_turn();
+    assert!(denied().is_null());
 
     // A newer connection withdraws sharing while the first is still online.
     let card = approval_card(&hub);

@@ -85,7 +85,8 @@ The app follows the track it was installed from; switch in Settings, Updates.
 - **Tools with approvals.** Bots can run commands, browse, and edit files.
   In chats and rooms, ordinary commands on the daemon computer can use
   the internet and write outside the workspace. **Auto** (the default)
-  reviews flagged commands and asks when a step is risky or uncertain.
+  reviews risky steps, stops bad ones, and asks only when the decision is
+  yours.
   **Manual** asks you directly about flagged steps. **Bypass** removes
   the sandbox and routine prompts. Hexbot blocks recognized commands to
   wipe a disk or restart the computer in all three modes. Detection can

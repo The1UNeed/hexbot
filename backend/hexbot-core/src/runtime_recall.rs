@@ -107,6 +107,10 @@ impl Runtime {
         let result = self.recall_latest(s, input_id, row_id).await;
         let reread = {
             let mut state = s.state.lock().unwrap();
+            // What the owner took back permits nothing.
+            if result.is_ok() {
+                state.forget_permissions();
+            }
             s.end_turn(&mut state)
         };
         s.run_ended.send_modify(|v| *v += 1);
