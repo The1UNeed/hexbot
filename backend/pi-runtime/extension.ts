@@ -293,7 +293,9 @@ export default function hexbot(pi: any) {
         if (!error.interrupted) throw error;
         return false;
       });
-      if (!resume && !signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', resolve, {once:true}));
+      if ((!resume || stopInProgress()) && !signal.aborted) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', resolve, {once:true}));
+      }
     }
     const answered = [...cards.values()].some(card => card.reply);
     if (!signal?.aborted && Number.isFinite(maxTurns) && maxTurns > 0 && iterations >= maxTurns
