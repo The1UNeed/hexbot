@@ -1705,6 +1705,34 @@ pub fn new_private_key(comment: &str) -> Result<Zeroizing<String>> {
         .map_err(|e| Error::new(5300, format!("Hexbot couldn't make a key: {e}")))
 }
 
+/// How long a new password is unless asked otherwise, and what may be asked.
+pub const PASSWORD_LENGTH: usize = 24;
+pub const PASSWORD_LENGTHS: std::ops::RangeInclusive<usize> = 8..=128;
+
+/// A new random password with at least one lowercase letter, capital, digit
+/// and symbol, as sites' rules ask. The symbols are ones most sites take.
+pub fn new_password(length: usize) -> Zeroizing<String> {
+    use rand::seq::SliceRandom;
+    const KINDS: [&[u8]; 4] = [
+        b"abcdefghijklmnopqrstuvwxyz",
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        b"0123456789",
+        b"-_.!@#*",
+    ];
+    let mut rng = rand::rngs::OsRng;
+    let all = KINDS.concat();
+    let mut picked = Zeroizing::new(
+        KINDS
+            .into_iter()
+            .chain(std::iter::repeat(all.as_slice()))
+            .take(length)
+            .map(|set| *set.choose(&mut rng).expect("a set of characters"))
+            .collect::<Vec<u8>>(),
+    );
+    picked.shuffle(&mut rng);
+    Zeroizing::new(picked.iter().map(|byte| *byte as char).collect())
+}
+
 /// Creates an item (no `id`) or changes one. Fields left out stay; an empty
 /// `code` removes the one-time code key. New items go to every bot unless
 /// `bots` says otherwise. An item's type is chosen when it is created.
@@ -4471,6 +4499,20 @@ mod tests {
                 .code,
             4202
         );
+    }
+
+    #[test]
+    fn new_passwords_have_every_kind_of_character() {
+        for length in [8, PASSWORD_LENGTH, 128] {
+            for _ in 0..200 {
+                let password = new_password(length);
+                assert_eq!(password.len(), length);
+                assert!(password.chars().any(|c| c.is_ascii_lowercase()));
+                assert!(password.chars().any(|c| c.is_ascii_uppercase()));
+                assert!(password.chars().any(|c| c.is_ascii_digit()));
+                assert!(password.chars().any(|c| c.is_ascii_punctuation()));
+            }
+        }
     }
 
     #[test]

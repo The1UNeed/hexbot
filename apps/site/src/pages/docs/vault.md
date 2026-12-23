@@ -28,7 +28,9 @@ When a bot needs to sign in somewhere and has no login for it, it shows a card i
 
 If a saved login or key stops working, the bot shows the card again so you can enter the current one. Anything new saved from a card goes to every bot; a replacement keeps the bots that had it. Change that in Settings, Vault.
 
-A bot can also make a new SSH key itself. It gets only the public key, to add to GitHub or a server.
+A bot can also make a new password itself, for example when it creates an account or changes a password. Hexbot saves it as a new login, in 1Password if that is connected, and types it into the page on the bots' computer. The bot never sees it. Ask for a certain length if the site has a limit. When a bot changes a password, the old login stays until you delete it.
+
+A bot can make a new SSH key too. It gets only the public key, to add to GitHub or a server.
 
 With 1Password connected, bots can also ask for an identity, a Secure Note or other details. Choose **Add details** on the card, fill in the fields and save. Add documents in **Settings → Vault**. With the local vault, add identities there too.
 
@@ -77,5 +79,5 @@ Bots' shell commands and file tools can't read the vault or its key in Auto or M
 
 ## Limits
 
-- The vault works in a bot's own chat and in its scheduled jobs. In Auto and Bypass, a scheduled job can list what it may use and fill shared logins and identities on the bots' computer, but can't show a card, use a saved password for SSH, give API keys or SSH keys to commands, or make new SSH keys. Rooms and conversations between bots can't use the vault.
+- The vault works in a bot's own chat and in its scheduled jobs. In Auto and Bypass, a scheduled job can list what it may use and fill shared logins and identities on the bots' computer, but can't show a card, use a saved password for SSH, give API keys or SSH keys to commands, or make new passwords or SSH keys. Rooms and conversations between bots can't use the vault.
 - A page's own scripts can read a field after it is filled, and Hexbot types at the coordinates the bot gives without checking which site or field is showing on the bots' computer (so a page can also display a typed value in a later screenshot). Once signed in on the bots' computer, that browser session stays on the shared desktop where any bot that works there can use it. Likewise, a command that gets an API key can use it as it likes, including sending it somewhere. Hexbot hides keys from what the bot reads back, but a bot set on finding one could still get it. Give each item only to bots that need it, and read the command before you allow it.

@@ -2,7 +2,7 @@
 //! secret. It lists the items it may use, asks the user for a new login or
 //! key through a card, has the daemon type a login's or an identity's
 //! fields into a page on the bots' computer, runs SSH with a saved login,
-//! makes SSH keys, and gives API keys and SSH keys to a command through
+//! makes passwords and SSH keys, and gives API keys and SSH keys to a command through
 //! the bash tool's `vault`. On the bots' computer, where the daemon can't
 //! see which site is showing, filling runs
 //! automatically in Auto and Bypass and asks the user in Manual. The primary
@@ -41,16 +41,17 @@ pub(super) fn descriptor() -> Value {
     json!({
         "name": NAME,
         "label": "Vault",
-        "description": format!("The user's vault stores logins, API keys, SSH keys and identities. With 1Password it also supports Secure Notes and other categories. Use ask with a type and title to request a new item privately. Continue independent work until the result arrives. Wait for the saved item before using it. To fill additional 1Password fields use keys from details, or notes for a Secure Note. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. For SSH password authentication use ssh with a shared Login id and the remote command alone. The daemon uses the saved address and username, checks the host key and asks the user before every command. For an ssh:// address, have the user update the existing Login directly in 1Password. Never copy a password to an API key, change the saved address to redirect it, or ask for a duplicate secret. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. generate makes a new SSH key and gives you its public key to add to a server or a site. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
+        "description": format!("The user's vault stores logins, API keys, SSH keys and identities. With 1Password it also supports Secure Notes and other categories. Use ask with a type and title to request a new item privately. Continue independent work until the result arrives. Wait for the saved item before using it. To fill additional 1Password fields use keys from details, or notes for a Secure Note. The vault tool never returns a password, key or identity field to you: the daemon types or passes it for you. Never ask the user to type a secret in the chat. list shows what you may use: each item's id, type and title, a login's site and username, an API key's environment variable, an SSH key's host and public key, and the names of an identity's fields. When a site needs a sign-in, or a command needs an API key or SSH key, and none fits, call ask straight away with its type: it shows the user a secure card in your chat, and what they type is saved for all their bots and never returned by this tool. Pass id to ask again for a login or key that stopped working. fill types a login's username, password or one-time code, or an identity's fields ({}), into a page on the bots' computer: give each field's coordinate from the latest screenshot. {fill_policy} After filling, press the button yourself. For SSH password authentication use ssh with a shared Login id and the remote command alone. The daemon uses the saved address and username, checks the host key and asks the user before every command. For an ssh:// address, have the user update the existing Login directly in 1Password. Never copy a password to an API key, change the saved address to redirect it, or ask for a duplicate secret. To use an API key or SSH key, run the command with the bash tool and its vault set to the item ids, on this computer (host): an API key is set as its variable, an SSH key is loaded into an ssh-agent for that command only, and neither shows in the output. generate makes a new SSH key and gives you its public key to add to a server or a site. With type login it instead makes a strong random password and saves it as a new Login, with no card and without showing it to you: use it when you create an account or change a password, then type it with fill. When changing a password, keep the old Login until the new password works. A Login's password can't be given to a shell command. The primary bot, in its own chat, sees every item and can also share (choose which bots get an item; bots null means every bot), update (title, url, username, variable, host) and delete, but uses only what is shared with it.", identity.join(", ")),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["list", "ask", "fill", "ssh", "generate", "share", "update", "delete"] },
                 "id": { "type": "string", "description": "The item's id from list" },
-                "type": { "type": "string", "enum": types, "description": "For ask, default login. With 1Password, use secure_note, identity or another listed category to let the user enter details privately. Never ask for them in chat." },
+                "type": { "type": "string", "enum": types, "description": "For ask, default login. For generate, ssh_key (default) or login. With 1Password, use secure_note, identity or another listed category to let the user enter details privately. Never ask for them in chat." },
                 "title": { "type": "string", "description": "With ask, generate or update: the name people know it by, such as Schoology or OpenAI" },
-                "url": { "type": "string", "description": "With ask or update: a login's sign-in page, or an API key's service" },
-                "username": { "type": "string", "description": "With ask: a username to suggest; with update: the new username" },
+                "url": { "type": "string", "description": "With ask, update or generate for a login: a login's sign-in page, or an API key's service" },
+                "username": { "type": "string", "description": "With ask: a username to suggest; with update: the new username; with generate for a login: the account's username" },
+                "length": { "type": "integer", "minimum": vault::PASSWORD_LENGTHS.start(), "maximum": vault::PASSWORD_LENGTHS.end(), "description": "With generate for a login: the password's length, default 24. Set it only when the site has a limit" },
                 "variable": { "type": "string", "description": "With ask or update for an API key: the environment variable a command reads it from, such as OPENAI_API_KEY" },
                 "host": { "type": "string", "description": "With ask, generate or update for an SSH key: where it signs in, such as git@github.com" },
                 "command": { "type": "string", "description": "With ssh, one command to run on the saved server, such as whoami. Omit ssh itself, connection options and credentials. Relative deletion targets are checked from the account's home even after cd. Requires this computer's terminal in your own chat." },
@@ -451,12 +452,12 @@ impl Runtime {
                 }
             }
             "generate" => {
-                // A key nobody asked for, in a job nobody watches, would sit
+                // A secret nobody asked for, in a job nobody watches, would sit
                 // in the vault for every bot.
                 if settings["canAsk"] == false || job {
                     return Err(Error::new(
                         4302,
-                        "A scheduled job can't make keys. Tell the user what you need.",
+                        "A scheduled job can't make passwords or keys. Tell the user what you need.",
                     ));
                 }
                 let title = args["title"]
@@ -464,21 +465,58 @@ impl Runtime {
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .ok_or_else(|| Error::new(4200, "missing parameter: title"))?;
-                let private_key = vault::new_private_key(title)?;
-                let item = vault::save_async_checked(
-                    &self.home,
-                    owner,
-                    &json!({
+                let login = match args["type"].as_str().unwrap_or("ssh_key") {
+                    "login" => true,
+                    "ssh_key" => false,
+                    _ => {
+                        return Err(Error::new(
+                            4202,
+                            "generate makes a login or an ssh_key. Use ask for other types.",
+                        ));
+                    }
+                };
+                let fields = if login {
+                    let length = match &args["length"] {
+                        Value::Null => vault::PASSWORD_LENGTH,
+                        given => given
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .filter(|n| vault::PASSWORD_LENGTHS.contains(n))
+                            .ok_or_else(|| {
+                                Error::new(4202, "length must be a whole number from 8 to 128")
+                            })?,
+                    };
+                    json!({
+                        "type": "login",
+                        "title": title,
+                        "url": args["url"].as_str().unwrap_or(""),
+                        "username": args["username"].as_str().unwrap_or(""),
+                        "password": vault::new_password(length).as_str(),
+                    })
+                } else {
+                    json!({
                         "type": "ssh_key",
                         "title": title,
                         "host": args["host"].as_str().unwrap_or(""),
-                        "private_key": private_key.as_str(),
-                    }),
+                        "private_key": vault::new_private_key(title)?.as_str(),
+                    })
+                };
+                let item = vault::save_async_checked(
+                    &self.home,
+                    owner,
+                    &fields,
                     self.vault_stop_check(s, "The vault action was stopped."),
                     self.vault_commit_notify(owner),
                 )
                 .await?;
                 self.vault_icons_refresh(owner);
+                if login {
+                    let mut out = listed(&item, false);
+                    out["note"] = json!(
+                        "Saved with a new random password for all the user's bots. The account doesn't have it yet: type it into the sign-up or change-password form with fill."
+                    );
+                    return Ok(out);
+                }
                 Ok(json!({
                     "id": item["id"],
                     "title": item["title"],
