@@ -209,8 +209,17 @@ try {
       window.lifecycleSentinel = 'kept'
     })
     const windowId = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].id)
+    // On Windows, Chromium's background throttling can stop a page hidden in
+    // its first second until it is shown again; no event marks when that ends.
+    await new Promise(resolve => setTimeout(resolve, 2_000))
     await background(app)
-    assert.equal(await page.evaluate(() => window.lifecycleSentinel), 'kept')
+    // Bounded: evaluate has no timeout, and a stopped page never answers.
+    await expect
+      .poll(() => page.evaluate(() => window.lifecycleSentinel), {
+        timeout: 10_000,
+        message: 'A hidden page must keep running'
+      })
+      .toBe('kept')
     await app.evaluate(({ app }) => app.emit('activate'))
     await rendered(app, page)
     assert.equal(
