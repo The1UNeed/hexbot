@@ -562,7 +562,53 @@ async fn a_command_signs_with_an_ssh_key_it_never_reads() {
 }
 
 #[tokio::test]
-async fn a_scheduled_job_lists_the_vault_but_makes_no_keys() {
+async fn a_bot_makes_a_login_with_a_password_it_never_sees() {
+    let (home, runtime, _hub) = setup();
+    let h = home.path();
+    fs::write(
+        h.join("profiles/owl/config.yaml"),
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [terminal]\n",
+    )
+    .unwrap();
+    let s = runtime.open_session("alice", "owl", "first").await.unwrap();
+    let make = |args: Value| {
+        let (runtime, s) = (runtime.clone(), s.clone());
+        async move { runtime.tool(&s, "hexbot_vault", &args).await }
+    };
+    let made = make(json!({
+        "action":"generate","type":"login","title":"Workstation",
+        "url":"https://workstation.example","username":"alice",
+    }))
+    .await
+    .unwrap();
+    let id = made["id"].as_str().unwrap();
+    let password = crate::vault::secret(h, "alice", id, "password").unwrap();
+    assert_eq!(password.len(), 24);
+    assert!(!made.to_string().contains(&password));
+    assert_eq!(made["username"], "alice");
+    assert_eq!(made["site"], "workstation.example");
+
+    let short = make(json!({"action":"generate","type":"login","title":"Router","length":12}))
+        .await
+        .unwrap();
+    let id = short["id"].as_str().unwrap();
+    let other = crate::vault::secret(h, "alice", id, "password").unwrap();
+    assert_eq!(other.len(), 12);
+
+    for bad in [
+        json!({"action":"generate","type":"login","title":"Bad","length":4}),
+        json!({"action":"generate","type":"login","title":"Bad","length":"20"}),
+        json!({"action":"generate","type":"api_key","title":"Bad"}),
+        json!({"action":"generate","type":"login"}),
+    ] {
+        make(bad).await.unwrap_err();
+    }
+    assert_eq!(crate::vault::list(h, "alice", None).unwrap().len(), 2);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_job_lists_the_vault_but_makes_no_secrets() {
     let (home, runtime, _) = setup();
     let h = home.path();
     fs::write(
@@ -590,7 +636,7 @@ async fn a_scheduled_job_lists_the_vault_but_makes_no_keys() {
         .tool(
             &job,
             "hexbot_vault",
-            &json!({"action":"generate","title":"Nightly"}),
+            &json!({"action":"generate","type":"login","title":"Nightly"}),
         )
         .await
         .unwrap_err();

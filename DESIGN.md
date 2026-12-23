@@ -499,6 +499,8 @@ the same on both apps.
   belong on the item in Vault, including for items added in 1Password.
   Disconnecting restores the local vault. Switching never copies items,
   and an unavailable provider must never cause a silent switch.
+  A bot can make a new Login with a random password, or a new SSH key,
+  without a card. It gets the item, never the password or private key.
   The vault tool never returns a secret to a bot. The daemon types fields
   and passes keys to one command at a time. In a private chat, a bot with
   terminal access on the daemon's computer can use a shared Login for SSH.
