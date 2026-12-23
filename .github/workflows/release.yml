@@ -559,6 +559,9 @@ jobs:
           AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
         run: |
           set -euo pipefail
+          # R2 at times loses a part of a multipart upload (InvalidPart), which the
+          # AWS CLI never retries. Send every package whole; the limit is 5 GB.
+          aws configure set default.s3.multipart_threshold 4GB
           # Packages first (their names carry the version, so they never
           # change once uploaded), then the feed files that point at them.
           aws s3 sync dist/updates "s3://$R2_BUCKET/" --exclude '*.yml' --exclude 'install/stable.json' --exclude 'install/stable.txt' --exclude 'install/nightly.json' --exclude 'install/nightly.txt' --no-progress \
