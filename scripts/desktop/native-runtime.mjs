@@ -17,11 +17,35 @@ export function nativeTarget(platform = process.platform, arch = process.arch) {
     throw new Error(`Unsupported native runtime target: ${platform}/${arch}`)
   return `${platform}-${arch}`
 }
+// POSIX shell guard that skips spawning Node for search-tools.mjs when both
+// destination binaries already exist as executable regular files identical to
+// the verified sources. Any mismatch, symlink, or missing file falls back to
+// search-tools.mjs.
+export function searchToolsShellGuard(sourceExpr, prepareCommand) {
+  return (
+    'if [ "${1:-}" != "--version" ]; then\n' +
+    '  _hexbot_agent="${PI_CODING_AGENT_DIR:-}"\n' +
+    `  _hexbot_src=${sourceExpr}\n` +
+    '  if [ -z "$_hexbot_agent" ] ||\n' +
+    '     [ -L "$_hexbot_agent/bin/rg" ] || [ ! -f "$_hexbot_agent/bin/rg" ] || [ ! -x "$_hexbot_agent/bin/rg" ] ||\n' +
+    '     [ -L "$_hexbot_agent/bin/fd" ] || [ ! -f "$_hexbot_agent/bin/fd" ] || [ ! -x "$_hexbot_agent/bin/fd" ] ||\n' +
+    '     [ -L "$_hexbot_src/rg" ] || [ ! -f "$_hexbot_src/rg" ] ||\n' +
+    '     [ -L "$_hexbot_src/fd" ] || [ ! -f "$_hexbot_src/fd" ] ||\n' +
+    '     ! cmp -s "$_hexbot_src/rg" "$_hexbot_agent/bin/rg" 2>/dev/null ||\n' +
+    '     ! cmp -s "$_hexbot_src/fd" "$_hexbot_agent/bin/fd" 2>/dev/null; then\n' +
+    `    ${prepareCommand}\n` +
+    '  fi\n' +
+    'fi\n'
+  )
+}
+
 export function launchers() {
   const location = 'launcher=$0\nwhile [ -L "$launcher" ]; do\n  directory=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd)\n  launcher=$(readlink "$launcher")\n  case "$launcher" in /*) ;; *) launcher="$directory/$launcher" ;; esac\ndone\n'
   return {
     hexbot: '#!/bin/sh\nset -eu\n' + location + 'root=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd)\nexport HEXBOT_PI_EXECUTABLE="$root/pi/hexbot-pi"\nexport PATH="$root/bin:${HEXBOT_HOME:-$HOME/.hexbot}/bin:$PATH"\nexport HEXBOT_WEB_DIST="${HEXBOT_WEB_DIST:-$root/web}"\nexport HEXBOT_BUNDLED_SKILLS="${HEXBOT_BUNDLED_SKILLS:-$root/skills}"\nexec "$root/hexbot-core" "$@"\n',
-    pi: '#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nif [ "${1:-}" != "--version" ]; then\n  "$root/node" "$root/pi/search-tools.mjs" "$root/bin"\nfi\nexec "$root/node" "$root/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" "$@"\n'
+    pi: '#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n' +
+      searchToolsShellGuard('"$root/bin"', '"$root/node" "$root/pi/search-tools.mjs" "$root/bin"') +
+      'exec "$root/node" "$root/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" "$@"\n'
   }
 }
 export function rustTarget(platform, arch) {

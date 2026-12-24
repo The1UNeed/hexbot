@@ -1477,13 +1477,21 @@ impl Runtime {
     /// reports it, and `recounting` says so; `window` and `compact_at` are null
     /// when Pi has no model. `compacting` is set from a compaction's start
     /// event until Pi says it is done. `seq` orders the reports of one session.
-    async fn context_usage(s: &Live, compacting: bool, seq: u64) -> Value {
+    async fn context_usage(
+        s: &Live,
+        compacting: bool,
+        seq: u64,
+        initial_state: Option<Value>,
+    ) -> Value {
         let stats = Self::command(s, json!({"type":"get_session_stats"}))
             .await
             .unwrap_or_default();
-        let state = Self::command(s, json!({"type":"get_state"}))
-            .await
-            .unwrap_or_default();
+        let state = match initial_state {
+            Some(state) => state,
+            None => Self::command(s, json!({"type":"get_state"}))
+                .await
+                .unwrap_or_default(),
+        };
         let model = &state["model"];
         let window = stats["contextUsage"]["contextWindow"]
             .as_u64()
@@ -1535,7 +1543,7 @@ impl Runtime {
                 );
                 json!({})
             });
-            let context = Self::context_usage(&session, compacting, seq).await;
+            let context = Self::context_usage(&session, compacting, seq, None).await;
             if session.usage_sent.fetch_max(seq, Ordering::AcqRel) > seq {
                 return;
             }
@@ -1558,7 +1566,17 @@ impl Runtime {
     }
     /// Opens a section to read or control it; a running process stays as it is.
     async fn open_session(&self, owner: &str, bot: &str, stored: &str) -> Result<Arc<Live>> {
-        self.open_session_with_tools(owner, bot, stored, None, None, false)
+        Ok(self.open_session_with_state(owner, bot, stored).await?.0)
+    }
+    /// Opens a section to read or control it, returning the startup `get_state`
+    /// reply when a fresh Pi process was just spawned.
+    async fn open_session_with_state(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+    ) -> Result<(Arc<Live>, Option<Value>)> {
+        self.open_session_with_tools_and_state(owner, bot, stored, None, None, false)
             .await
     }
     /// Opens a section to give it input, first moving it to its bot's new model.
@@ -1603,6 +1621,20 @@ impl Runtime {
         overrides: Option<&Value>,
         input: bool,
     ) -> Result<Arc<Live>> {
+        Ok(self
+            .open_session_with_tools_and_state(owner, bot, stored, restricted, overrides, input)
+            .await?
+            .0)
+    }
+    async fn open_session_with_tools_and_state(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+        restricted: Option<&[&str]>,
+        overrides: Option<&Value>,
+        input: bool,
+    ) -> Result<(Arc<Live>, Option<Value>)> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::new(5201, "daemon is shutting down"));
         }
@@ -1628,7 +1660,7 @@ impl Runtime {
             };
         let lock = self.open_lock(stored);
         let _guard = lock.lock().await;
-        self.open_session_locked(
+        self.open_session_locked_with_state(
             owner, bot, stored, restricted, overrides, input, false, admission,
         )
         .await
@@ -1645,6 +1677,25 @@ impl Runtime {
         admitting: bool,
         admission: SessionAdmission,
     ) -> Result<Arc<Live>> {
+        Ok(self
+            .open_session_locked_with_state(
+                owner, bot, stored, restricted, overrides, input, admitting, admission,
+            )
+            .await?
+            .0)
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn open_session_locked_with_state(
+        &self,
+        owner: &str,
+        bot: &str,
+        stored: &str,
+        restricted: Option<&[&str]>,
+        overrides: Option<&Value>,
+        input: bool,
+        admitting: bool,
+        admission: SessionAdmission,
+    ) -> Result<(Arc<Live>, Option<Value>)> {
         let conversation_lease = Arc::new(store::conversation_lease(&self.home, stored)?);
         crate::catalog::check_chat_source(&self.home, stored)?;
         if self.stopping.load(Ordering::Acquire) {
@@ -1685,7 +1736,7 @@ impl Runtime {
                 && self.retire_quiet(&s, f64::INFINITY, true, admitting))
             {
                 s.state.lock().unwrap().last_activity = common::now();
-                return Ok(s);
+                return Ok((s, None));
             }
             uploads.uploads = std::mem::take(&mut s.state.lock().unwrap().staged);
             self.stop_retired(&s).await;
@@ -1793,7 +1844,7 @@ impl Runtime {
         // Servers from Settings, as they are now: a chat that switches to a
         // server added after it started still sends that server its key.
         options["servers"] = json!(crate::providers::server_ids(&self.home, bot)?);
-        common::atomic_write(&dir.join("config.json"), options.to_string().as_bytes())?;
+        common::atomic_write_if_changed(&dir.join("config.json"), options.to_string().as_bytes())?;
         for (name, bytes) in [
             (
                 "command-policy.ts",
@@ -1808,11 +1859,14 @@ impl Runtime {
                 include_bytes!("../../pi-runtime/credential-policy.json").as_slice(),
             ),
         ] {
-            common::atomic_write(&self.home.join("runtime").join(name), bytes)?;
+            common::atomic_write_if_changed(&self.home.join("runtime").join(name), bytes)?;
         }
         let extension = self.home.join("runtime/hexbot-extension.ts");
-        common::atomic_write(&extension, include_bytes!("../../pi-runtime/extension.ts"))?;
-        common::atomic_write(
+        common::atomic_write_if_changed(
+            &extension,
+            include_bytes!("../../pi-runtime/extension.ts"),
+        )?;
+        common::atomic_write_if_changed(
             &self.home.join("runtime/acp.ts"),
             include_bytes!("../../pi-runtime/acp.ts"),
         )?;
@@ -2128,8 +2182,8 @@ impl Runtime {
         tokio::spawn(async move {
             pump(weak, task_session, events).await;
         });
-        let started = async {
-            Self::command(&s, json!({"type":"get_state"})).await?;
+        let started: Result<Value> = async {
+            let state = Self::command(&s, json!({"type":"get_state"})).await?;
             store::open(&self.home)?.execute(
                 "INSERT INTO native_live_sessions(stored_id,live_id) VALUES(?,?) ON CONFLICT(stored_id) DO UPDATE SET live_id=excluded.live_id",
                 params![stored, s.id],
@@ -2143,20 +2197,23 @@ impl Runtime {
                 return Err(Error::new(5201, "session closed during startup"));
             }
             s.ready.store(true, Ordering::Release);
-            Ok(())
+            Ok(state)
         }.await;
-        if let Err(error) = started {
-            self.sessions.lock().unwrap().remove(stored);
-            let _ = s.process.shutdown().await;
-            uploads.uploads = std::mem::take(&mut s.state.lock().unwrap().staged);
-            return Err(error);
-        }
+        let initial_state = match started {
+            Ok(state) => state,
+            Err(error) => {
+                self.sessions.lock().unwrap().remove(stored);
+                let _ = s.process.shutdown().await;
+                uploads.uploads = std::mem::take(&mut s.state.lock().unwrap().staged);
+                return Err(error);
+            }
+        };
         self.emit(
             &s,
             "session.info",
             json!({"model":options["model"],"provider":options["provider"]}),
         );
-        Ok(s)
+        Ok((s, Some(initial_state)))
     }
     fn admit_session(
         &self,
@@ -4466,11 +4523,12 @@ impl Runtime {
                 return Err(Error::new(4204, "bot does not match section"));
             }
             // An introduction is the section's first input.
-            let (s, _landing) = if method == "hexbot.bots.introduce" {
+            let (s, initial_state, _landing) = if method == "hexbot.bots.introduce" {
                 let (s, landing) = self.open_to_land(caller, &bot, stored).await?;
-                (s, Some(landing))
+                (s, None, Some(landing))
             } else {
-                (self.open_session(caller, &bot, stored).await?, None)
+                let (s, state) = self.open_session_with_state(caller, &bot, stored).await?;
+                (s, state, None)
             };
             // The kickoff only checks that the section is empty.
             let read = if method == "hexbot.sections.open" {
@@ -4510,7 +4568,7 @@ impl Runtime {
             let mut result = read;
             result["section"] = section;
             let seq = self.next_usage_seq();
-            result["context"] = Self::context_usage(&s, false, seq).await;
+            result["context"] = Self::context_usage(&s, false, seq, initial_state).await;
             s.usage_sent.fetch_max(seq, Ordering::AcqRel);
             // What still runs and waits at this read. A client drops the
             // cards it showed before the read that are not listed here.
@@ -5797,11 +5855,11 @@ impl Runtime {
             let profile = self.home.join("profiles").join(bot);
             let call_id = common::id();
             let extension = self.home.join("runtime/one-shot-provider.ts");
-            common::atomic_write(
+            common::atomic_write_if_changed(
                 &extension,
                 include_bytes!("../../pi-runtime/one-shot-provider.ts"),
             )?;
-            common::atomic_write(
+            common::atomic_write_if_changed(
                 &self.home.join("runtime/acp.ts"),
                 include_bytes!("../../pi-runtime/acp.ts"),
             )?;
