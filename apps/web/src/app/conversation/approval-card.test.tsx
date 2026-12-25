@@ -62,7 +62,7 @@ describe('approval card', () => {
     expect(screen.getByText('Always allowed')).toBeVisible()
     expect(screen.getByText('Push changes to GitHub')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(screen.getByText('Saved rule: Allow pushing to main on origin')).toBeVisible()
+    expect(screen.getByText(/^Saved rule: Allow pushing to main/).closest('[inert]')).toBeNull()
   })
 
   it('folds to one line once answered and opens on click', () => {
@@ -72,13 +72,18 @@ describe('approval card', () => {
 
     expect(screen.queryByText('Approval needed')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
-    expect(screen.getByText('cd /tmp')).toBeVisible()
-    expect(screen.queryByText(/Downloads the dependencies/)).toBeNull()
+    expect(screen.getByText(/Downloads the dependencies/).closest('[inert]')).not.toBeNull()
 
-    const toggle = screen.getByRole('button', { expanded: false })
+    const toggle = screen.getByRole('button', { expanded: false, name: 'Allowed once' })
+    expect(toggle).toHaveAccessibleDescription(/cd \/tmp/)
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText(/Downloads the dependencies/)).toBeVisible()
-    expect(screen.getByText(/python3 run\.py/)).toBeVisible()
+    expect(screen.getByText(/Downloads the dependencies/).closest('[inert]')).toBeNull()
+    // The command is shown once, never repeated in the details.
+    expect(screen.getAllByText(/python3 run\.py/)).toHaveLength(1)
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText(/Downloads the dependencies/).closest('[inert]')).not.toBeNull()
   })
 })

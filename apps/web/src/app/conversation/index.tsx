@@ -17,6 +17,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -1014,6 +1015,7 @@ export function ApprovalCard({ approval }: { approval: ApprovalRequest }) {
 }
 
 function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
+  const summaryId = useId()
   const [open, setOpen] = useState(false)
   const [showCommand, setShowCommand] = useState(false)
   const card = useCardMotion(Boolean(approval.decision), 'choice')
@@ -1043,67 +1045,84 @@ function ChoiceCard({ approval }: { approval: ApprovalRequest }) {
     </pre>
   ) : null
 
-  // Once answered, the card leaves one small line in the middle of the chat,
-  // like the time between messages: a record of what you chose, not something
-  // the bot said. Clicking opens the details (reason, command, saved rule).
+  // Once answered, the card leaves one small line under the message: a record
+  // of what you chose, not something the bot said. The line is the start of its
+  // own details: it unrolls in place, so the first line never moves. The button
+  // lies under the text, which is selectable once open.
   if (approval.decision) {
     const denied = approval.decision === 'deny'
-    const summary = approval.title || approval.command?.trim().split('\n')[0] || approval.reason
-    const mono = !approval.title && Boolean(approval.command)
-
-    const hasDetails = Boolean(
-      approval.reason || approval.command || (approval.decision === 'always' && approval.rule)
-    )
+    const command = approval.command?.trim()
+    const summary = approval.title || command || approval.reason
+    const Mark = denied ? X : Check
 
     return (
       <div
-        className="relative isolate my-2 min-w-0 flex-1 px-6 text-[length:var(--text-meta)] text-muted"
+        className="group/approval relative isolate my-2 grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 px-3.5 text-[length:var(--text-meta)] leading-[1.5] text-muted"
         ref={card}
       >
         <button
+          aria-describedby={summaryId}
           aria-expanded={open}
-          className="group/approval hex-focus mx-auto flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 leading-[1.4] transition-colors duration-[var(--hex-motion-fast)] hover:text-foreground"
+          className="hex-focus col-span-full row-start-1 grid grid-cols-subgrid content-start items-center rounded-md"
           onClick={() => setOpen(!open)}
           type="button"
         >
-          {denied ? (
-            <X aria-hidden className="shrink-0 text-danger" size={13} strokeWidth={2.5} />
-          ) : (
-            <Check aria-hidden className="shrink-0 text-success" size={13} strokeWidth={2.5} />
-          )}
-          <span className={cn('shrink-0', denied ? 'text-danger' : 'text-foreground/85')}>
+          <span
+            className={cn(
+              'flex items-center gap-1.5',
+              denied ? 'text-danger' : 'text-foreground/85'
+            )}
+          >
+            <Mark
+              aria-hidden
+              className={cn('shrink-0', !denied && 'text-success')}
+              size={13}
+              strokeWidth={2.5}
+            />
             {APPROVAL_CHOICES[approval.decision]}
           </span>
-          {summary ? (
-            <>
-              <span aria-hidden className="shrink-0 opacity-60">
-                ·
-              </span>
-              <span className={cn('min-w-0 truncate', mono && 'font-mono')} data-card-title>
-                {summary}
-              </span>
-            </>
-          ) : null}
-          {hasDetails ? (
-            <ChevronDown
-              aria-hidden
-              className={cn(
-                'shrink-0 opacity-60 transition-transform duration-[var(--hex-motion-fast)]',
-                open && 'rotate-180'
-              )}
-              size={12}
-            />
-          ) : null}
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              'col-start-3 opacity-60 transition-transform duration-[var(--hex-motion-panel)] ease-[var(--hex-ease-out)]',
+              open && 'rotate-180'
+            )}
+            size={12}
+          />
         </button>
-        {open && hasDetails ? (
-          <div className="hex-unfold mx-auto mt-2 max-w-[26rem] space-y-2 rounded-[12px] bg-foreground/[0.04] px-3 py-2.5">
-            {approval.reason ? <p className="leading-[1.45]">{approval.reason}</p> : null}
-            {commandBlock}
-            {approval.decision === 'always' && approval.rule ? (
-              <p className="leading-[1.45]">Saved rule: {approval.rule}</p>
-            ) : null}
+        <div
+          className={cn(
+            'hex-unroll col-start-2 row-start-1',
+            open ? 'text-foreground' : 'pointer-events-none group-hover/approval:text-foreground'
+          )}
+          data-card-title
+          data-open={open || undefined}
+          // A click closes it again; a drag selects text to copy.
+          onClick={() => window.getSelection()?.isCollapsed && setOpen(false)}
+        >
+          <div>
+            <p
+              className={cn(
+                'whitespace-pre-wrap [overflow-wrap:anywhere]',
+                !approval.title && command && 'font-mono'
+              )}
+              id={summaryId}
+            >
+              {summary}
+            </p>
+            <div className="space-y-2 pt-2 text-muted" inert={!open}>
+              {approval.title && command ? (
+                <p className="whitespace-pre-wrap font-mono text-foreground/90 [overflow-wrap:anywhere]">
+                  {command}
+                </p>
+              ) : null}
+              {approval.reason && approval.reason !== summary ? <p>{approval.reason}</p> : null}
+              {approval.decision === 'always' && approval.rule ? (
+                <p>Saved rule: {approval.rule}</p>
+              ) : null}
+            </div>
           </div>
-        ) : null}
+        </div>
       </div>
     )
   }

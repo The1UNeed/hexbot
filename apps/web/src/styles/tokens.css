@@ -1376,7 +1376,7 @@ html {
     background: var(--hex-bubble);
     animation: hex-card-away var(--hex-motion-panel) both;
   }
-  [data-settling='choice'] button > :not([data-card-title]),
+  [data-settling='choice'] button > *,
   [data-settling] [data-card-success] {
     animation: hex-fade var(--hex-motion-fast) var(--hex-ease-out) var(--hex-motion-fast) both;
   }
@@ -1496,6 +1496,61 @@ html {
 }
 .hex-fold > * {
   overflow: hidden;
+}
+/*
+ * One line of text that opens into the rest of itself (an answered approval).
+ * Closed, the first line fades out at the right. The rows never go below one
+ * line, so that line stays exactly where it is while the others appear.
+ */
+@property --hex-unroll-cut {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --hex-unroll-edge {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes hex-unroll-edge {
+  40% {
+    --hex-unroll-edge: 28px;
+  }
+}
+.hex-unroll {
+  --hex-unroll-cut: 72px;
+  display: grid;
+  grid-template: 0fr / minmax(0, 1fr);
+  mask-image:
+    linear-gradient(to right, #000 calc(100% - var(--hex-unroll-cut)), transparent),
+    linear-gradient(#000 calc(100% - var(--hex-unroll-edge)), transparent);
+  mask-composite: intersect;
+  transition:
+    grid-template-rows var(--hex-motion-panel) var(--hex-ease-in-out),
+    --hex-unroll-cut var(--hex-motion-panel) var(--hex-ease-in-out),
+    color var(--hex-motion-fast);
+}
+.hex-unroll > * {
+  min-height: 1lh;
+  overflow: hidden;
+}
+.hex-unroll [inert] {
+  opacity: 0;
+}
+.hex-unroll > * > :last-child {
+  transition: opacity var(--hex-motion-fast);
+}
+.hex-unroll[data-open] {
+  --hex-unroll-cut: 0px;
+  grid-template-rows: 1fr;
+  animation: hex-unroll-edge var(--hex-motion-enter) var(--hex-ease-out);
+  transition:
+    grid-template-rows var(--hex-motion-enter) var(--hex-ease-out),
+    --hex-unroll-cut var(--hex-motion-rise) var(--hex-ease-out),
+    color var(--hex-motion-rise);
+}
+.hex-unroll[data-open] > * > :last-child {
+  transition: opacity var(--hex-motion-panel) var(--hex-motion-fast);
 }
 .hex-slide-in {
   animation: hex-slide-in var(--hex-motion-panel) var(--hex-ease-out) both;
@@ -1757,9 +1812,14 @@ html {
   .hex-menu-in,
   .hex-dialog-in,
   .hex-unfold,
+  .hex-unroll[data-open],
   .hex-slide-in,
   .hex-skeleton {
     animation: none;
+  }
+  .hex-unroll,
+  .hex-unroll > * > :last-child {
+    transition: none !important;
   }
   .hex-fold,
   .hex-slide-out,

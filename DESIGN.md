@@ -118,10 +118,12 @@ own comes later; until then, consistency beats novelty.
   opens partway through a turn, the line says "Working…" until the next step
   or reply. The line goes away when the turn ends. Nothing sits under it: a
   card the bot waits on is above it.
-- **An answered approval** leaves one small line in the middle of the chat,
-  like the time between messages: what you chose and what it was for. It
-  opens to the reason, the command and the saved rule. In a room the card
-  just goes.
+- **An answered approval** leaves one small line under the message, in line
+  with its text: what you chose and what it was for. The line unrolls in
+  place, with no box: its first line never moves, the rest of the command
+  follows it, then the reason and the saved rule. On phones the newest
+  message holds its place instead, so the line rises as it opens. In a room
+  the card just goes.
 
 ### Settings map
 

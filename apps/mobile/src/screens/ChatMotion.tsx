@@ -8,7 +8,15 @@ import {
   useRef,
   useState
 } from 'react'
-import { Animated, Easing, Platform, StyleSheet, type TextInput, View } from 'react-native'
+import {
+  Animated,
+  Easing,
+  type LayoutChangeEvent,
+  Platform,
+  StyleSheet,
+  type TextInput,
+  View
+} from 'react-native'
 
 import { duration, radius, useTheme } from '../ui'
 import type { ChatItem } from './types'
@@ -135,6 +143,30 @@ function Fold({
       ) : null}
     </Animated.View>
   )
+}
+
+/** One line that opens into the rest of its text. Opening again mid-way turns around. */
+export function useUnroll(open: boolean, closed: number) {
+  const [progress] = useState(() => new Animated.Value(0))
+  const [full, setFull] = useState(closed)
+  useLayoutEffect(() => {
+    const motion = Animated.timing(progress, {
+      duration: duration(open ? 320 : 240),
+      easing: ease(),
+      toValue: open ? 1 : 0,
+      useNativeDriver: false
+    })
+    motion.start()
+    return () => motion.stop()
+  }, [open, progress])
+  return {
+    height: progress.interpolate({
+      inputRange: [0, 1],
+      outputRange: [closed, Math.max(closed, full)]
+    }),
+    onLayout: (event: LayoutChangeEvent) => setFull(event.nativeEvent.layout.height),
+    progress
+  }
 }
 
 type Point = { x: number; y: number }

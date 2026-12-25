@@ -79,7 +79,8 @@ import {
   type Send,
   SendOrigin,
   useDraftOrigin,
-  useSendOrigin
+  useSendOrigin,
+  useUnroll
 } from './ChatMotion'
 import { FileCard } from './FileCard'
 import { MediaAttachment } from './MediaAttachment'
@@ -1388,11 +1389,140 @@ const CHOICE_LABELS: Record<ApprovalChoice, string> = {
   session: 'Allow for now'
 }
 
+/** Above and below an answered approval's line, for touch. */
+const UNROLL_PAD = 10
+
 const DECISION_LABELS: Record<ApprovalChoice, string> = {
   always: 'Always allowed',
   deny: 'Denied',
   once: 'Allowed once',
   session: 'Allowed for now'
+}
+
+/**
+ * Once answered, the card leaves one small line under the message: a record of
+ * what you chose, not something the bot said. The line is the start of its own
+ * details: it unrolls in place, so the first line never moves. The button lies
+ * under the text, which is selectable once open.
+ */
+function AnsweredApproval({
+  decided,
+  request
+}: {
+  decided: ApprovalChoice
+  request: ApprovalRequestView
+}) {
+  const theme = useTheme()
+  const [open, setOpen] = useState(false)
+  // One line as drawn: each platform scales text its own way.
+  const [line, setLine] = useState(18)
+  const { height, onLayout, progress } = useUnroll(open, line)
+  const denied = decided === 'deny'
+  const command = request.command?.trim()
+  const summary = request.title || command || request.reason
+  const toggle = () => setOpen(value => !value)
+  // Open, a tap on the words closes them again and a long press copies them:
+  // without its own handler, a long press would end as a tap.
+  const words = {
+    onLongPress: open ? () => {} : undefined,
+    onPress: open ? toggle : undefined,
+    selectable: open,
+    variant: 'caption'
+  } as const
+
+  return (
+    <View style={styles.answered} testID={`approval-${request.requestId}`}>
+      <Pressable
+        accessibilityLabel={[DECISION_LABELS[decided], summary].filter(Boolean).join('. ')}
+        accessibilityRole="button"
+        aria-expanded={open}
+        onPress={toggle}
+        style={StyleSheet.absoluteFill}
+      />
+      <Animated.View style={[styles.answeredClip, { height }]}>
+        <View onLayout={onLayout} style={styles.answeredBody}>
+          <View style={styles.answeredRow}>
+            <View style={styles.answeredLabel}>
+              <Ionicons
+                color={denied ? theme.danger : theme.success}
+                name={denied ? 'close' : 'checkmark'}
+                size={14}
+              />
+              <Text
+                numberOfLines={1}
+                onLayout={event => setLine(event.nativeEvent.layout.height)}
+                style={styles.answeredDecision}
+                tone={denied ? 'danger' : undefined}
+                variant="caption"
+              >
+                {DECISION_LABELS[decided]}
+              </Text>
+            </View>
+            <View style={[styles.answeredText, { pointerEvents: open ? 'auto' : 'none' }]}>
+              <Text
+                {...words}
+                style={[styles.answeredLine, !request.title && command ? styles.mono : null]}
+                tone={open ? 'text' : 'muted'}
+              >
+                {summary}
+              </Text>
+              <Animated.View
+                style={[
+                  styles.answeredCut,
+                  {
+                    backgroundImage: `linear-gradient(to right, ${withAlpha(theme.background, 0)}, ${theme.background})`,
+                    height: line,
+                    opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] })
+                  }
+                ]}
+              />
+            </View>
+            <Animated.View
+              style={[
+                styles.answeredChevron,
+                {
+                  height: line,
+                  transform: [
+                    {
+                      rotate: progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', '180deg']
+                      })
+                    }
+                  ]
+                }
+              ]}
+            >
+              <Ionicons color={theme.muted} name="chevron-down" size={12} />
+            </Animated.View>
+          </View>
+          <Animated.View
+            aria-hidden={!open}
+            style={[
+              styles.answeredDetails,
+              { opacity: progress, pointerEvents: open ? 'box-none' : 'none' }
+            ]}
+          >
+            {request.title && command ? (
+              <Text {...words} style={[styles.answeredLine, styles.mono]}>
+                {command}
+              </Text>
+            ) : null}
+            {request.reason && request.reason !== summary ? (
+              <Text {...words} style={styles.answeredLine} tone="muted">
+                {request.reason}
+              </Text>
+            ) : null}
+            {decided === 'always' && request.rule ? (
+              <Text {...words} style={styles.answeredLine} tone="muted">
+                Saved rule: {request.rule}
+              </Text>
+            ) : null}
+          </Animated.View>
+        </View>
+      </Animated.View>
+    </View>
+  )
 }
 
 /** A bot asking before it acts: what it wants to run, why, and the answers. */
@@ -1407,80 +1537,16 @@ export function ApprovalCard({
   onAnswer: (requestId: string, choice: ApprovalChoice) => void
 }) {
   const theme = useTheme()
-  const [open, setOpen] = useState(false)
   const [showCommand, setShowCommand] = useState(false)
   const [cardHeight, setCardHeight] = useState(0)
   const decided = request.decision
   const allow = request.choices.filter(choice => choice !== 'deny')
   const hideCommandByDefault = Boolean(request.title && request.command)
 
-  // Once answered, the card leaves one small line in the middle of the chat,
-  // like the time between messages: a record of what you chose, not something
-  // the bot said. Tapping opens the reason, command, and saved rule.
   if (decided) {
-    const denied = decided === 'deny'
-    const summary = request.title || request.command?.trim().split('\n')[0] || request.reason
-    const hasDetails = Boolean(
-      request.reason || request.command || (decided === 'always' && request.rule)
-    )
-
     return (
       <CardResult height={cardHeight} kind="choice">
-        <View style={styles.approvalSettled} testID={`approval-${request.requestId}`}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: open }}
-            hitSlop={10}
-            onPress={() => hasDetails && setOpen(value => !value)}
-            style={styles.approvalSettledRow}
-          >
-            <Ionicons
-              color={denied ? theme.danger : theme.success}
-              name={denied ? 'close' : 'checkmark'}
-              size={14}
-            />
-            <Text
-              style={styles.approvalDecision}
-              tone={denied ? 'danger' : undefined}
-              variant="caption"
-            >
-              {DECISION_LABELS[decided]}
-            </Text>
-            {summary ? (
-              <Text numberOfLines={1} style={styles.approvalSummary} tone="muted" variant="caption">
-                · {summary}
-              </Text>
-            ) : null}
-            {hasDetails ? (
-              <Ionicons color={theme.muted} name={open ? 'chevron-up' : 'chevron-down'} size={12} />
-            ) : null}
-          </Pressable>
-          {open && hasDetails ? (
-            <View style={[styles.approvalDetails, { backgroundColor: theme.fill }]}>
-              {request.reason ? (
-                <Text tone="muted" variant="footnote">
-                  {request.reason}
-                </Text>
-              ) : null}
-              {request.command ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={[styles.command, { backgroundColor: theme.inset }]}
-                >
-                  <Text selectable style={styles.commandText} variant="footnote">
-                    {request.command}
-                  </Text>
-                </ScrollView>
-              ) : null}
-              {decided === 'always' && request.rule ? (
-                <Text tone="muted" variant="footnote">
-                  Saved rule: {request.rule}
-                </Text>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
+        <AnsweredApproval decided={decided} request={request} />
       </CardResult>
     )
   }
@@ -1889,13 +1955,31 @@ const styles = StyleSheet.create({
   approval: { borderRadius: radius.bubble, gap: 10, marginTop: 14, maxWidth: '92%', padding: 14 },
   approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   approvalButton: { minHeight: 44, paddingHorizontal: 18 },
-  approvalDecision: { flexShrink: 0 },
-  approvalDetails: { alignSelf: 'stretch', borderRadius: 12, gap: 8, marginTop: 8, padding: 12 },
   approvalHead: { alignItems: 'center', flexDirection: 'row', gap: 8 },
-  // In the middle of the column, like the time between messages.
-  approvalSettled: { alignItems: 'center', marginTop: 12, paddingHorizontal: 8 },
-  approvalSettledRow: { alignItems: 'center', flexDirection: 'row', gap: 5, maxWidth: '100%' },
-  approvalSummary: { flexShrink: 1 },
+  // The padding is the touch area. The margin takes it back from the layout.
+  answered: {
+    marginBottom: 6 - UNROLL_PAD,
+    marginTop: 12 - UNROLL_PAD,
+    paddingHorizontal: 14,
+    paddingVertical: UNROLL_PAD
+  },
+  // Out of the clip's flow, so it is measured whole while the clip is one line.
+  answeredBody: { left: 0, pointerEvents: 'box-none', position: 'absolute', right: 0, top: 0 },
+  answeredChevron: { justifyContent: 'center', pointerEvents: 'none' },
+  answeredClip: { overflow: 'hidden', pointerEvents: 'box-none' },
+  answeredCut: { pointerEvents: 'none', position: 'absolute', right: 0, top: 0, width: 64 },
+  answeredDecision: { lineHeight: 18 },
+  answeredDetails: { gap: 8, paddingLeft: 19, paddingTop: 8 },
+  answeredLabel: {
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    gap: 5,
+    pointerEvents: 'none'
+  },
+  answeredLine: { fontWeight: '400', lineHeight: 18 },
+  answeredRow: { flexDirection: 'row', gap: 10, pointerEvents: 'box-none' },
+  answeredText: { flex: 1 },
   archived: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 },
   dock: { bottom: 0, left: 0, position: 'absolute', right: 0 },
   elsewhereActions: { flexDirection: 'row', gap: 8 },
@@ -1943,6 +2027,7 @@ const styles = StyleSheet.create({
   },
   command: { borderRadius: 12, flexGrow: 0 },
   commandText: { fontFamily: mono, padding: 12 },
+  mono: { fontFamily: mono },
   composer: { gap: 8, paddingHorizontal: 12, paddingTop: 6 },
   composerRow: { alignItems: 'flex-end', flexDirection: 'row', gap: 8 },
   day: { marginBottom: 2, marginTop: 18 },
