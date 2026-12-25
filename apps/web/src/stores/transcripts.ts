@@ -124,8 +124,8 @@ export interface Transcript {
   status: null | StatusLine
   /** Id of the assistant message currently receiving deltas. */
   streamingMessageId: null | string
-  /** The message this turn answers, for a bubble it opens after a card. */
-  answering?: string
+  /** The message a turn answers, for a bubble that turn opens after a card. */
+  answering?: { inputId?: string; turnId?: string }
   /** A turn can be active without a bubble, after opening mid-turn or showing a card. */
   turnActive?: boolean
   /**
@@ -914,7 +914,10 @@ function withCurrentAssistant(
   )
 
   const messages = [...transcript.messages]
-  messages.splice(replyPlace(messages, transcript.answering), 0, created)
+  const { answering, identity } = transcript
+  // A turn whose start was missed does not say what it answers.
+  const inputId = answering?.turnId === identity?.turnId ? answering?.inputId : undefined
+  messages.splice(replyPlace(messages, inputId), 0, created)
 
   return {
     ...transcript,
@@ -1416,7 +1419,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
 
         return {
           ...transcript,
-          answering: inputId,
+          answering: { inputId, turnId: transcript.identity?.turnId },
           completedText: undefined,
           error: null,
           messages,

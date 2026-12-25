@@ -2867,7 +2867,23 @@ fn run_request(
     let device_id = device_id.to_owned();
     let token = token.to_owned();
     let link = link.clone();
-    // Tasks start in any order, so a message takes its place in line here.
+    // Tasks start in any order, so a message takes its place in line here, and
+    // the first copy of a request is the one that runs.
+    let claim = request.as_ref().ok().and_then(|request| {
+        let key = request["key"].as_str()?;
+        let method = request["method"].as_str()?;
+        let id = request.get("id")?;
+        ((1..=128).contains(&key.len())
+            && (id.is_string() || id.is_number())
+            && !link::connection_scoped(method))
+        .then(|| {
+            (
+                key.to_owned(),
+                id.clone(),
+                app.replies.begin(&device_id, key),
+            )
+        })
+    });
     let place = request
         .as_ref()
         .ok()
@@ -2877,7 +2893,10 @@ fn run_request(
         let background = request
             .as_ref()
             .is_ok_and(|request| request["background"] == true);
-        let response = answer(app, owner, device_id, token, computer, request, place).await?;
+        let response = answer(
+            app, owner, device_id, token, computer, request, claim, place,
+        )
+        .await?;
         Some((link::encode(response, link).await, background))
     });
 }
@@ -2885,6 +2904,7 @@ fn run_request(
 /// with a `key` that already ran answers what it answered then; one still
 /// running for a connection that dropped is waited for. Without a key, or
 /// from an app that sends none, every request runs.
+#[allow(clippy::too_many_arguments)]
 async fn answer(
     app: Arc<App>,
     owner: String,
@@ -2892,18 +2912,10 @@ async fn answer(
     token: String,
     computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
     request: std::result::Result<Value, serde_json::Error>,
+    claim: Option<(String, Value, link::Begin)>,
     mut place: Option<crate::send_order::Place>,
 ) -> Option<Value> {
-    let keyed = request.as_ref().ok().and_then(|request| {
-        let key = request["key"].as_str()?;
-        let method = request["method"].as_str()?;
-        let id = request.get("id")?;
-        ((1..=128).contains(&key.len())
-            && (id.is_string() || id.is_number())
-            && !link::connection_scoped(method))
-        .then(|| (key.to_owned(), id.clone()))
-    });
-    let Some((key, id)) = keyed else {
+    let Some((key, id, mut begun)) = claim else {
         return handle_request(app, owner, device_id, token, computer, request, place).await;
     };
     let kept = |reply: &Value| {
@@ -2912,7 +2924,7 @@ async fn answer(
         reply
     };
     loop {
-        match app.replies.begin(&device_id, &key) {
+        match begun {
             // A revoked device is refused by the request itself.
             link::Begin::Done(reply)
                 if auth::verify_token(&app.home, &token)
@@ -2927,8 +2939,6 @@ async fn answer(
                     .await;
             }
             link::Begin::Wait(mut running) => {
-                // The copy that runs has its own place, maybe behind this one.
-                place = None;
                 loop {
                     if let Some(reply) = running.borrow_and_update().as_deref() {
                         return Some(kept(reply));
@@ -2940,7 +2950,12 @@ async fn answer(
                 if let Some(reply) = running.borrow().as_deref() {
                     return Some(kept(reply));
                 }
-                // It was cancelled with its connection: this one runs it.
+                // It was cancelled with its connection: this one runs it, unless
+                // another copy did first, whose place may be behind this one.
+                begun = app.replies.begin(&device_id, &key);
+                if matches!(begun, link::Begin::Wait(_)) {
+                    place = None;
+                }
             }
             link::Begin::Run(running) => {
                 // It finishes even if this connection goes first: the client
@@ -3444,7 +3459,9 @@ mod auth_tests {
         let bytes = Arc::new(tokio::sync::Semaphore::new(WS_MESSAGE_LIMIT));
         let mut tasks = tokio::task::JoinSet::new();
         let sent = (0..40).map(|n| n.to_string()).collect::<Vec<_>>();
-        for (id, text) in sent.iter().enumerate() {
+        // Each is followed by a second copy of the one before it, as after a reconnect.
+        let sends = (0..sent.len()).flat_map(|id| [id, id.saturating_sub(1)]);
+        for id in sends {
             run_request(
                 &mut tasks,
                 &app,
@@ -3455,7 +3472,7 @@ mod auth_tests {
                 &link,
                 bytes.clone().try_acquire_owned().unwrap(),
                 Ok(json!({"jsonrpc":"2.0","id":id,"key":format!("key-{id}"),
-                    "method":"hexbot.rooms.send","params":{"id":room,"text":text}})),
+                    "method":"hexbot.rooms.send","params":{"id":room,"text":sent[id]}})),
             );
         }
         while let Some(done) = tasks.join_next().await {
@@ -3468,30 +3485,6 @@ mod auth_tests {
             .map(|event| event["payload"]["text"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(stored, sent);
-
-        // A client asks again on a new socket, and the second copy starts first.
-        let request = json!({"jsonrpc":"2.0","id":1,"key":"again",
-            "method":"hexbot.rooms.send","params":{"id":room,"text":"again"}});
-        let copy = || {
-            let place = app.send_order.join("local", &request);
-            answer(
-                app.clone(),
-                "local".into(),
-                paired["device_id"].as_str().unwrap().into(),
-                paired["device_token"].as_str().unwrap().into(),
-                (tx.clone(), 1),
-                Ok(request.clone()),
-                place,
-            )
-        };
-        let (first, second) = (copy(), copy());
-        let mut second = std::pin::pin!(second);
-        assert!(futures_util::poll!(&mut second).is_pending());
-        let both = async { tokio::join!(first, second) };
-        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
-            .await
-            .unwrap();
-        assert!(first.is_some() && first == second);
     }
 
     #[tokio::test]

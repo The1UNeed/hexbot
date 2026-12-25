@@ -350,7 +350,11 @@ describe('transcript reducer', () => {
     actions.messageComplete('s', { text: 'before the cardafter the card' })
     actions.messageStart('s', second.inputId)
     actions.messageComplete('s', { text: 'to second' })
-    // A turn nobody asked for, or from a daemon that does not say, goes last.
+    // A turn whose start was missed goes last, like one nobody asked for.
+    actions.appendUserMessage('s', 'third')
+    actions.eventIdentity('s', { turnId: 'missed' })
+    actions.messageDelta('s', 'to third')
+    actions.messageComplete('s', { text: 'to third' })
     actions.messageStart('s')
     actions.messageComplete('s', { text: 'on its own' })
 
@@ -360,6 +364,8 @@ describe('transcript reducer', () => {
       'after the card',
       'second',
       'to second',
+      'third',
+      'to third',
       'on its own'
     ])
   })
