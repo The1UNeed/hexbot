@@ -876,8 +876,11 @@ describe('recall and closing an error in a bot chat', () => {
     slow = read.promise
     await reread()
     await act(async () => { answer({ status: 'submitted' }); await sending })
+    act(() => state.event({ type: 'message.start', session_id: 'live-owl-chat', payload: { input_id: 'message' } }))
     await act(async () => read.resolve())
     expect(texts()).toEqual(['Earlier', 'On its way'])
+    // Its reply started meanwhile, and goes under it.
+    expect(hook.result.current.chat.turnAt).toBe(2)
     slow = undefined
     rows.push({ role: 'user', row_id: 'u1', input_id: 'message', text: 'On its way' })
     await reread()

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
 import type { ComputerList, Device, DeviceService } from '../../../web/src/lib/types'
-import { type GatewayEvent, SCROLL_HISTORY_BYTES } from '@hermes/shared'
+import { type GatewayEvent, replyPlace, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 import { MobileSession, type MobileConnectionState } from './session'
 import {
   activeDaemonId,
@@ -1058,14 +1058,20 @@ export function useMobile() {
           if (remaining.length) pendingToolsBySection.current.set(target.section.id, remaining)
           else pendingToolsBySection.current.delete(target.section.id)
           const asks = remaining.filter(t => t.name === 'message_bot')
+          const messages = sameSection
+            ? [
+                ...withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages),
+                ...unsent
+              ]
+            : restored.messages
+          // The running reply may answer one of those, which its replay did not have.
+          const started = sessionEvents.findLast(event => event.type === 'message.start')
+          const answers = (started?.payload as Record<string, unknown> | undefined)?.input_id
           return {
             ...restored,
-            messages: sameSection
-              ? [
-                  ...withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages),
-                  ...unsent
-                ]
-              : restored.messages,
+            messages,
+            ...(restored.turnAt !== undefined &&
+              unsent.some(m => m.id === answers) && { turnAt: replyPlace(messages, answers) }),
             completingVisuals: remaining.filter(isChatVisual),
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
