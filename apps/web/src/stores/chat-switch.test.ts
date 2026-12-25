@@ -386,4 +386,119 @@ describe('a long chat', () => {
     expect(texts(shown()?.messages)).toEqual(['Rewritten'])
     expect(useSections.getState().earlierById).toEqual({ s: true })
   })
+
+  // Messages this window sent overnight, before the bot worked for more rows than one read brings.
+  describe('sent messages older than the rows a read brings', () => {
+    const start = Date.UTC(2026, 11, 25, 0, 28)
+    const at = (minute: number) => start / 1000 + minute * 60
+
+    const reply = (text: string, minute: number) => ({ ...said(text), timestamp: at(minute) })
+
+    const asked = (text: string, minute: number, input_id?: string) => ({
+      role: 'user',
+      row_id: text,
+      text,
+      timestamp: at(minute),
+      input_id
+    })
+
+    const send = (
+      text: string,
+      minute: number,
+      status: 'accepted' | 'rejected' | 'unknown' = 'accepted'
+    ) => {
+      vi.setSystemTime(start + minute * 60_000)
+      const store = useTranscripts.getState()
+      const sent = store.appendUserMessage('live', text)
+      store.inputSubmitting('live', sent.id, [])
+      store.inputSettled('live', sent.id, sent.inputId, status, [])
+
+      return sent.inputId!
+    }
+
+    const reopen = async (messages: api.HistoryRow[], more = {}) => {
+      vi.setSystemTime(start + 11 * 3_600_000)
+      vi.mocked(sectionsOpen).mockResolvedValueOnce({
+        section,
+        busy: false,
+        history_before: 'b2',
+        history_cursor: 'c2',
+        history_delta: false,
+        messages,
+        ...more
+      })
+      await useSections.getState().open('s')
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: start - 60_000 })
+      await firstPage()
+    })
+
+    afterEach(() => void vi.useRealTimers())
+
+    it('never moves them below newer replies, and shows each once when scrolled back to', async () => {
+      const vault = send('Check my vault', 0)
+      const ssh = send('Go and ssh', 2)
+
+      // The next message came from another client, so nothing here is in the page.
+      await reopen([asked('Add a node', 21), reply('All nodes are monitored', 676)])
+      expect(texts(shown()?.messages)).toEqual(['Add a node', 'All nodes are monitored'])
+
+      vi.mocked(sectionsEarlier).mockResolvedValueOnce({
+        history_before: 'b1',
+        messages: [
+          asked('Check my vault', 0, vault),
+          reply('Checked', 1),
+          asked('Go and ssh', 2, ssh),
+          reply('Connected', 3)
+        ]
+      })
+      expect(await useSections.getState().loadEarlier('s')).toBe(true)
+      expect(texts(shown()?.messages)).toEqual([
+        'Check my vault',
+        'Checked',
+        'Go and ssh',
+        'Connected',
+        'Add a node',
+        'All nodes are monitored'
+      ])
+    })
+
+    it('keeps a message still waiting for the bot at the end', async () => {
+      // The bot took the first one late, so its row is newer than the second one's send.
+      const first = send('Add a node', 0)
+      send('Still waiting', 2)
+      await reopen([asked('Add a node', 21, first), reply('Working', 29)], { busy: true })
+      expect(texts(shown()?.messages)).toEqual(['Add a node', 'Working', 'Still waiting'])
+    })
+
+    it('keeps an older message in sight, above newer replies, until it is known to be saved', async () => {
+      send('Refused', 0, 'rejected')
+      send('Taken', 2)
+      await reopen([asked('Add a node', 21), reply('Working', 29)], { busy: true })
+      expect(texts(shown()?.messages)).toEqual(['Refused', 'Taken', 'Add a node', 'Working'])
+    })
+
+    it('shows an unconfirmed message once after its saved row is scrolled back to', async () => {
+      const vault = send('Check my vault', 0, 'unknown')
+      const { row } = shown()!.messages.at(-1)!.submission!
+      await reopen([asked('Add a node', 21), reply('All nodes are monitored', 676)])
+      expect(texts(shown()?.messages)).toContain('Check my vault')
+
+      vi.mocked(sectionsEarlier).mockResolvedValueOnce({
+        history_before: 'b1',
+        messages: [asked('Check my vault', 0, vault), reply('Checked', 1)]
+      })
+      expect(await useSections.getState().loadEarlier('s')).toBe(true)
+      expect(texts(shown()?.messages)).toEqual([
+        'Check my vault',
+        'Checked',
+        'Add a node',
+        'All nodes are monitored'
+      ])
+      // Its Retry still finds it.
+      expect(shown()?.messages[0]).toMatchObject({ createdAt: 0, submission: { row } })
+    })
+  })
 })
