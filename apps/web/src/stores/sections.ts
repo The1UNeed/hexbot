@@ -35,6 +35,7 @@ import {
   rememberHistory,
   syncHistory
 } from '../lib/device-cache'
+import { toMillis } from '../lib/time'
 import type { Bot, BotStatus, DaemonInfo, Message, RoomTurnAsk, Section } from '../lib/types'
 
 import { useBots } from './bots'
@@ -52,6 +53,10 @@ function chatMessages(rows: HistoryRow[], busy = false, asks?: RoomTurnAsk[]) {
     message => !(message.role === 'user' && message.text.includes(KICKOFF_MARKER))
   )
 }
+
+/** When a row was sent, in milliseconds; a row without a time says nothing. */
+const rowTime = (row?: HistoryRow) =>
+  typeof row?.timestamp === 'number' && row.timestamp > 0 ? toMillis(row.timestamp) : undefined
 
 /**
  * A thread: the private conversation in which `peer_bot` asks `bot` for help.
@@ -942,6 +947,7 @@ export const useSections = create<SectionsState>((set, get) => ({
             identified
               ? {
                   inputsAtRead,
+                  startsAt: page.before ? rowTime(messages[0]) : undefined,
                   reports: messages.filter(row => row.dream === true).map(row => String(row.row_id))
                 }
               : undefined,

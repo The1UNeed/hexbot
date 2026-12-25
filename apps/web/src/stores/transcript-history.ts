@@ -4,12 +4,17 @@ import type { Message, ToolCall } from '../lib/types'
 
 import type { Transcript, TranscriptMessage } from './transcripts'
 
-/** History owns durable rows. Only input and fragment IDs prove overlap. */
+/**
+ * History owns durable rows. Only input and fragment IDs prove overlap.
+ * `page` describes a snapshot that holds only a chat's newest rows: when its
+ * first row was sent, and whether the bot may still have messages waiting.
+ */
 export function hydrateHistory(
   existing: Transcript,
   snapshot: Message[],
   reports: Set<string>,
-  inputsAtRead?: Set<string>
+  inputsAtRead?: Set<string>,
+  page?: { busy: boolean; startsAt: number }
 ): Pick<Transcript, 'messages' | 'durableFragments'> {
   const cardEnds = new Set(
     [...existing.approvals, ...existing.clarifies].flatMap(card =>
@@ -269,7 +274,8 @@ export function hydrateHistory(
   )
 
   const inputs = local.filter(message => message.role === 'user')
-  const adopted = new Set<string>()
+  /** The saved row that stands for each local input. */
+  const adopted = new Map<string, string>()
   const attachments = new Map<string, Message['attachments']>()
   const submissions = new Map<string, TranscriptMessage['submission']>()
 
@@ -279,7 +285,7 @@ export function hydrateHistory(
     )
 
     if (rows.length === 1 && inputs.filter(other => other.inputId === input.inputId).length === 1) {
-      adopted.add(input.id)
+      adopted.set(input.id, rows[0]!.id)
       attachments.set(rows[0]!.id, input.attachments)
       submissions.set(rows[0]!.id, input.submission)
     }
@@ -309,8 +315,8 @@ export function hydrateHistory(
     const index = unbound.findLastIndex(row => row.text === input.text)
 
     if (index >= 0) {
+      adopted.set(input.id, unbound[index]!.id)
       unbound.splice(index, 1)
-      adopted.add(input.id)
     }
   }
 
@@ -336,14 +342,7 @@ export function hydrateHistory(
       ...message,
       // Exact durable row identity preserves the card's proven Retry binding.
       retryRow: live?.retryRow,
-      // An exact durable input proves acceptance even if its RPC later failed.
-      submission: submission
-        ? {
-            ...submission,
-            uploads: [],
-            status: submission.status === 'rejected' ? 'accepted' : submission.status
-          }
-        : undefined,
+      submission: savedSubmission(submission),
       // Keep local previews while picking up sizes missing from an older snapshot.
       attachments:
         retained?.map(file => {
@@ -364,6 +363,37 @@ export function hydrateHistory(
     }
   })
 
+  const firstRow = messages[0]?.id
+
+  /** Where the saved row for a message shown before this read is now. */
+  const indexOf = (id: string) =>
+    messages.findIndex(message => !message.createdAt && message.id === (adopted.get(id) ?? id))
+
+  // A message history lacks stays above the ones shown after it. With none of
+  // those left, one from before the page goes above it, else it is the newest.
+  const place = (live: TranscriptMessage) => {
+    const at = existing.messages.findIndex(message => message.id === live.id)
+    const next = existing.messages.slice(at + 1).find(message => indexOf(message.id) >= 0)
+
+    if (next) {
+      const index = indexOf(next.id)
+      // A row matched by its words alone may be another message's.
+      const exact = next.role === 'user' && messages[index]!.inputId === next.inputId
+
+      return { index, proven: exact || !page?.busy }
+    }
+
+    const older =
+      page !== undefined &&
+      live.createdAt < page.startsAt &&
+      !existing.messages.slice(0, at).some(message => indexOf(message.id) >= 0)
+
+    return {
+      index: older && firstRow !== undefined ? indexOf(firstRow) : messages.length,
+      proven: older && !page.busy
+    }
+  }
+
   const storedParts = new Map(
     history.flatMap(message =>
       chunks(message)
@@ -378,7 +408,21 @@ export function hydrateHistory(
     }
 
     if (live.role !== 'assistant') {
-      messages.push(live)
+      const { index, proven } = place(live)
+
+      // The bot takes messages in the order they were sent. One it took before
+      // the page is saved above it, where Load earlier messages brings it back.
+      const above =
+        page !== undefined &&
+        proven &&
+        live.role === 'user' &&
+        (!live.submission || live.submission.status === 'accepted') &&
+        firstRow !== undefined &&
+        index <= indexOf(firstRow)
+
+      if (!above) {
+        messages.splice(index, 0, live)
+      }
 
       continue
     }
@@ -556,6 +600,19 @@ export function hydrateHistory(
   }
 
   return { messages, durableFragments: history.flatMap(message => message.fragmentIds ?? []) }
+}
+
+/** A saved row proves its message was taken, even if its request later failed. */
+export function savedSubmission(
+  submission: TranscriptMessage['submission']
+): TranscriptMessage['submission'] {
+  return (
+    submission && {
+      ...submission,
+      uploads: [],
+      status: submission.status === 'rejected' ? 'accepted' : submission.status
+    }
+  )
 }
 
 /** `findToolOccurrence` over `tools`, grouped once by call ID and parent scope. */

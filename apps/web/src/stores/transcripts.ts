@@ -45,7 +45,7 @@ import type {
 import { clearWaiting, resumeWaiting } from './bots'
 import { useConnection } from './connection'
 import type { ConnectionState } from './connection'
-import { hydrateHistory } from './transcript-history'
+import { hydrateHistory, savedSubmission } from './transcript-history'
 
 /** Why an error row exists, when the daemon knows more than the text. */
 export interface ErrorDetail {
@@ -295,7 +295,7 @@ export interface TranscriptsState {
     sessionId: string,
     sectionId: string,
     messages: Message[],
-    hydration?: { reports: string[]; inputsAtRead?: string[] },
+    hydration?: { reports: string[]; inputsAtRead?: string[]; startsAt?: number },
     snapshot?: OpenSnapshot
   ) => void
   reasoningDelta: (sessionId: string, text: string) => void
@@ -1003,7 +1003,10 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
             existing,
             messages,
             new Set(hydration.reports),
-            hydration.inputsAtRead ? new Set(hydration.inputsAtRead) : undefined
+            hydration.inputsAtRead ? new Set(hydration.inputsAtRead) : undefined,
+            hydration.startsAt === undefined
+              ? undefined
+              : { busy: activity.turnActive === true, startsAt: hydration.startsAt }
           )
 
           return {
@@ -1331,13 +1334,37 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
         }
 
         const shown = new Set(transcript.messages.map(message => message.id))
-        const added = older.filter(message => !shown.has(message.id))
+        const replaced = new Set<string>()
+
+        // A message still shown from its send proves to be saved here: its row
+        // replaces it, and keeps what a request or Retry still running needs.
+        const added = older
+          .filter(message => !shown.has(message.id))
+          .map((row): TranscriptMessage => {
+            const sent = transcript.messages.find(
+              message => message.createdAt && message.inputId && message.inputId === row.inputId
+            )
+
+            if (!sent) {
+              return row
+            }
+
+            replaced.add(sent.id)
+
+            return {
+              ...row,
+              attachments: sent.attachments,
+              submission: savedSubmission(sent.submission)
+            }
+          })
+
+        const rest = transcript.messages.filter(message => !replaced.has(message.id))
 
         return added.length
           ? {
               bySession: {
                 ...state.bySession,
-                [sessionId]: { ...transcript, messages: [...added, ...transcript.messages] }
+                [sessionId]: { ...transcript, messages: [...added, ...rest] }
               }
             }
           : state
