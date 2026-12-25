@@ -2867,8 +2867,10 @@ fn run_request(
     let device_id = device_id.to_owned();
     let token = token.to_owned();
     let link = link.clone();
-    // Tasks start in any order, so a message takes its place in line here, and
-    // the first copy of a request is the one that runs.
+    // Tasks start in any order, so a message takes its place in line here. Both
+    // steps are one across sockets: the copy that runs must be the one ahead.
+    static INTAKE: Mutex<()> = Mutex::new(());
+    let intake = INTAKE.lock().unwrap_or_else(|e| e.into_inner());
     let claim = request.as_ref().ok().and_then(|request| {
         let key = request["key"].as_str()?;
         let method = request["method"].as_str()?;
@@ -2888,6 +2890,7 @@ fn run_request(
         .as_ref()
         .ok()
         .and_then(|request| app.send_order.join(&owner, request));
+    drop(intake);
     tasks.spawn(async move {
         let _permit = permit;
         let background = request
