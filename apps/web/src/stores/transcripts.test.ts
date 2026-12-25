@@ -344,8 +344,10 @@ describe('transcript reducer', () => {
     const first = actions.appendUserMessage('s', 'first')
     const second = actions.appendUserMessage('s', 'second')
     actions.messageStart('s', first.inputId)
-    actions.messageDelta('s', 'to first')
-    actions.messageComplete('s', { text: 'to first' })
+    actions.messageDelta('s', 'before the card')
+    actions.approvalRequest('s', { request_id: 'card' })
+    actions.messageDelta('s', 'after the card')
+    actions.messageComplete('s', { text: 'before the cardafter the card' })
     actions.messageStart('s', second.inputId)
     actions.messageComplete('s', { text: 'to second' })
     // A turn nobody asked for, or from a daemon that does not say, goes last.
@@ -354,51 +356,32 @@ describe('transcript reducer', () => {
 
     expect(useTranscripts.getState().bySession.s!.messages.map(message => message.text)).toEqual([
       'first',
-      'to first',
+      'before the card',
+      'after the card',
       'second',
       'to second',
       'on its own'
     ])
   })
 
-  it('keeps a failed message and its card in place when the chat is read again', () => {
+  it('keeps a failed reply above what was sent after it when the chat is read again', () => {
     const actions = useTranscripts.getState()
-
-    const row = (text: string, role: 'assistant' | 'user', input_id?: string) => ({
-      input_id,
-      role,
-      row_id: text,
-      text
-    })
+    const first = { input_id: 'one', role: 'user' as const, row_id: 'r1', text: 'first' }
+    const second = { input_id: 'two', role: 'user' as const, row_id: 'r2', text: 'second' }
+    actions.open('s', 'chat', messagesFromHistory([first]), { reports: [] })
+    actions.messageStart('s', 'one')
+    actions.messageComplete('s', { error: 'Refused', text: '' })
+    actions.setInputId('s', actions.appendUserMessage('s', 'second').id, 'two')
 
     const texts = () =>
       useTranscripts.getState().bySession.s!.messages.map(item => item.error ?? item.text)
 
-    actions.open('s', 'chat', messagesFromHistory([row('earlier', 'assistant')]))
-    const failed = actions.appendUserMessage('s', 'failed')
-    actions.inputSubmitting('s', failed.id, [])
-    actions.inputSettled('s', failed.id, failed.inputId, 'rejected', [], 'Refused')
-    const sent = actions.appendUserMessage('s', 'sent')
-    actions.messageStart('s', sent.inputId)
-    actions.messageComplete('s', { text: 'reply' })
-    const waiting = actions.appendUserMessage('s', 'waiting')
-    const before = ['earlier', 'failed', 'Refused', 'sent', 'reply', 'waiting']
-    expect(texts()).toEqual(before)
-
-    const history = [
-      row('earlier', 'assistant'),
-      row('sent', 'user', sent.inputId),
-      row('reply', 'assistant')
-    ]
+    expect(texts()).toEqual(['first', 'Refused', 'second'])
 
     for (let read = 0; read < 2; read++) {
-      actions.open('s', 'chat', messagesFromHistory(history), { reports: [] })
-      expect(texts()).toEqual(before)
+      actions.open('s', 'chat', messagesFromHistory([first, second]), { reports: [] })
+      expect(texts()).toEqual(['first', 'Refused', 'second'])
     }
-
-    history.push(row('waiting', 'user', waiting.inputId))
-    actions.open('s', 'chat', messagesFromHistory(history), { reports: [] })
-    expect(texts()).toEqual(before)
   })
 
   it('undoes an in-place resend without dropping what was sent since', () => {

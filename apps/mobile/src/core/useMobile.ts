@@ -896,6 +896,10 @@ export function useMobile() {
         const sequence = ++openSequence.current
         loadingEvents.current = []
         loadingForSection.current = target.section.id
+        // What the daemon had taken when this read began; its rows may lack the rest.
+        const taken = new Set(
+          chatRef.current.messages.filter(m => !sends.current.has(m.id)).map(m => m.id)
+        )
         let retrying = false
         try {
           const kept = heldRows(target.section.id)
@@ -1031,9 +1035,12 @@ export function useMobile() {
         else changed.current.delete(target.section.id)
         liveId.current = restoredLiveId
         setChat(previous => {
-          // A message still on its way is in no row yet; it stays last.
+          // A message on its way when the read began may be in no row yet; it stays last.
           const unsent = previous.messages.filter(
-            m => sends.current.has(m.id) && !restored.messages.some(row => row.inputId === m.id)
+            m =>
+              m.inputId === m.id &&
+              !taken.has(m.id) &&
+              !restored.messages.some(row => row.inputId === m.id)
           )
           const sameSection = readIdRef.current === target.section.id || sameLive === restoredLiveId
           const priorTools = sameSection
@@ -1394,6 +1401,7 @@ export function useMobile() {
           const incoming = p.event as RoomEvent
           if (!incoming || roomEvents.current.some(e => e.seq === incoming.seq)) return
           roomEvents.current.push(incoming)
+          roomEvents.current.sort((a, b) => a.seq - b.seq)
           // A log refresh acknowledges its buffered events together.
           if (!replayingRoom.current) readOpenChat()
         }

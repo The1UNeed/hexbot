@@ -56,7 +56,7 @@ import type {
   ApprovalRequest,
   Attachment,
   Bot,
-  BotStatus,
+  BotStatus
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'

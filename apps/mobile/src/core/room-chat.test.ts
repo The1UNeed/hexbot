@@ -111,6 +111,19 @@ describe('room sessions', () => {
     expect(state.approvals[0].sessionId).toBe('b')
     expect(state.questions[0].sessionId).toBe('b')
     expect(state.messages.map(m => m.text)).toEqual(['Alpha end'])
+    // Your own message's answer can arrive before the event ahead of it.
+    const late = [4, 3].reduce(
+      (room4, seq) =>
+        reduce(
+          room4,
+          wire('hexbot.rooms.event', '', {
+            room_id: room.id,
+            event: log(seq, 'message.user', { text: String(seq) }, 'local')
+          })
+        ),
+      state
+    )
+    expect(late.messages.map(m => m.text)).toEqual(['Alpha end', '3', '4'])
     expect(state.completingText?.alpha).toBeUndefined()
     state = reduce(state, wire('message.complete', 'b', { text: 'Beta end' }))
     expect(state.approvals).toEqual([])

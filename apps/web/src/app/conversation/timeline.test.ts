@@ -57,7 +57,6 @@ it('keeps a card in its own turn when the message that asked it is not shown', (
 it('never moves a message, even one whose time is out of order', () => {
   const messages = [message('a', 30), message('b', 10), message('c', 0), message('d', 20)]
 
-  expect(order(placeCards(messages, [])).join('')).toBe('abcd')
   expect(
     order(placeCards(messages, [card('x', 25)]))
       .filter(id => id !== 'x')

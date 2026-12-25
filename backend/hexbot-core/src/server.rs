@@ -2892,7 +2892,7 @@ async fn answer(
     token: String,
     computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
     request: std::result::Result<Value, serde_json::Error>,
-    place: Option<crate::send_order::Place>,
+    mut place: Option<crate::send_order::Place>,
 ) -> Option<Value> {
     let keyed = request.as_ref().ok().and_then(|request| {
         let key = request["key"].as_str()?;
@@ -2927,6 +2927,8 @@ async fn answer(
                     .await;
             }
             link::Begin::Wait(mut running) => {
+                // The copy that runs has its own place, maybe behind this one.
+                place = None;
                 loop {
                     if let Some(reply) = running.borrow_and_update().as_deref() {
                         return Some(kept(reply));
@@ -3466,6 +3468,30 @@ mod auth_tests {
             .map(|event| event["payload"]["text"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(stored, sent);
+
+        // A client asks again on a new socket, and the second copy starts first.
+        let request = json!({"jsonrpc":"2.0","id":1,"key":"again",
+            "method":"hexbot.rooms.send","params":{"id":room,"text":"again"}});
+        let copy = || {
+            let place = app.send_order.join("local", &request);
+            answer(
+                app.clone(),
+                "local".into(),
+                paired["device_id"].as_str().unwrap().into(),
+                paired["device_token"].as_str().unwrap().into(),
+                (tx.clone(), 1),
+                Ok(request.clone()),
+                place,
+            )
+        };
+        let (first, second) = (copy(), copy());
+        let mut second = std::pin::pin!(second);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        let both = async { tokio::join!(first, second) };
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+            .await
+            .unwrap();
+        assert!(first.is_some() && first == second);
     }
 
     #[tokio::test]

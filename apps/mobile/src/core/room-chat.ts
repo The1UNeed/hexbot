@@ -367,13 +367,18 @@ export function reduceRoom(
       delete completingAsks[incoming.actor_id]
       delete completingAskTurnIds[incoming.actor_id]
     }
+    // Your own message's answer can beat an earlier event to this phone.
+    const later = state.messages.findIndex(m => Number(m.id.replace(/^room-/, '')) > incoming.seq)
+    const at = later < 0 ? state.messages.length : later
     return roomChat({
       ...state,
       completingText,
       completingAsks,
       completingAskTurnIds,
       turns,
-      messages: message ? [...state.messages, message] : state.messages
+      messages: message
+        ? [...state.messages.slice(0, at), message, ...state.messages.slice(at)]
+        : state.messages
     })
   }
   const id = event.session_id
