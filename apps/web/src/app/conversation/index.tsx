@@ -56,8 +56,7 @@ import type {
   ApprovalRequest,
   Attachment,
   Bot,
-  BotStatus,
-  ClarifyRequest
+  BotStatus
 } from '../../lib/types'
 import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection'
 import { useHeight } from '../../lib/use-height'
@@ -88,7 +87,6 @@ import {
   useSections
 } from '../../stores/sections'
 import {
-  clarifyWaiting,
   transcriptActions,
   type TranscriptMessage,
   useTranscript,
@@ -130,6 +128,7 @@ import { SignInCard } from './sign-in-card'
 import { asks, liveMood, liveMoodsOf } from './steps'
 import { TagScope } from './tags'
 import { ThreadView } from './thread-view'
+import { placeCards, type TimelineItem } from './timeline'
 import { DeliveryMark, NotSent, useLate } from './unsent'
 import { VaultSecretCard } from './vault-secret-card'
 import { visualsOf } from './visual'
@@ -2051,11 +2050,6 @@ function Composer({
   )
 }
 
-type TimelineItem =
-  | { approval: ApprovalRequest; at: number; key?: string; kind: 'approval' }
-  | { at: number; clarify: ClarifyRequest; kind: 'clarify' }
-  | { at: number; index: number; kind: 'message'; message: TranscriptMessage }
-
 /** A time separator before `message`; see `separates`. */
 const separatedFrom = (previous: TranscriptMessage | undefined, message: TranscriptMessage) =>
   separates(previous && sentAt(previous), sentAt(message))
@@ -2074,7 +2068,7 @@ const joins = (a: TranscriptMessage, b: TranscriptMessage) =>
  * card, which a card or a bot bubble then joins. A step that only used
  * tools draws nothing, so the search looks past it.
  */
-const botBefore = (timeline: TimelineItem[], position: number) => {
+const botBefore = (timeline: TimelineItem<TranscriptMessage>[], position: number) => {
   for (let index = position - 1; index >= 0; index--) {
     const item = timeline[index]!
 
@@ -2643,9 +2637,7 @@ function BotConversation() {
   // Messages, question cards and approval cards in the order they happened,
   // each question or card right under the message that asked it.
   const timeline = useMemo(() => {
-    // The store's message order is authoritative after hydration. Cards with
-    // a source fragment follow that fragment, even across queued user inputs.
-    const items: TimelineItem[] = shown.flatMap((message, index) => {
+    const items: TimelineItem<TranscriptMessage>[] = shown.flatMap((message, index) => {
       const at = message.createdAt > 0 ? toMillis(message.createdAt) : 0
 
       return [
@@ -2662,62 +2654,22 @@ function BotConversation() {
       ]
     })
 
-    const cards: TimelineItem[] = [
-      ...clarifies.map(clarify => ({ at: clarify.receivedAt, clarify, kind: 'clarify' as const })),
-      ...approvals.map(approval => ({
-        at: approval.receivedAt,
-        approval,
-        kind: 'approval' as const
-      }))
-    ]
-
-    for (const card of cards.sort((a, b) => a.at - b.at)) {
-      const source =
-        card.kind === 'approval'
-          ? card.approval.messageId
-          : card.kind === 'clarify'
-            ? card.clarify.messageId
-            : undefined
-
-      const anchor = source
-        ? items.findLastIndex(
-            item => item.kind === 'message' && item.message.fragmentIds?.includes(source)
-          )
-        : -1
-
-      let position = anchor < 0 ? items.findIndex(item => item.at > card.at) : anchor + 1
-
-      if (position < 0) {
-        position = items.length
-      }
-
-      const waiting =
-        card.kind === 'approval'
-          ? !card.approval.decision
-          : card.kind === 'clarify' && clarifyWaiting(card.clarify)
-
-      // An answered card from before the first message shown comes back with its own.
-      if (
-        anchor < 0 &&
-        more &&
-        !waiting &&
-        position <= items.findIndex(item => item.kind === 'message')
-      ) {
-        continue
-      }
-
-      while (
-        position < items.length &&
-        items[position]!.kind !== 'message' &&
-        items[position]!.at <= card.at
-      ) {
-        position++
-      }
-
-      items.splice(position, 0, card)
-    }
-
-    return items
+    return placeCards(
+      items,
+      [
+        ...clarifies.map(clarify => ({
+          at: clarify.receivedAt,
+          clarify,
+          kind: 'clarify' as const
+        })),
+        ...approvals.map(approval => ({
+          at: approval.receivedAt,
+          approval,
+          kind: 'approval' as const
+        }))
+      ],
+      more
+    )
   }, [approvals, clarifies, more, shown])
 
   // Where each failure shows. One that holds your message's Retry draws under

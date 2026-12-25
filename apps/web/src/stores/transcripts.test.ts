@@ -339,6 +339,57 @@ describe('transcript reducer', () => {
     expect(useTranscripts.getState().bySession.s!.messages[0]!.submission?.status).toBe('accepted')
   })
 
+  it('puts a reply under the message it answers, not under one sent since', () => {
+    const actions = useTranscripts.getState()
+    const first = actions.appendUserMessage('s', 'first')
+    const second = actions.appendUserMessage('s', 'second')
+    actions.messageStart('s', first.inputId)
+    actions.messageDelta('s', 'before the card')
+    actions.approvalRequest('s', { request_id: 'card' })
+    actions.messageDelta('s', 'after the card')
+    actions.messageComplete('s', { text: 'before the cardafter the card' })
+    actions.messageStart('s', second.inputId)
+    actions.messageComplete('s', { text: 'to second' })
+    // A turn whose start was missed goes last, like one nobody asked for.
+    actions.appendUserMessage('s', 'third')
+    actions.eventIdentity('s', { turnId: 'missed' })
+    actions.messageDelta('s', 'to third')
+    actions.messageComplete('s', { text: 'to third' })
+    actions.messageStart('s')
+    actions.messageComplete('s', { text: 'on its own' })
+
+    expect(useTranscripts.getState().bySession.s!.messages.map(message => message.text)).toEqual([
+      'first',
+      'before the card',
+      'after the card',
+      'second',
+      'to second',
+      'third',
+      'to third',
+      'on its own'
+    ])
+  })
+
+  it('keeps a failed reply above what was sent after it when the chat is read again', () => {
+    const actions = useTranscripts.getState()
+    const first = { input_id: 'one', role: 'user' as const, row_id: 'r1', text: 'first' }
+    const second = { input_id: 'two', role: 'user' as const, row_id: 'r2', text: 'second' }
+    actions.open('s', 'chat', messagesFromHistory([first]), { reports: [] })
+    actions.messageStart('s', 'one')
+    actions.messageComplete('s', { error: 'Refused', text: '' })
+    actions.setInputId('s', actions.appendUserMessage('s', 'second').id, 'two')
+
+    const texts = () =>
+      useTranscripts.getState().bySession.s!.messages.map(item => item.error ?? item.text)
+
+    expect(texts()).toEqual(['first', 'Refused', 'second'])
+
+    for (let read = 0; read < 2; read++) {
+      actions.open('s', 'chat', messagesFromHistory([first, second]), { reports: [] })
+      expect(texts()).toEqual(['first', 'Refused', 'second'])
+    }
+  })
+
   it('undoes an in-place resend without dropping what was sent since', () => {
     const actions = useTranscripts.getState()
     const input = actions.appendUserMessage('s', 'hi')

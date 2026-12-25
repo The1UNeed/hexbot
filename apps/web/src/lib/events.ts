@@ -318,7 +318,6 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
       useComputer.getState().apply(payload as Partial<ComputerStatus>)
 
       return
-
     case 'hexbot.computers.cursor': {
       if (
         useConnection.getState().target?.kind === 'local' &&
@@ -708,7 +707,10 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
       return
 
     case 'message.start':
-      transcripts.messageStart(sessionId)
+      transcripts.messageStart(
+        sessionId,
+        typeof payload.input_id === 'string' ? payload.input_id : undefined
+      )
 
       return
 

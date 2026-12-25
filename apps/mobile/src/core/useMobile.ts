@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
 import type { ComputerList, Device, DeviceService } from '../../../web/src/lib/types'
-import { type GatewayEvent, SCROLL_HISTORY_BYTES } from '@hermes/shared'
+import { type GatewayEvent, replyPlace, SCROLL_HISTORY_BYTES } from '@hermes/shared'
 import { MobileSession, type MobileConnectionState } from './session'
 import {
   activeDaemonId,
@@ -215,6 +215,8 @@ export function useMobile() {
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
+  /** Your messages the daemon has not answered for yet, by id. */
+  const sends = useRef(new Set<string>())
   const chatRef = useRef(chat)
   chatRef.current = chat
   // The open chat's reactions; a room or a thread between bots has none.
@@ -894,6 +896,10 @@ export function useMobile() {
         const sequence = ++openSequence.current
         loadingEvents.current = []
         loadingForSection.current = target.section.id
+        // What the daemon had taken when this read began; its rows may lack the rest.
+        const taken = new Set(
+          chatRef.current.messages.filter(m => !sends.current.has(m.id)).map(m => m.id)
+        )
         let retrying = false
         try {
           const kept = heldRows(target.section.id)
@@ -1029,6 +1035,13 @@ export function useMobile() {
         else changed.current.delete(target.section.id)
         liveId.current = restoredLiveId
         setChat(previous => {
+          // A message on its way when the read began may be in no row yet; it stays last.
+          const unsent = previous.messages.filter(
+            m =>
+              m.inputId === m.id &&
+              !taken.has(m.id) &&
+              !restored.messages.some(row => row.inputId === m.id)
+          )
           const sameSection = readIdRef.current === target.section.id || sameLive === restoredLiveId
           const priorTools = sameSection
             ? [
@@ -1045,11 +1058,20 @@ export function useMobile() {
           if (remaining.length) pendingToolsBySection.current.set(target.section.id, remaining)
           else pendingToolsBySection.current.delete(target.section.id)
           const asks = remaining.filter(t => t.name === 'message_bot')
+          const messages = sameSection
+            ? [
+                ...withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages),
+                ...unsent
+              ]
+            : restored.messages
+          // The running reply may answer one of those, which its replay did not have.
+          const started = sessionEvents.findLast(event => event.type === 'message.start')
+          const answers = (started?.payload as Record<string, unknown> | undefined)?.input_id
           return {
             ...restored,
-            messages: sameSection
-              ? withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages)
-              : restored.messages,
+            messages,
+            ...(restored.turnAt !== undefined &&
+              unsent.some(m => m.id === answers) && { turnAt: replyPlace(messages, answers) }),
             completingVisuals: remaining.filter(isChatVisual),
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
           }
@@ -1385,6 +1407,7 @@ export function useMobile() {
           const incoming = p.event as RoomEvent
           if (!incoming || roomEvents.current.some(e => e.seq === incoming.seq)) return
           roomEvents.current.push(incoming)
+          roomEvents.current.sort((a, b) => a.seq - b.seq)
           // A log refresh acknowledges its buffered events together.
           if (!replayingRoom.current) readOpenChat()
         }
@@ -2138,6 +2161,7 @@ export function useMobile() {
             ]
           : c.messages
     }))
+    sends.current.add(messageId)
     try {
       if (target.kind === 'room') {
         const id = target.room.id
@@ -2194,6 +2218,8 @@ export function useMobile() {
         error: error instanceof UnconfirmedSend ? null : errorText(error)
       }))
       throw error
+    } finally {
+      sends.current.delete(messageId)
     }
   }
   /** The page before the open bot chat's earliest message, on a daemon with `history_pages`. */

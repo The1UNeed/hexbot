@@ -49,6 +49,7 @@ pub mod rpc;
 pub mod runtime;
 pub mod runtime_store;
 pub mod searxng;
+mod send_order;
 pub mod server;
 pub mod services;
 pub mod settings;

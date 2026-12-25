@@ -18,6 +18,7 @@ export {
   type RequestOptions
 } from './json-rpc-gateway'
 export * from './notification-sounds'
+export { replyPlace } from './reply-place'
 export {
   sendUsageEvent,
   USAGE_CAPTURE_URL,

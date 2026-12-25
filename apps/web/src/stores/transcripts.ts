@@ -9,6 +9,7 @@
  * observe them without a socket.
  */
 
+import { replyPlace } from '@hermes/shared'
 import { create } from 'zustand'
 
 import {
@@ -123,6 +124,8 @@ export interface Transcript {
   status: null | StatusLine
   /** Id of the assistant message currently receiving deltas. */
   streamingMessageId: null | string
+  /** The message a turn answers, for a bubble that turn opens after a card. */
+  answering?: { inputId?: string; turnId?: string }
   /** A turn can be active without a bubble, after opening mid-turn or showing a card. */
   turnActive?: boolean
   /**
@@ -290,7 +293,8 @@ export interface TranscriptsState {
   messageComplete: (sessionId: string, payload?: MessageCompletePayload) => void
   messageDelta: (sessionId: string, text: string) => void
   messageInterim: (sessionId: string, text: string, alreadyStreamed?: boolean) => void
-  messageStart: (sessionId: string) => void
+  /** `inputId` names the message this turn answers, when the daemon says. */
+  messageStart: (sessionId: string, inputId?: string) => void
   open: (
     sessionId: string,
     sectionId: string,
@@ -909,9 +913,15 @@ function withCurrentAssistant(
     identifyMessage(newAssistantMessage(transcript.checking), transcript.identity)
   )
 
+  const messages = [...transcript.messages]
+  const { answering, identity } = transcript
+  // A turn whose start was missed does not say what it answers.
+  const inputId = answering?.turnId === identity?.turnId ? answering?.inputId : undefined
+  messages.splice(replyPlace(messages, inputId), 0, created)
+
   return {
     ...transcript,
-    messages: [...transcript.messages, created],
+    messages,
     streamingMessageId: created.id,
     turnActive: true,
     activeTurnId: transcript.identity?.turnId ?? transcript.activeTurnId
@@ -1392,25 +1402,27 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       return message
     },
 
-    messageStart(sessionId) {
+    messageStart(sessionId, inputId) {
       update(sessionId, transcript => {
         const message = identifyMessage(
           newAssistantMessage(transcript.checking),
           transcript.identity
         )
 
+        const messages = transcript.messages.map(previous =>
+          previous.id === transcript.streamingMessageId
+            ? settle({ ...previous, streaming: false })
+            : previous
+        )
+
+        messages.splice(replyPlace(messages, inputId), 0, message)
+
         return {
           ...transcript,
+          answering: { inputId, turnId: transcript.identity?.turnId },
           completedText: undefined,
           error: null,
-          messages: [
-            ...transcript.messages.map(previous =>
-              previous.id === transcript.streamingMessageId
-                ? settle({ ...previous, streaming: false })
-                : previous
-            ),
-            message
-          ],
+          messages,
           streamingMessageId: message.id,
           turnActive: true,
           activeTurnId: transcript.identity?.turnId,

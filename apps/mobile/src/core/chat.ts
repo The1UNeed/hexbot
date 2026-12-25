@@ -1,4 +1,4 @@
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, replyPlace } from '@hermes/shared'
 import {
   askExpectedSent,
   askSameSignature,
@@ -1046,7 +1046,9 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
             : nextFreshExchange++,
         tools: continuation ? state.tools : [],
         error: null,
-        turnAt: continuation ? (state.turnAt ?? state.messages.length) : state.messages.length
+        turnAt: continuation
+          ? (state.turnAt ?? state.messages.length)
+          : replyPlace(state.messages, p.input_id)
       }
     }
     case 'message.delta':

@@ -429,6 +429,10 @@ the same on both apps.
   outside the LAN: Clerk accounts, one Cloudflare tunnel per daemon. It
   brokers identity and a hostname; chat traffic never passes through it.
   Pairing never depends on it.
+- **A chat keeps its order.** Messages are stored in the order they were
+  sent (`send_order.rs`), even when one waits for a reply to stop. A reply
+  goes under the message it answers, and a card or failed message stays
+  where it first appeared, live and after a reload.
 - **Restarts carry on.** A daemon that stops in order, as it does to update,
   writes down the work it cut off (`resume.rs`). At the next start each cut
   reply gets a hidden note to carry on, appended like any message so the

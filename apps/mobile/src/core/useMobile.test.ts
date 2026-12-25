@@ -848,6 +848,45 @@ describe('recall and closing an error in a bot chat', () => {
     expect(hook.result.current.chat.busy).toBe(false)
   })
 
+  it('keeps a message still on its way last when the chat is read again', async () => {
+    const hook = await chat()
+    const base = state.request.getMockImplementation()!
+    let answer = (_: unknown) => {}
+    let slow: Promise<unknown> | undefined
+    const rows: Record<string, unknown>[] = [{ role: 'assistant', row_id: 'r1', text: 'Earlier' }]
+    state.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'prompt.submit') return new Promise(resolve => { answer = resolve })
+      if (method === 'hexbot.sections.open') {
+        const read = { ...(await reply(method, params)), messages: [...rows] }
+        await slow
+        return read
+      }
+      return base(method, params)
+    })
+    const texts = () => hook.result.current.chat.messages.map(m => m.text)
+    const reread = () => act(async () => {
+      state.event({ type: 'hexbot.sections.changed', payload: { bot: 'owl', id: 'owl-chat', reload: true } })
+    })
+    let sending!: Promise<unknown>
+    await act(async () => { sending = hook.result.current.send('On its way') })
+    await reread()
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+    // The daemon takes it while a read from before that is still coming.
+    const read = Promise.withResolvers<void>()
+    slow = read.promise
+    await reread()
+    await act(async () => { answer({ status: 'submitted' }); await sending })
+    act(() => state.event({ type: 'message.start', session_id: 'live-owl-chat', payload: { input_id: 'message' } }))
+    await act(async () => read.resolve())
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+    // Its reply started meanwhile, and goes under it.
+    expect(hook.result.current.chat.turnAt).toBe(2)
+    slow = undefined
+    rows.push({ role: 'user', row_id: 'u1', input_id: 'message', text: 'On its way' })
+    await reread()
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+  })
+
   it('keeps a running reply working when a follow-up is refused', async () => {
     const hook = await chat()
     act(() => state.event({ type: 'message.start', session_id: 'live-owl-chat', payload: {} }))
