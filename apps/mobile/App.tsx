@@ -1433,6 +1433,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
       route?.kind === 'room'
         ? Object.values(mobile.chat.turns)
         : [{ ...mobile.chat, sessionId: 'section', bot: chatBot ?? '' }]
+    // A reply still being written stays above what you sent after it began.
+    const next =
+      route?.kind === 'section' && mobile.chat.turnAt !== undefined
+        ? mobile.chat.messages[mobile.chat.turnAt]?.id
+        : undefined
+    const nextAt = next === undefined ? -1 : items.findIndex(item => item.id === next)
+    const sentSince = nextAt < 0 ? [] : items.splice(nextAt)
     const activeTurnBots = new Set(liveTurns.map(turn => turn.bot).filter(Boolean))
     const pushAsks = (
       speaker: string,
@@ -1667,6 +1674,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
         })
       )
     )
+    items.push(...sentSince)
     return items
   }, [
     historyItems,

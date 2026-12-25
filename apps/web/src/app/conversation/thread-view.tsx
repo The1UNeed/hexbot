@@ -23,6 +23,7 @@ import { type FileTarget, openFile } from './file-tab'
 import { sharedAttachments } from './shared-files'
 import { liveMood } from './steps'
 import { TagScope } from './tags'
+import { placeCards, type TimelineItem } from './timeline'
 
 import {
   ApprovalCard,
@@ -55,11 +56,6 @@ type Loaded =
     }
 
 const LOADING: Loaded = { kind: 'loading' }
-
-type ThreadTimelineItem =
-  | { at: number; approval: ApprovalRequest; key?: string; kind: 'approval' }
-  | { at: number; clarify: ClarifyRequest; kind: 'clarify' }
-  | { at: number; kind: 'message'; message: Message }
 
 /** Copy text with a graceful fallback when the Clipboard API is unavailable or rejects. */
 export function copyText(text: string): void {
@@ -1165,12 +1161,12 @@ function buildThreadTimeline(
   messages: Message[],
   liveClarifies: ClarifyRequest[],
   liveApprovals: ApprovalRequest[]
-): ThreadTimelineItem[] {
-  const items: ThreadTimelineItem[] = messages.flatMap(message => {
+): TimelineItem[] {
+  const items: TimelineItem[] = messages.flatMap((message, index) => {
     const at = sentAt(message)
 
     return [
-      { at, kind: 'message' as const, message },
+      { at, index, kind: 'message' as const, message },
       ...(message.clarifies ?? []).map(clarify => ({ at, clarify, kind: 'clarify' as const })),
       ...(message.approvals ?? []).map(approval => ({
         approval,
@@ -1201,47 +1197,14 @@ function buildThreadTimeline(
     })
   }
 
-  const cards: ThreadTimelineItem[] = [
+  return placeCards(items, [
     ...liveClarifies
       .filter(card => clarifyWaiting(card) || !restoredClarifyIds.has(card.requestId))
       .map(clarify => ({ at: clarify.receivedAt, clarify, kind: 'clarify' as const })),
     ...liveApprovals
       .filter(card => !isRestoredApproval(card))
       .map(approval => ({ approval, at: approval.receivedAt, kind: 'approval' as const }))
-  ]
-
-  for (const card of cards.sort((a, b) => a.at - b.at)) {
-    const source =
-      card.kind === 'approval'
-        ? card.approval.messageId
-        : card.kind === 'clarify'
-          ? card.clarify.messageId
-          : undefined
-
-    const anchor = source
-      ? items.findLastIndex(
-          item => item.kind === 'message' && item.message.fragmentIds?.includes(source)
-        )
-      : -1
-
-    let position = anchor < 0 ? items.findIndex(item => item.at > card.at) : anchor + 1
-
-    if (position < 0) {
-      position = items.length
-    }
-
-    while (
-      position < items.length &&
-      items[position]!.kind !== 'message' &&
-      items[position]!.at <= card.at
-    ) {
-      position++
-    }
-
-    items.splice(position, 0, card)
-  }
-
-  return items
+  ])
 }
 
 /** True when `message` renders visible speech bubbles or media in the thread transcript. */

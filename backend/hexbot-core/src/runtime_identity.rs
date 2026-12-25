@@ -41,6 +41,10 @@ impl Identity {
             json!({})
         }
     }
+    /// The message the run that is starting answers, when Pi proved which.
+    pub fn asked(&self) -> Option<&str> {
+        self.active.as_ref()?.intent.as_deref()
+    }
     /// The turn and the assistant fragment Pi is on. While a tool runs that
     /// is the fragment that called it, so a card the tool shows names it.
     pub fn fragment_fields(&self) -> Value {
@@ -303,6 +307,16 @@ mod tests {
             json!({"type":"hexbot_input_preflight","intent":input,"disposition":"started"}),
         );
         see(ids, json!({"type":"agent_start"})).fields
+    }
+    #[test]
+    fn a_starting_run_names_the_message_it_answers() {
+        let mut ids = Identity::default();
+        start(&mut ids, "input");
+        assert_eq!(ids.asked(), Some("input"));
+        // A continuation answers no new message.
+        see(&mut ids, json!({"type":"agent_end"}));
+        see(&mut ids, json!({"type":"agent_start"}));
+        assert_eq!(ids.asked(), None);
     }
     #[test]
     fn real_fragments_and_tool_owners_stay_distinct() {

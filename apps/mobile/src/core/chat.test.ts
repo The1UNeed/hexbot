@@ -53,6 +53,17 @@ describe('chat event projection', () => {
       'A bridge spans a gap.'
     ])
   })
+  it('puts a reply under the message it answers, not under one sent since', () => {
+    const sent = (id: string): ChatState['messages'][number] => ({ id, inputId: id, role: 'user', text: id })
+    let s: ChatState = { ...emptyChat(), messages: [sent('first'), sent('second')] }
+    for (const id of ['first', 'second']) {
+      s = reduceChat(s, event('message.start', { input_id: id }))
+      s = reduceChat(s, event('message.complete', { text: `to ${id}` }))
+    }
+    s = reduceChat(s, event('message.start'))
+    s = reduceChat(s, event('message.complete', { text: 'on its own' }))
+    expect(s.messages.map(m => m.text)).toEqual(['first', 'to first', 'second', 'to second', 'on its own'])
+  })
   it('shows Auto mode checking a step and keeps the turn busy after', () => {
     let s = reduceChat(emptyChat(), event('status.update', { kind: 'working', text: 'Working' }))
     s = reduceChat(s, event('tool.start', { tool_id: 't', name: 'terminal' }))

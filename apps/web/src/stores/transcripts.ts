@@ -9,6 +9,7 @@
  * observe them without a socket.
  */
 
+import { replyPlace } from '@hermes/shared'
 import { create } from 'zustand'
 
 import {
@@ -290,7 +291,8 @@ export interface TranscriptsState {
   messageComplete: (sessionId: string, payload?: MessageCompletePayload) => void
   messageDelta: (sessionId: string, text: string) => void
   messageInterim: (sessionId: string, text: string, alreadyStreamed?: boolean) => void
-  messageStart: (sessionId: string) => void
+  /** `inputId` names the message this turn answers, when the daemon says. */
+  messageStart: (sessionId: string, inputId?: string) => void
   open: (
     sessionId: string,
     sectionId: string,
@@ -1392,25 +1394,26 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       return message
     },
 
-    messageStart(sessionId) {
+    messageStart(sessionId, inputId) {
       update(sessionId, transcript => {
         const message = identifyMessage(
           newAssistantMessage(transcript.checking),
           transcript.identity
         )
 
+        const messages = transcript.messages.map(previous =>
+          previous.id === transcript.streamingMessageId
+            ? settle({ ...previous, streaming: false })
+            : previous
+        )
+
+        messages.splice(replyPlace(messages, inputId), 0, message)
+
         return {
           ...transcript,
           completedText: undefined,
           error: null,
-          messages: [
-            ...transcript.messages.map(previous =>
-              previous.id === transcript.streamingMessageId
-                ? settle({ ...previous, streaming: false })
-                : previous
-            ),
-            message
-          ],
+          messages,
           streamingMessageId: message.id,
           turnActive: true,
           activeTurnId: transcript.identity?.turnId,

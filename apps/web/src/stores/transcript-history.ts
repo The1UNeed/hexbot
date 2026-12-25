@@ -433,8 +433,9 @@ export function hydrateHistory(
       Boolean(live.turnId && existing.activeTurnId && live.turnId !== existing.activeTurnId)
 
     if (live.error && ended && !(live.textId && storedParts.has(live.textId))) {
-      // An unpersisted failure is a local error card, not another answer.
-      messages.push({
+      // An unpersisted failure is a local error card, not another answer. It
+      // stays above the messages shown after it.
+      messages.splice(place(live).index, 0, {
         ...live,
         role: 'system',
         text: '',

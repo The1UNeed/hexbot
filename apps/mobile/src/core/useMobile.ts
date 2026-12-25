@@ -215,6 +215,8 @@ export function useMobile() {
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [route, setRoute] = useState<ChatRoute | null>(null)
   const [chat, setChat] = useState(emptyChat)
+  /** Your messages the daemon has not answered for yet, by id. */
+  const sends = useRef(new Set<string>())
   const chatRef = useRef(chat)
   chatRef.current = chat
   // The open chat's reactions; a room or a thread between bots has none.
@@ -1029,6 +1031,10 @@ export function useMobile() {
         else changed.current.delete(target.section.id)
         liveId.current = restoredLiveId
         setChat(previous => {
+          // A message still on its way is in no row yet; it stays last.
+          const unsent = previous.messages.filter(
+            m => sends.current.has(m.id) && !restored.messages.some(row => row.inputId === m.id)
+          )
           const sameSection = readIdRef.current === target.section.id || sameLive === restoredLiveId
           const priorTools = sameSection
             ? [
@@ -1048,7 +1054,10 @@ export function useMobile() {
           return {
             ...restored,
             messages: sameSection
-              ? withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages)
+              ? [
+                  ...withAnsweredCards(restored.messages, previous.busy ? [] : previous.approvals, previous.messages),
+                  ...unsent
+                ]
               : restored.messages,
             completingVisuals: remaining.filter(isChatVisual),
             completingAsks: asks.length ? { [target.section.bot]: asks } : {}
@@ -2138,6 +2147,7 @@ export function useMobile() {
             ]
           : c.messages
     }))
+    sends.current.add(messageId)
     try {
       if (target.kind === 'room') {
         const id = target.room.id
@@ -2194,6 +2204,8 @@ export function useMobile() {
         error: error instanceof UnconfirmedSend ? null : errorText(error)
       }))
       throw error
+    } finally {
+      sends.current.delete(messageId)
     }
   }
   /** The page before the open bot chat's earliest message, on a daemon with `history_pages`. */

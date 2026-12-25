@@ -7547,8 +7547,14 @@ impl Runtime {
                 }
             }
             "agent_start" => {
+                // Clients put the reply under the message it answers, which may
+                // no longer be the last one sent.
+                let mut started = observed.fields.clone();
                 let (owner_run, announced) = {
                     let mut state = s.state.lock().unwrap();
+                    if let Some(input) = state.identity.asked() {
+                        started["input_id"] = json!(input);
+                    }
                     let announced = std::mem::replace(&mut state.announced, true);
                     // A fallback continuation starts a new Pi turn_id before agent_settled
                     // without ending the active run; preserve earlier turn asks for reconnects.
@@ -7574,7 +7580,7 @@ impl Runtime {
                             )
                         })
                         .is_ok_and(|count| count > 0);
-                self.emit(s, "message.start", observed.fields.clone());
+                self.emit(s, "message.start", started);
                 self.emit(
                     s,
                     "status.update",

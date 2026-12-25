@@ -51,6 +51,7 @@ pub struct App {
     tickets: Mutex<HashMap<String, (String, f64)>>,
     /// Answers kept for a client that lost its socket and asks again.
     replies: Arc<link::Replies>,
+    send_order: Arc<crate::send_order::SendOrder>,
     media: media::Links,
     tunnels: crate::vm_apps::Tunnels,
     proofs: Arc<dpop::Proofs>,
@@ -170,6 +171,7 @@ impl App {
             tickets: Mutex::new(HashMap::new()),
             route_key: services::route_key()?,
             replies: Arc::default(),
+            send_order: Arc::default(),
             media: Default::default(),
             tunnels: Default::default(),
             proofs: Arc::new(dpop::Proofs::default()),
@@ -206,6 +208,7 @@ impl App {
             discord: self.discord.clone(),
             tickets: Mutex::new(std::mem::take(&mut *self.tickets.lock().unwrap())),
             replies: self.replies.clone(),
+            send_order: self.send_order.clone(),
             media: Default::default(),
             tunnels: Default::default(),
             proofs: self.proofs.clone(),
@@ -2864,12 +2867,17 @@ fn run_request(
     let device_id = device_id.to_owned();
     let token = token.to_owned();
     let link = link.clone();
+    // Tasks start in any order, so a message takes its place in line here.
+    let place = request
+        .as_ref()
+        .ok()
+        .and_then(|request| app.send_order.join(&owner, request));
     tasks.spawn(async move {
         let _permit = permit;
         let background = request
             .as_ref()
             .is_ok_and(|request| request["background"] == true);
-        let response = answer(app, owner, device_id, token, computer, request).await?;
+        let response = answer(app, owner, device_id, token, computer, request, place).await?;
         Some((link::encode(response, link).await, background))
     });
 }
@@ -2884,6 +2892,7 @@ async fn answer(
     token: String,
     computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
     request: std::result::Result<Value, serde_json::Error>,
+    place: Option<crate::send_order::Place>,
 ) -> Option<Value> {
     let keyed = request.as_ref().ok().and_then(|request| {
         let key = request["key"].as_str()?;
@@ -2895,7 +2904,7 @@ async fn answer(
         .then(|| (key.to_owned(), id.clone()))
     });
     let Some((key, id)) = keyed else {
-        return handle_request(app, owner, device_id, token, computer, request).await;
+        return handle_request(app, owner, device_id, token, computer, request, place).await;
     };
     let kept = |reply: &Value| {
         let mut reply = reply.clone();
@@ -2914,7 +2923,8 @@ async fn answer(
                 return Some(kept(&reply));
             }
             link::Begin::Done(_) => {
-                return handle_request(app, owner, device_id, token, computer, request).await;
+                return handle_request(app, owner, device_id, token, computer, request, place)
+                    .await;
             }
             link::Begin::Wait(mut running) => {
                 loop {
@@ -2936,7 +2946,8 @@ async fn answer(
                 // get this answer, not a second run of half of it.
                 let run = tokio::spawn(async move {
                     let response =
-                        handle_request(app, owner, device_id, token, computer, request).await;
+                        handle_request(app, owner, device_id, token, computer, request, place)
+                            .await;
                     if let Some(response) = &response {
                         running.finish(response);
                     }
@@ -2954,7 +2965,11 @@ async fn handle_request(
     token: String,
     computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
     request: std::result::Result<Value, serde_json::Error>,
+    mut place: Option<crate::send_order::Place>,
 ) -> Option<Value> {
+    if let Some(place) = &mut place {
+        place.turn().await;
+    }
     let request = match request {
         Ok(value) => value,
         Err(_) => return Some(crate::rpc::parse_error()),
@@ -3389,6 +3404,7 @@ mod auth_tests {
                 json!({"jsonrpc":"2.0","method":"hexbot.computers.attach","id":1,
                 "params":{"desktop":true,"os":"macOS","screen_grants":true}})
             ),
+            None,
         ));
         assert!(futures_util::poll!(&mut attach).is_pending());
         assert!(machines::has(h, "owl", &computer, DESKTOP).unwrap());
@@ -3396,6 +3412,60 @@ mod auth_tests {
         assert_eq!(attach.await.unwrap()["result"]["attached"], true);
         assert!(!machines::has(h, "owl", &computer, DESKTOP).unwrap());
         machines::detach(h, id, connection);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn messages_are_stored_in_the_order_they_arrived() {
+        let (home, app) = connect_fixture();
+        let h = home.path();
+        let code = auth::new_code(h, "local").unwrap();
+        let paired = auth::redeem_code_from(
+            h,
+            code["code"].as_str().unwrap(),
+            "Mac",
+            "desktop",
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let room = app
+            .call(
+                "local",
+                "hexbot.rooms.create",
+                &json!({"name":"Garden","members":[]}),
+            )
+            .await
+            .unwrap()["room"]["id"]
+            .clone();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let link = link::Link::from_query(&HashMap::new());
+        let bytes = Arc::new(tokio::sync::Semaphore::new(WS_MESSAGE_LIMIT));
+        let mut tasks = tokio::task::JoinSet::new();
+        let sent = (0..40).map(|n| n.to_string()).collect::<Vec<_>>();
+        for (id, text) in sent.iter().enumerate() {
+            run_request(
+                &mut tasks,
+                &app,
+                "local",
+                paired["device_id"].as_str().unwrap(),
+                paired["device_token"].as_str().unwrap(),
+                (tx.clone(), 1),
+                &link,
+                bytes.clone().try_acquire_owned().unwrap(),
+                Ok(json!({"jsonrpc":"2.0","id":id,"key":format!("key-{id}"),
+                    "method":"hexbot.rooms.send","params":{"id":room,"text":text}})),
+            );
+        }
+        while let Some(done) = tasks.join_next().await {
+            done.unwrap().unwrap();
+        }
+        let log = crate::rooms::log(h, "local", room.as_str().unwrap(), 0, None, 200).unwrap();
+        let stored = log
+            .iter()
+            .filter(|event| event["kind"] == "message.user")
+            .map(|event| event["payload"]["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(stored, sent);
     }
 
     #[tokio::test]

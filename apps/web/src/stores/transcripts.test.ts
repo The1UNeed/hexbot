@@ -339,6 +339,68 @@ describe('transcript reducer', () => {
     expect(useTranscripts.getState().bySession.s!.messages[0]!.submission?.status).toBe('accepted')
   })
 
+  it('puts a reply under the message it answers, not under one sent since', () => {
+    const actions = useTranscripts.getState()
+    const first = actions.appendUserMessage('s', 'first')
+    const second = actions.appendUserMessage('s', 'second')
+    actions.messageStart('s', first.inputId)
+    actions.messageDelta('s', 'to first')
+    actions.messageComplete('s', { text: 'to first' })
+    actions.messageStart('s', second.inputId)
+    actions.messageComplete('s', { text: 'to second' })
+    // A turn nobody asked for, or from a daemon that does not say, goes last.
+    actions.messageStart('s')
+    actions.messageComplete('s', { text: 'on its own' })
+
+    expect(useTranscripts.getState().bySession.s!.messages.map(message => message.text)).toEqual([
+      'first',
+      'to first',
+      'second',
+      'to second',
+      'on its own'
+    ])
+  })
+
+  it('keeps a failed message and its card in place when the chat is read again', () => {
+    const actions = useTranscripts.getState()
+
+    const row = (text: string, role: 'assistant' | 'user', input_id?: string) => ({
+      input_id,
+      role,
+      row_id: text,
+      text
+    })
+
+    const texts = () =>
+      useTranscripts.getState().bySession.s!.messages.map(item => item.error ?? item.text)
+
+    actions.open('s', 'chat', messagesFromHistory([row('earlier', 'assistant')]))
+    const failed = actions.appendUserMessage('s', 'failed')
+    actions.inputSubmitting('s', failed.id, [])
+    actions.inputSettled('s', failed.id, failed.inputId, 'rejected', [], 'Refused')
+    const sent = actions.appendUserMessage('s', 'sent')
+    actions.messageStart('s', sent.inputId)
+    actions.messageComplete('s', { text: 'reply' })
+    const waiting = actions.appendUserMessage('s', 'waiting')
+    const before = ['earlier', 'failed', 'Refused', 'sent', 'reply', 'waiting']
+    expect(texts()).toEqual(before)
+
+    const history = [
+      row('earlier', 'assistant'),
+      row('sent', 'user', sent.inputId),
+      row('reply', 'assistant')
+    ]
+
+    for (let read = 0; read < 2; read++) {
+      actions.open('s', 'chat', messagesFromHistory(history), { reports: [] })
+      expect(texts()).toEqual(before)
+    }
+
+    history.push(row('waiting', 'user', waiting.inputId))
+    actions.open('s', 'chat', messagesFromHistory(history), { reports: [] })
+    expect(texts()).toEqual(before)
+  })
+
   it('undoes an in-place resend without dropping what was sent since', () => {
     const actions = useTranscripts.getState()
     const input = actions.appendUserMessage('s', 'hi')

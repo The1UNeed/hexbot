@@ -848,6 +848,32 @@ describe('recall and closing an error in a bot chat', () => {
     expect(hook.result.current.chat.busy).toBe(false)
   })
 
+  it('keeps a message still on its way last when the chat is read again', async () => {
+    const hook = await chat()
+    const base = state.request.getMockImplementation()!
+    let answer = (_: unknown) => {}
+    const rows: Record<string, unknown>[] = [{ role: 'assistant', row_id: 'r1', text: 'Earlier' }]
+    state.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'prompt.submit') return new Promise(resolve => { answer = resolve })
+      if (method === 'hexbot.sections.open')
+        return { ...(await reply(method, params)), messages: [...rows] }
+      return base(method, params)
+    })
+    const texts = () => hook.result.current.chat.messages.map(m => m.text)
+    const reread = () => act(async () => {
+      state.event({ type: 'hexbot.sections.changed', payload: { bot: 'owl', id: 'owl-chat', reload: true } })
+    })
+    let sending!: Promise<unknown>
+    await act(async () => { sending = hook.result.current.send('On its way') })
+    await reread()
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+    rows.push({ role: 'user', row_id: 'u1', input_id: 'message', text: 'On its way' })
+    await reread()
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+    await act(async () => { answer({ status: 'submitted' }); await sending })
+    expect(texts()).toEqual(['Earlier', 'On its way'])
+  })
+
   it('keeps a running reply working when a follow-up is refused', async () => {
     const hook = await chat()
     act(() => state.event({ type: 'message.start', session_id: 'live-owl-chat', payload: {} }))
