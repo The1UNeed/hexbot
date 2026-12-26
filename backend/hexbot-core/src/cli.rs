@@ -32,6 +32,7 @@ pub const USAGE: &str = concat!(
     "hexbot computers [list] | give|take COMPUTER [screen] BOT | vm on|off | host desktop on|off | forget COMPUTER\n",
     "hexbot rooms list\n",
     "hexbot plugins [list [--bot NAME]] | assign connector|skill|package ID [BOT ...]\n",
+    "hexbot plugins sign-in SERVER | sign-out SERVER\n",
     "hexbot devices list | revoke ID\n",
     "hexbot devices permissions (Headless Mac)\n",
     "hexbot devices give|take COMPUTER SERVICE BOT\n",
@@ -159,6 +160,14 @@ fn command(args: &[String]) -> Result<(&'static str, Value)> {
         ] => Ok((
             "hexbot.plugins.set_bots",
             json!({"kind":kind,"id":id,"bots":bots}),
+        )),
+        ["plugins", "sign-in", server] => Ok((
+            "hexbot.accounts.sign_in_start",
+            json!({"service":format!("mcp:{server}")}),
+        )),
+        ["plugins", "sign-out", server] => Ok((
+            "hexbot.accounts.disconnect",
+            json!({"service":format!("mcp:{server}")}),
         )),
         ["send", bot, text] => Ok((
             "hexbot.cli.send",
@@ -543,6 +552,12 @@ async fn invoke(home: &Path, socket: &mut Option<Socket>, method: &str, p: Value
             "Diagnostics come from a running daemon. Start it with `hexbot serve` or `hexbot service start`.",
         ));
     }
+    if method.starts_with("hexbot.accounts.") {
+        return Err(Error::new(
+            4208,
+            "Signing in needs a running daemon. Start it with `hexbot serve` or `hexbot service start`.",
+        ));
+    }
     if method == "hexbot.connect.register_poll" {
         return services::register_poll(home, common::required(&p, "device_code")?, false).await;
     }
@@ -568,6 +583,56 @@ async fn invoke(home: &Path, socket: &mut Option<Socket>, method: &str, p: Value
     services::call(home, "local", method, &p)
         .await
         .ok_or_else(|| Error::new(-32601, "Unknown command"))?
+}
+/// Signs in to an MCP server. The browser comes back by itself on the
+/// daemon's computer; from another one, its last address is pasted here.
+async fn sign_in(home: &Path, socket: &mut Option<Socket>, p: Value) -> Result<Value> {
+    let login = invoke(home, socket, "hexbot.accounts.sign_in_start", p).await?;
+    let id = common::required(&login, "login_id")?;
+    println!(
+        "Open: {}\nIf the browser ends on a page that doesn't load, paste that page's address here.",
+        common::required(&login, "url")?
+    );
+    // Reading blocks, so it gets a thread, which ends with this command.
+    let (typed, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(std::io::Result::ok) {
+            if !line.trim().is_empty() && typed.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let line = tokio::select! {
+            Some(line) = lines.recv() => Some(line),
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => None,
+        };
+        let (method, ask) = match line {
+            Some(url) => (
+                "hexbot.accounts.sign_in_finish",
+                json!({"login_id":id,"url":url}),
+            ),
+            None => ("hexbot.accounts.sign_in_poll", json!({"login_id":id})),
+        };
+        let now = match invoke(home, socket, method, ask).await {
+            // A mistyped address leaves the sign-in waiting.
+            Err(e) if e.code == 4202 || e.code == 4210 && method.ends_with("finish") => {
+                println!("{}", e.message);
+                continue;
+            }
+            other => other?,
+        };
+        match now["status"].as_str() {
+            Some("pending") => {}
+            Some("done") => return Ok(json!({"text":now["message"]})),
+            _ => {
+                return Err(Error::new(
+                    4211,
+                    now["message"].as_str().unwrap_or("Sign-in failed."),
+                ));
+            }
+        }
+    }
 }
 /// Execute without printing the resulting JSON, useful to embedding clients and tests.
 pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
@@ -614,6 +679,9 @@ pub async fn execute(home: &Path, args: &[String]) -> Result<Value> {
     };
     db::migrate(home)?;
     common::user(home, "local")?;
+    if method == "hexbot.accounts.sign_in_start" {
+        return sign_in(home, &mut socket, p).await;
+    }
     if method == "register" {
         if services::ConnectConfig::load(home)?.is_some_and(|c| !c.daemon_id.is_empty()) {
             return Err(Error::new(

@@ -33,6 +33,7 @@ mod install_ownership;
 pub mod log_files;
 pub mod machines;
 pub mod mail;
+mod mcp_oauth;
 pub mod memory;
 pub mod native_external_tools;
 pub mod native_product_tools;

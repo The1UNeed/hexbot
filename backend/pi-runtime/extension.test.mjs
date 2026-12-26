@@ -1777,6 +1777,27 @@ test('connected tools revoke current clients in every mode and reconnect only at
   }
 });
 
+test('a renewed sign-in reconnects its server at a prompt boundary and keeps what the user allowed', async t => {
+  const f = fixture(t, 'manual', [], {mcpServers:['demo']});
+  const server = token => ({name:'demo',credential:token,config:{url:'https://mcp.example.com/mcp',headers:{Authorization:`Bearer ${token}`}}});
+  const sign = token => { f.settings.mcpState.demo = {revision:'initial',credential:token}; f.ctx.servers = [server(token)]; };
+  sign('first');
+  await f.handlers.before_agent_start({}, f.ctx);
+  f.ctx.choice = 'session';
+  assert.equal(await f.gate('mcp__demo__change', {}), undefined);
+  f.ctx.choice = 'deny';
+  sign('second');
+  // Renewed while the turn runs: its calls go on.
+  assert.equal(await f.gate('mcp__demo__change', {}), undefined);
+  assert.equal(f.registrations.length, 1);
+  await f.handlers.before_agent_start({}, f.ctx);
+  assert.equal(f.registrations.at(-1).config.headers.Authorization, 'Bearer second');
+  assert.equal(await f.gate('mcp__demo__change', {}), undefined);
+  // Nothing new: not registered again.
+  await f.handlers.before_agent_start({}, f.ctx);
+  assert.equal(f.registrations.length, 2);
+});
+
 test('connected approvals recheck mode and revocation after the answer, and hidden sections deny immediately', async t => {
   const f = fixture(t, 'manual', [], {mcpServers:['demo']});
   await f.handlers.before_agent_start({}, f.ctx);

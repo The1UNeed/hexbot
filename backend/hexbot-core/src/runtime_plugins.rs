@@ -275,6 +275,9 @@ impl Runtime {
                 let selected = approved(&targets, &answer);
                 plugins::check_targets(&self.home, owner, &selected)?;
                 plugins::install(&self.home, owner, &package, Some(&s.bot), Some(&selected))?;
+                if let Some(entry) = &package.server {
+                    crate::mcp_oauth::check(&self.home, &package.name, entry).await;
+                }
                 self.save_keys(owner, &selected, &form, &answer).await?;
                 self.plugins_changed(owner);
                 let plugin = plugins::find_for(
@@ -952,6 +955,15 @@ pub(super) fn answer(form: &Value, p: &Value) -> Result<Value> {
 /// that asks for one that isn't connected is told so at once, before any
 /// card, so it tells the user where to go.
 fn needs_sign_in(plugin: &Value) -> Result<()> {
+    if server_signed_out(plugin) {
+        let name = plugin["name"].as_str().unwrap_or("This server");
+        return Err(Error::new(
+            4209,
+            format!(
+                "{name} is used by signing in, which only the user can do: Settings, Plugins, {name}, Sign in. Tell them, and call enable once they have if you don't have it by then."
+            ),
+        ));
+    }
     if !plugin["account"].is_object() || plugin["ready"] != false {
         return Ok(());
     }
@@ -970,11 +982,29 @@ fn needs_sign_in(plugin: &Value) -> Result<()> {
     ))
 }
 
+/// An MCP server, alone or in a package, that waits for the user's browser sign-in.
+fn server_signed_out(plugin: &Value) -> bool {
+    [plugin, &plugin["connector"]]
+        .iter()
+        .any(|row| row["mcp"]["sign_in"]["signed_in"] == false)
+}
+
 /// What the bot should know once a plugin is on.
 fn after_change(plugin: &Value, id: &str, own: bool, skills: &[String]) -> String {
     // Installed but waiting for a value: no bot has it until the user sets it up.
     // A bot whose own keys set it up already has it.
     let waiting = plugin["state"] == "not_set_up" && plugin["enabled_for_bot"] != true;
+    if server_signed_out(plugin) {
+        let name = plugin["name"].as_str().unwrap_or("the server");
+        return format!(
+            "Installed, but it needs a sign-in only the user can do: Settings, Plugins, {name}, Sign in. Tell them. {} from the next message after that.",
+            if own {
+                "It reaches you"
+            } else {
+                "It reaches that bot"
+            }
+        );
+    }
     // A package of skills alone has no card: what it needs is set up by hand.
     if waiting && plugin["kind"] == "package" && plugin["server"].is_null() {
         return format!(
@@ -1016,4 +1046,31 @@ fn after_change(plugin: &Value, id: &str, own: bool, skills: &[String]) -> Strin
         ));
     }
     note
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_its_sign_in_sends_the_bot_to_the_user() {
+        let row = |signed_in: bool| {
+            json!({
+                "kind": "package",
+                "name": "linear",
+                "ready": signed_in,
+                "state": if signed_in { "ready" } else { "not_set_up" },
+                "connector": {"mcp": {"sign_in": {"signed_in": signed_in}}},
+            })
+        };
+        let note = after_change(&row(false), "package:linear", true, &[]);
+        assert!(
+            note.contains("Settings, Plugins, linear, Sign in"),
+            "{note}"
+        );
+        assert!(!note.contains("call setup"), "{note}");
+        assert_eq!(needs_sign_in(&row(false)).unwrap_err().code, 4209);
+        assert!(after_change(&row(true), "package:linear", true, &[]).starts_with("On for you."));
+        assert!(needs_sign_in(&row(true)).is_ok());
+    }
 }

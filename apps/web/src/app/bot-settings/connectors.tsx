@@ -1,6 +1,7 @@
 import { ChevronDown, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
+import { ServerSignIn } from '../../components/server-sign-in'
 import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
 import { ConnectorIcon } from '../../components/ui/connector-icon'
@@ -151,6 +152,7 @@ export function ConnectorsTab({ bot, initialConnector }: { bot: Bot; initialConn
                   key={item.id}
                   onClear={() => act(clear(bot.name, item.id))}
                   onExpand={() => setExpanded(expanded === item.id ? null : item.id)}
+                  onRefresh={() => refresh(bot.name)}
                   onRemove={
                     item.group === 'mcp'
                       ? () => act(removeMcp(bot.name, item.id.replace(/^mcp:/, '')))
@@ -194,6 +196,7 @@ function ConnectorRow({
   expanded,
   onClear,
   onExpand,
+  onRefresh,
   onRemove,
   onSetup,
   onToggle,
@@ -204,6 +207,7 @@ function ConnectorRow({
   expanded: boolean
   onClear: () => void
   onExpand: () => void
+  onRefresh: () => Promise<void>
   onRemove?: () => void
   onSetup: () => void
   onTest: () => Promise<void>
@@ -312,6 +316,7 @@ function ConnectorRow({
               · {connector.mcp.transport} · {connector.mcp.running ? 'running' : 'not running'}
             </p>
           ) : null}
+          <ServerSignIn connector={connector} onChange={onRefresh} />
           {connector.last_error ? (
             <p className="text-danger">
               {connector.last_error.text}

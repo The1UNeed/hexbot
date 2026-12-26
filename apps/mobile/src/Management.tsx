@@ -55,6 +55,7 @@ import { UpdateEverything } from './UpdateEverything'
 import { NotificationSounds } from './screens/NotificationSounds'
 import { Usage } from './Usage'
 import { ModelPill, useCurrentModel } from './screens/ModelMenu'
+import { ServerSignIn } from './screens/ServerSignIn'
 import { SubscriptionSignIn } from './screens/SubscriptionSignIn'
 import {
   type Bot,
@@ -85,6 +86,7 @@ import {
   discordBotText,
   isDiscord,
   inMyPlugins,
+  notReadyText,
   pluginRows,
   shelfOf,
   shownBots,
@@ -1484,6 +1486,12 @@ export function Management({
     const fresh = connectors.find(c => c.id === str(panel.data?.id))
     setExtra({})
     if (fresh) onNavigate({ ...panel, data: fresh as unknown as RowData })
+  }
+  // A signed-in MCP server is tried at once, which counts its tools.
+  const testServer = async (id: string) => {
+    const result = await rpc<{ message: string }>('hexbot.connectors.test', { id })
+    setNotice(result.message)
+    await reloadConnector()
   }
   // Whether each server the user added answers now, asked when the list opens.
   const [serverStates, setServerStates] = useState<Record<string, ServerStatus>>({})
@@ -3056,6 +3064,20 @@ export function Management({
       content = (
         <>
           <Text tone="muted">{c.description}</Text>
+          {c.mcp?.sign_in ? (
+            <ServerSignIn
+              connector={c}
+              disabled={busy || mobile.connection !== 'connected'}
+              onSignedIn={() => void run(() => testServer(c.id))}
+              onSignOut={service =>
+                void run(async () => {
+                  await rpc('hexbot.accounts.disconnect', { service })
+                  await reloadConnector()
+                })
+              }
+              rpc={rpc}
+            />
+          ) : null}
           {/* With plugins as a table, bots are ticked there once it is a column. */}
           {account && !account.signed_in && !bot && !pending && pluginRoster.length > 1 && !pluginsTable ? (
             <Group title="Bots that get it">
@@ -3890,6 +3912,20 @@ export function Management({
           <Text tone={p.state === 'error' ? 'danger' : 'muted'} variant="footnote">
             {p.state_text}
           </Text>
+          {p.connector?.mcp?.sign_in ? (
+            <ServerSignIn
+              connector={p.connector}
+              disabled={busy || mobile.connection !== 'connected'}
+              onSignedIn={() => void run(() => testServer(p.connector!.id))}
+              onSignOut={service =>
+                void run(async () => {
+                  await rpc('hexbot.accounts.disconnect', { service })
+                  await reloadConnector()
+                })
+              }
+              rpc={rpc}
+            />
+          ) : null}
           {p.connector?.abilities?.length ? (
             <Group title="What bots can do">
               {p.connector.abilities.map(ability => (
@@ -4005,7 +4041,7 @@ export function Management({
           ) : isDiscord(p) || (pluginsTable && !bot) ? null : (
             <Group
               title="Bots"
-              footer={p.ready ? undefined : `Set up ${p.name} before giving it to a bot.`}
+              footer={p.ready ? undefined : notReadyText(p)}
             >
               {bots.map(b => (
                 <SwitchRow

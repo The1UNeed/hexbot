@@ -166,6 +166,11 @@ the same on both apps.
   the fields it needs. SearXNG with no URL runs on the daemon's computer.
   What the test found stays on screen until the user clicks Done; an edit
   returns to the test.
+- **MCP server sign-in.** A server that signs in through a browser (OAuth)
+  says so by itself, and reaches no bot until the user signs in. Sign in,
+  Sign out and Sign in again sit on the server's own page. The daemon keeps
+  the sign-in, bound to the server's address, and renews it as a bot's turn
+  starts, never partway through. Bots never see it and can't start one.
 - **Devices** shows the daemon computer, the bots’ shared Linux desktop
   and every paired client, including those sharing nothing. Map and List
   show the same devices. Desktop apps report their hostname at each

@@ -27,7 +27,7 @@ Hexbot runs servers two ways:
 - **Command**: a program the daemon starts on this computer, such as `npx -y @modelcontextprotocol/server-github` or `uvx mcp-server-fetch`. The command and its runtime (Node for `npx`, uv for `uvx`) must already be installed there.
 - **URL**: a streamable HTTP server elsewhere. SSE-only servers are not supported; use the server's HTTP address.
 
-Servers that sign in with OAuth in a browser can't be installed this way. If the service offers a token, use that instead.
+A URL server that signs in with OAuth in a browser is installed the same way, without a token. Only the user can sign in: ask them to open Settings, Plugins, the server's name, and choose **Sign in**. It reaches you from their next message after that.
 
 ## 3. Install it
 

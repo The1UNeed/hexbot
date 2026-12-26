@@ -789,7 +789,31 @@ impl App {
                     {
                         connectors::drop_sessions(&self.home, &server).await;
                     }
-                    result
+                    // A server with a new address may want a sign-in first.
+                    let changed = match method {
+                        "hexbot.plugins.install" => Some(("package", p["name"].as_str())),
+                        "hexbot.plugins.configure" => {
+                            Some((p["kind"].as_str().unwrap_or(""), p["id"].as_str()))
+                        }
+                        _ => None,
+                    };
+                    if result.is_ok()
+                        && let Some((kind, Some(id))) = changed
+                        && let Ok(server) = crate::plugins::server_of(kind, id)
+                        && let Ok(config) = common::read_config(&self.home)
+                        && crate::mcp_oauth::check(
+                            &self.home,
+                            &server,
+                            &config["mcp_servers"][&server],
+                        )
+                        .await
+                    {
+                        // The answer says so too.
+                        crate::plugins::find(&self.home, owner, kind, id)
+                            .map(|plugin| json!({"plugin":plugin}))
+                    } else {
+                        result
+                    }
                 } else if method == "hexbot.providers.check_recovery" {
                     common::user(&self.home, owner)?;
                     providers::check_recovery(&self.home, &self.events, true).await
@@ -1417,17 +1441,24 @@ fn take_browser_login(app: &App, headers: &HeaderMap, state: &str) -> Result<Bro
     Ok(logins.remove(state).expect("checked login"))
 }
 /// Where Google sends the browser after a sign-in for one of its
-/// connectors (`accounts.rs`). Only a browser on this computer gets here, as
-/// Google returns to the loopback address; the state names the sign-in.
-async fn google_return(
+/// connectors (`accounts.rs`), and an MCP server's sign-in service after one
+/// for that server (`mcp_oauth.rs`). Only a browser on this computer gets
+/// here, as both return to the loopback address; the state names the sign-in.
+async fn sign_in_return(
     State(app): State<Arc<App>>,
+    uri: axum::http::Uri,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Response {
     if peer.is_some_and(|Extension(ConnectInfo(p))| !p.ip().is_loopback()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let (ok, page) = crate::accounts::callback(&app.home, &query.unwrap_or_default()).await;
+    let query = query.unwrap_or_default();
+    let (ok, page) = if uri.path() == "/oauth/mcp" {
+        crate::mcp_oauth::callback(&app.home, &query).await
+    } else {
+        crate::accounts::callback(&app.home, &query).await
+    };
     let mut response = axum::response::Html(page).into_response();
     if !ok {
         *response.status_mut() = StatusCode::BAD_REQUEST;
@@ -3253,7 +3284,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/daemon/identity", get(daemon_identity))
         .route("/auth/login", get(browser_login))
         .route("/auth/callback", get(browser_callback))
-        .route("/oauth/google", get(google_return))
+        .route("/oauth/google", get(sign_in_return))
+        .route("/oauth/mcp", get(sign_in_return))
         .route("/api/ws", get(upgrade))
         .route("/api/media/{key}", get(media::serve))
         .route("/api/app-tunnel/{key}", get(app_tunnel))

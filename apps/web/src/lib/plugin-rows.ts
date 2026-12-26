@@ -144,6 +144,18 @@ function needs(missing: SkillRequirement[] = []): string {
   return words.length ? `Needs ${words.join(', ')}` : 'Not set up'
 }
 
+/** Whether a page opens only on the daemon's own computer, such as a local server's sign-in. */
+export function onlyOnDaemon(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(url)
+}
+
+/** Why no bot can have a plugin yet. */
+export function notReadyText(plugin: Plugin): string {
+  return plugin.connector?.mcp?.sign_in?.signed_in === false
+    ? `Sign in to ${plugin.name} to let bots use it.`
+    : `Set up ${plugin.name} before giving it to a bot.`
+}
+
 /**
  * Whether a plugin can be given to a bot now: set up for every bot, or for
  * that one through a key in its own settings.
@@ -162,15 +174,17 @@ export function withWaiting(plugin: Plugin, next: string[]): string[] {
 
 /**
  * The bots a plugin's switches show as on. A Google or Microsoft connector
- * whose sign-in stopped working keeps its bots waiting for a new one; they
- * show as on, so the user can take the connector away from them before
+ * whose sign-in stopped working, or an MCP server without the one it needs,
+ * keeps its bots waiting for a new one; they show as on, so the user can take the connector away from them before
  * signing in again. `exact` says the switches hold every grant, so a
  * change sends just what they show and adds no waiting grant back.
  */
 export function shownBots(plugin: Plugin): { bots: string[]; exact: boolean } {
-  const expired = Boolean(plugin.connector?.account?.signed_in) && !plugin.ready
+  const signedOut =
+    (Boolean(plugin.connector?.account?.signed_in) && !plugin.ready) ||
+    plugin.connector?.mcp?.sign_in?.signed_in === false
 
-  return expired
+  return signedOut
     ? { bots: [...new Set([...plugin.bots, ...(plugin.waiting_bots ?? [])])], exact: true }
     : { bots: plugin.bots, exact: false }
 }

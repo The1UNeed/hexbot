@@ -74,7 +74,8 @@ fn connector_rows(home: &Path, own: &[String], bot: Option<&str>) -> Result<Vec<
         let id = row["id"].as_str().unwrap_or("").to_owned();
         let bots = match id.strip_prefix("mcp:") {
             Some(server)
-                if connectors::missing_values(&config["mcp_servers"][server]).is_empty() =>
+                if connectors::missing_values(&config["mcp_servers"][server]).is_empty()
+                    && !crate::mcp_oauth::needed(home, server, &config["mcp_servers"][server]) =>
             {
                 json!(connectors::mcp_bots(home, server)?)
             }
@@ -707,6 +708,7 @@ fn forget_server(home: &Path, name: &str) -> Result<()> {
         "DELETE FROM settings WHERE key=?",
         [format!("connector_test:mcp:{name}")],
     )?;
+    crate::mcp_oauth::forget(home, name);
     Ok(())
 }
 
@@ -1111,7 +1113,9 @@ fn package_rows_of(
         let unready_skills =
             server.is_none() && !parts.is_empty() && !parts.iter().any(|s| s.ready);
         let ready = server.is_none_or(|c| c["ready"] == true) && !unready_skills;
-        let waiting = server.is_some() && !connectors::missing_values(entry).is_empty();
+        let waiting = server.is_some()
+            && (!connectors::missing_values(entry).is_empty()
+                || crate::mcp_oauth::needed(home, &name, entry));
         // A bot's own `.env` can set up a package of skills for that bot alone.
         let ready_bots = per_bot
             .iter()

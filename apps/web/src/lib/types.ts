@@ -674,6 +674,8 @@ export interface Connector {
     /** The server name in its tools' names (`mcp__<name>__<tool>`); may contain underscores. */
     name?: string
     running: boolean
+    /** Its browser sign-in; null when it isn't known to need one. Older daemons omit it. */
+    sign_in?: null | { expired: boolean; service: string; signed_in: boolean }
     test_failed?: boolean
     tool_count: number | null
     transport: 'http' | 'sse' | 'stdio'
