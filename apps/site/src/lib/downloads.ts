@@ -33,6 +33,7 @@ export function loadDownloads(): Promise<Downloads | null> {
 }
 
 async function load(): Promise<Downloads | null> {
+  if ('paused' in manifest && manifest.paused) return null
   if (manifest.published === true) {
     const { version } = manifest
     return { channel: 'stable', version, built: `Version ${version}`, full: stableBuilds('full', manifest), client: stableBuilds('client', manifest.client) }

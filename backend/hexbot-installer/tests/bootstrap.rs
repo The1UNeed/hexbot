@@ -45,6 +45,10 @@ fn bootstrap_checks_the_companion_index_and_forwards_arguments() {
             .to_string_lossy()
             .starts_with("hexbot-install.")
     }));
+    fs::write(root.path().join("install/stable-started"), "1").unwrap();
+    let paused = run();
+    assert!(!paused.status.success());
+    assert!(String::from_utf8_lossy(&paused.stderr).contains("temporarily unavailable"));
     fs::write(root.path().join("install/stable.json"), "{}").unwrap();
     fs::write(root.path().join("install/stable.txt"), &line).unwrap();
     common::success(run());
@@ -200,7 +204,7 @@ fn bootstrap_wget_only_falls_back_on_404() {
         &bin.join("wget"),
         br#"#!/bin/sh
 case "$*" in
-    *stable.json*) printf '%s\n' "$WGET_ERROR" >&2; exit "$WGET_EXIT" ;;
+    *stable.json*|*stable-started*) printf '%s\n' "$WGET_ERROR" >&2; exit "$WGET_EXIT" ;;
     *) printf '%s\n' "$*" >> "$REQUESTS"; exit 1 ;;
 esac
 "#,

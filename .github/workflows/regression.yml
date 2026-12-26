@@ -1,0 +1,86 @@
+# Retry a failed main build once. A matching failure against a green parent
+# merits a reviewable revert. Never apply it automatically.
+name: Check a regression
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: write
+jobs:
+  investigate:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt <= 2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retry failed checks or prepare a proposed revert
+        id: review
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]] || exit 0
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if [[ "${{ github.event.workflow_run.run_attempt }}" == 1 ]]; then
+            gh api -X POST "$api/runs/$RUN_ID/rerun-failed-jobs"
+            exit 0
+          fi
+          failures() {
+            gh api "$api/runs/$RUN_ID/attempts/$1/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion=="failure") | .name' | sort -u
+          }
+          failures 1 > "$RUNNER_TEMP/first"
+          failures 2 > "$RUNNER_TEMP/second"
+          comm -12 "$RUNNER_TEMP/first" "$RUNNER_TEMP/second" > "$RUNNER_TEMP/repeated"
+          [[ -s "$RUNNER_TEMP/repeated" ]] || exit 0
+          parent=$(git rev-parse HEAD^1)
+          status=$(gh api "$api/workflows/ci.yml/runs?head_sha=$parent&event=push&branch=main" --jq '.workflow_runs[0].conclusion')
+          [[ "$status" == success ]] || { echo 'No passing baseline. Investigate manually.' >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          git diff --quiet "$parent" "$SHA" -- .github/workflows || { echo 'Review workflow changes manually.' >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          git diff --binary "$SHA" "$parent" > "$RUNNER_TEMP/proposed-revert.patch"
+          git apply --check "$RUNNER_TEMP/proposed-revert.patch"
+          echo "proposal=true" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse "$parent^{tree}")" >> "$GITHUB_OUTPUT"
+          {
+            echo "Two attempts failed on $SHA after $parent passed."
+            echo "Check for infrastructure failures and data changes before using the proposed revert."
+            echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+            cat "$RUNNER_TEMP/repeated"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: steps.review.outputs.proposal == 'true'
+        with:
+          name: review-revert-${{ github.event.workflow_run.head_sha }}
+          path: |
+            ${{ runner.temp }}/proposed-revert.patch
+            ${{ runner.temp }}/repeated
+          if-no-files-found: error
+      # GitHub blocks automatic PRs in this repository. Publish only a
+      # proposed branch and a link to review it. No code from it runs here.
+      - name: Prepare the branch for review
+        if: steps.review.outputs.proposal == 'true'
+        env:
+          TREE: ${{ steps.review.outputs.tree }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/git"
+          [[ "$(gh api "$api/ref/heads/main" --jq .object.sha)" == "$SHA" ]] || exit 0
+          branch="review/revert-${SHA:0:12}-$RUN_ID"
+          revert=$(gh api -X POST "$api/commits" -f tree="$TREE" -f "parents[]=$SHA" \
+            -f message="fix: revert $SHA after repeated checks failed" --jq .sha)
+          gh api -X POST "$api/refs" -f ref="refs/heads/$branch" -f sha="$revert" >/dev/null
+          echo "[Review the proposed revert](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"

@@ -534,14 +534,21 @@ the same on both apps.
 
 ## 7. Channels
 
-- **Stable:** a `v<version>` tag on `main`, named `Hexbot [alpha]` while the
-  version is `0.x`, updatable.
-- **Nightly:** built daily from `main` when something that ships changed,
-  as `<next>-nightly.<YYYYMMDD>.<run>`, on its own update track. The last 14
-  are kept. iOS nightlies go to the public TestFlight link.
-- **Dev:** the checkout, run with `pnpm dev`.
-- Editions (Full, Client) and install options (Full, Client, Headless) are
-  never mixed with channels. The update server is `updates.hexbot.app`,
-  written only by `release.yml`.
-- The release model is borrowed from T3 Code: one workflow for both
-  channels, a finalize step that commits bookkeeping back to `main`.
+- **Stable** is the default after the first release. Aim for a release every
+  two weeks when ready. Select a successful Nightly, then change only the
+  version and release notes in a newer commit. Test the signed packages in
+  private for at least 72 hours. Approval publishes those same files. The
+  name stays `Hexbot [alpha]` while the version is `0.x`.
+- **Nightly** builds daily from `main` when shipped code changes. The patch
+  number is one above the latest published Stable. For example, Stable
+  `0.1.5` leads to `0.1.6-nightly.<YYYYMMDD>.<run>`. Keep the last 14.
+  iOS nightlies go to the public TestFlight link.
+- **Dev** runs from the checkout with `pnpm dev`.
+- A candidate is private testing of Stable. The three channels remain
+  separate from the editions (Full, Client) and install options (Full,
+  Client, Headless). Only `release.yml` writes to `updates.hexbot.app`.
+- Risky changes start off in Experimental. Test both settings and remove
+  the switch once the change is ready. Daemon permissions always apply.
+- A broken release can be withdrawn. Stop offering the affected files or
+  restore the previous signed links. Never roll back a user's data or reuse
+  a published version. Ship the repair as a newer patch.

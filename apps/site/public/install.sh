@@ -56,22 +56,26 @@ main() {
 
     if [ -z "$track" ]; then
         network_error='Could not reach the update server. Check your connection and try again.'
-        if [ "$downloader" = curl ]; then
-            code=$(curl --silent --show-error --max-redirs 0 --connect-timeout 30 --output "$tmp/manifest.json" --write-out '%{http_code}' "$base/install/stable.json") || fail "$network_error"
-            case "$code" in
-                200) track=stable ;;
-                404) track=nightly ;;
-                *) fail "$network_error" ;;
-            esac
-        else
-            if wget --max-redirect=0 -O "$tmp/manifest.json" "$base/install/stable.json" 2>"$tmp/wget-error"; then
-                track=stable
-            elif grep -q 'ERROR 404' "$tmp/wget-error"; then
-                track=nightly
-            else
+        # Only before the first Stable release can a default install use Nightly.
+        # A missing feed after launch must never silently change tracks.
+        for item in stable.json stable-started; do
+            url="$base/install/$item"
+            if [ "$downloader" = curl ]; then
+                code=$(curl --silent --show-error --max-redirs 0 --connect-timeout 30 --output "$tmp/manifest.json" --write-out '%{http_code}' "$url") || fail "$network_error"
+                case "$code" in
+                    200) ;;
+                    404) continue ;;
+                    *) fail "$network_error" ;;
+                esac
+            elif ! wget --max-redirect=0 -O "$tmp/manifest.json" "$url" 2>"$tmp/wget-error"; then
+                if grep -q 'ERROR 404' "$tmp/wget-error"; then continue; fi
                 fail "$network_error"
             fi
-        fi
+            [ "$item" = stable.json ] || fail 'Stable downloads are temporarily unavailable.'
+            track=stable
+            break
+        done
+        track=${track:-nightly}
     fi
     # Published alongside install/<track>.json, with no header:
     # <target> <64 lowercase hex sha256 characters> <absolute URL without whitespace>

@@ -9,7 +9,7 @@ import { toolGroups } from '../lib/tools'
 
 const downloads = await loadDownloads()
 const github = 'https://github.com/The1UNeed/hexbot'
-const label = downloads?.channel === 'stable' ? '' : 'nightly'
+const label = downloads?.channel === 'nightly' ? 'nightly' : ''
 
 // The hero crowd: shapes and colours straight from the app's face builder.
 // Each face flies in, then drifts, blinks and looks at the pointer;
@@ -96,10 +96,10 @@ const software = {
     <p class="lede rise rise-4 relative mx-auto mt-6">Hexbot bots have faces, names, and their own models. They use real tools, keep a memory of your work, and talk with you and each other in rooms. Hexbot is open source and runs on your own Mac, Linux, or Windows machine.</p>
     <div class="rise rise-5 relative mt-8 flex flex-col items-center gap-4">
       <div class="flex flex-wrap justify-center gap-3">
-        <a class="button button-lg" href="/download/"><span data-download-label={label}>Download{label && ' nightly'} for Mac</span></a>
+        <a class="button button-lg" href="/download/">{downloads ? <span data-download-label={label}>Download{label && ' nightly'} for Mac</span> : 'Check downloads'}</a>
         <a class="button button-lg button-quiet" href="/how-it-works/">See how it works</a>
       </div>
-      <p class="text-[15px] text-mute">Free and open source under Apache-2.0. Nightly builds only for now. <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={testflightUrl}>iPhone on TestFlight</a> · <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={github}>Source on GitHub</a></p>
+      <p class="text-[15px] text-mute">Free and open source under Apache-2.0. <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={testflightUrl}>iPhone on TestFlight</a> · <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={github}>Source on GitHub</a></p>
     </div>
   </section>
 
@@ -267,9 +267,9 @@ const software = {
   <section class="mx-auto max-w-[720px] px-5 pt-28 text-center sm:px-8">
     <Logo tile size={88} class="mx-auto" />
     <h2 class="display-sm mt-6 text-[clamp(2rem,5vw,3rem)]">Try the alpha.</h2>
-    <p class="lede mx-auto mt-3">Hexbot is in very early development, and for now it ships only as nightly builds: a new one each day the code changes, and your copy updates itself. Expect rough edges, and <a href={`${github}/issues`}>tell us what breaks</a>.</p>
+    <p class="lede mx-auto mt-3">{downloads?.channel === 'stable' ? 'Stable gets at least three days of testing before each release.' : downloads ? 'Nightly gives you new features and fixes on days the code changes.' : 'Check the download page for available builds.'} Expect rough edges, and <a href={`${github}/issues`}>tell us what breaks</a>.</p>
     <div class="mt-7 flex flex-col items-center gap-3">
-      <a class="button" href="/download/"><span data-download-label={label}>Download{label && ' nightly'} for Mac</span></a>
+      <a class="button" href="/download/">{downloads ? <span data-download-label={label}>Download{label && ' nightly'} for Mac</span> : 'Check downloads'}</a>
       {downloads && (
         <details class="more w-full">
           <summary class="button button-quiet">More options<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>

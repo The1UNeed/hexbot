@@ -37,7 +37,8 @@ describe('installers', () => {
     const both = async (url: string) => manifest(url.endsWith('/stable.json') ? 'stable' : 'nightly')
     expect((await installers(both))?.track).toBe('stable')
     const nightlyOnly = async (url: string) => (url.endsWith('/nightly.json') ? manifest('nightly') : null)
-    expect((await installers(nightlyOnly))?.track).toBe('nightly')
+    expect((await installers(nightlyOnly, false))?.track).toBe('nightly')
+    expect(await installers(nightlyOnly, true)).toBeNull()
   })
 
   it('returns null when no manifest is published or the server fails', async () => {
