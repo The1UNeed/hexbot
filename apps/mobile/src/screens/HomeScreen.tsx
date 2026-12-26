@@ -245,7 +245,7 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
                     />
                   </View>
                 ) : null}
-                {props.notificationsPrompt && !query ? (
+                {props.notificationsPrompt && conversations.length && !query ? (
                   <View style={styles.banner}>
                     <Banner
                       actionLabel="Enable"

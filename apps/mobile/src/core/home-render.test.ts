@@ -64,9 +64,14 @@ it('does not call an unreachable daemon empty or offer to add HexBot to it', () 
 })
 
 it('offers HexBot once a connected daemon has no bots', () => {
-  home('connected', { onOpenLibrary: vi.fn(), primaryChoice: { onAdd: vi.fn() } })
+  home('connected', {
+    notificationsPrompt: { onClose: vi.fn(), onEnable: vi.fn() },
+    onOpenLibrary: vi.fn(),
+    primaryChoice: { onAdd: vi.fn() }
+  })
   expect(screen.getByTestId('home-empty').textContent).toBe('No bots yetAdd HexBot')
   expect(screen.queryByTestId('home-library')).toBeNull()
+  expect(screen.queryByTestId('home-notifications')).toBeNull()
   expect(screen.getByTestId('home-empty-primary').textContent).toBe('Add HexBot')
   expect(screen.queryByTestId('home-waiting-daemon')).toBeNull()
 })
