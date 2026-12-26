@@ -6,6 +6,7 @@ export {
   type BotStatus,
   FaceDrawing,
   type FaceSource,
+  HexbotMark,
   LoadingFace,
   moodForStatus,
   PersonFace,

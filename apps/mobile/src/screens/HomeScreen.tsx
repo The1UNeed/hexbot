@@ -245,7 +245,7 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
                     />
                   </View>
                 ) : null}
-                {props.notificationsPrompt && !query ? (
+                {props.notificationsPrompt && conversations.length && !query ? (
                   <View style={styles.banner}>
                     <Banner
                       actionLabel="Enable"
@@ -269,8 +269,9 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
               </>
             }
             ListFooterComponent={
-              // Bots, jobs and archived rooms are one tap from the end of the list, searching or not.
-              props.onOpenLibrary ? (
+              // Bots, jobs and archived rooms are one tap from the end of the list, searching or
+              // not. An empty home has none, so it only offers the first bot.
+              props.onOpenLibrary && conversations.length ? (
                 <View style={styles.banner}>
                   <Button
                     label="Bots, scheduled jobs and all rooms"
@@ -1026,7 +1027,7 @@ function Empty({
   if (daemon && daemon.state !== 'connected') {
     return (
       <EmptyState
-        face={{ name: 'Hexbot' }}
+        mark
         message={`Your chats and rooms show here once ${daemon.name} answers.`}
         testID="home-waiting-daemon"
         title="Nothing loaded yet"
@@ -1043,12 +1044,7 @@ function Empty({
           <Button label="Create a bot" onPress={onNewBot} testID="home-empty-create" />
         ) : null
       }
-      face={{ name: 'Hexbot' }}
-      message={
-        primaryChoice?.onAdd
-          ? 'HexBot is your primary bot. It sets up and looks after the rest.'
-          : 'A bot has its own face, model, skills and memory.'
-      }
+      mark
       testID="home-empty"
       title="No bots yet"
     />

@@ -1662,8 +1662,8 @@ export function OnboardingPage() {
     setCreating(true)
 
     try {
-      // A random face, as every bot gets; its name never picks it.
-      const face = randomStyle()
+      // HexBot is a hexagon, as in the logo; only its colour is random.
+      const face = randomStyle([], 'hexagon')
       const avatar = await avatarPng(face)
 
       if (current()) {

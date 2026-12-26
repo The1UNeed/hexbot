@@ -42,8 +42,11 @@ export function PrimaryChoice({
 
     try {
       if (kind === 'add') {
-        // A random face, as every bot gets; its name never picks it.
-        const face = randomStyle(bots.flatMap(bot => [bot.face, bot.kept_face]))
+        // HexBot is a hexagon, as in the logo; only its colour is random.
+        const face = randomStyle(
+          bots.flatMap(bot => [bot.face, bot.kept_face]),
+          'hexagon'
+        )
         const avatar = await avatarPng(face)
         const { bot, section } = await botsCreatePrimary(avatar ? { avatar, face } : {})
         await botsActions().refresh()

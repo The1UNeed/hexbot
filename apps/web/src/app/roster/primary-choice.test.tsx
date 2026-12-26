@@ -5,10 +5,10 @@ import type { Bot } from '../../lib/types'
 
 import { needsPrimary, PrimaryChoice } from './primary-choice'
 
-// jsdom never loads images, so the face is drawn as no PNG at all.
+// jsdom never loads images, so the PNG is a stand-in.
 vi.mock('../../lib/avatar-builder', () => ({
-  avatarPng: () => Promise.resolve(null),
-  randomStyle: () => ({})
+  avatarPng: () => Promise.resolve('png'),
+  randomStyle: (_taken: unknown, shape?: string) => ({ color: 'blue', shape: shape ?? 'round' })
 }))
 
 const bot = (name: string, primary?: boolean) =>
@@ -57,7 +57,7 @@ describe('primary bot choice', () => {
     )
   })
 
-  it('adds HexBot and opens its section', async () => {
+  it('adds HexBot as a hexagon and opens its section', async () => {
     const created = { bot: bot('hexbot', true), section: { id: 'general' } }
 
     const call = vi.fn((method: string) =>
@@ -70,6 +70,9 @@ describe('primary bot choice', () => {
     render(<PrimaryChoice bots={[bot('owl', false)]} onCreated={onCreated} />)
     fireEvent.click(screen.getByRole('button', { name: 'Add HexBot' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created.bot, created.section, true))
-    expect(call).toHaveBeenCalledWith('hexbot.bots.create_primary', expect.any(Object))
+    expect(call).toHaveBeenCalledWith('hexbot.bots.create_primary', {
+      avatar: 'png',
+      face: { color: 'blue', shape: 'hexagon' }
+    })
   })
 })

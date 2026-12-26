@@ -297,6 +297,10 @@ the same on both apps.
   notes, skills, a model and an approval mode. No cap on bots.
 - **New bot:** the face itself opens and closes the shape and colour picker.
   A shuffle icon beside it picks another face at random.
+- **The hexagon** is Hexbot's own shape. HexBot starts as one, in a random
+  colour. In the phone app, empty screens show the mark from the logo in the
+  text colour. The faces on its connect screen are all different, with the
+  hexagon on top.
 - **Default model:** setup and Settings, Providers let you choose a model,
   its reasoning level and Fast mode where available. New bots on that model
   start with those choices unless you override them. Existing bots keep

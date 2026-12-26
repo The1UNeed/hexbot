@@ -13,6 +13,7 @@ import {
   CAPSULE_EYE,
   resolveFace
 } from './faces'
+import { DEFAULT_AVATAR_STYLE } from './face-geometry'
 import { BRAND_ICONS } from '../../../web/src/lib/connector-icons'
 
 import { Text } from './Text'
@@ -91,8 +92,55 @@ export function FaceDrawing({
   const { color, eyes, shape } = resolveFace(style)
 
   return (
+    <FaceSvg
+      color={color.value}
+      drawing={drawing}
+      eyes={eyes}
+      mood={mood}
+      shape={shape}
+      size={size}
+    />
+  )
+}
+
+/**
+ * The Hexbot mark from the app icon: a hexagon face in the text colour, its
+ * eyes cut from the background. It stands for the app, never for one bot.
+ */
+export function HexbotMark({ size }: { size: number }) {
+  const theme = useTheme()
+
+  return (
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <FaceSvg
+        color={theme.text}
+        eyes={theme.background}
+        mood="idle"
+        shape={resolveFace(DEFAULT_AVATAR_STYLE).shape}
+        size={size}
+      />
+    </View>
+  )
+}
+
+function FaceSvg({
+  color,
+  drawing,
+  eyes,
+  mood,
+  shape,
+  size
+}: {
+  color: string
+  drawing?: Ref<Svg>
+  eyes: string
+  mood: FaceMood
+  shape: ReturnType<typeof resolveFace>['shape']
+  size: number
+}) {
+  return (
     <Svg height={size} ref={drawing} viewBox="0 0 100 100" width={size}>
-      <Path d={shape.path} fill={color.value} />
+      <Path d={shape.path} fill={color} />
       <G transform={ballTransform(shape.ball)}>
         <G transform={facePose(mood)}>
           {eyePlacements(mood).map((eye, index) => (

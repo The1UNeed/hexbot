@@ -70,13 +70,16 @@ export function styleForName(name: string): AvatarStyle {
 /**
  * A random face for a new bot, one none of `taken` has while any is left; the
  * daemon picks the same way when a client sends none. The bot keeps it
- * whatever it is called.
+ * whatever it is called. HexBot asks for `shape`, the logo's hexagon.
  */
-export function randomStyle(taken: readonly (AvatarStyle | null | undefined)[] = []): AvatarStyle {
+export function randomStyle(
+  taken: readonly (AvatarStyle | null | undefined)[] = [],
+  shape?: AvatarStyle['shape']
+): AvatarStyle {
   const colors = AVATAR_COLORS.filter(item => !NEUTRAL_COLORS.includes(item.id))
 
-  const all = AVATAR_SHAPES.flatMap(shape =>
-    colors.map(color => ({ color: color.id, shape: shape.id }))
+  const all = AVATAR_SHAPES.filter(item => !shape || item.id === shape).flatMap(item =>
+    colors.map(color => ({ color: color.id, shape: item.id }))
   )
 
   const free = all.filter(

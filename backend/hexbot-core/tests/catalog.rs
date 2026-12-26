@@ -179,6 +179,8 @@ fn the_primary_bot_starts_pinned_and_stays_unpinned_once_unpinned() {
         json!({"model":"model-a","provider":"openai"}),
     );
     assert!(primary["bot"]["pinned_at"].is_number());
+    // With no face picked, it is the logo's hexagon.
+    assert_eq!(primary["bot"]["face"]["shape"], "hexagon");
     call(
         h,
         "alice",
