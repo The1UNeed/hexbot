@@ -1372,7 +1372,7 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
                 let message = without_values(&e.message, &signed, &env);
                 // A sign-in the server took back, or one it never had.
                 if e.message.ends_with("server answered 401") {
-                    crate::mcp_oauth::refused(home, server, entry, &signed);
+                    crate::mcp_oauth::refused(home, server, entry, &signed).await;
                 }
                 if crate::mcp_oauth::check(home, server, entry).await {
                     json!({"ok":false,"message":"Sign in to use this server.","sign_in":true})

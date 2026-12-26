@@ -13,6 +13,8 @@ struct Rules {
     revoked: AtomicBool,
     /// Its tokens end at once and come with a refresh token.
     short: AtomicBool,
+    /// Its tokens have ended and it can't renew them for now.
+    down: AtomicBool,
     /// The resource document names this address instead of the server's own.
     resource: Mutex<Option<String>>,
     no_register: AtomicBool,
@@ -53,7 +55,7 @@ async fn stand_in(rules: Arc<Rules>) -> (String, Log) {
                     "/mcp" => {
                         let known = ["Bearer first", "Bearer second"]
                             .contains(&header("authorization").as_str());
-                        if !known || rules.revoked.load(SeqCst) {
+                        if !known || rules.revoked.load(SeqCst) || rules.down.load(SeqCst) {
                             return (
                                 http::StatusCode::UNAUTHORIZED,
                                 [(
@@ -94,6 +96,7 @@ async fn stand_in(rules: Arc<Rules>) -> (String, Log) {
                         json(200, about)
                     }
                     "/register" => json(201, json!({"client_id":"hexbot-1","token_endpoint_auth_method":"none"})),
+                    "/token" if rules.down.load(SeqCst) => json(503, json!({})),
                     "/token" if rules.revoked.load(SeqCst) => json(400, json!({"error":"invalid_grant"})),
                     "/token" => {
                         let first = form["grant_type"] == "authorization_code";
@@ -308,6 +311,16 @@ async fn a_renewed_token_keeps_the_revision_and_a_refused_one_signs_out() {
     sign_in(h, &origin).await;
     let before = for_pi(h);
     let servers = crate::connectors::mcp_servers(h, "owl").unwrap();
+
+    // The service is down as the token ends: the sign-in waits for it.
+    rules.down.store(true, SeqCst);
+    let test = rpc(h, "hexbot.connectors.test", json!({"id":"mcp:tool"}))
+        .await
+        .unwrap();
+    assert_eq!(test["ok"], false, "{test}");
+    assert!(bot_has_it(h));
+    rules.down.store(false, SeqCst);
+
     renew(h, &servers).await;
     let after = for_pi(h);
     assert_eq!(after["config"]["headers"]["Authorization"], "Bearer second");

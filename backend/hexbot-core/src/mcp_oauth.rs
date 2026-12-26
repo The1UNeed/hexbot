@@ -428,19 +428,29 @@ pub(crate) async fn check(home: &Path, server: &str, entry: &Value) -> bool {
     needed(home, server, entry)
 }
 
-/// The server refused the token itself: the user has to sign in again.
-/// `refused` is the token's header as sent, so a newer sign-in stays.
-pub(crate) fn refused(home: &Path, server: &str, entry: &Value, sent: &Value) {
-    let _lock = common::credentials_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if let Some(mut grant) = read(home, server, entry)
-        && signed(home, server, entry).0["headers"]["Authorization"]
-            == sent["headers"]["Authorization"]
+/// The server refused the token itself. One that can be renewed is, and only
+/// the service's no to that ends the sign-in; without a refresh token the user
+/// has to sign in again. `sent` holds the token's header as sent, so a newer
+/// sign-in stays.
+pub(crate) async fn refused(home: &Path, server: &str, entry: &Value, sent: &Value) {
     {
-        end(&mut grant);
+        let _lock = common::credentials_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(mut grant) = read(home, server, entry).filter(|_| {
+            signed(home, server, entry).0["headers"]["Authorization"]
+                == sent["headers"]["Authorization"]
+        }) else {
+            return;
+        };
+        if grant["refresh_token"].is_string() {
+            grant["expires_at"] = json!(0);
+        } else {
+            end(&mut grant);
+        }
         let _ = write(home, server, &grant);
     }
+    renew_one(home, server, entry, 0.0).await;
 }
 
 fn end(grant: &mut Value) {
@@ -913,7 +923,7 @@ pub(crate) async fn verify(home: &Path, servers: &Value) {
             .await
             .is_ok_and(|answer| answer.status().as_u16() == 401)
         {
-            refused(home, name, entry, &sent);
+            refused(home, name, entry, &sent).await;
         }
     }
 }
@@ -993,7 +1003,12 @@ pub(crate) async fn renew_one(home: &Path, server: &str, entry: &Value, left: f6
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     // A sign-out or a new sign-in meanwhile wins.
-    if read(home, server, entry).is_some_and(|now| now == grant) {
+    let same = |now: Value| {
+        ["connected_at", "refresh_token"]
+            .iter()
+            .all(|key| now[key] == grant[key])
+    };
+    if read(home, server, entry).is_some_and(same) {
         let _ = write(home, server, &next);
     }
 }
