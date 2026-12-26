@@ -1,22 +1,6 @@
-# Stable and nightly releases from one workflow, modelled on T3 Code's
-# release.yml (DESIGN.md, "Channels", AGENTS.md, "Releases").
-#
-#   stable   push a v<version> tag that matches apps/desktop/package.json, or
-#            dispatch by hand on main with channel `stable`; the run then
-#            creates the tag for the version in package.json.
-#            Plain X.Y.Z is the repository's "latest" release; a suffix such as
-#            -alpha.1 makes a GitHub prerelease. The finalize job then commits
-#            the website downloads manifest and the Homebrew casks to main.
-#   nightly  09:00 UTC daily, or dispatch by hand. Skipped when nothing that
-#            ships changed since the last nightly. Version <base>-nightly.<date>.<run>.
-#            Always a prerelease; the last 14 are kept.
-#
-# Both channels: six packages (full and client, for macOS arm64, macOS x64,
-# Linux x64) plus native daemon archives and installers, the update feed on
-# updates.hexbot.app when the R2 secrets are present, and a GitHub release
-# with every package. Signing and notarization
-# happen when the Apple secrets are present and are skipped otherwise.
-#
+# Nightly publishes automatically. Candidate builds stay in a private draft
+# until the stable environment approves the same files after three days.
+# No push or tag can trigger a release. See AGENTS.md, Releases.
 # Secrets (AGENTS.md, "Releases"):
 #   HEXBOT_UPDATE_SIGNING_KEY                               required, Ed25519 PEM
 #   HEXBOT_UPDATE_SIGNING_KEY_NEXT                          optional, rotation key
@@ -33,8 +17,6 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
   schedule:
     - cron: '0 9 * * *'
   workflow_dispatch:
@@ -42,26 +24,39 @@ on:
       channel:
         description: Channel (nightly also uploads iOS to TestFlight)
         type: choice
-        options: [nightly, stable]
+        options: [nightly, candidate, withdraw]
         default: nightly
+      nightly_tag:
+        description: Published Nightly tested before the version and notes change (candidate only)
+        type: string
+      restore_version:
+        description: Earlier safe Stable version to offer instead (leave empty to pause downloads)
+        type: string
+      withdraw_version:
+        description: Exact Stable or Nightly version to withdraw, without v (withdraw only)
+        type: string
 
 # Jobs that publish ask for more below.
 permissions:
   contents: read
 
-# One publisher per channel at a time. A queued run waits; it never cancels a
-# running one, so a half-published release cannot happen.
 concurrency:
-  group: release-${{ (startsWith(github.ref, 'refs/tags/v') || inputs.channel == 'stable') && 'stable' || 'nightly' }}
+  group: release-${{ inputs.channel || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
   preflight:
+    if: inputs.channel != 'withdraw'
     name: Preflight
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       build: ${{ steps.resolve.outputs.build }}
+      draft_id: ${{ steps.draft.outputs.id }}
+      published: ${{ steps.resolve.outputs.published }}
       channel: ${{ steps.resolve.outputs.channel }}
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
@@ -70,6 +65,8 @@ jobs:
       previous_tag: ${{ steps.resolve.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -77,15 +74,30 @@ jobs:
         name: Resolve the channel and version
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'nightly' }}
+          NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          PAUSED: ${{ inputs.channel == 'candidate' && vars.PAUSE_STABLE == 'true' || inputs.channel != 'candidate' && vars.PAUSE_NIGHTLY == 'true' }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* || "$INPUT_CHANNEL" == stable ]]; then
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo '::error::Run Release from main'; exit 1; }
+          if [[ "$PAUSED" == true ]]; then
+            echo "Publishing paused for $INPUT_CHANNEL" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          published=$(bash scripts/desktop/published-version.sh)
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          if [[ "$INPUT_CHANNEL" == candidate ]]; then
             channel=stable
-            # Release notes compare against the previous stable release.
-            previous=$(gh release list --limit 200 --json tagName,isPrerelease,isDraft \
-              -q '[.[] | select(.isDraft | not) | select(.tagName | test("-nightly\\.") | not) | .tagName][0] // empty')
-          else
+            previous=${published:+v$published}
+            VERSION=$(node -p 'require("./apps/desktop/package.json").version')
+            export VERSION
+            PREVIOUS="$published" node scripts/desktop/release-guards.mjs cut
+            source_sha=$(git rev-parse "refs/tags/$NIGHTLY_TAG^{commit}")
+            gh release view "$NIGHTLY_TAG" --json isDraft,isPrerelease,name --jq '.isPrerelease and (.isDraft | not) and (.name | startswith("Withdrawn") | not)' | grep -qx true
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$source_sha&status=success&branch=main" \
+              --jq '.workflow_runs[].run_number' | grep -x "${NIGHTLY_TAG##*.}"
+          elif [[ "$INPUT_CHANNEL" == nightly ]]; then
             channel=nightly
             previous=$(gh release list --limit 200 --json tagName,isDraft \
               -q '[.[] | select(.isDraft | not) | select(.tagName | test("-nightly\\."))][0].tagName // empty')
@@ -96,24 +108,39 @@ jobs:
             if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$previous" ]; then
               gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_SHA" > compare.json || echo '{}' > compare.json
               changes=$(node scripts/desktop/nightly-changes.mjs < compare.json)
-              if [ "$changes" != build=true ]; then
+              base=$(node scripts/desktop/release-version.mjs --channel nightly --published "$published" | sed -n 's/^tag=\(.*\)-nightly\..*/\1/p')
+              # A version-only cut must not put the same daemon timestamp on
+              # both tracks. A new Stable starts the next Nightly series.
+              if [[ "$previous" == "$base"-nightly.* ]] && {
+                [[ "$changes" != build=true ]] ||
+                (git diff --quiet "$previous" HEAD -- . ':!docs/releases/' ':!apps/desktop/package.json' &&
+                 diff -q <(git show "$previous:apps/desktop/package.json" | jq -S 'del(.version)') <(jq -S 'del(.version)' apps/desktop/package.json));
+              }; then
                 echo "Nothing new to ship since $previous; skipping the nightly" | tee -a "$GITHUB_STEP_SUMMARY"
                 echo "build=false" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
             fi
+          else
+            exit 1
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
           echo "previous_tag=$previous" >> "$GITHUB_OUTPUT"
-          node scripts/desktop/release-version.mjs --channel "$channel" | tee release.env
+          node scripts/desktop/release-version.mjs --channel "$channel" --published "$published" | tee release.env
           cat release.env >> "$GITHUB_OUTPUT"
-          # A manual stable run creates its own tag, so the version must be new.
           tag=$(sed -n 's/^tag=//p' release.env)
-          if [[ "$channel" == stable && "$GITHUB_REF" != refs/tags/* ]] &&
-            git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
-            echo "::error::$tag already exists. Set the next version with scripts/desktop/set-version.mjs and commit it first."
+          if git rev-parse --verify --quiet "refs/tags/$tag"; then
+            echo "::error::$tag already exists. Never reuse a published version."
             exit 1
           fi
+
+      - name: Require a complete Stable distribution
+        if: steps.resolve.outputs.channel == 'stable'
+        env:
+          APPLE_READY: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+          R2_READY: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && secrets.R2_ACCOUNT_ID != '' }}
+        run: |
+          [[ "$APPLE_READY" == true && "$R2_READY" == true ]] || { echo '::error::Stable requires signing, notarization and the update server'; exit 1; }
 
       - name: Validate the update signing keys
         if: steps.resolve.outputs.build == 'true'
@@ -131,6 +158,17 @@ jobs:
             echo '::error::Set the EXPO_TOKEN repository secret before releasing a nightly to TestFlight.'
             exit 1
           fi
+
+      - id: draft
+        name: Create private storage for the trial
+        if: steps.resolve.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -F draft=true \
+            -f tag_name="candidate-$GITHUB_RUN_ID" -f target_commitish="$GITHUB_SHA" \
+            -f name="Private candidate $GITHUB_RUN_ID — never publish this draft" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
   check:
     name: Check
@@ -168,6 +206,8 @@ jobs:
         run: pnpm exec eas submit --platform ios --profile production --path "$RUNNER_TEMP/Hexbot.ipa" --non-interactive
 
   build:
+    permissions:
+      contents: write
     name: Build ${{ matrix.edition }} ${{ matrix.build }}
     needs: [preflight, check]
     if: needs.preflight.outputs.build == 'true'
@@ -207,6 +247,8 @@ jobs:
       HEXBOT_MICROSOFT_CLIENT_ID: ${{ vars.HEXBOT_MICROSOFT_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Installs the pnpm pinned by `packageManager` in the root package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@v7
@@ -293,7 +335,7 @@ jobs:
           node scripts/desktop/stage-python-src.mjs --native-transition
           tar -czf "hexbot-src-$VERSION.tar.gz" -C apps/desktop/resources hexbot-src
       - uses: actions/upload-artifact@v7
-        if: matrix.edition == 'full' && matrix.build == 'linux-x64'
+        if: env.CHANNEL == 'nightly' && matrix.edition == 'full' && matrix.build == 'linux-x64'
         with:
           name: daemon-src
           path: hexbot-src-*.tar.gz
@@ -312,12 +354,13 @@ jobs:
           fi
           node scripts/desktop/make-native-update.mjs "$bundle" native-updates
       - uses: actions/upload-artifact@v7
-        if: matrix.edition == 'full'
+        if: env.CHANNEL == 'nightly' && matrix.edition == 'full'
         with:
           name: daemon-native-${{ matrix.build }}
           path: native-updates/daemon/native/
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
+        if: env.CHANNEL == 'nightly'
         with:
           name: ${{ matrix.edition }}-${{ matrix.build }}
           path: |
@@ -329,7 +372,22 @@ jobs:
             apps/desktop/release/latest-linux.yml
           if-no-files-found: error
 
+      - name: Keep Stable packages private
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+        run: bash scripts/desktop/candidate-files.sh store "${{ matrix.edition }}-${{ matrix.build }}"
+      - uses: actions/upload-artifact@v7
+        if: env.CHANNEL == 'stable'
+        with:
+          name: receipt-${{ matrix.edition }}-${{ matrix.build }}
+          path: '*.tar.sha256'
+          if-no-files-found: error
+
   installer:
+    permissions:
+      contents: write
     name: Build installer ${{ matrix.build }}
     needs: [preflight, check]
     if: needs.preflight.outputs.build == 'true'
@@ -362,6 +420,8 @@ jobs:
       CHANNEL: ${{ needs.preflight.outputs.channel }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@v7
         with:
@@ -461,6 +521,7 @@ jobs:
           if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
             ditto -c -k --keepParent "$binary" "$RUNNER_TEMP/installer-notarize.zip"
             xcrun notarytool submit "$RUNNER_TEMP/installer-notarize.zip" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --output-format json > "$RUNNER_TEMP/installer-notarize.json"
+            # shellcheck disable=SC2016
             node -e 'const fs=require("fs"); const result=JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/installer-notarize.json`)); if(result.status!=="Accepted") throw Error(`Installer notarization ${result.status}`)'
           fi
       - name: Build the windowed installer
@@ -471,6 +532,7 @@ jobs:
           set -euo pipefail
           # Override Tauri's version and add the third-party notices beside
           # LICENSE and NOTICE without editing the app's source files.
+          # shellcheck disable=SC2016
           config=$(node -e 'console.log(JSON.stringify({ version: process.env.VERSION, bundle: { resources: { [`${process.env.RUNNER_TEMP}/installer-app-notices.txt`]: "THIRD_PARTY_NOTICES" } } }))')
           pnpm --filter ./apps/installer run tauri build --target '${{ matrix.rust-target }}' --bundles '${{ matrix.bundles }}' --config "$config"
           extension='${{ matrix.app-suffix }}'
@@ -485,18 +547,150 @@ jobs:
           if [ -f "$RUNNER_TEMP/installer-signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/installer-signing.keychain-db"; fi
           rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/installer-notarize.zip" "$RUNNER_TEMP/installer-notarize.json" "$RUNNER_TEMP/installer-certificate.p12"
       - uses: actions/upload-artifact@v7
+        if: env.CHANNEL == 'nightly'
         with:
           name: installer-${{ matrix.build }}
           path: installer-artifacts/*
           if-no-files-found: error
 
-  publish:
-    name: Publish ${{ needs.preflight.outputs.channel }} ${{ needs.preflight.outputs.version }}
+      - name: Keep Stable packages private
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+        run: bash scripts/desktop/candidate-files.sh store "installer-${{ matrix.build }}"
+      - uses: actions/upload-artifact@v7
+        if: env.CHANNEL == 'stable'
+        with:
+          name: receipt-installer-${{ matrix.build }}
+          path: '*.tar.sha256'
+          if-no-files-found: error
+
+  trial:
+    name: Check the signed candidate before starting the clock
     needs: [preflight, build, installer]
+    if: needs.preflight.outputs.channel == 'stable'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      CHANNEL: stable
+      DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+    outputs:
+      ready: ${{ steps.seal.outputs.ready }}
+      digest: ${{ steps.seal.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: receipt-*
+          merge-multiple: true
+          path: receipts
+      - run: bash scripts/desktop/candidate-files.sh retrieve
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: bash scripts/desktop/assemble-release.sh
+      - name: Sign and verify all packages
+        env:
+          HEXBOT_UPDATE_SIGNING_KEY: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY }}
+          HEXBOT_UPDATE_SIGNING_KEY_NEXT: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY_NEXT }}
+        run: node scripts/desktop/update-signing.mjs sign dist/updates --channel stable --version "$VERSION"
+      - name: Rehearse installation and upgrades on Linux
+        env:
+          PREVIOUS_NIGHTLY: ${{ inputs.nightly_tag }}
+          PREVIOUS_STABLE: ${{ needs.preflight.outputs.published }}
+        run: |
+          SOURCE_TIME=$(git log -1 --format=%ct) node scripts/desktop/release-health.mjs
+          PREVIOUS_NIGHTLY="${PREVIOUS_NIGHTLY#v}" node scripts/desktop/trial-install.mjs
+      - id: seal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/desktop/candidate-files.sh seal
+          {
+            echo "### Stable $VERSION from $GITHUB_SHA"
+            echo "Review the private packages in draft candidate-$GITHUB_RUN_ID. Never publish the draft."
+            echo "Approve only after three days, verified upgrades and recovery, and no unresolved regressions."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mac-trial:
+    # Reading assets from a private draft requires push access.
+    permissions:
+      contents: write
+    name: Rehearse installation and upgrades on Mac ${{ matrix.arch }}
+    needs: [preflight, trial]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: x64
+            runner: macos-26-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: receipt-*-mac-${{ matrix.arch }}
+          merge-multiple: true
+          path: receipts
+      - name: Retrieve only this Mac's packages and the signed feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+          DIGEST: ${{ needs.trial.outputs.digest }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: bash scripts/desktop/candidate-files.sh mac-test ${{ matrix.arch }}
+      - name: Test Full, Client and Headless
+        env:
+          PREVIOUS_NIGHTLY: ${{ inputs.nightly_tag }}
+          PREVIOUS_STABLE: ${{ needs.preflight.outputs.published }}
+        run: PREVIOUS_NIGHTLY="${PREVIOUS_NIGHTLY#v}" node scripts/desktop/trial-install.mjs
+
+  approval:
+    name: Three days of testing and Stable review
+    needs: [preflight, trial, mac-trial]
+    environment: stable
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: node scripts/desktop/release-guards.mjs promote
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          PREVIOUS: ${{ needs.preflight.outputs.published }}
+          READY: ${{ needs.trial.outputs.ready }}
+
+  publish:
+    name: Publish ${{ needs.preflight.outputs.channel }} ${{ needs.preflight.outputs.version }}
+    needs: [preflight, build, installer, trial, mac-trial, approval]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      needs.build.result == 'success' && needs.installer.result == 'success' &&
+      (needs.preflight.outputs.channel == 'nightly' ||
+       (needs.preflight.outputs.channel == 'stable' && needs.trial.result == 'success' && needs['mac-trial'].result == 'success' && needs.approval.result == 'success'))
+    concurrency: hexbot-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      issues: read
     env:
       CHANNEL: ${{ needs.preflight.outputs.channel }}
       VERSION: ${{ needs.preflight.outputs.version }}
@@ -511,120 +705,74 @@ jobs:
         with:
           node-version: 26
       - uses: actions/download-artifact@v8
+        if: env.CHANNEL == 'nightly'
         with:
           path: artifacts
-      - name: Collect the packages
+      - uses: actions/download-artifact@v8
+        if: env.CHANNEL == 'stable'
+        with:
+          pattern: receipt-*
+          merge-multiple: true
+          path: receipts
+      - name: Retrieve the reviewed packages
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+          DIGEST: ${{ needs.trial.outputs.digest }}
         run: |
-          set -euo pipefail
-          mkdir -p release/full release/client release/daemon release/install "dist/updates/install/$VERSION"
-          cp artifacts/full-*/* release/full/
-          cp artifacts/client-*/* release/client/
-          mkdir -p dist/updates/daemon/native
-          for native in artifacts/daemon-native-*; do
-            cp -R "$native"/* dist/updates/daemon/native/
-            find "$native" -name '*.tar.gz' -exec cp {} release/daemon/ \;
-          done
-          cp artifacts/daemon-src/*.tar.gz release/daemon/
-          cp artifacts/installer-*/* release/install/
-          cp release/install/* "dist/updates/install/$VERSION/"
-          ls -l release/full release/client release/daemon release/install
-      - name: Build the update feed
-        run: |
-          set -euo pipefail
-          node scripts/desktop/make-update-feed.mjs --channel "$CHANNEL" --version "$VERSION" release/full
-          node scripts/desktop/make-update-feed.mjs --channel "$CHANNEL" --version "$VERSION" --client release/client
-          mkdir -p dist/updates/daemon
-          cp "release/daemon/hexbot-src-$VERSION.tar.gz" dist/updates/daemon/
-          # Before the windowed app lands, only installerApp may be absent.
-          missing=()
-          if [ ! -f apps/installer/package.json ]; then missing=(--allow-missing); fi
-          node scripts/desktop/make-install-manifest.mjs --channel "$CHANNEL" --version "$VERSION" dist/updates "${missing[@]}"
-          node --input-type=module -e 'import fs from "node:fs"; const m=JSON.parse(fs.readFileSync(`dist/updates/install/${process.env.CHANNEL}.json`)); for(const target of ["macos-aarch64","macos-x86_64","linux-x86_64"]) for(const option of ["full","client","headless","installer"]) if(!m.targets[target]?.[option]) throw Error(`Missing ${target}/${option}`)'
-          find dist/updates -type f | sort
-      # Daemons, installers, and the Python handoff install nothing without these
-      # signatures. The step checks each one against packaging/update-signing-key.pub.
-      - name: Sign the update manifests
+          bash scripts/desktop/candidate-files.sh retrieve
+          bash scripts/desktop/assemble-release.sh
+          bash scripts/desktop/candidate-files.sh verify
+          node scripts/desktop/finalize-release.mjs "$VERSION" release/full release/client
+      - name: Assemble Nightly
+        if: env.CHANNEL == 'nightly'
+        run: bash scripts/desktop/assemble-release.sh
+      - name: Sign Nightly
+        if: env.CHANNEL == 'nightly'
         env:
           HEXBOT_UPDATE_SIGNING_KEY: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY }}
           HEXBOT_UPDATE_SIGNING_KEY_NEXT: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY_NEXT }}
-        run: node scripts/desktop/update-signing.mjs sign dist/updates --channel "$CHANNEL" --version "$VERSION"
-      - name: Publish the update feed to updates.hexbot.app
-        if: env.HAS_R2 == 'true'
+        run: node scripts/desktop/update-signing.mjs sign dist/updates --channel nightly --version "$VERSION"
+      - name: Verify the release is still eligible
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.preflight.outputs.published }}
+          NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          PAUSED: ${{ needs.preflight.outputs.channel == 'stable' && vars.PAUSE_STABLE == 'true' || needs.preflight.outputs.channel == 'nightly' && vars.PAUSE_NIGHTLY == 'true' }}
         run: |
           set -euo pipefail
-          # R2 at times loses a part of a multipart upload (InvalidPart), which the
-          # AWS CLI never retries. Send every package whole; the limit is 5 GB.
-          aws configure set default.s3.multipart_threshold 4GB
-          # Packages first (their names carry the version, so they never
-          # change once uploaded), then the feed files that point at them.
-          aws s3 sync dist/updates "s3://$R2_BUCKET/" --exclude '*.yml' --exclude 'install/stable.json' --exclude 'install/stable.txt' --exclude 'install/nightly.json' --exclude 'install/nightly.txt' --no-progress \
-            --cache-control 'public, max-age=31536000, immutable'
-          aws s3 cp dist/updates "s3://$R2_BUCKET/" --recursive --exclude '*' --include '*.yml' --no-progress \
-            --cache-control 'no-cache' --content-type 'text/yaml'
-          aws s3 cp "dist/updates/install/$CHANNEL.json" "s3://$R2_BUCKET/install/$CHANNEL.json" --no-progress \
-            --cache-control 'no-cache' --content-type 'application/json'
-          aws s3 cp "dist/updates/install/$CHANNEL.txt" "s3://$R2_BUCKET/install/$CHANNEL.txt" --no-progress \
-            --cache-control 'no-cache' --content-type 'text/plain'
-      # hexbot.app lists recent nightlies from this file (DESIGN.md, "Channels").
-      - name: Update the nightly index
-        if: env.HAS_R2 == 'true' && env.CHANNEL == 'nightly'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-        run: |
-          set -euo pipefail
-          aws s3 cp "s3://$R2_BUCKET/nightlies.json" existing-nightlies.json --no-progress || echo '{}' > existing-nightlies.json
-          node scripts/desktop/update-nightly-index.mjs --version "$VERSION" --commit "$GITHUB_SHA" --index existing-nightlies.json --out dist/nightlies.json
-          aws s3 cp dist/nightlies.json "s3://$R2_BUCKET/nightlies.json" --no-progress \
-            --cache-control 'no-cache' --content-type 'application/json'
-      - name: Check the feed the apps will read
-        if: env.HAS_R2 == 'true'
-        run: |
-          set -euo pipefail
-          feed=$([ "$CHANNEL" = stable ] && echo latest || echo nightly)
-          signed='import {readFileSync} from "node:fs"; import {releaseKeys, verifies} from "./scripts/desktop/update-signing.mjs"; const [manifest, signature] = process.argv.slice(1); if (!verifies(releaseKeys(), readFileSync(manifest), readFileSync(signature, "utf8"))) { console.error(`::error::${manifest} is not signed by the release key`); process.exit(1) }'
-          for path in full/mac/arm64/$feed-mac.yml full/mac/x64/$feed-mac.yml full/linux/x64/$feed-linux.yml \
-                      client/mac/arm64/$feed-mac.yml client/mac/x64/$feed-mac.yml client/linux/x64/$feed-linux.yml; do
-            url="https://updates.hexbot.app/$path"
-            if curl -fsS --retry 5 --retry-delay 5 "$url" | grep -x "version: $VERSION" > /dev/null; then
-              echo "ok  $url"
-            else
-              echo "::error::$url does not announce $VERSION. Check the R2 custom domain and the bucket name ($R2_BUCKET)."
-              exit 1
-            fi
-          done
-          for target in macos-aarch64 macos-x86_64 linux-x86_64; do
-            url="https://updates.hexbot.app/daemon/native/$VERSION/$target/manifest.json"
-            curl -fsS --retry 5 --retry-delay 5 "$url" > native-manifest.json
-            curl -fsS --retry 5 --retry-delay 5 "$url.sig" > native-manifest.json.sig
-            node -e 'const fs=require("fs"); const m=JSON.parse(fs.readFileSync("native-manifest.json")); if(m.version!==process.env.VERSION || m.format!=="tar.gz") process.exit(1)'
-            node --input-type=module -e "$signed" native-manifest.json native-manifest.json.sig
-            echo "ok  $url"
-          done
-          url="https://updates.hexbot.app/install/$CHANNEL.json"
-          curl -fsS --retry 5 --retry-delay 5 "$url" > install-manifest.json
-          curl -fsS --retry 5 --retry-delay 5 "https://updates.hexbot.app/install/$VERSION/$CHANNEL.json.sig" > install-manifest.json.sig
-          node -e 'const fs=require("fs"); const m=JSON.parse(fs.readFileSync("install-manifest.json")); if(m.version!==process.env.VERSION || m.channel!==process.env.CHANNEL || m.schema!==1) process.exit(1)'
-          node --input-type=module -e "$signed" install-manifest.json install-manifest.json.sig
-          echo "ok  $url"
-          url="https://updates.hexbot.app/daemon/hexbot-src-$VERSION.tar.gz"
-          if curl -fsSI --retry 5 --retry-delay 5 "$url" > /dev/null; then
-            echo "ok  $url"
-          else
-            echo "::error::$url is missing; daemons cannot update themselves to $VERSION."
-            exit 1
+          [[ "$HAS_R2" == true ]]
+          bash scripts/desktop/release-open.sh
+          published=$(bash scripts/desktop/published-version.sh)
+          [[ "$EXPECTED" == "$published" ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            gh release view "$NIGHTLY_TAG" --json name --jq '.name | startswith("Withdrawn")' | grep -qx false
           fi
+          tags=$(git ls-remote --tags origin "refs/tags/$TAG")
+          [[ -z "$tags" ]] || { echo '::error::Version already published'; exit 1; }
+          SOURCE_TIME=$(git log -1 --format=%ct) node scripts/desktop/release-health.mjs
+      - name: Keep a signed versioned manifest for upgrade tests
+        run: cp "dist/updates/install/$CHANNEL.json" "dist/updates/install/$VERSION/$CHANNEL.json"
+      - name: Save signed recovery links
+        if: env.CHANNEL == 'stable'
+        env:
+          HEXBOT_UPDATE_SIGNING_KEY: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY }}
+          HEXBOT_UPDATE_SIGNING_KEY_NEXT: ${{ secrets.HEXBOT_UPDATE_SIGNING_KEY_NEXT }}
+        run: node scripts/desktop/release-recovery.mjs save
+      - name: Upload versioned packages before changing any links
+        if: env.HAS_R2 == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          set -euo pipefail
+          bash scripts/desktop/upload-packages.sh
+          node scripts/desktop/release-health.mjs uploads
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -660,8 +808,52 @@ jobs:
           assets=(release/full/*.{dmg,zip,AppImage,deb,blockmap} release/client/*.{dmg,zip,AppImage,deb,blockmap} release/daemon/*.tar.gz release/install/*)
           if [ "${#assets[@]}" -eq 0 ]; then echo '::error::No packages to upload'; exit 1; fi
           echo "Uploading ${#assets[@]} assets"
+          bash scripts/desktop/release-open.sh
           gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" "${notes_args[@]}" \
             --prerelease="$PRERELEASE" --latest="$LATEST" "${assets[@]}"
+      - name: Recheck the live pause before changing update links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/desktop/release-open.sh
+      - name: Switch the update feeds
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: bash scripts/desktop/switch-feeds.sh
+      - name: Check the feed the apps will read
+        run: node scripts/desktop/release-health.mjs live
+      - name: Finalize the Stable website and Homebrew casks
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/desktop/release-open.sh
+          bash scripts/desktop/publish-links.sh "point downloads and casks at $VERSION"
+      # hexbot.app lists recent nightlies from this file (DESIGN.md, "Channels").
+      - name: Recheck the live Nightly pause before listing it
+        if: env.CHANNEL == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/desktop/release-open.sh
+      - name: Update the nightly index
+        if: env.HAS_R2 == 'true' && env.CHANNEL == 'nightly'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          set -euo pipefail
+          aws s3 cp "s3://$R2_BUCKET/nightlies.json" existing-nightlies.json --no-progress || echo '{}' > existing-nightlies.json
+          node scripts/desktop/update-nightly-index.mjs --version "$VERSION" --commit "$GITHUB_SHA" --index existing-nightlies.json --out dist/nightlies.json
+          aws s3 cp dist/nightlies.json "s3://$R2_BUCKET/nightlies.json" --no-progress \
+            --cache-control 'no-cache' --content-type 'application/json'
       - name: Keep the last 14 nightlies
         if: env.CHANNEL == 'nightly'
         env:
@@ -674,12 +866,18 @@ jobs:
             echo "Deleting nightly $tag"
             gh release delete "$tag" --yes --cleanup-tag
           done
-      # The download page reads the nightly feed while it builds
-      # (apps/site/src/lib/nightly.ts), so rebuild it now that the feed moved.
-      # Stable needs no hook: `finalize` pushes to main, which Vercel builds.
+      # Request a site rebuild explicitly after changing either track.
       - name: Redeploy hexbot.app
-        if: env.CHANNEL == 'nightly' && env.HAS_R2 == 'true' && env.HAS_SITE_HOOK == 'true'
+        if: env.HAS_SITE_HOOK == 'true'
         run: curl -fsS -X POST "${{ secrets.SITE_DEPLOY_HOOK_URL }}" > /dev/null && echo 'Site deploy requested'
+      - name: Remove the temporary draft after publication
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.preflight.outputs.draft_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" --jq '.draft' | grep -qx true
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID"
       - name: Summary
         run: |
           {
@@ -689,42 +887,71 @@ jobs:
             if [ "$HAS_R2" = true ]; then echo "- Update feed: uploaded to updates.hexbot.app"; else echo "- Update feed: **not uploaded** (R2 secrets missing); installed apps will not see this release"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  finalize:
-    name: Finalize
-    needs: [preflight, publish]
-    if: needs.preflight.outputs.channel == 'stable'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  withdraw:
+    name: Withdraw a broken release
+    if: inputs.channel == 'withdraw' && github.ref == 'refs/heads/main'
+    concurrency: hexbot-publish
     permissions:
       contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
-      VERSION: ${{ needs.preflight.outputs.version }}
+      VERSION: ${{ inputs.withdraw_version }}
+      RESTORE: ${{ inputs.restore_version }}
+      CHANNEL: ${{ contains(inputs.withdraw_version, '-nightly.') && 'nightly' || 'stable' }}
+      R2_BUCKET: ${{ vars.R2_UPDATES_BUCKET || 'hexbot-updates' }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: main
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: '*-mac-*'
-          path: artifacts
-      - name: Point the website and the casks at the release
+      - name: Require an explicit pause and the current version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAUSED: ${{ env.CHANNEL == 'stable' && vars.PAUSE_STABLE == 'true' || env.CHANNEL == 'nightly' && vars.PAUSE_NIGHTLY == 'true' }}
         run: |
           set -euo pipefail
-          mkdir -p release/full release/client
-          cp artifacts/full-*/*.dmg release/full/
-          cp artifacts/client-*/*.dmg release/client/
-          node scripts/desktop/finalize-release.mjs "$VERSION" release/full release/client
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add apps/site/public/downloads/manifest.json packaging/homebrew
-          if git diff --cached --quiet; then
-            echo 'Nothing to finalize'
+          [[ "$PAUSED" == true ]] || { echo '::error::Pause the affected channel first'; exit 1; }
+          if [[ "$CHANNEL" == nightly ]]; then
+            [[ -z "$RESTORE" ]]
+            curl -fsS https://updates.hexbot.app/nightlies.json -o existing-nightlies.json
+            node scripts/desktop/release-recovery.mjs pause-nightly
+            gh release view "v$VERSION" --json isPrerelease --jq '.isPrerelease' | grep -qx true
             exit 0
           fi
-          git commit -m "release: point downloads and casks at $VERSION"
-          git push origin HEAD:main
-      # The push above makes Vercel build hexbot.app from main (AGENTS.md, "Releases"),
-      # so unlike a nightly this job does not call SITE_DEPLOY_HOOK_URL.
+          node --input-type=module -e "import {requireNewVersion} from './scripts/desktop/release-guards.mjs'; requireNewVersion(process.env.VERSION, process.env.RESTORE)"
+          latest=$(bash scripts/desktop/published-version.sh)
+          [[ "$VERSION" == "$latest" ]]
+          if [[ -n "$RESTORE" ]]; then
+            gh release view "v$RESTORE" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -qx false
+            curl -fsS "https://updates.hexbot.app/install/$RESTORE/recovery.json" -o recovery.json
+          fi
+          node scripts/desktop/release-recovery.mjs restore
+      - name: Restore signed links or stop offering the affected version
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          set -euo pipefail
+          bash scripts/desktop/switch-feeds.sh
+          if [[ "$CHANNEL" == nightly ]]; then
+            aws s3 cp dist/nightlies.json "s3://$R2_BUCKET/nightlies.json" --no-progress --cache-control no-cache --content-type application/json
+          fi
+          for file in dist/updates/{full,client}/{mac/*,linux/*}/*.yml dist/updates/install/"$CHANNEL".{txt,json}; do
+            curl -fsS "https://updates.hexbot.app/${file#dist/updates/}" | cmp "$file" -
+          done
+      - name: Mark the release withdrawn and update downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "v$VERSION" --prerelease --latest=false --title "Withdrawn — do not install Hexbot $VERSION"
+          if [[ -n "$RESTORE" ]]; then gh release edit "v$RESTORE" --latest; fi
+          if [[ "$CHANNEL" == stable ]]; then bash scripts/desktop/publish-links.sh "withdraw $VERSION"; fi
+      - name: Refresh the download page
+        env:
+          HOOK: ${{ secrets.SITE_DEPLOY_HOOK_URL }}
+        run: if [[ -n "$HOOK" ]]; then curl -fsS -X POST "$HOOK" >/dev/null; fi

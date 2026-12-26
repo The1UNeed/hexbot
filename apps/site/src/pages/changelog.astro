@@ -1,4 +1,5 @@
 ---
+import manifest from '../../public/downloads/manifest.json'
 import Base from '../layouts/Base.astro'
 import { demoteHeadings, newestFirst } from '../lib/changelog'
 import { releasesUrl } from '../lib/downloads'
@@ -7,6 +8,8 @@ const files = import.meta.glob<{ compiledContent: () => Promise<string> }>('../.
 const notes = await Promise.all(
   Object.entries(files)
     .map(([path, note]) => ({ version: path.split('/').pop()!.replace(/\.md$/, ''), note }))
+    // Keep candidates off the public changelog until the download page switches.
+    .filter(({ version }) => version.includes('-') || (manifest.published && newestFirst(version, manifest.version) >= 0))
     .sort((a, b) => newestFirst(a.version, b.version))
     .map(async ({ version, note }) => ({ version, html: demoteHeadings(await note.compiledContent()) })),
 )

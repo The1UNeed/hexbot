@@ -658,6 +658,13 @@ fn track_fallback_requires_a_404() {
         hexbot_installer::default_track(&server.base).unwrap(),
         Track::Nightly
     );
+    fs::write(root.path().join("install/stable-started"), "1").unwrap();
+    assert!(
+        hexbot_installer::default_track(&server.base)
+            .unwrap_err()
+            .to_string()
+            .contains("temporarily unavailable")
+    );
     for status in [
         "403 Forbidden",
         "500 Internal Server Error",

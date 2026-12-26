@@ -51,12 +51,12 @@ The daemon updates first. If it runs as a service it starts the new version on t
 
 ## Stable and nightly
 
-Hexbot ships on two tracks:
+Choose the update track that fits how you use Hexbot.
 
-- **Stable** is the tagged releases. While Hexbot is in alpha the app is named `Hexbot [alpha]` and every release is an early build, but each one was checked before it was tagged.
-- **Nightly** is built from the main branch every day. It is named `Hexbot Nightly`, installs next to the stable app, and updates itself to the next nightly. It may break; back up `~/.hexbot` before opening one, because the two share it.
+- **Stable** is for everyday use. Each release starts with a working Nightly and gets at least three days of testing before it goes out. The app still says `Hexbot [alpha]` while the version starts with zero.
+- **Nightly** gives you changes early. It updates on days when the code changes and may break. The app is called `Hexbot Nightly`. For example, when Stable is 0.1.5, Nightly starts with 0.1.6.
 
-Hexbot is in alpha, in very early development, so for now only the nightly track has builds.
+Both apps share your data. Back up `~/.hexbot` before trying Nightly. If we find a serious problem, we can pause Stable downloads or offer an earlier safe release to new users. If you already have the affected version, keep your data in place and look for a newer update with the fix.
 
 A stable install follows the stable track and a nightly install follows the nightly track. With a daemon that can update everything at once, Settings, Updates has one Track for the daemon and every app: switching it moves them all together. Each moves once the new track has a build newer than it runs, so a switch from Nightly to Stable may wait for the next Stable release, and the apps never end up older than the daemon. With an older daemon each app has its own track, and you can switch it in Settings, Updates. Switching affects the next update check: a stable app on the nightly track is replaced by the next nightly, and a nightly app on the stable track by the next stable release, even when that release has a lower version number. The installed app is not changed until an update is installed.
 

@@ -79,62 +79,25 @@ test('feed metadata is named after the channel', async () => {
   )
 })
 
-test('stable releases come from a matching v* tag or a manual run on main', () => {
-  const full = resolveRelease({
-    channel: 'stable',
-    packageVersion: '1.2.3',
-    ref: 'refs/tags/v1.2.3'
+test('only a plain version on main can be prepared for Stable', () => {
+  const cut = { channel: 'stable', packageVersion: '0.1.5', ref: 'refs/heads/main' }
+  assert.deepEqual(resolveRelease(cut), {
+    channel: 'stable', version: '0.1.5', tag: 'v0.1.5', prerelease: false, latest: true
   })
-  assert.deepEqual(full, {
-    channel: 'stable',
-    version: '1.2.3',
-    tag: 'v1.2.3',
-    prerelease: false,
-    latest: true
-  })
-  const alpha = resolveRelease({
-    channel: 'stable',
-    packageVersion: '0.1.5-alpha.1',
-    ref: 'refs/tags/v0.1.5-alpha.1'
-  })
-  assert.equal(alpha.prerelease, true)
-  assert.equal(alpha.latest, false)
-  const manual = resolveRelease({
-    channel: 'stable',
-    packageVersion: '0.1.5-alpha.1',
-    ref: 'refs/heads/main'
-  })
-  assert.deepEqual(manual, alpha)
-  assert.throws(
-    () =>
-      resolveRelease({
-        channel: 'stable',
-        packageVersion: '0.1.5-alpha.1',
-        ref: 'refs/heads/feature'
-      }),
-    /manual run on main/
-  )
-  assert.throws(
-    () =>
-      resolveRelease({
-        channel: 'stable',
-        packageVersion: '0.1.5-alpha.2',
-        ref: 'refs/tags/v0.1.5-alpha.1'
-      }),
-    /does not match/
-  )
-  assert.throws(
-    () =>
-      resolveRelease({
-        channel: 'stable',
-        packageVersion: '0.1.5-nightly.20260906.1',
-        ref: 'refs/tags/v0.1.5-nightly.20260906.1'
-      }),
-    /nightly/
-  )
+  for (const version of ['0.1.5-alpha.1', '0.1.5-rc.1', '0.1.5-nightly.20260906.1', '0.01.5']) {
+    assert.throws(() => resolveRelease({ ...cut, packageVersion: version }), /plain/)
+  }
+  for (const ref of ['refs/tags/v0.1.5', 'refs/heads/feature']) {
+    assert.throws(() => resolveRelease({ ...cut, ref }), /main/)
+  }
+  assert.throws(() => resolveRelease({ ...cut, publishedVersion: '0.1.5' }), /above/)
+  const first = resolveRelease({ channel: 'nightly', packageVersion: '0.1.5', publishedVersion: '', runNumber: 1 })
+  assert.match(first.version, /^0\.1\.5-nightly\./)
+  const pending = resolveRelease({ channel: 'nightly', packageVersion: '0.1.6', publishedVersion: '0.1.5', runNumber: 1 })
+  assert.match(pending.version, /^0\.1\.6-nightly\./)
 })
 
-test('nightly versions sort above the release they lead to', () => {
+test('Nightly uses the next patch and keeps a dated build number', () => {
   assert.equal(nightlyBase('0.1.5'), '0.1.6')
   assert.equal(nightlyBase('0.1.5-alpha.1'), '0.1.5')
   const nightly = resolveRelease({

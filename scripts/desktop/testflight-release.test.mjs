@@ -28,7 +28,7 @@ test('only nightlies that passed release checks can start TestFlight', () => {
 })
 
 test('missing Expo credentials fail preflight only for a nightly being built', async () => {
-  const step = release.match(/- name: Validate the Expo access token\n([\s\S]*?)(?=^  \w+:)/m)?.[1]
+  const step = release.match(/- name: Validate the Expo access token\n([\s\S]*?)(?=^      - |^  \w+:)/m)?.[1]
   assert.ok(step)
   const condition = step.match(/if: (.+)/)?.[1]
   const enabled = new Function('steps', `return (${condition})`)

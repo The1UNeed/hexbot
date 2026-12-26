@@ -26,8 +26,10 @@ Electron app, browsers and the phone app are clients of it.
   started.
 - Put daemon work in `backend/python-handoff/`; it only hands existing
   services over to the native daemon.
-- Push a `v*` tag or dispatch the Release workflow unless asked. Both publish
-  real builds. There is no dry run.
+- Start the Release workflow manually without explicit permission, or push
+  `v*` tags to trigger releases (`v*` tag pushes do not publish).
+- Bypass the release process by publishing a draft release, retagging,
+  reusing a version or downgrading data.
 - Hand-edit a version. Use `node scripts/desktop/set-version.mjs <version>`.
 - Remove `[alpha]` from the app name while the version is `0.x`.
 - Rename `hermes` identifiers (`HERMES_HOME`, `@hermes/shared`,
@@ -139,17 +141,38 @@ A change is done when it works everywhere the feature appears:
 ## Releases
 
 - `main` is always buildable. `ci.yml` tests every PR and push and publishes
-  nothing.
-- **Stable:** set the version, write `docs/releases/<version>.md`, push
-  `main`, then dispatch `release.yml` with channel `stable` (or push the tag
-  `v<version>`, which must equal `apps/desktop/package.json`). The run builds
-  six packages and the installers, uploads to `updates.hexbot.app`, creates the
-  GitHub release and commits the site manifest and Homebrew casks to `main`.
-  If `apps/desktop/build/Hexbot.icon` changed, run
-  `uv run --no-project --with pillow python scripts/desktop/make-icons.py` first.
-- **Nightly:** scheduled daily when something that ships changed
-  (`scripts/desktop/nightly-changes.mjs`). A manual nightly is the only way to
-  exercise the release graph.
+  nothing. Do not add a beta channel; only Stable, Nightly and Dev exist.
+- **Triggers and pauses:** `v*` tag pushes never publish. Never start
+  `release.yml` manually without explicit permission. Pause publishing by
+  setting the `PAUSE_NIGHTLY` or `PAUSE_STABLE` repository variable to `true`.
+- **Nightly:** scheduled daily from `main` when something that ships changed
+  (`scripts/desktop/nightly-changes.mjs`). Nightly versions are one patch
+  higher than published Stable, e.g. `0.1.5` ->
+  `0.1.6-nightly.<date>.<run>`.
+- **Stable:**
+  1. Test the intended code on `main` in a successful Nightly first. If
+     `apps/desktop/build/Hexbot.icon` changed, run
+     `uv run --no-project --with pillow python scripts/desktop/make-icons.py`
+     before that Nightly.
+  2. Make a version-and-notes-only release prep commit on `main` on top of
+     that Nightly using `node scripts/desktop/set-version.mjs <version>` and
+     `docs/releases/<version>.md`. Stable requires a plain `X.Y.Z` version
+     and keeps `[alpha]` in the app name while `0.x`.
+  3. With explicit permission, dispatch `release.yml` from `main` with
+     channel `candidate`. It builds the six signed Stable packages and
+     installers and tests them privately.
+  4. Wait at least 72 hours after the candidate is ready, review the
+     evidence, and approve the `stable` GitHub environment only if checks and
+     the trial pass.
+  5. Approval publishes those exact packages without rebuilding (to
+     `updates.hexbot.app` and the GitHub release), then finalizes the site
+     manifest and Homebrew casks on `main`.
+- **Safety and regressions:** never bypass this flow by publishing a draft,
+  retagging, reusing a version or downgrading data. Keep risky features
+  opt-in with a tested off switch, and enforce permissions in the daemon. If
+  a release regresses, hold distribution (`PAUSE_STABLE=true`), review a
+  proposed revert, publish a higher patch version from newer source and
+  migrate affected data safely.
 - **iOS nightlies** build on the release run's macOS runner with
   `eas build --local` and upload with `eas submit`. Expo's free plan allows 15
   iOS cloud builds a month: never move the nightly to an Expo cloud build. In

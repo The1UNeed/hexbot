@@ -17,7 +17,7 @@ what you are running.
 
 | Channel | Name | Get it from | For |
 | --- | --- | --- | --- |
-| **Stable** | `Hexbot [alpha]` | [GitHub releases](https://github.com/The1UNeed/hexbot/releases) and, once published, [hexbot.app](https://hexbot.app/download/) | Users. Tagged, signed, notarized when the keys are in place, updates itself. Still alpha while the version is `0.x`. |
+| **Stable** | `Hexbot [alpha]` | [GitHub releases](https://github.com/The1UNeed/hexbot/releases) and, once published, [hexbot.app](https://hexbot.app/download/) | Users. Signed, tested for at least three days and notarized on Mac. Updates itself. Still alpha while the version is `0.x`. |
 | **Nightly** | `Hexbot Nightly` | [hexbot.app](https://hexbot.app/download/) until the first stable release, and [nightly prereleases on GitHub](https://github.com/The1UNeed/hexbot/releases?q=nightly) | Testers who want yesterday's fixes. Installs next to the stable app, updates itself to the next nightly. |
 
 Install with the Hexbot Installer from
@@ -170,18 +170,23 @@ pnpm --filter ./apps/connect run typecheck && pnpm --filter ./apps/connect run t
 
 ## How releases work
 
-One workflow, `.github/workflows/release.yml`, modelled on
-[T3 Code](https://github.com/pingdotgg/t3code)'s:
+Every pull request and push to `main` runs checks. Only the Release workflow
+publishes builds. Pushing a tag cannot start it.
 
-- Every pull request and push to `main` runs `ci.yml`: tests and builds, no publishing.
-- **Stable**: `node scripts/desktop/set-version.mjs 0.x.y-alpha.N`, write
-  `docs/releases/0.x.y-alpha.N.md`, commit, push the `v0.x.y-alpha.N` tag.
-  The workflow runs CI, builds all six packages, uploads the update feed to
-  `updates.hexbot.app`, creates the GitHub release, and commits the website
-  manifest and Homebrew casks back to `main`.
-- **Nightly**: every day at 09:00 UTC when `main` moved, the same workflow
-  builds `0.x.y-nightly.YYYYMMDD.<run>` and publishes a prerelease and the
-  nightly feed. The last 14 nightlies are kept.
+- **Nightly** builds at 09:00 UTC when something that ships changed. It stays
+  one patch ahead of Stable. We keep the last 14 builds.
+- **Stable** starts from a successful Nightly. We test the signed packages
+  privately for at least three days. Once approved, those same packages go
+  to the update server, GitHub, the download page and Homebrew.
+- If a release breaks something, we can pause downloads or restore earlier
+  download links. Installed copies receive the repair in a newer update.
+
+To stop a release, set the repository variable `PAUSE_STABLE` or
+`PAUSE_NIGHTLY` to `true`. For runs already in progress, create a repository
+label with the same name and cancel the affected runs. To remove an offer,
+choose `withdraw` in Release and supply its exact version without the leading
+`v`. For Stable, optionally select an earlier safe version to restore.
+Remove the hold after verifying the fix.
 
 `DESIGN.md` explains the channels; `AGENTS.md` has the procedure and the
 secrets it needs.
@@ -201,10 +206,7 @@ secrets it needs.
 The daemon, pairing, the desktop app on macOS, Linux and Windows, the phone
 app, chats and memory, Connect, rooms, dreaming and packaging all work. A
 daemon is one person's; rooms with other people will go through Hex Connect.
-The first
-public alpha waits on Apple signing credentials and the Connect production
-accounts (Clerk, Neon, Cloudflare). Until then hexbot.app/download offers
-the current nightly and says stable is coming soon.
+See the [download page](https://hexbot.app/download/) for available builds.
 
 ## License
 

@@ -3,6 +3,7 @@
 // writes it). The stable track is offered once install/stable.json exists,
 // the nightly track until then, the same default the installers use. Any
 // failure returns null and the download page offers the packages alone.
+import downloads from '../../public/downloads/manifest.json'
 import { updates } from './nightly'
 
 export type Track = 'stable' | 'nightly'
@@ -45,9 +46,10 @@ export function readManifest(manifest: unknown, track: Track): Installers | null
   return builds.length ? { track, version: m.version, builds } : null
 }
 
-export async function installers(load: Load = fetchJson): Promise<Installers | null> {
+export async function installers(load: Load = fetchJson, launched = downloads.published): Promise<Installers | null> {
   try {
     const stable = await load(`${updates}/install/stable.json`)
+    if (!stable && launched) return null
     const result = stable ? readManifest(stable, 'stable') : readManifest(await load(`${updates}/install/nightly.json`), 'nightly')
     if (!result) console.warn('No Hexbot Installer in the install manifest, offering the packages alone.')
     return result
@@ -59,5 +61,6 @@ export async function installers(load: Load = fetchJson): Promise<Installers | n
 
 let cached: Promise<Installers | null> | undefined
 export function loadInstallers(): Promise<Installers | null> {
+  if ('paused' in downloads && downloads.paused) return Promise.resolve(null)
   return (cached ??= installers())
 }

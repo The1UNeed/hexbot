@@ -12,13 +12,14 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { finalizeRelease } from './finalize-release.mjs'
 import { MIN_INSTALLER } from './make-install-manifest.mjs'
+import { checkRelease } from './release-health.mjs'
 import { setVersion } from './set-version.mjs'
 import { signUpdates, testKey, testPublicKey, verifies } from './update-signing.mjs'
 
@@ -40,26 +41,35 @@ const packageVersion = JSON.parse(
 const work = await mkdtemp(join(tmpdir(), 'hexbot-release-smoke-'))
 
 try {
-  // preflight: resolve the channel and version
+  // Exercise a plain release in an isolated checkout even before the first cut.
+  const candidate = join(await realpath(work), 'candidate')
+  await mkdir(join(candidate, 'apps/desktop'), { recursive: true })
+  await mkdir(join(candidate, 'scripts/desktop'), { recursive: true })
+  for (const path of ['apps/desktop/package.json', 'scripts/desktop/release-version.mjs', 'scripts/desktop/release-guards.mjs'])
+    await cp(join(repositoryRoot, path), join(candidate, path))
+  const plain = packageVersion.split('-')[0]
+  await setVersion(plain, candidate)
   const stable = parseOutputs(
     (
       await run(process.execPath, [
-        join(scripts, 'release-version.mjs'),
+        join(candidate, 'scripts/desktop/release-version.mjs'),
         '--channel',
         'stable',
         '--ref',
-        `refs/tags/v${packageVersion}`
+        'refs/heads/main'
       ])
     ).stdout
   )
-  assert.equal(stable.version, packageVersion)
-  assert.equal(stable.tag, `v${packageVersion}`)
+  assert.equal(stable.version, plain)
+  assert.equal(stable.tag, `v${plain}`)
   const nightly = parseOutputs(
     (
       await run(process.execPath, [
         join(scripts, 'release-version.mjs'),
         '--channel',
         'nightly',
+        '--published',
+        stable.version,
         '--run-number',
         '7'
       ])
@@ -181,6 +191,7 @@ try {
     }
     await run(process.execPath, [join(scripts, 'make-install-manifest.mjs'), '--channel', channel, '--version', version, feedRoot])
     const signed = signUpdates(feedRoot, { channel, version, key: testKey(), expected: testPublicKey() })
+    await checkRelease({ root: feedRoot, channel, version, keys: [testPublicKey()] })
     for (const signature of signed) {
       const path = signature.includes('/install/') ? join(feedRoot, 'install', `${channel}.json`) : signature.slice(0, -4)
       const bytes = await readFile(path)

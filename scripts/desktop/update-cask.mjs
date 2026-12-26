@@ -30,6 +30,7 @@ export async function updateCask(releaseDirectory, caskFile, requestedVersion, p
     x64: await sha256(join(releaseDirectory, artifacts.x64))
   }
   let source = await readFile(caskFile, 'utf8')
+  source = source.replace(/^  disable! date: ".*", because: "Stable downloads are paused"\n/m, '')
   source = source.replace(/^\s*version ".*"$/m, `  version "${version}"`)
   source = source.replace(
     /^\s*sha256 arm: ".*", intel: ".*"$/m,

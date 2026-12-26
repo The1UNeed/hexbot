@@ -76,7 +76,20 @@ pub fn default_track(base: &str) -> Result<Track> {
         .map_err(|_| ERROR)?;
     match response.status() {
         reqwest::StatusCode::OK => Ok(Track::Stable),
-        reqwest::StatusCode::NOT_FOUND => Ok(Track::Nightly),
+        // Once Stable has launched a missing manifest is an outage.
+        reqwest::StatusCode::NOT_FOUND => {
+            let marker = format!("{}/install/stable-started", base.trim_end_matches('/'));
+            match client(base)?
+                .get(marker)
+                .send()
+                .map_err(|_| ERROR)?
+                .status()
+            {
+                reqwest::StatusCode::NOT_FOUND => Ok(Track::Nightly),
+                reqwest::StatusCode::OK => fail("Stable downloads are temporarily unavailable."),
+                _ => fail(ERROR),
+            }
+        }
         _ => fail(ERROR),
     }
 }
