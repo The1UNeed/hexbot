@@ -62,6 +62,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     path
 }
 #[tokio::test]
+async fn a_server_sign_in_needs_the_daemon() {
+    let t = tempfile::tempdir().unwrap();
+    for command in ["sign-in", "sign-out"] {
+        let error = cli::execute(t.path(), &args(&["plugins", command, "linear"]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, 4208, "{}", error.message);
+    }
+}
+#[tokio::test]
 async fn invalid_commands_fail_before_creating_state() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path().join("uncreated");
@@ -72,6 +82,7 @@ async fn invalid_commands_fail_before_creating_state() {
         vec!["send", "a"],
         vec!["connect", "status", "extra"],
         vec!["hermes", "chat"],
+        vec!["plugins", "sign-in"],
     ] {
         assert_eq!(cli::execute(&h, &args(&a)).await.unwrap_err().code, 4200);
     }

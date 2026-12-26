@@ -9,6 +9,7 @@ import {
 } from '../lib/api'
 import { SIGN_IN_BUTTONS } from '../lib/brand-logos'
 import { getBridge } from '../lib/bridge'
+import { onlyOnDaemon } from '../lib/plugin-rows'
 import type { AccountProvider, AccountSignIn } from '../lib/types'
 
 import { openInBrowser } from './provider-panel'
@@ -31,17 +32,23 @@ const besideDaemon = () => ['127.0.0.1', '::1', '[::1]', 'localhost'].includes(l
  * through Hex Connect. A daemon without Connect has Google return to
  * 127.0.0.1, a page that can't load there, and pasting that page's address
  * here finishes the sign-in.
+ *
+ * An MCP server signs in the same way: `service` is `mcp:<server>` and `name`
+ * the server, with no `provider`. It never returns through Hex Connect.
  */
 export function AccountSignInPanel({
   also = [],
+  name: serverName = '',
   onDone,
   provider,
   service
 }: {
   /** Other connectors of the same account to connect with this sign-in. */
   also?: string[]
+  /** The MCP server it signs in to. */
+  name?: string
   onDone: (login: AccountSignIn) => void
-  provider: AccountProvider
+  provider?: AccountProvider
   service: string
 }) {
   const [login, setLogin] = useState<AccountSignIn | null>(null)
@@ -50,7 +57,7 @@ export function AccountSignInPanel({
   // Copied, or the browser wouldn't (plain http on a LAN has no clipboard).
   const [copied, setCopied] = useState<'no' | 'yes' | null>(null)
   const [error, setError] = useState<null | string>(null)
-  const name = NAMES[provider]
+  const name = provider ? NAMES[provider] : serverName
   const loginId = login?.login_id
   const pending = login?.status === 'pending'
   const active = useRef<null | string>(null)
@@ -131,13 +138,13 @@ export function AccountSignInPanel({
   }
 
   /**
-   * Where Google returns: the desktop app's own port, which it finishes
+   * Where Google or a server returns: the desktop app's own port, which it finishes
    * from; Hex Connect for a browser elsewhere; else the daemon itself.
    */
   const listen = async (): Promise<'connect' | number | undefined> => {
     const bridge = getBridge()
 
-    if (provider !== 'google') {
+    if (provider === 'microsoft') {
       return undefined
     }
 
@@ -150,7 +157,7 @@ export function AccountSignInPanel({
       }
     }
 
-    return besideDaemon() ? undefined : 'connect'
+    return besideDaemon() || !provider ? undefined : 'connect'
   }
 
   const start = async () => {
@@ -168,7 +175,7 @@ export function AccountSignInPanel({
       if (
         port !== undefined &&
         started.status === 'pending' &&
-        started.redirect_uri === `http://127.0.0.1:${port}/oauth/google`
+        started.redirect_uri?.startsWith(`http://127.0.0.1:${port}/oauth/`)
       ) {
         relay.current = port
         active.current = started.login_id
@@ -181,6 +188,14 @@ export function AccountSignInPanel({
           })
       } else if (port !== undefined) {
         void getBridge()?.oauthReturn?.close(port).catch(() => undefined)
+      }
+
+      // A server on the daemon's computer signs in on a page only it can open.
+      if (started.status === 'pending' && !provider && !besideDaemon() && !getBridge() && onlyOnDaemon(started.url)) {
+        void accountsSignInCancel(started.login_id).catch(() => undefined)
+        setError(`${name}'s sign-in page opens only on the daemon's computer. Sign in there.`)
+
+        return
       }
 
       settle(started)
@@ -341,7 +356,19 @@ export function AccountSignInPanel({
 
   return (
     <div className="grid gap-2">
-      <BrandSignInButton busy={busy} onClick={() => void start()} provider={provider} />
+      {provider ? (
+        <BrandSignInButton busy={busy} onClick={() => void start()} provider={provider} />
+      ) : (
+        <Button
+          busy={busy}
+          className="justify-self-start"
+          icon={<ExternalLink size={14} />}
+          onClick={() => void start()}
+          variant="primary"
+        >
+          Sign in to {name}
+        </Button>
+      )}
       {alert}
     </div>
   )

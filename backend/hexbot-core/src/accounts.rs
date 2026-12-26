@@ -633,7 +633,7 @@ fn logins() -> &'static Mutex<HashMap<String, Login>> {
     static LOGINS: OnceLock<Mutex<HashMap<String, Login>>> = OnceLock::new();
     LOGINS.get_or_init(Default::default)
 }
-fn random(len: usize) -> String {
+pub(crate) fn random(len: usize) -> String {
     use rand::Rng;
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     let mut rng = rand::thread_rng();
@@ -641,7 +641,7 @@ fn random(len: usize) -> String {
         .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
         .collect()
 }
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
@@ -1086,7 +1086,12 @@ async fn finish(
 /// The page the browser lands on after Google.
 pub async fn callback(home: &Path, query: &str) -> (bool, String) {
     let url = format!("http://127.0.0.1/oauth/google?{query}");
-    let (ok, text) = match finish(home, None, None, &url).await {
+    landing(finish(home, None, None, &url).await)
+}
+
+/// The page that says how a sign-in in this browser ended.
+pub(crate) fn landing(finished: Result<Value>) -> (bool, String) {
+    let (ok, text) = match finished {
         Ok(v) if v["status"] == "done" => (
             true,
             format!(
@@ -1550,6 +1555,14 @@ pub const CHANGES: &[&str] = &[
     "hexbot.accounts.disconnect",
 ];
 
+fn return_port(value: &Value) -> Result<u16> {
+    value
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Error::new(4202, "return_port must be a port"))
+}
+
 /// `hexbot.accounts.*`. `port` is the daemon's own, where Google returns
 /// unless the app names its own (`return_port`) or asks for Hex Connect.
 pub async fn call(
@@ -1566,6 +1579,27 @@ pub async fn call(
         async {
             common::user(home, caller)?;
             match method {
+                // An MCP server's sign-in: `service` is `mcp:<server>`.
+                "hexbot.accounts.sign_in_start" | "hexbot.accounts.disconnect"
+                    if p["service"].as_str().is_some_and(|s| s.starts_with("mcp:")) =>
+                {
+                    let server = &p["service"].as_str().unwrap_or("")["mcp:".len()..];
+                    if method.ends_with("disconnect") {
+                        crate::mcp_oauth::disconnect(home, server).await?;
+                        return Ok(json!({"disconnected": p["service"]}));
+                    }
+                    let port = match &p["return_port"] {
+                        Value::Null => port,
+                        value => return_port(value)?,
+                    };
+                    crate::mcp_oauth::start(home, caller, server, port).await
+                }
+                "hexbot.accounts.sign_in_poll" | "hexbot.accounts.sign_in_cancel"
+                    if p["login_id"].as_str().is_some_and(crate::mcp_oauth::owns) =>
+                {
+                    let id = common::required(p, "login_id")?;
+                    crate::mcp_oauth::poll(home, caller, id, method.ends_with("cancel"))
+                }
                 "hexbot.accounts.sign_in_start" => {
                     // `service` is the connector; `also` names others of the
                     // same account to connect in the same sign-in.
@@ -1591,13 +1625,7 @@ pub async fn call(
                         (Value::Null, _) => {
                             return Err(Error::new(4202, "return_via must be connect"));
                         }
-                        (value, _) => Return::Loopback(
-                            value
-                                .as_u64()
-                                .and_then(|n| u16::try_from(n).ok())
-                                .filter(|n| *n > 0)
-                                .ok_or_else(|| Error::new(4202, "return_port must be a port"))?,
-                        ),
+                        (value, _) => Return::Loopback(return_port(value)?),
                     };
                     start(home, caller, &ids, back).await
                 }
@@ -1612,13 +1640,12 @@ pub async fn call(
                     if url.len() > 8192 {
                         return Err(Error::new(4202, "That address is too long."));
                     }
-                    finish(
-                        home,
-                        Some(caller),
-                        Some(common::required(p, "login_id")?),
-                        url,
-                    )
-                    .await
+                    let id = common::required(p, "login_id")?;
+                    if crate::mcp_oauth::owns(id) {
+                        crate::mcp_oauth::finish(home, Some(caller), Some(id), url).await
+                    } else {
+                        finish(home, Some(caller), Some(id), url).await
+                    }
                 }
                 "hexbot.accounts.disconnect" => {
                     let svc = service(common::required(p, "service")?)?;

@@ -774,6 +774,8 @@ async fn http_mcp_keeps_session_headers_and_decodes_sse() {
         json!({"name":"fixture","url":url,"bots":["owl"]}),
     )
     .await;
+    // Adding it asked once whether it wants a sign-in.
+    assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), ["initialize"]);
     let mut cfg = common::read_config(home.path()).unwrap();
     cfg["mcp_servers"]["broken"] = json!({"url":url.replace("/mcp", "/broken")});
     common::write_config(home.path(), &cfg).unwrap();

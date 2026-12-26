@@ -35,6 +35,15 @@ describe('Google sign-in returns to the app', () => {
     expect(onReturn).toHaveBeenCalledTimes(1)
   })
 
+  it('takes an MCP server sign-in the same way', async () => {
+    const relay = make()
+    const port = await relay.open()
+    const back = `http://127.0.0.1:${port}/oauth/mcp?state=s&code=c&iss=https%3A%2F%2Fmcp.example.com`
+
+    expect((await fetch(back)).status).toBe(200)
+    expect(await relay.wait(port)).toBe(back)
+  })
+
   it('turns away a request it cannot parse', async () => {
     const relay = make()
     const port = await relay.open()

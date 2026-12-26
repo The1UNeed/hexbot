@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 
 import { OwnClientForm } from '../../components/account-connect'
 import { AccountSignInPanel } from '../../components/account-sign-in'
+import { ServerSignIn } from '../../components/server-sign-in'
 import { Avatar } from '../../components/ui/avatar'
 import { Button } from '../../components/ui/button'
 import { confirm } from '../../components/ui/confirm'
@@ -30,6 +31,7 @@ import {
   canGive,
   discordBotText,
   isDiscord,
+  notReadyText,
   shownBots,
   withWaiting
 } from '../../lib/plugin-rows'
@@ -194,6 +196,13 @@ export function PluginSheet({
             </section>
           ) : null}
 
+          {connector?.mcp?.sign_in ? (
+            <section>
+              <p className={label}>Sign-in</p>
+              <ServerSignIn connector={connector} onChange={refresh} />
+            </section>
+          ) : null}
+
           {keyed && connector ? (
             <section>
               <p className={label}>Set-up</p>
@@ -299,7 +308,7 @@ export function PluginSheet({
             botSwitches
           )}
           {!plugin.ready && !account && plugin.kind !== 'skill' ? (
-            <p className="text-muted">Set up {plugin.name} before giving it to a bot.</p>
+            <p className="text-muted">{notReadyText(plugin)}</p>
           ) : null}
 
           {plugin.installed_by ? (

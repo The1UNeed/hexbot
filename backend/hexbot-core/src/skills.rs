@@ -568,6 +568,11 @@ fn resolve_discovered(
                     .into_iter()
                     .map(Requirement::Env),
             );
+            if crate::mcp_oauth::needed(home, plugin, &global["mcp_servers"][plugin]) {
+                skill
+                    .missing
+                    .push(Requirement::Connector(vec![plugin.clone()]));
+            }
         }
         skill.ready = skill.missing.is_empty();
         skill.enabled = skill.enabled_for_bot && !skill.disabled_globally && skill.ready;

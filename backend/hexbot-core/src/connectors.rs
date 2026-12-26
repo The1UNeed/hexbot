@@ -484,14 +484,15 @@ fn assigned(entry: &Value, bot: &str) -> bool {
 /// The servers a bot may use: daemon-level ones assigned to it, plus servers
 /// defined only in its own profile. A profile entry never redefines a
 /// daemon-level server; one marked disabled still withholds it. A daemon-level
-/// server still waiting for a value reaches no bot.
+/// server still waiting for a value or a sign-in reaches no bot.
 pub fn mcp_servers(home: &Path, bot: &str) -> Result<Value> {
     let root = read_config(home)?;
     let mut servers = granted_servers(home, bot)?;
     if let Some(servers) = servers.as_object_mut() {
         servers.retain(|name, entry| {
             !root["mcp_servers"].get(name).is_some_and(Value::is_object)
-                || missing_values(entry).is_empty()
+                || (missing_values(entry).is_empty()
+                    && !crate::mcp_oauth::needed(home, name, entry))
         });
     }
     Ok(servers)
@@ -642,6 +643,7 @@ pub fn pi_mcp_servers(home: &Path, bot: &str, names: &[Value]) -> Result<Vec<Val
             continue;
         }
         let description = entry.get("description").cloned();
+        let (signed, grant) = crate::mcp_oauth::signed(home, name, entry);
         let entry = expand_config(entry, &env);
         if validate_mcp_security(&entry).is_err() {
             result.push(json!({"name":name,"error":format!("Connected tool {name} has invalid settings. Check it in bot settings.")}));
@@ -665,8 +667,24 @@ pub fn pi_mcp_servers(home: &Path, bot: &str, names: &[Value]) -> Result<Vec<Val
         if !entry["url"].is_string() {
             config["cwd"] = json!(mcp_cwd(home, Some(bot))?);
         }
-        let revision = format!("{:x}", Sha256::digest(config.to_string().as_bytes()));
-        result.push(json!({"name":name,"config":config,"revision":revision}));
+        // The revision is what a call was allowed under. A renewed token is
+        // the same sign-in, so it changes only `credential`, and Pi connects
+        // with it from the next message.
+        let digest = |text: String| format!("{:x}", Sha256::digest(text.as_bytes()));
+        if grant.is_null() {
+            let revision = digest(config.to_string());
+            result.push(json!({"name":name,"config":config,"revision":revision}));
+            continue;
+        }
+        let revision = digest(format!("{config}{grant}"));
+        let authorization = &signed["headers"]["Authorization"];
+        if !config["headers"].is_object() {
+            config["headers"] = json!({});
+        }
+        config["headers"]["Authorization"] = authorization.clone();
+        let credential = digest(authorization.to_string());
+        result
+            .push(json!({"name":name,"config":config,"revision":revision,"credential":credential}));
     }
     Ok(result)
 }
@@ -1139,7 +1157,9 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
             let err = incidents.iter().find(|e| e["connector"] == id);
             let disabled = entry["disabled"] == true;
             let missing = missing_values(entry);
-            let ready = !disabled && missing.is_empty();
+            let sign_in = crate::mcp_oauth::summary(home, name, entry);
+            let signed_out = sign_in["signed_in"] == false;
+            let ready = !disabled && missing.is_empty() && !signed_out;
             let bots = names
                 .iter()
                 .zip(&granted)
@@ -1152,6 +1172,10 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
             // outranks an error from an earlier run.
             let (state, state_text) = if !missing.is_empty() {
                 ("not_set_up", format!("Needs {}", missing.join(", ")))
+            } else if sign_in["expired"] == true {
+                ("error", "Sign in again".to_string())
+            } else if signed_out {
+                ("not_set_up", "Needs a sign-in".to_string())
             } else if let Some(e) = err {
                 (
                     "error",
@@ -1200,6 +1224,7 @@ pub(crate) fn list(home: &Path, bot: Option<&str>) -> Result<Value> {
                     },
                     "tool_count": tested.as_ref().and_then(|v| v.get("tool_count")).cloned(),
                     "test_failed": failed,
+                    "sign_in": sign_in,
                     "running": !disabled
                 }
             }));
@@ -1311,8 +1336,11 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         } else {
             read_env(home)?
         };
+        // Only a token that already ended: a bot may be working with a live one.
+        crate::mcp_oauth::renew_one(home, server, entry, 0.0).await;
+        let (signed, _) = crate::mcp_oauth::signed(home, server, entry);
         let result = async {
-            let mut entry = entry.clone();
+            let mut entry = signed.clone();
             entry["probe_env"] = json!(true);
             entry["cwd"] = json!(mcp_cwd(home, bot)?);
             let mut session = McpSession::connect(&entry, &env).await?;
@@ -1340,7 +1368,18 @@ async fn probe(home: &Path, id: &str, bot: Option<&str>) -> Result<Value> {
         .await;
         let result = match result {
             Ok(count) => json!({"ok":true,"message":"Connected.","tool_count":count}),
-            Err(e) => json!({"ok":false,"message":without_values(&e.message, entry, &env)}),
+            Err(e) => {
+                let message = without_values(&e.message, &signed, &env);
+                // A sign-in the server took back, or one it never had.
+                if e.message.ends_with("server answered 401") {
+                    crate::mcp_oauth::refused(home, server, entry, &signed);
+                }
+                if crate::mcp_oauth::check(home, server, entry).await {
+                    json!({"ok":false,"message":"Sign in to use this server.","sign_in":true})
+                } else {
+                    json!({"ok":false,"message":message})
+                }
+            }
         };
         save_test(home, id, &result, true)?;
         return Ok(result);
@@ -1983,6 +2022,7 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
                 "DELETE FROM settings WHERE key=?",
                 [format!("connector_test:mcp:{name}")],
             )?;
+            crate::mcp_oauth::check(home, &name, &entry).await;
             Ok(json!({"connector":get(home,bot,&format!("mcp:{name}"))?}))
         }
         "hexbot.connectors.remove_mcp" => {
@@ -2011,6 +2051,7 @@ async fn dispatch(home: &Path, caller: &str, method: &str, p: &Value) -> Result<
                 "DELETE FROM settings WHERE key=?",
                 [format!("connector_test:mcp:{name}")],
             )?;
+            crate::mcp_oauth::forget(home, name);
             drop_sessions(home, name).await;
             Ok(json!({"removed":true}))
         }
@@ -2796,7 +2837,8 @@ async fn session(home: &Path, bot: &str, server: &str) -> Result<Arc<Mutex<McpSe
     let entry = servers
         .get(server)
         .ok_or_else(|| Error::new(4213, format!("MCP server is not enabled: {server}")))?;
-    configured_session(home, Some(bot), server, entry, false).await
+    let (entry, _) = crate::mcp_oauth::signed(home, server, entry);
+    configured_session(home, Some(bot), server, &entry, false).await
 }
 fn session_key(home: &Path, bot: &str, server: &str) -> String {
     format!("{}\0{bot}\0{server}", home.display())

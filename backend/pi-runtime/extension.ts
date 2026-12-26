@@ -333,12 +333,12 @@ export default function hexbot(pi: any) {
   // Whether this run has made a provider request yet; compaction before that is
   // compaction before the run's first message.
   let requested = false;
-  const refresh = async (ctx: any) => { live = {...config, ...await bridge(ctx, 'hexbot_session_settings')}; };
+  const refresh = async (ctx: any, turn = false) => { live = {...config, ...await bridge(ctx, 'hexbot_session_settings', turn ? {turn} : {})}; };
   // Resolve credentials in memory on the first prompt. RPC cannot answer a
   // bridge request during session_start, before its stdin reader is attached.
   let mcpRegistered = false;
   let mcpState = '';
-  const mcpRegistrations = new Map<string, {revision: string, notion: boolean}>();
+  const mcpRegistrations = new Map<string, {revision: string, credential?: string, notion: boolean}>();
   const registerMcp = async (ctx: any) => {
     if (Array.isArray(config.restricted) || !config.mcpServers?.length) return;
     const state = JSON.stringify(live.mcpState);
@@ -354,14 +354,16 @@ export default function hexbot(pi: any) {
       }
     }
     let complete = true;
-    for (const {name, config: entry, revision, error} of servers) {
+    for (const {name, config: entry, revision, credential, error} of servers) {
       if (error) { ctx.ui.notify(error, 'warning'); continue; }
-      if (mcpRegistrations.has(name) && mcpRegistrations.get(name)?.revision === revision) continue;
+      const known = mcpRegistrations.get(name);
+      if (known?.revision === revision && known?.credential === credential) continue;
       try {
         const resolved = {...entry, ...(entry.env && {env: escapeMcpValues(entry.env)}), ...(entry.headers && {headers: escapeMcpValues(entry.headers)})};
         pi.registerMcpServer(name, resolved);
-        mcpRegistrations.set(name, {revision, notion: entry.url === 'https://mcp.notion.com/mcp'});
-        sessionAllowed.delete(`mcp:${name}`);
+        mcpRegistrations.set(name, {revision, credential, notion: entry.url === 'https://mcp.notion.com/mcp'});
+        // A renewed sign-in is the same server: what the user allowed stands.
+        if (known?.revision !== revision) sessionAllowed.delete(`mcp:${name}`);
       } catch (error: any) { complete = false; ctx.ui.notify(`Connected tool ${name}: ${error.message}`, 'warning'); }
     }
     mcpRegistered = complete;
@@ -997,7 +999,7 @@ export default function hexbot(pi: any) {
     // launch prompt, which is stale once a section adopts a refreshed one.
     // Whatever fails here, still return the prompt Pi is running.
     try {
-      await refresh(ctx);
+      await refresh(ctx, true);
       fastModel = live.fast === true ? live.model : undefined;
       await registerMcp(ctx);
       await selectModel(ctx);

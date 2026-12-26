@@ -159,9 +159,13 @@ hexbot plugins list --bot writer                 # the same, with writer's switc
 hexbot plugins assign connector mcp:files writer researcher
 hexbot plugins assign skill release-notes writer
 hexbot plugins assign package linear writer      # a server and its skills together
+hexbot plugins sign-in linear                    # sign in to an MCP server in a browser
+hexbot plugins sign-out linear
 ```
 
 `assign` gives the plugin to exactly the bots you name and takes it from your other bots. A plugin that is not set up yet can be taken away but not given. Set up connectors in the app or browser first.
+
+`sign-in` prints an address to open. If you open it on another computer, the browser ends on a page that doesn't load: paste that page's address into the terminal.
 
 ## Manage devices and shared services
 

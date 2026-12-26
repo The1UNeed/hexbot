@@ -8,10 +8,10 @@ import type { AddressInfo } from 'node:net'
  * Tailscale the daemon is elsewhere, so the app listens here for the one
  * return and hands its address to the daemon (`hexbot.accounts.sign_in_finish`).
  * The daemon checks the state and holds the PKCE key; a stray request here
- * can't finish anything.
+ * can't finish anything. An MCP server's sign-in service returns the same way.
  */
 
-const PATH = '/oauth/google'
+const PATHS = ['/oauth/google', '/oauth/mcp']
 /** As long as the daemon waits for a sign-in. */
 const LIFETIME_MS = 15 * 60_000
 
@@ -36,7 +36,7 @@ export class OAuthReturns {
       const url = URL.parse(request.url ?? '/', 'http://127.0.0.1')
       const entry = this.pending.get(port)
 
-      if (request.method !== 'GET' || url?.pathname !== PATH || !url.searchParams.has('state')) {
+      if (request.method !== 'GET' || !url || !PATHS.includes(url.pathname) || !url.searchParams.has('state')) {
         response.writeHead(404).end()
         return
       }
@@ -46,7 +46,7 @@ export class OAuthReturns {
         .end(PAGE)
 
       if (entry && entry.returned === undefined) {
-        entry.returned = `http://127.0.0.1:${port}${PATH}${url.search}`
+        entry.returned = `http://127.0.0.1:${port}${url.pathname}${url.search}`
         for (const resolve of entry.waiters.splice(0)) resolve(entry.returned)
         this.onReturn()
       }

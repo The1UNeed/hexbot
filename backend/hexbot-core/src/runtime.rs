@@ -5404,7 +5404,7 @@ impl Runtime {
                 .map(|v| {
                     (
                         v["name"].as_str().unwrap().to_owned(),
-                        json!({"revision":v["revision"],"error":v["error"]}),
+                        json!({"revision":v["revision"],"credential":v["credential"],"error":v["error"]}),
                     )
                 })
                 .collect::<serde_json::Map<_, _>>()
@@ -7024,7 +7024,20 @@ impl Runtime {
                     &self.home, &s.bot, &names
                 )?))
             }
-            "hexbot_session_settings" => self.session_settings(s),
+            "hexbot_session_settings" => {
+                // Before a turn, so it keeps one token throughout.
+                if args["turn"] == true {
+                    let servers = crate::connectors::mcp_servers(&self.home, &s.bot)?;
+                    let _ = tokio::time::timeout(
+                        crate::mcp_oauth::RENEW_WAIT,
+                        crate::mcp_oauth::renew(&self.home, &servers),
+                    )
+                    .await;
+                    let home = self.home.clone();
+                    tokio::spawn(async move { crate::mcp_oauth::verify(&home, &servers).await });
+                }
+                self.session_settings(s)
+            }
             "hexbot_terminal" => {
                 let computer = common::required(args, "computer")?;
                 let command = common::required(args, "command")?;
