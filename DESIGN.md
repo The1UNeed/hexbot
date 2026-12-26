@@ -371,6 +371,16 @@ the same on both apps.
   audio clip to load its player. Visuals load separately and can be retried
   in place. History keeps references to photos you sent so they open on
   other clients.
+- **Quotes** say what the next message is about. Right-click a message, or
+  hold it on a phone, for its menu: a row of emoji on a bot's message, Reply,
+  Copy and what else it offers. Selecting words shows a plus, **Add to
+  message**; on phones it is Add, in Select text. Quotes wait above
+  the composer, several at once, and go ahead of the words as a Markdown quote
+  naming who said it (`apps/web/src/lib/quotes.ts`), so any model reads them
+  and nothing already in the chat changes. A quote alone can't be sent, and
+  Copy on a sent reply takes your words without the quotes. In a room, a reply
+  to a bot is for that bot unless the words mention another; a bot named inside
+  a quote is not called. A chat you can only read offers Copy.
 - **Visuals** run directly in the chat on every client. They fill the chat
   column and grow with the page up to 2,000 pixels, then scroll inside it.
   Expand opens a second view beside the chat or in a sheet on the phone.

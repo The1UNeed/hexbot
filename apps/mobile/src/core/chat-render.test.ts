@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import * as Clipboard from 'expo-clipboard'
 import { createElement, type ReactNode } from 'react'
-import { ActionSheetIOS } from 'react-native'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MarkdownText, type ResolveTag } from '../MarkdownText'
 import { chatActions, ChatScreen } from '../screens/ChatScreen'
@@ -82,10 +81,16 @@ vi.mock('react-native', async () => {
     // The message menu is a modal; closed, it draws nothing.
     Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
       visible ? createElement('div', null, children) : null,
-    // Only the sheet's read-only text shows what it holds.
-    TextInput: ({ onChangeText, testID, value }: { onChangeText?: (next: string) => void; testID?: string; value?: string }) =>
+    // The sheet's read-only text says what is selected in it.
+    TextInput: ({ onChangeText, onSelectionChange, testID, value }: { onChangeText?: (next: string) => void; onSelectionChange?: (event: unknown) => void; testID?: string; value?: string }) =>
       testID === 'select-text-body'
-        ? createElement('div', { 'data-testid': testID }, value)
+        ? createElement('textarea', {
+            'data-testid': testID,
+            readOnly: true,
+            value,
+            onSelect: ({ currentTarget }: { currentTarget: HTMLTextAreaElement }) =>
+              onSelectionChange?.({ nativeEvent: { selection: { end: currentTarget.selectionEnd, start: currentTarget.selectionStart } } })
+          })
         : testID === 'chat-input'
           ? createElement('input', {
               'data-testid': testID,
@@ -93,7 +98,6 @@ vi.mock('react-native', async () => {
               onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value)
             })
           : null,
-    ActionSheetIOS: { showActionSheetWithOptions: vi.fn() },
     Alert: { alert: vi.fn() },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Platform: { OS: 'ios' },
@@ -156,15 +160,21 @@ vi.mock('../ui', async () => {
     BotFace: () => null, RoomFace: () => null, LoadingFace: () => null,
     Button: ({ accessibilityLabel, onPress, disabled, busy }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; busy?: boolean }) =>
       createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress, disabled: disabled || busy }),
-    IconButton: () => null, Banner: () => null,
+    IconButton: ({ disabled, onPress, testID }: { disabled?: boolean; onPress?: () => void; testID?: string }) =>
+      createElement('i', { 'aria-disabled': Boolean(disabled), 'data-testid': testID, onClick: onPress }),
+    Banner: () => null,
     NoticeStack: ({ notices }: { notices: { title: string; actions: { label: string; onPress: () => void }[] }[] }) =>
       createElement('div', null, notices[0].title,
         ...notices[0].actions.map(action => createElement('button', { onClick: action.onPress }, action.label))),
     useDockInsets: (gap: number) => ({ bottom: gap, keyboardInset: 0 }), useTheme: () => ({ fill: '#eeeeee', hairline: '#dddddd' }),
     bubbleFill: () => 'grey', faceColor: () => null, faceWash: () => 'grey', withAlpha: () => 'grey', radius: {}, mono: 'monospace',
     Field: () => null, HIT: 44, useCover: () => {},
-    ModalSheet: ({ children, testID, visible }: { children?: ReactNode; testID?: string; visible: boolean }) =>
-      visible ? createElement('div', { 'data-testid': testID }, children) : null
+    ModalSheet: ({ action, children, testID, visible }: { action?: { disabled?: boolean; onPress: () => void }; children?: ReactNode; testID?: string; visible: boolean }) =>
+      visible
+        ? createElement('div', { 'data-testid': testID },
+            action && createElement('i', { 'aria-disabled': Boolean(action.disabled), 'data-testid': `${testID}-action`, onClick: action.onPress }),
+            children)
+        : null
   }
 })
 afterEach(cleanup)
@@ -572,9 +582,9 @@ it('requests a fresh media link after the native player reports a failed stream'
   expect(load).toHaveBeenCalledTimes(2)
 })
 
-it('a long press on a message copies it whole or opens it to select any part', () => {
-  const menu = vi.mocked(ActionSheetIOS.showActionSheetWithOptions)
+it('a long press on a message replies to it, copies it whole or opens it to select any part', () => {
   const recall = vi.fn()
+  const quote = vi.fn()
   const items: ChatItem[] = [
     { kind: 'message', id: 'mine', role: 'user', text: 'When is **it** due?' },
     {
@@ -582,41 +592,81 @@ it('a long press on a message copies it whole or opens it to select any part', (
       text: 'The [Biology final draft](https://school.example/a/1) is due **November 24**.\n\nNotion still shows November 20.'
     }
   ]
-  render(createElement(ChatScreen, {
+  const props = {
     title: 'School', face: { name: 'School' }, items, onSend: vi.fn(), onApprove: vi.fn(),
-    renderMessageText: item => createElement('span', null, item.text), recallId: 'mine', onRecall: recall
-  }))
+    renderMessageText: (item: { text: string }) => createElement('span', null, item.text), recallId: 'mine', onRecall: recall
+  }
+  const view = render(createElement(ChatScreen, { ...props, onQuote: quote }))
   const plain = 'The Biology final draft (https://school.example/a/1) is due November 24.\n\nNotion still shows November 20.'
+  const press = (id: string, choice?: string) => {
+    fireEvent.contextMenu(screen.getByTestId(`chat-message-${id}`))
+    const offered = screen.getAllByRole('menuitem').map(item => item.textContent)
+    fireEvent.click(choice ? screen.getByTestId(`message-menu-${choice}`) : screen.getByTestId('message-menu-backdrop'))
+    return offered
+  }
 
-  fireEvent.contextMenu(screen.getByTestId('chat-message-reply'))
-  expect(menu.mock.lastCall?.[0]).toMatchObject({ options: ['Copy', 'Select text', 'Cancel'], cancelButtonIndex: 2 })
-  act(() => menu.mock.lastCall?.[1](0))
+  // No history row yet, so nothing to react to.
+  expect(press('reply', 'copy')).toEqual(['Reply', 'Copy', 'Select text'])
   expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(plain)
+  press('reply', 'reply')
+  expect(quote).toHaveBeenLastCalledWith(
+    { handle: undefined, name: 'School' },
+    'The Biology final draft is due November 24. Notion still shows November 20.'
+  )
 
-  // Every paragraph in one place, as the bubble reads.
+  // Every paragraph in one place, as the bubble reads; the selected words can be added alone.
   expect(screen.queryByTestId('select-text')).toBeNull()
-  act(() => menu.mock.lastCall?.[1](1))
-  expect(screen.getByTestId('select-text-body').textContent).toBe(plain)
+  press('reply', 'select-text')
+  const body = screen.getByTestId<HTMLTextAreaElement>('select-text-body')
+  expect(body.value).toBe(plain)
+  expect(screen.getByTestId('select-text-action').getAttribute('aria-disabled')).toBe('true')
+  body.setSelectionRange(4, 23)
+  fireEvent.select(body)
+  fireEvent.click(screen.getByTestId('select-text-action'))
+  expect(quote).toHaveBeenLastCalledWith({ handle: undefined, name: 'School' }, 'Biology final draft')
 
   // Your own words are copied as you wrote them, and the latest can still be recalled.
-  fireEvent.contextMenu(screen.getByTestId('chat-message-mine'))
-  expect(menu.mock.lastCall?.[0]).toMatchObject({ options: ['Copy', 'Select text', 'Recall', 'Cancel'], destructiveButtonIndex: 2 })
-  act(() => menu.mock.lastCall?.[1](0))
+  expect(press('mine', 'copy')).toEqual(['Reply', 'Copy', 'Select text', 'Recall'])
   expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('When is **it** due?')
-  act(() => menu.mock.lastCall?.[1](2))
+  press('mine', 'recall')
   expect(recall).toHaveBeenCalledWith('mine')
-  act(() => menu.mock.lastCall?.[1](3))
+  press('mine')
   expect(recall).toHaveBeenCalledTimes(1)
+
+  // Where you can only read, there is nothing to reply to.
+  view.rerender(createElement(ChatScreen, { ...props, archived: true, onQuote: quote }))
+  expect(press('reply')).toEqual(['Copy', 'Select text'])
+})
+
+it('keeps a quote over the composer, needs words to send it, and draws it in the sent message', () => {
+  const remove = vi.fn()
+  const items: ChatItem[] = [
+    { kind: 'message', id: 'mine', role: 'user', text: '> **Owl**\n> The ferry costs $24.\n\nAnd on Sunday?' }
+  ]
+  render(createElement(ChatScreen, {
+    title: 'Owl', face: { name: 'Owl' }, items, onSend: vi.fn(), onApprove: vi.fn(), onRemoveComment: remove,
+    comments: [{ id: 'q', message: true, name: 'Owl', note: '', quote: 'The museum opens at 10.' }]
+  }))
+
+  const bubble = screen.getByTestId('chat-message-mine')
+  expect(within(bubble).getByTestId('chat-quote').textContent).toBe('OwlThe ferry costs $24.')
+  expect(bubble.textContent).not.toContain('>')
+  expect(bubble.textContent).toContain('And on Sunday?')
+
+  expect(screen.getByTestId('chat-quote-chip').textContent).toContain('The museum opens at 10.')
+  expect(screen.getByTestId('chat-send').getAttribute('aria-disabled')).toBe('true')
+  fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'When?' } })
+  expect(screen.getByTestId('chat-send').getAttribute('aria-disabled')).not.toBe('true')
+  fireEvent.click(screen.getByTestId('chat-quote-remove'))
+  expect(remove).toHaveBeenCalledWith('q')
 })
 
 it('offers reactions on a bot\'s message that can take one, and takes yours back from its chip', () => {
-  const menu = vi.mocked(ActionSheetIOS.showActionSheetWithOptions)
-  menu.mockClear()
   const react = vi.fn()
   const items: ChatItem[] = [
     { kind: 'message', id: 'mine', role: 'user', text: 'Thanks!', reactions: [{ emoji: '🎉', mine: false }] },
     { kind: 'message', id: 'reply', role: 'bot', text: 'Booked the **9am**.', rowId: 'a2', reactions: [{ emoji: '👍', mine: true }] },
-    // Not read back from history yet: no row to name, so the system's menu.
+    // Not read back from history yet: no row to name, so no emoji.
     { kind: 'message', id: 'unsaved', role: 'bot', text: 'One more thing.' }
   ]
   render(createElement(ChatScreen, {
@@ -626,7 +676,6 @@ it('offers reactions on a bot\'s message that can take one, and takes yours back
 
   expect(screen.queryByTestId('message-menu')).toBeNull()
   fireEvent.contextMenu(screen.getByTestId('chat-message-reply'))
-  expect(menu).not.toHaveBeenCalled()
   expect(screen.getByTestId('message-menu')).toBeTruthy()
   fireEvent.click(screen.getByTestId('message-react-❤️'))
   expect(react).toHaveBeenLastCalledWith('a2', '❤️')
@@ -646,7 +695,8 @@ it('offers reactions on a bot\'s message that can take one, and takes yours back
   expect(react).not.toHaveBeenCalled()
 
   fireEvent.contextMenu(screen.getByTestId('chat-message-unsaved'))
-  expect(menu.mock.lastCall?.[0]).toMatchObject({ options: ['Copy', 'Select text', 'Cancel'] })
+  expect(screen.queryByTestId('message-react-👍')).toBeNull()
+  expect(screen.getByTestId('message-menu-copy')).toBeTruthy()
 })
 
 it('says what the bot is doing in two parts, and marks a bot it messaged', () => {

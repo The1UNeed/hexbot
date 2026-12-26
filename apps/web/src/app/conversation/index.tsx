@@ -49,6 +49,7 @@ import { droppedFiles } from '../../lib/drop-files'
 import { moodForStatus } from '../../lib/face'
 import { attachmentPrompt } from '../../lib/media'
 import { plainError } from '../../lib/plain-error'
+import { ownWords } from '../../lib/quotes'
 import { NotConnectedError } from '../../lib/rpc'
 import { Screenshot } from '../../lib/screen'
 import { toMillis } from '../../lib/time'
@@ -109,6 +110,7 @@ import { type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
 import { useHistoryScroll } from './history-scroll'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
+import { MessageMenu, saidBy, Transcript } from './message-menu'
 import {
   loadFailureNotice,
   stoppedNotice,
@@ -576,6 +578,7 @@ export const MessageRow = memo(function MessageRow({
   onRecall,
   onResend,
   onRetry,
+  quoteIn,
   reactIn,
   retryMessage,
   fresh = false,
@@ -605,6 +608,8 @@ export const MessageRow = memo(function MessageRow({
   /** Sends your message again when it is late or its outcome is unknown. */
   onResend?: (message: TranscriptMessage) => void
   onRetry?: (input: TranscriptMessage) => void
+  /** The composer's chat, where a reply to this message waits; not where you can only read. */
+  quoteIn?: null | string
   /** The chat's section, where reactions are kept; a bot's own chat only. */
   reactIn?: string
   retryMessage?: TranscriptMessage
@@ -699,7 +704,7 @@ export const MessageRow = memo(function MessageRow({
         {
           icon: <Copy size={14} />,
           label: 'Copy',
-          onClick: () => void navigator.clipboard.writeText(bubbles.join('\n\n'))
+          onClick: () => void navigator.clipboard.writeText(ownWords(bubbles.join('\n\n')))
         },
         ...(onRecall
           ? [{ icon: <Undo2 size={14} />, label: 'Recall', onClick: () => onRecall(message) }]
@@ -710,6 +715,7 @@ export const MessageRow = memo(function MessageRow({
   const recallOnly = actions.filter(action => action.label !== 'Copy')
   const last = bubbles.length - 1
   const name = bot?.display_name ?? 'Bot'
+  const from = { name: assistant ? name : 'Me' }
 
   // Give the first words a chance to arrive before starting the bot's
   // downloads. A reply containing only media shows it when the turn ends.
@@ -728,21 +734,30 @@ export const MessageRow = memo(function MessageRow({
       key={index}
     >
       <div className={cn('min-w-0 max-w-full', delivery === 'sending' && 'hex-pending')}>
-        <div
-          className={cn(
-            assistant ? bubbleClass : userBubbleClass,
-            index >= still && 'hex-message',
-            index >= still && !assistant && 'hex-message-mine'
-          )}
-          data-outgoing-text={!assistant || undefined}
-          style={assistant ? botBubbleStyle(color) : undefined}
+        <MessageMenu
+          chat={quoteIn}
+          from={from}
+          more={recallOnly.map(({ label, onClick }) => ({ label, onSelect: onClick }))}
+          reactIn={assistant ? reactIn : undefined}
+          row={row}
+          text={text}
         >
-          {text ? (
-            <div className="hex-prose">
-              <Markdown streaming={streaming} text={text} />
-            </div>
-          ) : null}
-        </div>
+          <div
+            className={cn(
+              assistant ? bubbleClass : userBubbleClass,
+              index >= still && 'hex-message',
+              index >= still && !assistant && 'hex-message-mine'
+            )}
+            data-outgoing-text={!assistant || undefined}
+            style={assistant ? botBubbleStyle(color) : undefined}
+          >
+            {text ? (
+              <div className="hex-prose" {...saidBy(from)}>
+                <Markdown streaming={streaming} text={text} />
+              </div>
+            ) : null}
+          </div>
+        </MessageMenu>
         {/* Yours on what the bot said; the bot's on what you said. */}
         <BubbleReactions
           botName={name}
@@ -1567,11 +1582,15 @@ function Composer({
     },
     [add]
   )
-  // Comments left on files beside the chat go with the next message.
+  // Quotes and comments left on files beside the chat go with the next message.
   const chat = sectionId ?? sessionId
   const [resource, setResource] = useState<'device' | 'folder' | null>(null)
   const comments = useChatComments(chat)
-  const empty = !text.trim() && !files.length && !comments.length
+
+  // A quote alone says nothing yet.
+  const empty =
+    !text.trim() && !files.length && comments.every(comment => comment.message)
+
   const outbox = useFileComments(state => (chat ? (state.outbox[chat]?.length ?? 0) : 0))
 
   // One page copy per file, so opening it again goes back to its tab.
@@ -2424,6 +2443,8 @@ function BotConversation() {
   // The bot's chat also shows failures with nowhere else to show, such as a dream's.
   const chat = Boolean(section && !section.peer_bot && !section.purpose)
   // Reactions live in the bot's chat with you, on a daemon that keeps them.
+  // Where the composer keeps what waits for the next message.
+  const quoteIn = composer ? (params.section ?? liveId) : null
   const reactIn = useChatReactions(chat ? params.section : null)
   const notificationsNotice = useNotificationsNotice()
   const toolsNotice = useToolsNotice(params.section ?? '')
@@ -3388,7 +3409,7 @@ function BotConversation() {
             ) : null}
           </div>
         ) : (
-          <div className={transcriptClass} key={params.section}>
+          <Transcript chat={quoteIn} className={transcriptClass} key={params.section}>
             {earlierOnDaemon ? (
               <div
                 className="h-6 text-center text-[length:var(--text-secondary)] text-muted"
@@ -3491,6 +3512,7 @@ function BotConversation() {
                     onResend={shownMessage.role === 'user' && ownerInput ? resend : undefined}
                     onRetry={retryWith?.[0]}
                     quiet={shownMessage.error ? quietLine(shownMessage) : false}
+                    quoteIn={quoteIn}
                     reactIn={reactIn}
                     retryMessage={retryWith?.[1]}
                     sessionId={liveId}
@@ -3517,7 +3539,7 @@ function BotConversation() {
               working={working}
             />
             <div className="h-2" />
-          </div>
+          </Transcript>
         )}
       </div>
       <header

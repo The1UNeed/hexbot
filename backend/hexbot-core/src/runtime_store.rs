@@ -469,8 +469,16 @@ fn append_on(tx: &Connection, stored: &str, mut message: Value) -> Result<()> {
     record_message_meta(tx, stored, seq, &message)?;
     Ok(())
 }
+/// A reply opens with the words it quotes; a chat list shows what it says.
+fn after_quotes(text: &str) -> &str {
+    let mut rest = text;
+    while rest.starts_with(['>', '\n']) {
+        rest = rest.split_once('\n').map_or("", |(_, after)| after);
+    }
+    if rest.trim().is_empty() { text } else { rest }
+}
 pub fn preview(text: &str) -> String {
-    let mut chars = text.chars();
+    let mut chars = after_quotes(text).chars();
     let mut result = chars.by_ref().take(60).collect::<String>();
     if chars.next().is_some() {
         result.push_str("...");
@@ -4377,5 +4385,15 @@ mod identity_tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["message"], user);
         assert_eq!(usage(home.path(), "target").unwrap()["total_tokens"], 0);
+    }
+
+    #[test]
+    fn a_reply_previews_its_words_not_what_it_quotes() {
+        assert_eq!(
+            preview("> **Owl**\n> The ferry costs $24.\n>\n> See you.\n\nWhich day?"),
+            "Which day?"
+        );
+        assert_eq!(preview("> only a quote"), "> only a quote");
+        assert_eq!(preview("5 > 3\n> so there"), "5 > 3\n> so there");
     }
 }

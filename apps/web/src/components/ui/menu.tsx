@@ -1,7 +1,7 @@
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { Check, ChevronRight } from 'lucide-react'
-import type { ReactElement, ReactNode } from 'react'
+import type { ComponentProps, ReactElement, ReactNode } from 'react'
 
 import { cn } from '../../lib/cn'
 
@@ -19,11 +19,20 @@ export interface MenuProps {
   trigger: ReactElement
 }
 
-function MenuPopup({ items, sideOffset }: { items: MenuItem[]; sideOffset?: number }) {
+function MenuPopup({
+  above,
+  items,
+  sideOffset
+}: {
+  above?: ReactNode
+  items: MenuItem[]
+  sideOffset?: number
+}) {
   return (
     <BaseMenu.Portal>
       <BaseMenu.Positioner className="z-50 outline-none" sideOffset={sideOffset}>
         <BaseMenu.Popup className="hex-glass-strong hex-menu-in max-h-[min(70vh,32rem)] min-w-44 overflow-y-auto rounded-[14px] p-1 text-foreground outline-none">
+          {above}
           {items.map((item, index) =>
             item.separator ? (
               <BaseMenu.Separator className="my-1 h-px bg-foreground/[0.08]" key={index} />
@@ -56,18 +65,20 @@ export function Menu({ items, trigger }: MenuProps) {
   )
 }
 
-export interface ContextMenuProps {
+export interface ContextMenuProps extends Omit<ComponentProps<'div'>, 'children'> {
+  /** Drawn over the items, such as a row of emoji. */
+  above?: ReactNode
   /** The element that opens the menu on right click or long press. */
   children: ReactElement
   items: MenuItem[]
 }
 
 /** The same menu, opened at the pointer by right click (or long press on touch). */
-export function ContextMenu({ children, items }: ContextMenuProps) {
+export function ContextMenu({ above, children, items, ...trigger }: ContextMenuProps) {
   return (
     <BaseContextMenu.Root>
-      <BaseContextMenu.Trigger render={children} />
-      <MenuPopup items={items} />
+      <BaseContextMenu.Trigger render={children} {...trigger} />
+      <MenuPopup above={above} items={items} />
     </BaseContextMenu.Root>
   )
 }

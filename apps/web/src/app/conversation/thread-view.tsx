@@ -20,6 +20,7 @@ import { AskingRow } from './asking-row'
 import { cardKey } from './chat-motion'
 import { ClarifyCard } from './clarify-card'
 import { type FileTarget, openFile } from './file-tab'
+import { MessageMenu, saidBy } from './message-menu'
 import { sharedAttachments } from './shared-files'
 import { liveMood } from './steps'
 import { TagScope } from './tags'
@@ -1314,14 +1315,16 @@ function ThreadMessage({
             )}
             {bubbles.map((text, index) => (
               <div className="group/bubble flex max-w-full gap-1" key={index}>
-                <div className={bubbleClass} style={botBubbleStyle(color)}>
-                  <div className="hex-prose">
-                    <Markdown
-                      streaming={message.streaming && index === bubbles.length - 1}
-                      text={text}
-                    />
+                <MessageMenu from={{ name }} text={text}>
+                  <div className={bubbleClass} style={botBubbleStyle(color)}>
+                    <div className="hex-prose" {...saidBy({ name })}>
+                      <Markdown
+                        streaming={message.streaming && index === bubbles.length - 1}
+                        text={text}
+                      />
+                    </div>
                   </div>
-                </div>
+                </MessageMenu>
                 {index === bubbles.length - 1 && !message.streaming ? (
                   <BubbleActions actions={copyAction} />
                 ) : null}

@@ -689,6 +689,11 @@ html {
   padding-left: 0.9em;
   color: var(--hex-muted-text);
 }
+/* Your own bubble is the inverse of the page, and so is what it quotes. */
+[data-outgoing-text] .hex-prose blockquote {
+  border-color: color-mix(in srgb, currentcolor 40%, transparent);
+  color: color-mix(in srgb, currentcolor 72%, transparent);
+}
 .hex-prose hr {
   border: 0;
   border-top: 1px solid var(--hex-border);

@@ -22,6 +22,7 @@ import { phaseLabel } from '../../lib/work-label'
 import { useBots } from '../../stores/bots'
 import { connectorsActions } from '../../stores/connectors'
 import { useEmotion, useEmotions, useRoomFeelings } from '../../stores/emotions'
+import { fileCommentsActions, useChatComments, withComments } from '../../stores/file-comments'
 import { useMe } from '../../stores/me'
 import { roomFailure, type RoomsState, roomStatus, useRooms } from '../../stores/rooms'
 import { useSearch } from '../../stores/search'
@@ -31,8 +32,10 @@ import { useUi } from '../../stores/ui'
 import { AskRows } from './asking-row'
 import { sendOrigin } from './chat-motion'
 import { ClarifyCard } from './clarify-card'
+import { CommentChips } from './comment-chips'
 import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { useHistoryScroll } from './history-scroll'
+import { MessageMenu, saidBy, Transcript } from './message-menu'
 import { useNotificationsNotice, useToolsNotice, waitingNotice } from './notices/chat-notices'
 import { NoticeDock } from './notices/notice-dock'
 import { useSearchJump } from './search-jump'
@@ -76,14 +79,20 @@ const NO_COMPLETING: RoomsState['completingByRoom'][string] = {}
 
 function RoomBubble({
   bot,
+  chat,
   fresh = false,
+  handle,
   mine = false,
   name,
   streaming = false,
   text
 }: {
   bot?: Bot
+  /** The room, when it takes messages from here. */
+  chat?: string
   fresh?: boolean
+  /** The bot that spoke. */
+  handle?: string
   mine?: boolean
   name?: string
   streaming?: boolean
@@ -91,24 +100,30 @@ function RoomBubble({
 }) {
   const color = useFaceColor(bot, bot ? (name ?? 'Bot') : null)
 
+  const from = { handle, name: mine ? 'Me' : (name ?? 'Bot') }
+
   return (
-    <div
-      className={cn(
-        mine ? userBubbleClass : bubbleClass,
-        'max-w-full',
-        // Our bubble already entered on Send, even when confirmation comes much later.
-        fresh && !mine && 'hex-message'
-      )}
-      data-outgoing-text={mine || undefined}
-      style={mine ? undefined : botBubbleStyle(color)}
-    >
-      {!mine ? (
-        <div className="mb-0.5 text-[length:var(--text-meta)] font-semibold text-muted">{name}</div>
-      ) : null}
-      <div className="hex-prose">
-        <Markdown streaming={streaming} text={text} />
+    <MessageMenu chat={chat} from={from} text={text}>
+      <div
+        className={cn(
+          mine ? userBubbleClass : bubbleClass,
+          'max-w-full',
+          // Our bubble already entered on Send, even when confirmation comes much later.
+          fresh && !mine && 'hex-message'
+        )}
+        data-outgoing-text={mine || undefined}
+        style={mine ? undefined : botBubbleStyle(color)}
+      >
+        {!mine ? (
+          <div className="mb-0.5 text-[length:var(--text-meta)] font-semibold text-muted">
+            {name}
+          </div>
+        ) : null}
+        <div className="hex-prose" {...saidBy(from)}>
+          <Markdown streaming={streaming} text={text} />
+        </div>
       </div>
-    </div>
+    </MessageMenu>
   )
 }
 
@@ -116,12 +131,15 @@ export const RoomEventRow = memo(function RoomEventRow({
   event,
   fresh = false,
   latest = false,
+  quoteIn,
   showAsks = true
 }: {
   event: RoomEvent
   fresh?: boolean
   /** The bot's latest message in the room: its face shows what the bot feels. */
   latest?: boolean
+  /** The room, when it takes messages from here: its messages can be replied to. */
+  quoteIn?: string
   /** False when RoomConversation lifts AskRows into the shared turn list to keep row identity. */
   showAsks?: boolean
 }) {
@@ -253,7 +271,9 @@ export const RoomEventRow = memo(function RoomEventRow({
         <div className="flex min-w-0 max-w-[80%] flex-col items-start">
           <RoomBubble
             bot={said ? bot : undefined}
+            chat={quoteIn}
             fresh={fresh}
+            handle={said ? (event.actor_id ?? undefined) : undefined}
             mine={mine}
             name={name}
             text={text}
@@ -356,6 +376,7 @@ export function RoomConversation() {
   const transcripts = useTranscripts(state => state.bySession)
   const bots = useBots(state => state.byName)
   const [text, setText] = useState('')
+  const quotes = useChatComments(roomId)
   const [unsent, setUnsent] = useState<Unsent[]>([])
   const attempts = useRef(new Map<string, number>())
   // Each send's request still out, answering whether it posted.
@@ -438,6 +459,9 @@ export function RoomConversation() {
       void bottom.current?.scrollIntoView({ block: 'end' })
     }
   }, [composerHeight, events, transcripts, unsent])
+
+  // A room in Discord takes its messages there.
+  const quoteIn = room && !room.discord ? roomId : undefined
 
   const members = useMemo(
     () => room?.members.filter(member => member.member_kind === 'bot' && !member.left_at) ?? [],
@@ -591,7 +615,11 @@ export function RoomConversation() {
       id: newInputId(),
       roomId,
       sentAt: Date.now(),
-      text: text.trim()
+      text: withComments(
+        text.trim(),
+        fileCommentsActions().take(roomId),
+        members.map(member => member.member_id)
+      )
     }
 
     sendOrigin(field.current)?.(item.id)
@@ -652,13 +680,20 @@ export function RoomConversation() {
           <div className="mx-auto max-w-[52rem] px-1" data-testid="room-composer" ref={composerBox}>
             <ComposerShell
               above={
-                mention === undefined || room.discord ? null : (
-                  <RoomMentionPopover
-                    bots={bots}
-                    members={members}
-                    onSelect={name => setText(value => value.replace(/@([\w-]*)$/, `@${name} `))}
-                    query={mention}
-                  />
+                room.discord ? null : (
+                  <>
+                    {quotes.length ? <CommentChips chat={roomId} comments={quotes} /> : null}
+                    {mention === undefined ? null : (
+                      <RoomMentionPopover
+                        bots={bots}
+                        members={members}
+                        onSelect={name =>
+                          setText(value => value.replace(/@([\w-]*)$/, `@${name} `))
+                        }
+                        query={mention}
+                      />
+                    )}
+                  </>
                 )
               }
               canSend={!room.discord && Boolean(text.trim())}
@@ -771,7 +806,7 @@ export function RoomConversation() {
         viewportProps={history.edgeProps}
         viewportRef={viewport}
       >
-        <div className={transcriptClass}>
+        <Transcript chat={quoteIn} className={transcriptClass}>
           {[
             ...shown.flatMap((event, index) => {
               const previous = shown[index - 1]
@@ -792,6 +827,7 @@ export function RoomConversation() {
                       event={event}
                       fresh={toMillis(event.created_at) > openedAt}
                       latest={event.actor_id ? latestByBot[event.actor_id] === event.seq : false}
+                      quoteIn={quoteIn}
                       showAsks={false}
                     />
                   </div>
@@ -886,7 +922,14 @@ export function RoomConversation() {
                       {/* A bot that declines to speak sends (pass), sometimes in pieces. */}
                       {words && !'(pass)'.startsWith(words.trim().toLowerCase()) ? (
                         <TagScope speaker={speaker}>
-                          <RoomBubble bot={bot} name={name} streaming text={words} />
+                          <RoomBubble
+                            bot={bot}
+                            chat={quoteIn}
+                            handle={speaker}
+                            name={name}
+                            streaming
+                            text={words}
+                          />
                         </TagScope>
                       ) : null}
                       {/* The live status sits at the foot of the turn until it is done. */}
@@ -922,7 +965,7 @@ export function RoomConversation() {
             })
           ]}
           <div ref={bottom} />
-        </div>
+        </Transcript>
       </ScrollArea>
     </div>
   )
