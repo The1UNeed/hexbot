@@ -291,7 +291,7 @@ function Root({ app, onShown, theme }: { app: AppScreens; onShown: Shown; theme:
     return (
       <Column>
         <EmptyState
-          face={{ name: 'Hexbot' }}
+          mark
           message="Choose a bot or a room."
           testID="split-empty"
           title="No chat open"

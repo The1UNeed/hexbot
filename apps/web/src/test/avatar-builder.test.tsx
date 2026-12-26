@@ -247,4 +247,14 @@ describe('randomStyle', () => {
 
     expect(taken).toContainEqual(randomStyle(taken))
   })
+
+  it('gives HexBot a hexagon in a colour of its own while any is left', () => {
+    const taken = [{ color: 'blue', shape: 'hexagon' }]
+
+    for (let index = 0; index < 50; index += 1) {
+      const face = randomStyle(taken, 'hexagon')
+      expect(face.shape).toBe('hexagon')
+      expect(taken).not.toContainEqual(face)
+    }
+  })
 })

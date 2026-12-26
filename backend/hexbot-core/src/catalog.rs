@@ -1447,8 +1447,8 @@ fn ensure_face_or(home: &Path, name: &str, fallback: impl FnOnce() -> Result<Val
     set_face(home, name, &next)
 }
 /// A new face is random, one none of the owner's other bots has, shown or
-/// kept behind a photo, while any is left. A profile that cannot be read
-/// takes nothing.
+/// kept behind a photo, while any is left. HexBot's is always a hexagon; only
+/// its colour is random. A profile that cannot be read takes nothing.
 fn ensure_face(home: &Path, owner: &str, name: &str) -> Result<()> {
     ensure_face_or(home, name, || {
         let conn = db::open(home)?;
@@ -1463,7 +1463,12 @@ fn ensure_face(home: &Path, owner: &str, name: &str) -> Result<()> {
                 taken.push(kept_face(home, other).unwrap_or(Value::Null));
             }
         }
-        Ok(crate::faces::random(&taken))
+        let shapes = if name == PRIMARY_NAME {
+            crate::faces::PRIMARY_SHAPES
+        } else {
+            crate::faces::SHAPES
+        };
+        Ok(crate::faces::random(shapes, &taken))
     })
 }
 /// Bots from before faces were stored drew theirs from their display name.

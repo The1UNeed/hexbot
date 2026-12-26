@@ -822,6 +822,17 @@ fn a_profile_that_cannot_be_read_does_not_stop_a_new_face() {
     catalog::keep_name_faces(h).unwrap();
 }
 #[test]
+fn hexbot_is_a_hexagon_unless_a_face_is_picked() {
+    let home = setup();
+    let created = call(
+        home.path(),
+        "alice",
+        "hexbot.bots.create_primary",
+        json!({}),
+    );
+    assert_eq!(created["bot"]["face"]["shape"], "hexagon");
+}
+#[test]
 fn hexbot_keeps_the_face_it_is_created_with() {
     let home = setup();
     let h = home.path();

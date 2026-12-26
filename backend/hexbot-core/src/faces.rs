@@ -26,9 +26,12 @@ const NAME_COLORS: &[&str] = &[
     "red", "orange", "amber", "green", "teal", "blue", "violet", "pink",
 ];
 
-/// A random face, one none of `taken` has while any is left.
-pub fn random(taken: &[Value]) -> Value {
-    let all = SHAPES
+/// The primary bot's shape: the hexagon in the Hexbot logo.
+pub const PRIMARY_SHAPES: &[&str] = &["hexagon"];
+
+/// A random face in one of `shapes`, one none of `taken` has while any is left.
+pub fn random(shapes: &[&str], taken: &[Value]) -> Value {
+    let all = shapes
         .iter()
         .flat_map(|shape| {
             COLORS
@@ -45,7 +48,7 @@ pub fn random(taken: &[Value]) -> Value {
         .copied()
         .or_else(|| all.choose(&mut rng))
         .cloned()
-        .unwrap_or_else(|| json!({"shape":SHAPES[0],"color":COLORS[0]}))
+        .unwrap_or_else(|| json!({"shape":shapes[0],"color":COLORS[0]}))
 }
 
 /// The face the clients drew from a bot's display name before faces were
@@ -83,11 +86,11 @@ mod tests {
     fn a_random_face_avoids_the_taken_ones_while_it_can() {
         let mut taken = Vec::new();
         for _ in 0..SHAPES.len() * COLORS.len() {
-            let face = random(&taken);
+            let face = random(SHAPES, &taken);
             assert!(!taken.contains(&face));
             taken.push(face);
         }
-        assert!(taken.contains(&random(&taken)));
+        assert!(taken.contains(&random(SHAPES, &taken)));
     }
 
     #[test]

@@ -45,13 +45,16 @@ export interface ConnectionScreenProps {
   usageData?: { on: boolean; onChange: (on: boolean) => void }
 }
 
-/** Five faces in a loose huddle above the name: the first thing a new user sees. */
+/**
+ * Five faces in a loose huddle above the name: the first thing a new user
+ * sees. The logo's hexagon sits on top; the rest show how varied bots can be.
+ */
 const HUDDLE: { face: FaceStyle; lift: number; mood: FaceMood; size: number }[] = [
-  { face: { color: 'teal', shape: 'hexagon' }, lift: 18, mood: 'idle', size: 46 },
-  { face: { color: 'violet', shape: 'round' }, lift: 0, mood: 'happy', size: 64 },
-  { face: { color: 'pink', shape: 'triangle' }, lift: 26, mood: 'listening', size: 52 },
-  { face: { color: 'blue', shape: 'drop' }, lift: 4, mood: 'idle', size: 58 },
-  { face: { color: 'amber', shape: 'cloud' }, lift: 22, mood: 'happy', size: 48 }
+  { face: { color: 'orange', shape: 'cat' }, lift: 30, mood: 'idle', size: 48 },
+  { face: { color: 'blue', shape: 'cloud' }, lift: 12, mood: 'happy', size: 58 },
+  { face: { color: 'violet', shape: 'hexagon' }, lift: 0, mood: 'idle', size: 66 },
+  { face: { color: 'teal', shape: 'ghost' }, lift: 14, mood: 'listening', size: 54 },
+  { face: { color: 'pink', shape: 'flower' }, lift: 30, mood: 'happy', size: 50 }
 ]
 
 /**

@@ -1,32 +1,23 @@
 import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 
-import { BotFace, type FaceSource } from './BotFace'
-import type { FaceMood } from './faces'
+import { HexbotMark } from './BotFace'
 import { Text } from './Text'
 
 export interface EmptyStateProps {
   title: string
   message?: string
-  /** A face to show above the title; a sleeping one reads as "nothing here yet". */
-  face?: FaceSource
-  mood?: FaceMood
+  /** Show the Hexbot mark above the title, where the whole screen is empty. */
+  mark?: boolean
   action?: ReactNode
   testID: string
 }
 
 /** What an empty list says, and the one thing to do next. */
-export function EmptyState({
-  action,
-  face,
-  message,
-  mood = 'sleeping',
-  testID,
-  title
-}: EmptyStateProps) {
+export function EmptyState({ action, mark, message, testID, title }: EmptyStateProps) {
   return (
     <View style={styles.empty} testID={testID}>
-      {face ? <BotFace {...face} mood={mood} size={72} /> : null}
+      {mark ? <HexbotMark size={72} /> : null}
       <View style={styles.text}>
         <Text align="center" variant="headline">
           {title}

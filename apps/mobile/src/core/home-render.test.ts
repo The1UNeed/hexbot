@@ -13,13 +13,15 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     FlatList: ({
       ListEmptyComponent,
+      ListFooterComponent,
       ListHeaderComponent,
       data
     }: {
       ListEmptyComponent?: ReactNode
+      ListFooterComponent?: ReactNode
       ListHeaderComponent?: ReactNode
       data: unknown[]
-    }) => createElement('div', null, ListHeaderComponent, data.length ? null : ListEmptyComponent)
+    }) => createElement('div', null, ListHeaderComponent, data.length ? null : ListEmptyComponent, ListFooterComponent)
   }
 })
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
@@ -62,8 +64,9 @@ it('does not call an unreachable daemon empty or offer to add HexBot to it', () 
 })
 
 it('offers HexBot once a connected daemon has no bots', () => {
-  home('connected', { primaryChoice: { onAdd: vi.fn() } })
-  expect(screen.getByTestId('home-empty').textContent).toContain('No bots yet')
+  home('connected', { onOpenLibrary: vi.fn(), primaryChoice: { onAdd: vi.fn() } })
+  expect(screen.getByTestId('home-empty').textContent).toBe('No bots yetAdd HexBot')
+  expect(screen.queryByTestId('home-library')).toBeNull()
   expect(screen.getByTestId('home-empty-primary').textContent).toBe('Add HexBot')
   expect(screen.queryByTestId('home-waiting-daemon')).toBeNull()
 })
