@@ -1,31 +1,59 @@
+import { useEffect, useState } from 'react'
 import { Platform, StyleSheet, TextInput } from 'react-native'
 
-import { ModalSheet, Text, useTheme } from '../ui'
+import { ModalSheet, useTheme } from '../ui'
 
 /**
- * A message on its own, to select any part of it and copy. iOS selects a
- * range only in a text view, which a read-only text field is; Android's
- * selectable text already does.
+ * A message on its own, to select any part of it: copy it with the system's
+ * menu, or add it to the next message. Only a text field says what is
+ * selected. iOS selects in a read-only one; Android needs an editable one,
+ * which opens no keyboard and keeps its words.
  */
-export function SelectTextSheet({ onClose, text }: { text: string | null; onClose: () => void }) {
+export function SelectTextSheet({
+  onAdd,
+  onClose,
+  text
+}: {
+  text: string | null
+  /** Adds the selected words to the next message; leave out where you can only read. */
+  onAdd?: (words: string) => void
+  onClose: () => void
+}) {
   const theme = useTheme()
+  const [words, setWords] = useState('')
+
+  useEffect(() => setWords(''), [text])
 
   return (
-    <ModalSheet onClose={onClose} testID="select-text" title="Select text" visible={text !== null}>
-      {Platform.OS === 'ios' ? (
-        <TextInput
-          editable={false}
-          multiline
-          scrollEnabled={false}
-          style={[styles.body, { color: theme.text }]}
-          testID="select-text-body"
-          value={text ?? ''}
-        />
-      ) : (
-        <Text selectable style={styles.body} testID="select-text-body">
-          {text}
-        </Text>
-      )}
+    <ModalSheet
+      action={
+        onAdd && {
+          disabled: !words.trim(),
+          label: 'Add',
+          onPress: () => {
+            onClose()
+            onAdd(words)
+          }
+        }
+      }
+      onClose={onClose}
+      testID="select-text"
+      title="Select text"
+      visible={text !== null}
+    >
+      <TextInput
+        caretHidden
+        editable={Platform.OS === 'android'}
+        multiline
+        onSelectionChange={({ nativeEvent: { selection } }) =>
+          setWords((text ?? '').slice(selection.start, selection.end))
+        }
+        scrollEnabled={false}
+        showSoftInputOnFocus={false}
+        style={[styles.body, { color: theme.text }]}
+        testID="select-text-body"
+        value={text ?? ''}
+      />
     </ModalSheet>
   )
 }

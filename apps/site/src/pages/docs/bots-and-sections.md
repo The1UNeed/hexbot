@@ -119,9 +119,17 @@ What a message names can be clicked. A web page shows its site's icon and opens 
 
 Tags work in chats and rooms, in the web, desktop, and mobile apps. The mobile app shows a globe in place of a site's icon, and a bot's name in its colour without its face. A site's icon is asked of that site and no one else, and never of an address on your own network.
 
+## Replies and quotes
+
+To say which message you mean, right-click it, or hold it on a phone, and choose Reply. The message waits above the box where you type and goes with your next message, so the bot knows what you are referring to. The same menu copies the message.
+
+To refer to part of a message, select the words and press **+ Add to message**. On a phone, hold the message, choose Select text, select the words, and tap Add. You can add several quotes, from different messages, before you send. The × on a quote takes it away.
+
+Replies work in rooms too. A reply to a bot goes to that bot, unless you mention another one.
+
 ## Reactions
 
-In a bot's chat you can react to anything the bot said: point at the message and choose the face beside it, or hold the message on a phone, then pick an emoji. Picking the same emoji again takes it back. The bot learns of your reactions with your next message, so a thumbs-up is a quick way to say a result was right. A bot can react to your latest message too.
+In a bot's chat you can react to anything the bot said: point at the message and choose the face beside it, right-click it, or hold it on a phone, then pick an emoji. Picking the same emoji again takes it back. The bot learns of your reactions with your next message, so a thumbs-up is a quick way to say a result was right. A bot can react to your latest message too.
 
 Each of you has one reaction a message. Reactions are in a bot's chat only, not in rooms.
 

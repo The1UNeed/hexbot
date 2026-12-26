@@ -120,6 +120,7 @@ import {
   unreadCountOf
 } from './src/core/routes'
 import { previewLine } from '../web/src/lib/preview'
+import { nameQuotes, quoteOf, type Speaker } from '../web/src/lib/quotes'
 import { toMillis } from '../web/src/lib/time'
 import {
   attachmentPrompt,
@@ -564,12 +565,24 @@ function MobileApp({ children }: { children?: ReactNode }) {
     route?.kind === 'section' ? route.section.id : route?.kind === 'room' ? route.room.id : null
   const openChat = useRef(chatKey)
   openChat.current = chatKey
-  // Comments left on files in a bot's chat, waiting above its composer for
-  // the next message, by daemon and chat. Not kept: they belong to this run.
+  // Quotes from a chat and comments left on its files, waiting above its composer
+  // for the next message, by daemon and chat. Not kept: they belong to this run.
   const [fileComments, setFileComments] = useState<Record<string, FileComment[]>>({})
   const commentKey =
     route?.kind === 'section' && mobile.active ? `${mobile.active.id}:${route.section.id}` : null
-  const chatComments = (commentKey && fileComments[commentKey]) || NO_COMMENTS
+  // A room has no files to comment on, but its messages can be quoted.
+  const waitingKey = mobile.active && chatKey ? `${mobile.active.id}:${chatKey}` : null
+  const chatComments = (waitingKey && fileComments[waitingKey]) || NO_COMMENTS
+  const withWaiting = (text: string, waiting: FileComment[]) =>
+    withComments(
+      text,
+      waiting,
+      route?.kind === 'room'
+        ? route.room.members
+            .filter(member => member.member_kind === 'bot' && !member.left_at)
+            .map(member => member.member_id)
+        : undefined
+    )
   /** Opens a file on its card; a bot's chat remembers it for its Recent files. */
   const showFile = (opened: AttachmentView) => {
     setFile(opened)
@@ -599,13 +612,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const sameDraft = (pending: NonNullable<typeof retry.current>) =>
     pending.files.join(',') === Array.from(attachmentData.current.keys()).join(',') &&
     pending.text ===
-      withComments(attachmentPrompt(draftStore.get(), attachmentData.current.size > 0), chatComments)
+      withWaiting(attachmentPrompt(draftStore.get(), attachmentData.current.size > 0), chatComments)
   const retireSend = (pending: NonNullable<typeof retry.current>, discard = false) => {
     if (retry.current !== pending) return
     retry.current = null
     if (mobile.error === pending.error) mobile.setError(null)
     if (pending.separate === undefined && sameDraft(pending)) draftStore.set('')
-    if (commentKey) setChatComments(commentKey, list => list.filter(c => !pending.comments.includes(c)))
+    if (waitingKey) setChatComments(waitingKey, list => list.filter(c => !pending.comments.includes(c)))
     for (const id of pending.files) {
       if (discard) releaseUpload(attachmentData.current.get(id)?.upload)
       attachmentData.current.delete(id)
@@ -1289,7 +1302,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
                     ? 'user'
                     : 'human'
                   : 'bot',
-              text: m.text,
+              text:
+                m.role === 'user'
+                  ? nameQuotes(m.text, handle => botByName(handle)?.display_name)
+                  : m.text,
               // The files you sent; the files the bot chose to share, not every file it
               // touched; and what its media tools made. Pictures, video and audio play.
               attachments: [
@@ -1726,13 +1742,13 @@ function MobileApp({ children }: { children?: ReactNode }) {
     const attempt = { typing: false }
     sending.current = attempt
     // The comments go with this message; a send that fails puts them back.
-    const sentKey = commentKey
+    const sentKey = waitingKey
     const sentComments = keepDraft && prior ? prior.comments : chatComments
     const sentFiles = new Map(attachmentData.current)
     if (keepDraft && prior)
       for (const id of sentFiles.keys()) if (!prior.files.includes(id)) sentFiles.delete(id)
     const files = sentFiles.size
-    const said = withComments(attachmentPrompt(text, files > 0), sentComments)
+    const said = withWaiting(attachmentPrompt(text, files > 0), sentComments)
     const fileIds = Array.from(sentFiles.keys())
     const retryId =
       prior?.text === said && prior.files.join(',') === fileIds.join(',') ? prior.id : undefined
@@ -2375,6 +2391,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
     openRoomFromPanel,
     openSettings: () => (split ? select('settings') : router.navigate('/settings')),
     pinConversation,
+    quote: (from: Speaker, words: string) => {
+      if (!waitingKey) return
+      const quote = quoteOf(from, words, handle => botByName(handle)?.display_name)
+      setChatComments(waitingKey, list => [...list, { ...quote, id: Crypto.randomUUID() }])
+    },
     reconnect,
     refresh,
     removeAttachment: (id: string) => {
@@ -2382,7 +2403,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       else removeAttachment(id)
     },
     removeComment: (id: string) => {
-      if (commentKey) setChatComments(commentKey, list => list.filter(c => c.id !== id))
+      if (waitingKey) setChatComments(waitingKey, list => list.filter(c => c.id !== id))
     },
     renameConversation,
     retryChat: () => {
@@ -2493,6 +2514,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       pairAgain: () => setAddDaemon(true),
       pinConversation: (c: ConversationSummary, pinned: boolean) =>
         actionsRef.current.pinConversation(c, pinned),
+      quote: (from: Speaker, words: string) => actionsRef.current.quote(from, words),
       reconnect: () => actionsRef.current.reconnect(),
       refresh: () => actionsRef.current.refresh(),
       removeAttachment: (id: string) => actionsRef.current.removeAttachment(id),
@@ -2521,9 +2543,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const isRoomRoute = route?.kind === 'room'
   const sectionMedia = isSectionRoute && liveChat ? loadMedia : undefined
   const sectionOpenFile = isSectionRoute && liveChat ? openFile : undefined
-  const sectionComments = isSectionRoute ? chatComments : undefined
   const sectionOpenAttachment = isSectionRoute ? stable.openAttachment : undefined
   const roomStop = isRoomRoute ? stable.stopRoom : undefined
+  // A thread between two bots is theirs: you can only read it.
+  const onQuote = isSectionRoute && route.section.peer_bot ? undefined : stable.quote
   const conversation = useMemo(
     () => ({
       items,
@@ -2539,7 +2562,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       // What the bot does right now, from the step it runs: "Opening Taobao".
       waiting,
       onSend: stable.send,
-      comments: sectionComments,
+      comments: chatComments,
       onRemoveComment: stable.removeComment,
       onOpenComment: stable.openComment,
       // Comments alone don't answer a question the bot is waiting on.
@@ -2560,6 +2583,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onOpenVisual: setVisual,
       onOpenFile: sectionOpenFile,
       onReact: mobile.react,
+      onQuote,
       onOpenThread: openThread,
       onOpenProviders: stable.openProviders,
       sendDisabledReason,
@@ -2583,7 +2607,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       loadThumbnail,
       mobile.chat.busy,
       waiting,
-      sectionComments,
+      chatComments,
       holdComments,
       draftStore,
       roomStop,
@@ -2595,6 +2619,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       voice,
       sectionOpenFile,
       mobile.react,
+      onQuote,
       openThread,
       sendDisabledReason,
       chatError,

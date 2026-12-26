@@ -12,17 +12,29 @@ export interface MessageMenuProps {
   }
   onClose: () => void
   onCopy: () => void
-  onReact: (emoji: string) => void
+  /** Leave out for a message that takes no reaction. */
+  onReact?: (emoji: string) => void
+  /** Only your latest message, while it can still be taken back. */
+  onRecall?: () => void
+  /** Leave out where you can only read. */
+  onReply?: () => void
   onSelect: () => void
 }
 
 /**
- * What a long press on a bot's message offers when it can take a reaction: a
- * row of emoji over Copy and Select text, like a messaging app. Picking the
- * emoji you already left takes it back. A message that takes no reaction
- * keeps the system's own menu.
+ * What a long press on a message offers, like a messaging app: a row of emoji
+ * on a bot's message that can take one, over Reply, Copy, Select text and
+ * Recall. Picking the emoji you already left takes it back.
  */
-export function MessageMenu({ message, onClose, onCopy, onReact, onSelect }: MessageMenuProps) {
+export function MessageMenu({
+  message,
+  onClose,
+  onCopy,
+  onReact,
+  onRecall,
+  onReply,
+  onSelect
+}: MessageMenuProps) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const visible = message !== null
@@ -52,34 +64,36 @@ export function MessageMenu({ message, onClose, onCopy, onReact, onSelect }: Mes
         style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 12) }]}
         testID="message-menu"
       >
-        <View
-          accessibilityRole="menu"
-          style={[styles.reactions, { backgroundColor: theme.surface }]}
-        >
-          {REACTIONS.map(emoji => (
-            <Pressable
-              accessibilityLabel={message?.mine === emoji ? `Remove ${emoji}` : `React with ${emoji}`}
-              accessibilityRole="menuitem"
-              hitSlop={4}
-              key={emoji}
-              onPress={pick(() => onReact(emoji))}
-              style={({ pressed }) => [
-                styles.reaction,
-                (pressed || message?.mine === emoji) && { backgroundColor: theme.fill }
-              ]}
-              testID={`message-react-${emoji}`}
-            >
-              <Text style={styles.emoji}>{emoji}</Text>
-            </Pressable>
-          ))}
-        </View>
+        {onReact ? (
+          <View
+            accessibilityRole="menu"
+            style={[styles.reactions, { backgroundColor: theme.surface }]}
+          >
+            {REACTIONS.map(emoji => (
+              <Pressable
+                accessibilityLabel={message?.mine === emoji ? `Remove ${emoji}` : `React with ${emoji}`}
+                accessibilityRole="menuitem"
+                hitSlop={4}
+                key={emoji}
+                onPress={pick(() => onReact(emoji))}
+                style={({ pressed }) => [
+                  styles.reaction,
+                  (pressed || message?.mine === emoji) && { backgroundColor: theme.fill }
+                ]}
+                testID={`message-react-${emoji}`}
+              >
+                <Text style={styles.emoji}>{emoji}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <View style={[styles.actions, { backgroundColor: theme.surface }]}>
-          {(
-            [
-              ['Copy', onCopy],
-              ['Select text', onSelect]
-            ] as const
-          ).map(([label, action], index) => (
+          {[
+            ...(onReply ? [['Reply', onReply] as const] : []),
+            ['Copy', onCopy] as const,
+            ['Select text', onSelect] as const,
+            ...(onRecall ? [['Recall', onRecall] as const] : [])
+          ].map(([label, action], index) => (
             <Pressable
               accessibilityRole="menuitem"
               key={label}
@@ -94,7 +108,9 @@ export function MessageMenu({ message, onClose, onCopy, onReact, onSelect }: Mes
               ]}
               testID={`message-menu-${label.toLowerCase().replace(' ', '-')}`}
             >
-              <Text variant="body">{label}</Text>
+              <Text tone={label === 'Recall' ? 'danger' : undefined} variant="body">
+                {label}
+              </Text>
             </Pressable>
           ))}
         </View>

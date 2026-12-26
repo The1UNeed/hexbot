@@ -13,8 +13,6 @@ import {
 import * as Clipboard from 'expo-clipboard'
 import {
   AccessibilityInfo,
-  ActionSheetIOS,
-  Alert,
   Animated,
   FlatList,
   type LayoutChangeEvent,
@@ -31,6 +29,7 @@ import {
 import type { FileComment } from '../../../web/src/lib/file-comments'
 import { explainError, FIX_LABELS } from '../../../web/src/lib/explain-error'
 import { plainError } from '../../../web/src/lib/plain-error'
+import { ownWords, replyWords, type Speaker, splitQuotes } from '../../../web/src/lib/quotes'
 import { type ComposerTools, insertIntoDraft } from '../../../web/src/lib/composer-tools'
 import type { SearchVisual } from '../../../web/src/lib/search'
 import { VISUAL_MAX_HEIGHT } from '../../../web/src/lib/visual-style'
@@ -136,7 +135,7 @@ export interface ChatScreenProps {
   onOpenAttachment?: (id: string) => void
   /** Tries a failed upload again. */
   onRetryAttachment?: (id: string) => void
-  /** Comments left on files, numbered; they go with the next message. */
+  /** Quotes and comments left on files, which go with the next message. */
   comments?: FileComment[]
   onRemoveComment?: (id: string) => void
   /** Opens the file a comment is on. */
@@ -173,6 +172,8 @@ export interface ChatScreenProps {
    * own chat only.
    */
   onReact?: (rowId: string, emoji: string) => void
+  /** Adds words of a message to the next one; a long press on a message offers it as Reply. */
+  onQuote?: (from: Speaker, words: string) => void
   /** Opens the conversation in which `peer` asked `bot`; the ask row opens it. */
   onOpenThread?: (bot: string, peer: string, sectionId?: string) => void
 
@@ -516,6 +517,7 @@ function ChatBody(props: ChatScreenProps) {
     onOpenFile,
     onOpenThread,
     onOpenVisual,
+    onQuote,
     onReact,
     onRecall,
     recallId,
@@ -524,42 +526,48 @@ function ChatBody(props: ChatScreenProps) {
     loadThumbnail,
     rpc
   } = props
-  // The text a long press chose to select from; the sheet shows while it is set.
-  const [selecting, setSelecting] = useState<string | null>(null)
-  // The bot's message a long press chose to react to; its menu shows while it is set.
-  const [reacting, setReacting] = useState<null | { mine?: string; rowId: string; text: string }>(
-    null
-  )
+  // The message a long press chose to select from; the sheet shows while it is set.
+  const [selecting, setSelecting] = useState<null | { from: Speaker; text: string }>(null)
+  // The message a long press chose; its menu shows while it is set.
+  const [pressed, setPressed] = useState<null | {
+    from: Speaker
+    id: string
+    mine?: string
+    /** Its history row, when it can take a reaction. */
+    rowId?: string
+    /** What the bubble shows, and what the message was written as. */
+    text: string
+    source: string
+  }>(null)
+  // A quote waits in the composer, so a chat you can only read takes none.
+  const reply = archived || props.elsewhere ? undefined : onQuote
   // Read at the press, so a message streaming in does not draw every row again.
   const latest = useRef(items)
   latest.current = items
   const pressMessage = useCallback(
     (id: string) => {
-      const recall = id === recallId && onRecall ? () => onRecall(id) : undefined
       const item = latest.current.find(
         (entry): entry is MessageItem => entry.kind === 'message' && entry.id === id
       )
-      if (!item?.text) return recall?.()
-      // What the bubble shows: a bot's Markdown marks are drawn, not written.
-      const text = item.role === 'user' || !renderMessageText ? item.text : messageText(item.text)
-      // A bot's message that can take a reaction opens the menu with the emoji row.
-      if (item.role === 'bot' && item.rowId && onReact && !item.streaming) {
-        setReacting({
-          mine: item.reactions?.find(reaction => reaction.mine)?.emoji,
-          rowId: item.rowId,
-          text
-        })
-        return
-      }
-      // The browser preview selects with the mouse; a press there only recalls.
-      if (Platform.OS === 'web') return recall?.()
-      messageMenu({
-        copy: () => void Clipboard.setStringAsync(text),
-        select: () => setSelecting(text),
-        recall
+      if (!item?.text) return
+      setPressed({
+        from:
+          item.role === 'user'
+            ? { name: 'Me' }
+            : {
+                handle: room && item.role === 'bot' ? item.speaker : undefined,
+                name: item.author?.name ?? title
+              },
+        id,
+        mine: item.reactions?.find(reaction => reaction.mine)?.emoji,
+        rowId: item.role === 'bot' && !item.streaming ? item.rowId : undefined,
+        source: item.text,
+        // A bot's Markdown marks are drawn, not written.
+        text:
+          item.role === 'user' || !renderMessageText ? ownWords(item.text) : messageText(item.text)
       })
     },
-    [onReact, onRecall, recallId, renderMessageText]
+    [renderMessageText, room, title]
   )
   const waitingLabel = waiting?.label
   const waitingMood = waiting?.mood
@@ -625,13 +633,25 @@ function ChatBody(props: ChatScreenProps) {
 
   return (
     <>
-      <SelectTextSheet onClose={() => setSelecting(null)} text={selecting} />
+      <SelectTextSheet
+        onAdd={reply && selecting ? words => reply(selecting.from, words) : undefined}
+        onClose={() => setSelecting(null)}
+        text={selecting?.text ?? null}
+      />
       <MessageMenu
-        message={reacting}
-        onClose={() => setReacting(null)}
-        onCopy={() => reacting && void Clipboard.setStringAsync(reacting.text)}
-        onReact={emoji => reacting && onReact?.(reacting.rowId, emoji)}
-        onSelect={() => reacting && setSelecting(reacting.text)}
+        message={pressed}
+        onClose={() => setPressed(null)}
+        onCopy={() => pressed && void Clipboard.setStringAsync(pressed.text)}
+        onReact={
+          pressed?.rowId && onReact ? emoji => onReact(pressed.rowId!, emoji) : undefined
+        }
+        onRecall={
+          pressed && pressed.id === recallId && onRecall ? () => onRecall(pressed.id) : undefined
+        }
+        onReply={
+          pressed && reply ? () => reply(pressed.from, replyWords(pressed.source)) : undefined
+        }
+        onSelect={() => pressed && setSelecting(pressed)}
       />
       <ScrollSurface style={{ marginBottom: keyboardInset }}>
         {items.length === 0 && !waiting && opening ? (
@@ -982,6 +1002,12 @@ function MessageBubble({
   const origin = useSendOrigin(item)
   const mine = item.role === 'user'
   const rendered = renderText && !mine ? renderText(item) : null
+  // What your message refers to stands over its words.
+  const { quotes, text: words } = useMemo(
+    () => (mine ? splitQuotes(item.text) : { quotes: [], text: item.text }),
+    [item.text, mine]
+  )
+  const quoted = withAlpha(theme.onInk, 0.72)
 
   return (
     <View
@@ -1011,17 +1037,31 @@ function MessageBubble({
             ]}
             testID={`chat-message-${item.id}`}
           >
+            {quotes.map((quote, index) => (
+              <View
+                key={index}
+                style={[styles.quote, { borderLeftColor: withAlpha(theme.onInk, 0.4) }]}
+                testID="chat-quote"
+              >
+                <Text style={[styles.quoteName, { color: quoted }]} variant="footnote">
+                  {quote.name}
+                </Text>
+                <Text numberOfLines={6} style={{ color: quoted }} variant="footnote">
+                  {quote.text}
+                </Text>
+              </View>
+            ))}
             {rendered ? (
               rendered
-            ) : (
+            ) : words ? (
               <Text
                 selectable={Platform.OS === 'web'}
                 style={mine ? { color: theme.onInk } : null}
                 variant="body"
               >
-                {item.text}
+                {words}
               </Text>
-            )}
+            ) : null}
           </Pressable>
         </Lift>
       ) : null}
@@ -1101,36 +1141,6 @@ function MessageBubble({
         </View>
       ) : null}
     </View>
-  )
-}
-
-/**
- * What a long press on a message offers: the system's action sheet on iOS,
- * a dialog on Android, which holds three choices and closes with Back.
- */
-function messageMenu(actions: { copy: () => void; select: () => void; recall?: () => void }) {
-  const { copy, select, recall } = actions
-  if (Platform.OS === 'ios') {
-    const options = ['Copy', 'Select text', ...(recall ? ['Recall'] : []), 'Cancel']
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        cancelButtonIndex: options.length - 1,
-        destructiveButtonIndex: recall ? 2 : undefined,
-        options
-      },
-      index => [copy, select, recall][index]?.()
-    )
-    return
-  }
-  Alert.alert(
-    'Message',
-    undefined,
-    [
-      ...(recall ? [{ onPress: recall, style: 'destructive' as const, text: 'Recall' }] : []),
-      { onPress: select, text: 'Select text' },
-      { onPress: copy, text: 'Copy' }
-    ],
-    { cancelable: true }
   )
 }
 
@@ -1681,10 +1691,24 @@ function Composer({
   }
   const recorder = useVoice(voice, { onError: setVoiceError, onText: speak })
   const speaking = recorder !== null && recorder.phase !== 'idle'
+  const quotes = comments?.filter(comment => comment.message) ?? []
+  const onFiles = comments?.filter(comment => !comment.message) ?? []
+  // A quote alone says nothing yet.
   const canSend =
-    (text.trim() !== '' || !!attachments?.length || (!!comments?.length && !holdComments)) &&
+    (text.trim() !== '' || !!attachments?.length || (!!onFiles.length && !holdComments)) &&
     !sendDisabledReason
-  const commentsWait = !!comments?.length && holdComments && text.trim() === ''
+  const commentsWait = !!onFiles.length && holdComments && text.trim() === ''
+  // A new quote is there to be written about.
+  const quoteId = quotes.at(-1)?.id
+  const lastQuote = useRef(quoteId)
+  useEffect(() => {
+    const added = quoteId && quoteId !== lastQuote.current
+    lastQuote.current = quoteId
+    if (!added) return
+    // The menu or sheet it came from has to be gone before iOS gives the field the keyboard.
+    const timer = setTimeout(() => origin.field.current?.focus(), 350)
+    return () => clearTimeout(timer)
+  }, [origin.field, quoteId])
 
   const send = () => {
     if (!canSend) {
@@ -1728,7 +1752,35 @@ function Composer({
           </Text>
         </Pressable>
       ) : null}
-      {comments?.length ? (
+      {quotes.map(quote => (
+        <View
+          key={quote.id}
+          style={[styles.quoteChip, { backgroundColor: theme.fill }]}
+          testID="chat-quote-chip"
+        >
+          <Ionicons color={theme.muted} name="arrow-undo" size={16} />
+          <View style={styles.quoteText}>
+            <Text numberOfLines={1} tone="muted" variant="caption">
+              {quote.name}
+            </Text>
+            <Text numberOfLines={1} variant="footnote">
+              {quote.quote}
+            </Text>
+          </View>
+          {onRemoveComment ? (
+            <IconButton
+              accessibilityLabel={`Remove quote from ${quote.name}`}
+              color={theme.muted}
+              icon="close"
+              iconSize={16}
+              onPress={() => onRemoveComment(quote.id)}
+              size={28}
+              testID="chat-quote-remove"
+            />
+          ) : null}
+        </View>
+      ))}
+      {onFiles.length ? (
         <ScrollView
           contentContainerStyle={styles.pending}
           horizontal
@@ -1736,7 +1788,7 @@ function Composer({
           showsHorizontalScrollIndicator={false}
           testID="chat-comments"
         >
-          {comments.map((comment, index) => (
+          {onFiles.map((comment, index) => (
             <View
               key={comment.id}
               style={[styles.pendingFile, styles.comment, { backgroundColor: theme.fill }]}
@@ -2077,6 +2129,18 @@ const styles = StyleSheet.create({
   reactions: { flexDirection: 'row', gap: 4, marginTop: -8, paddingHorizontal: 10, zIndex: 1 },
   notice: { marginTop: 14, paddingHorizontal: 24 },
   comment: { maxWidth: 260 },
+  quote: { borderLeftWidth: 2, marginBottom: 6, paddingLeft: 9 },
+  quoteChip: {
+    alignItems: 'center',
+    borderRadius: radius.tile,
+    flexDirection: 'row',
+    gap: 8,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 6
+  },
+  quoteName: { fontWeight: '600' },
+  quoteText: { flex: 1, minWidth: 0 },
   commentNumber: {
     alignItems: 'center',
     borderRadius: 9,

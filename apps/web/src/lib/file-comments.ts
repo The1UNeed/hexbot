@@ -3,7 +3,9 @@
 // with the next message, naming the file as a tag and what it is about, so
 // the bot finds the place and edits that file.
 
-/** One comment on a file. */
+import { clip, withQuotes } from './quotes'
+
+/** One comment on a file, or words quoted from the chat (`quotes.ts`). */
 export interface FileComment {
   id: string
   /** The file's name, as its tab shows it. */
@@ -15,20 +17,29 @@ export interface FileComment {
   /** The words or values the comment is about, as the user selected them. */
   quote?: string
   note: string
+  /** Words said in the chat, by `name`, rather than a comment on a file. */
+  message?: true
+  /** The quoted bot's handle, in a room. */
+  handle?: string
   /** The side tab it was left in, so a picture's marks show on that picture only. */
   tab?: string
   /** The area of a picture it marks, in the picture's pixels, drawn on the picture while it waits. */
   area?: { x: number; y: number; w: number; h: number }
 }
 
-const clip = (text: string, most: number) =>
-  text.length > most ? `${text.slice(0, most - 1).trimEnd()}…` : text
-
 /**
- * The message the composer sends: what the user typed, then each comment with
- * the file it is on, so the bot finds the place and edits that file.
+ * The message the composer sends: the quotes it refers to, what the user
+ * typed, then each comment with the file it is on, so the bot finds the place
+ * and edits that file. `bots` are the handles of a room's bots.
  */
-export function withComments(text: string, comments: FileComment[]): string {
+export function withComments(text: string, waiting: FileComment[], bots?: string[]): string {
+  const quotes = waiting.filter(item => item.message)
+  const comments = waiting.filter(item => !item.message)
+
+  if (quotes.length) {
+    return withQuotes(withComments(text, comments), quotes, bots)
+  }
+
   if (!comments.length) {
     return text
   }

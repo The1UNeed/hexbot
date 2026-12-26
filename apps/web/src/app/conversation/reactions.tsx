@@ -16,18 +16,8 @@ const NAMES: Record<string, string> = {
 
 const nameOf = (emoji: string) => NAMES[emoji] ?? emoji
 
-/**
- * The control beside one of a bot's bubbles: a face that opens a row of
- * emoji. The one you already left is marked; picking it again takes it back.
- * Shown on hover, and always on a screen without one.
- */
-export function ReactButton({
-  messageId,
-  sectionId
-}: {
-  messageId: string
-  sectionId: string
-}): React.JSX.Element {
+/** The row of emoji, inside a menu. The one you already left is marked; picking it again takes it back. */
+export function ReactionItems({ messageId, sectionId }: { messageId: string; sectionId: string }) {
   const reactions = useMessageReactions(sectionId, messageId)
   const mine = reactions.find(reaction => reaction.by === 'user')?.emoji
 
@@ -38,6 +28,32 @@ export function ReactButton({
       .react(sectionId, messageId, emoji)
       .catch(() => undefined)
 
+  return REACTIONS.map(emoji => (
+    <Menu.Item
+      aria-label={mine === emoji ? `Remove ${nameOf(emoji)}` : nameOf(emoji)}
+      className={cn(
+        'grid size-9 cursor-default place-items-center rounded-full text-[19px] leading-none outline-none data-[highlighted]:bg-foreground/[0.08]',
+        mine === emoji && 'bg-foreground/[0.1]'
+      )}
+      key={emoji}
+      onClick={() => react(emoji)}
+    >
+      {emoji}
+    </Menu.Item>
+  ))
+}
+
+/**
+ * The control beside one of a bot's bubbles: a face that opens a row of
+ * emoji. Shown on hover, and always on a screen without one.
+ */
+export function ReactButton({
+  messageId,
+  sectionId
+}: {
+  messageId: string
+  sectionId: string
+}): React.JSX.Element {
   return (
     <Menu.Root orientation="horizontal">
       <Menu.Trigger
@@ -53,19 +69,7 @@ export function ReactButton({
             aria-label="Reactions"
             className="hex-glass-strong hex-menu-in flex gap-0.5 rounded-full p-1 outline-none"
           >
-            {REACTIONS.map(emoji => (
-              <Menu.Item
-                aria-label={mine === emoji ? `Remove ${nameOf(emoji)}` : nameOf(emoji)}
-                className={cn(
-                  'grid size-9 cursor-default place-items-center rounded-full text-[19px] leading-none outline-none data-[highlighted]:bg-foreground/[0.08]',
-                  mine === emoji && 'bg-foreground/[0.1]'
-                )}
-                key={emoji}
-                onClick={() => react(emoji)}
-              >
-                {emoji}
-              </Menu.Item>
-            ))}
+            <ReactionItems messageId={messageId} sectionId={sectionId} />
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

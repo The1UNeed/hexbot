@@ -248,6 +248,8 @@ Use these words in code comments, UI copy, docs and commits.
 - **Tag:** a clickable Markdown link in a message (page, app, bot, file, room,
   jobs, setting, plugin, skill). Parser: `apps/web/src/lib/tags.ts`.
 - **Reaction:** one emoji per side on a chat message; never changes context.
+- **Quote:** words of a message you refer to in your next one, from Reply or
+  Add to message. Waits above the composer (`apps/web/src/lib/quotes.ts`).
 - **Discord room:** a Discord channel a bot answers in as its own app.
 - **Pairing:** connecting a client with a one-time code over LAN.
 - **Hex Connect:** the optional cloud service for reaching a daemon from
