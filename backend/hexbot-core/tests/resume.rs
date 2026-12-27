@@ -37,10 +37,12 @@ if(c.type==='abort')emit({type:'agent_settled'});});
 fn home() -> support::TestHome {
     let h = support::TestHome::new();
     db::migrate(h.path()).unwrap();
+    // Past the dream time the scheduler also starts the day's dream, which
+    // sends a prompt of its own. These tests start only the work they cut off.
     db::open(h.path())
         .unwrap()
         .execute(
-            "INSERT INTO settings(key,value) VALUES('workspace_dir',?)",
+            "INSERT INTO settings(key,value) VALUES('workspace_dir',?),('dream_enabled','false')",
             [json!(h.workspace()).to_string()],
         )
         .unwrap();
