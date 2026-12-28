@@ -559,6 +559,9 @@ the same on both apps.
   `0.1.5` leads to `0.1.6-nightly.<YYYYMMDD>.<run>`. Keep the last 14.
   iOS nightlies go to the public TestFlight link.
 - **Dev** runs from the checkout with `pnpm dev`.
+- **Update results** go away by themselves. A successful one counts down
+  five seconds beside the message; a failed one stays until the user
+  dismisses it.
 - A candidate is private testing of Stable. The three channels remain
   separate from the editions (Full, Client) and install options (Full,
   Client, Headless). Only `release.yml` writes to `updates.hexbot.app`.
