@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { installName, marketOffers, serverInstall } from './plugin-market'
+import { collectionUrl, installName, marketOffers, serverInstall } from './plugin-market'
 import type { Plugin, SkillCollection } from './types'
 
 const plugin = (name: string): Plugin => ({
@@ -41,6 +41,15 @@ it('prioritizes an exact skill name and leaves installed skills out of the next 
   expect(more.initial).toEqual(['review-tests'])
   expect(more.available).toEqual(['review-tests'])
   expect(installName(more, [installed])).toBe('test-2')
+})
+
+it('links to the skills folder, or above it when a collection has several', () => {
+  const tree = 'https://github.com/owner/example/tree/abc/'
+  expect(collectionUrl(collection)).toBe(tree + 'skills')
+  expect(collectionUrl({ ...collection, folders: ['skills'], prefix: 'pack/' })).toBe(
+    tree + 'pack/skills'
+  )
+  expect(collectionUrl({ ...collection, folders: ['one/skills', 'two/skills'] })).toBe(tree)
 })
 
 it.each(['/account/private-token', '/mcp?workspace=private-key', '/mcp#private-key'])(

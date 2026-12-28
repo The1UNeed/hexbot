@@ -16,13 +16,22 @@ pub(super) struct Collection {
     repo: String,
     revision: String,
     prefix: String,
+    /// Where the skills are, under `prefix`.
+    #[serde(default = "skills_folder")]
+    folders: Vec<String>,
     #[serde(skip_serializing)]
     sha256: String,
     skills: Vec<String>,
 }
 
+fn skills_folder() -> Vec<String> {
+    vec!["skills".into()]
+}
+
 // Only self-contained skill directories. Agent Scripts also links to
-// other checkouts, and its xurl skill already comes with Hexbot.
+// other checkouts, and its xurl skill already comes with Hexbot. gstack's
+// main skills need its own setup, Bun and Claude Code, so only the ones it
+// writes for other agents are here.
 fn catalog() -> &'static [Collection] {
     static INDEX: OnceLock<Vec<Collection>> = OnceLock::new();
     INDEX.get_or_init(|| {
@@ -74,7 +83,8 @@ pub(crate) async fn install(home: &Path, caller: &str, p: &Value) -> Result<Valu
         "https://codeload.github.com/{}/tar.gz/{}",
         source.repo, source.revision
     );
-    let response = http::client(60, 0)
+    // gstack's archive is 28 MiB: leave time for a slow connection.
+    let response = http::client(180, 0)
         .map_err(download_error)?
         .get(url)
         .send()
@@ -123,18 +133,27 @@ impl Collection {
             let Ok(relative) = path.strip_prefix(&root) else {
                 continue;
             };
-            if relative != Path::new("LICENSE")
-                && !relative
-                    .strip_prefix("skills")
-                    .ok()
-                    .and_then(|p| p.iter().next()?.to_str())
-                    .is_some_and(|s| selected.contains(s))
+            // Whatever folder a skill is in, the package keeps it in `skills`.
+            let kept = if relative == Path::new("LICENSE") {
+                relative.to_path_buf()
+            } else if let Some(skill) = self
+                .folders
+                .iter()
+                .find_map(|folder| relative.strip_prefix(folder).ok())
+                .filter(|p| {
+                    p.iter()
+                        .next()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| selected.contains(s))
+                })
             {
+                Path::new("skills").join(skill)
+            } else {
                 continue;
-            }
+            };
             let dest = files
                 .path()
-                .join(skills::relative(relative.to_str().unwrap_or(""))?);
+                .join(skills::relative(kept.to_str().unwrap_or(""))?);
             fs::create_dir_all(dest.parent().unwrap())?;
             let mut file = fs::File::create_new(dest)?;
             std::io::copy(&mut entry, &mut file)?;
@@ -208,6 +227,11 @@ mod tests {
                 "skills/skip/SKILL.md",
                 "---\ndescription: Skip\n---\nSkip this.",
             ),
+            (
+                "other/agent/far/SKILL.md",
+                "---\ndescription: Far\n---\nFrom another folder.",
+            ),
+            ("other/far/SKILL.md", "not a skills folder"),
             ("setup.sh", "unrelated"),
         ] {
             let mut header = tar::Header::new_gnu();
@@ -236,10 +260,11 @@ mod tests {
             repo: "example/plugins".into(),
             revision: "123".into(),
             prefix: "stack/".into(),
+            folders: vec!["skills".into(), "other/agent".into()],
             sha256: format!("{:x}", Sha256::digest(&bytes)),
-            skills: vec!["pick".into(), "skip".into()],
+            skills: vec!["pick".into(), "skip".into(), "far".into()],
         };
-        let selected = BTreeSet::from(["pick".to_string()]);
+        let selected = BTreeSet::from(["pick".to_string(), "far".to_string()]);
         assert!(
             source
                 .package(&bytes[1..], "demo".into(), &selected)
@@ -254,7 +279,9 @@ mod tests {
         );
         assert!(root.join("LICENSE").is_file());
         assert!(root.join("skills/pick/scripts/helper").is_file());
+        assert!(root.join("skills/far/SKILL.md").is_file());
         assert!(!root.join("skills/skip").exists());
+        assert!(!root.join("other").exists());
         assert!(!root.join("setup.sh").exists());
         assert!(!skills::find(home, Some("owl"), "pick").unwrap().enabled);
         assert!(!skills::find(home, Some("fox"), "pick").unwrap().enabled);

@@ -49,6 +49,7 @@ export function skillIcon(skill: { category?: string; name: string; source?: str
 /** Skill collections in Plugins, Discover, by id. Those without a logo take a glyph. */
 const COLLECTION_ICONS = new Map([
   ['agent-scripts', 'glyph:square-terminal'],
+  ['gstack', 'glyph:list-checks'],
   ['pstack', 'pstack'],
   ['tstack', 'glyph:git-pull-request']
 ])

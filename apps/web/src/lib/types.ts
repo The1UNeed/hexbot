@@ -724,6 +724,8 @@ export interface SkillCollection {
   repo: string
   revision: string
   prefix: string
+  /** Where the skills are, under `prefix`. Older daemons leave it out: `skills`. */
+  folders?: string[]
   skills: string[]
   /** Catalog names already in use by a bot's private skills. */
   unavailable?: string[]

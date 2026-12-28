@@ -12,6 +12,7 @@ import { connectionRead, useConnection } from '../stores/connection'
 import { type AskCall, askExpectedSent, asksCompatible, asksOf, askTarget } from './asks'
 import { targetOrigin } from './daemon-origin'
 import { type ImageDimensions, type ImageSize, mediaSource, splitAttached } from './media'
+import { COLLECTION_INSTALL_MS } from './plugin-market'
 import { activeRpc, type HexbotRpcClient, rpcCall } from './rpc'
 import { settledCard } from './settled-cards'
 import { toMillis } from './time'
@@ -623,7 +624,12 @@ export interface PluginInstallInput {
 }
 
 export function pluginsInstall(input: PluginInstallInput): Promise<unknown> {
-  return rpcCall('hexbot.plugins.install', { ...input }, 0, input.collection ? 90_000 : undefined)
+  return rpcCall(
+    'hexbot.plugins.install',
+    { ...input },
+    0,
+    input.collection ? COLLECTION_INSTALL_MS : undefined
+  )
 }
 
 /** Values set to null are removed; names left out keep their value. */
