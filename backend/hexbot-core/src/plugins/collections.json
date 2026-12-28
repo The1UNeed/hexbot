@@ -65,6 +65,24 @@
     ]
   },
   {
+    "id": "gstack",
+    "title": "gstack",
+    "author": "Garry Tan",
+    "description": "Question an idea, plan a feature, review a branch and look back on the week.",
+    "repo": "garrytan/gstack",
+    "revision": "02281892935757bbb16d7a8b1ab6a279b01f538d",
+    "prefix": "",
+    "folders": ["openclaw/skills", "qm/sandbox/skills"],
+    "sha256": "d7e75367b6fdb84aa677024c1ae25117a661ededd8fba381ff25e1e1a7ac060c",
+    "skills": [
+      "gstack-openclaw-ceo-review",
+      "gstack-openclaw-office-hours",
+      "gstack-openclaw-retro",
+      "gstack-plan",
+      "gstack-review"
+    ]
+  },
+  {
     "id": "pstack",
     "title": "pstack",
     "author": "Lauren Tan (poteto) at Cursor",

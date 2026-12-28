@@ -93,6 +93,7 @@ import {
   withWaiting
 } from '../../web/src/lib/plugin-rows'
 import {
+  COLLECTION_INSTALL_MS,
   collectionUrl,
   installName,
   offerAction,
@@ -3439,7 +3440,7 @@ export function Management({
             pack
               ? { name, bots: [], collection: offer.id, selected }
               : serverInstall(offer, name, target, str(values.args), keys),
-            90_000
+            pack ? COLLECTION_INSTALL_MS : 90_000
           )
       content = (
         <>

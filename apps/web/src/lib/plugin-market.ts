@@ -195,9 +195,15 @@ export function installName(offer: MarketOffer, plugins: Plugin[]): string {
   return name
 }
 
+/** The collection's skills on GitHub, or the folder above when they are in several. */
 export function collectionUrl(offer: SkillCollection): string {
-  return `https://github.com/${offer.repo}/tree/${offer.revision}/${offer.prefix}skills`
+  const { folders = ['skills'], prefix, repo, revision } = offer
+
+  return `https://github.com/${repo}/tree/${revision}/${prefix}${folders.length === 1 ? folders[0] : ''}`
 }
+
+/** A collection is a whole repository, up to 32 MB, and the daemon gives it three minutes. */
+export const COLLECTION_INSTALL_MS = 210_000
 
 export function serverInstall(
   offer: ServerOffer,

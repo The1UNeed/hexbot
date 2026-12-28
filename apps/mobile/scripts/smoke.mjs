@@ -1166,6 +1166,7 @@ try {
     if (area === 'plugins') {
       await page.getByTestId('plugin-pages-discover').click()
       await expect(page.getByTestId('market-collection-agent-scripts')).toBeVisible()
+      await expect(page.getByTestId('market-collection-gstack')).toBeVisible()
       await expect(page.getByTestId('market-collection-pstack')).toBeVisible()
       await settle()
       await shot('discover')
