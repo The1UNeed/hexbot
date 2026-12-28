@@ -13,6 +13,7 @@ import { getBridge } from '../lib/bridge'
 import { rpcCall } from '../lib/rpc'
 import {
   type AppsList,
+  autoDismiss,
   collectTargets,
   type DaemonCheck,
   describeResult,
@@ -40,6 +41,8 @@ export interface UpdateRunStore {
   run: RunState | null
   /** Seconds left on this app's countdown, while it counts. */
   countdown: null | number
+  /** Seconds until a successful result dismisses itself. */
+  dismissIn: null | number
   /** The daemon has Update everything (`app_updates` in hexbot.info). */
   supported: boolean
   refresh: () => Promise<void>
@@ -170,6 +173,7 @@ export const useUpdateRun = create<UpdateRunStore>((set, get) => ({
   apps: null,
   check: null,
   countdown: null,
+  dismissIn: null,
   plan: null,
   run: null,
   supported: false,
@@ -226,6 +230,19 @@ export const useUpdateRun = create<UpdateRunStore>((set, get) => ({
     }
   }
 }))
+
+let stopAutoDismiss: () => void = () => undefined
+
+useUpdateRun.subscribe((state, previous) => {
+  if (state.run?.result !== previous.run?.result) {
+    stopAutoDismiss()
+    stopAutoDismiss = autoDismiss(
+      state.run?.result,
+      dismissIn => useUpdateRun.setState({ dismissIn }),
+      state.dismiss
+    )
+  }
+})
 
 /** The daemon version that served this page, in a browser. */
 let servedVersion: null | string = null

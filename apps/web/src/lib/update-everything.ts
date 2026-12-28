@@ -685,6 +685,42 @@ export function describeResult(state: RunState): [boolean, string] {
   return [true, done.length ? 'Everything is updated' : 'Everything is up to date']
 }
 
+/** Seconds a successful result stays up before it dismisses itself. */
+export const RESULT_SECONDS = 5
+
+/**
+ * Dismiss a run's result on its own, telling `tick` the seconds left. A failed
+ * run stays until the user dismisses it. Returns a function that stops it.
+ */
+export function autoDismiss(
+  result: RunState['result'] | undefined,
+  tick: (left: null | number) => void,
+  dismiss: () => void
+): () => void {
+  if (!result?.ok) {
+    tick(null)
+
+    return () => undefined
+  }
+
+  let left = RESULT_SECONDS
+
+  tick(left)
+
+  const timer = setInterval(() => {
+    left -= 1
+
+    if (left > 0) {
+      tick(left)
+    } else {
+      clearInterval(timer)
+      dismiss()
+    }
+  }, 1_000)
+
+  return () => clearInterval(timer)
+}
+
 /** The capsule's label while a run goes (T3 Code's describeUpdateCapsule). */
 export function describeCapsule(state: RunState | null, countdown: null | number): null | string {
   if (!state || state.phase === 'done') {

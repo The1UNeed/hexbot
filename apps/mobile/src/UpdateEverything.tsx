@@ -5,6 +5,7 @@ import { Alert, AppState } from 'react-native'
 import type { DaemonInfo } from '../../web/src/lib/types'
 import {
   type AppsList,
+  autoDismiss,
   collectTargets,
   type DaemonCheck,
   type Plan,
@@ -45,6 +46,7 @@ export function UpdateEverything({
   const [plan, setPlan] = useState<Plan | null>(null)
   const [run, setRun] = useState<RunState | null>(null)
   const [track, setTrack] = useState<'nightly' | 'stable' | null>(null)
+  const [dismissIn, setDismissIn] = useState<number | null>(null)
   const running = useRef(false)
 
   const refresh = useCallback(async (): Promise<Plan | null> => {
@@ -86,6 +88,14 @@ export function UpdateEverything({
     return () => subscription.remove()
   }, [])
 
+  const dismiss = useCallback(() => {
+    setRun(null)
+    void AsyncStorage.removeItem(SAVED)
+  }, [])
+
+  const result = run?.result
+  useEffect(() => autoDismiss(result, setDismissIn, dismiss), [dismiss, result])
+
   // The plan to run comes in, so a switch's new plan isn't read from an older render.
   const start = async (target: Plan | null = plan) => {
     if (!target?.actionable || running.current) return
@@ -106,7 +116,7 @@ export function UpdateEverything({
         },
         state => {
           setRun(state)
-          void (state.result
+          void (state.result?.ok
             ? AsyncStorage.removeItem(SAVED)
             : AsyncStorage.setItem(SAVED, JSON.stringify(state)))
         }
@@ -141,11 +151,9 @@ export function UpdateEverything({
         {done ? (
           <Row
             title="Dismiss"
+            meta={dismissIn === null ? undefined : `${dismissIn}s`}
             testID="update-everything-dismiss"
-            onPress={() => {
-              setRun(null)
-              void AsyncStorage.removeItem(SAVED)
-            }}
+            onPress={dismiss}
           />
         ) : (
           <Row

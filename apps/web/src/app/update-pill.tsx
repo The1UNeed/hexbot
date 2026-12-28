@@ -2,7 +2,8 @@
  * The roster's update pill (T3 Code's sidebar update pill and capsule).
  * Hidden until there is something to do. With a daemon that has Update
  * everything it says "Update" for the daemon and every app at once, then
- * shows the run in place: progress, "Restart in 5s · Later", the result.
+ * shows the run in place: progress, "Restart in 5s · Later", the result,
+ * which goes away by itself after a few seconds unless the run failed.
  * An older daemon keeps the app's own update and "Update daemon".
  */
 
@@ -20,7 +21,7 @@ import { useUpdateRun } from '../stores/update-run'
 import { type DaemonUpdate, useUpdates } from '../stores/updates'
 
 import { ConfirmUpdate, installTarget } from './confirm-update'
-import { UpdateEverythingDialog } from './update-everything'
+import { DismissTimer, UpdateEverythingDialog } from './update-everything'
 
 export interface PillContent {
   action: 'download' | 'install' | 'settings' | null
@@ -157,6 +158,7 @@ export function UpdatePill({ className }: { className?: string }) {
           >
             {busy ? <Spinner size="sm" /> : <CircleArrowUp aria-hidden size={14} />}
             <span className="truncate">{label}</span>
+            <DismissTimer />
           </button>
           <UpdateEverythingDialog onClose={() => setPlanning(false)} open={planning} />
         </>
