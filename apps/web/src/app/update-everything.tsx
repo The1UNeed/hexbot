@@ -113,6 +113,21 @@ export function UpdateEverythingDialog({ onClose, open }: { onClose: () => void;
   )
 }
 
+/** The seconds left before a finished run's result goes away by itself. */
+export function DismissTimer() {
+  const left = useUpdateRun(state => state.dismissIn)
+
+  return left === null ? null : (
+    <span
+      aria-hidden
+      className="shrink-0 text-muted tabular-nums"
+      data-testid="update-dismiss-timer"
+    >
+      {left}s
+    </span>
+  )
+}
+
 /** Settings, Updates: every machine, its version and state, and the one button. */
 export function UpdateEverythingGroup() {
   const plan = useUpdateRun(state => state.plan)
@@ -138,6 +153,7 @@ export function UpdateEverythingGroup() {
           run?.result ? (
             <Button onClick={dismiss} size="sm">
               Dismiss
+              <DismissTimer />
             </Button>
           ) : (
             <Button
