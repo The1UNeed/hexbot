@@ -5,6 +5,8 @@ date: 2026-09-24
 image: /screens/room.webp
 ---
 
+*Update, December 2026: Hexbot now has a [Stable release](/changelog/) for Mac and Linux, and there are no Windows downloads at the moment.*
+
 Hexbot is a desktop app that runs a small crew of AI bots on your own computer. Each bot has a face, a name, a model you pick, and a memory it keeps between conversations. Put a few of them in a room with you and they split the work.
 
 As of today you can download it. There is one catch, and it's in the name. For now Hexbot ships only as nightly builds.

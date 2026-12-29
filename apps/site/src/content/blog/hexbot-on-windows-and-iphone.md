@@ -4,7 +4,7 @@ description: Hexbot now runs on 64-bit Windows as Full, Client, or Headless. Any
 date: 2026-11-11
 ---
 
-*Update: Windows daemons currently have no AppContainer sandbox. In Auto and Manual, local commands, Python code, and file tools refuse to run; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills refuse on Windows daemons in every mode, and Bypass has no sandbox or credential protection. See [Approvals](/docs/approvals/) for the current status.*
+*Update, December 2026: there are no Windows downloads at the moment. [Install](/docs/install/) lists what each release supports. Windows daemons currently have no AppContainer sandbox. In Auto and Manual, local commands, Python code, and file tools refuse to run; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills refuse on Windows daemons in every mode, and Bypass has no sandbox or credential protection. See [Approvals](/docs/approvals/) for the current status.*
 
 Hexbot started on the Mac and Linux. From today it's officially on Windows too, and the iPhone app is open to everyone through TestFlight.
 

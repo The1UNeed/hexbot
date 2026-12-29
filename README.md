@@ -4,8 +4,8 @@
 
 Hexbot is a desktop app and a background daemon. You create **bots**, each
 with its own persona, model, skills, and memory. You talk to a bot in its
-**chat** (one ongoing conversation), or put several bots and people in a
-**room** and let them talk to each other. Everything runs on your machine or
+**chat** (one ongoing conversation), or put several bots in a **room** with
+you and let them talk to each other. Everything runs on your machine or
 a box on your LAN. Phones and laptops pair with it by code, and the optional
 **Hex Connect** service reaches it from anywhere without routing your chat
 through the cloud.
@@ -17,8 +17,8 @@ what you are running.
 
 | Channel | Name | Get it from | For |
 | --- | --- | --- | --- |
-| **Stable** | `Hexbot [alpha]` | [GitHub releases](https://github.com/The1UNeed/hexbot/releases) and, once published, [hexbot.app](https://hexbot.app/download/) | Users. Signed, tested for at least three days and notarized on Mac. Updates itself. Still alpha while the version is `0.x`. |
-| **Nightly** | `Hexbot Nightly` | [hexbot.app](https://hexbot.app/download/) until the first stable release, and [nightly prereleases on GitHub](https://github.com/The1UNeed/hexbot/releases?q=nightly) | Testers who want yesterday's fixes. Installs next to the stable app, updates itself to the next nightly. |
+| **Stable** | `Hexbot [alpha]` | [hexbot.app](https://hexbot.app/download/) and [GitHub releases](https://github.com/The1UNeed/hexbot/releases) | Users. Signed, tested for at least three days and notarized on Mac. Updates itself. Still alpha while the version is `0.x`. |
+| **Nightly** | `Hexbot Nightly` | [Nightly prereleases on GitHub](https://github.com/The1UNeed/hexbot/releases?q=nightly) | Testers who want yesterday's fixes. Installs next to the stable app, updates itself to the next nightly. |
 
 Install with the Hexbot Installer from
 [hexbot.app/download](https://hexbot.app/download/), or from a terminal,
@@ -28,8 +28,7 @@ also over SSH:
 curl -fsSL https://hexbot.app/install.sh | sh
 ```
 
-On Windows, download `hexbot-install-<version>-windows-x86_64.exe` from the
-download page and run it in PowerShell. Windows has no Hexbot Installer yet.
+There is no Windows download yet.
 
 Both offer three options and download only the one you choose:
 
@@ -42,8 +41,8 @@ Both offer three options and download only the one you choose:
 
 Run the installer again to update or repair, change options, or uninstall;
 `~/.hexbot` is kept unless you ask to delete it. Full and Client are also
-direct downloads for macOS (Apple Silicon and Intel), Linux (AppImage and
-deb), and Windows 10 or later, 64-bit (installer .exe).
+direct downloads for macOS (Apple Silicon and Intel) and Linux (AppImage and
+deb).
 [Install](https://hexbot.app/docs/install/) has the details.
 
 **Hexbot for iPhone** is open to everyone on
@@ -75,7 +74,7 @@ The app follows the track it was installed from; switch in Settings, Updates.
   as a live, sandboxed page above its reply.
 - **Faces.** Each bot's face moves with what it does and reacts to what
   happens, with optional sound cues.
-- **Rooms.** Group chats with any number of bots and people. A **main bot**
+- **Rooms.** Group chats with you and any number of bots. A **main bot**
   answers when nobody is @-mentioned; bots can address each other.
 - **Any model.** Bring keys for OpenAI, Anthropic, Google, OpenRouter, local
   servers, and more. Pick a model and a reasoning level per bot.
@@ -203,7 +202,7 @@ secrets it needs.
 
 ## Status
 
-The daemon, pairing, the desktop app on macOS, Linux and Windows, the phone
+The daemon, pairing, the desktop app on macOS and Linux, the phone
 app, chats and memory, Connect, rooms, dreaming and packaging all work. A
 daemon is one person's; rooms with other people will go through Hex Connect.
 See the [download page](https://hexbot.app/download/) for available builds.

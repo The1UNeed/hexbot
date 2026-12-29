@@ -11,7 +11,7 @@ async function labelDownloads() {
     hints = await data?.getHighEntropyValues(['architecture', 'bitness'])
   } catch { /* Use the user agent when hints are unavailable. */ }
   const target = detectTarget({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints, ...hints })
-  const platform = target === 'linux' ? ' for Linux' : target === 'win-x64' ? ' for Windows x64' : target === 'other' ? '' : ' for Mac'
+  const platform = target === 'linux' ? ' for Linux' : target.startsWith('mac') ? ' for Mac' : ''
   for (const label of document.querySelectorAll<HTMLElement>('[data-download-label]')) {
     if (target === 'ios') {
       label.textContent = 'Get Hexbot for iPhone'

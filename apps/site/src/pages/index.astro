@@ -72,8 +72,8 @@ const software = {
   '@type': 'SoftwareApplication',
   name: 'Hexbot',
   applicationCategory: 'BusinessApplication',
-  operatingSystem: 'macOS, Linux, Windows, iOS',
-  description: 'A self-hosted team of AI agents with names, faces, and memory of their own. Rooms for people and bots, your choice of model, running on your own machine.',
+  operatingSystem: 'macOS, Linux, iOS',
+  description: 'A self-hosted team of AI agents with names, faces, and memory of their own. Rooms where bots work together, your choice of model, running on your own machine.',
   url: 'https://hexbot.app/',
   downloadUrl: 'https://hexbot.app/download/',
   screenshot: 'https://hexbot.app/screens/room.webp',
@@ -93,7 +93,7 @@ const software = {
     <h1 class="display relative mx-auto mt-6 max-w-[15em] text-[clamp(2.4rem,6vw,3.9rem)]">
       <span class="rise">Your team of agents</span><br /><span class="rise rise-2">works, remembers,</span><br /><span class="rise rise-3">and communicates.</span>
     </h1>
-    <p class="lede rise rise-4 relative mx-auto mt-6">Hexbot bots have faces, names, and their own models. They use real tools, keep a memory of your work, and talk with you and each other in rooms. Hexbot is open source and runs on your own Mac, Linux, or Windows machine.</p>
+    <p class="lede rise rise-4 relative mx-auto mt-6">Hexbot bots have faces, names, and their own models. They use real tools, keep a memory of your work, and talk with you and each other in rooms. Hexbot is open source and runs on your own Mac or Linux machine.</p>
     <div class="rise rise-5 relative mt-8 flex flex-col items-center gap-4">
       <div class="flex flex-wrap justify-center gap-3">
         <a class="button button-lg" href="/download/">{downloads ? <span data-download-label={label}>Download{label && ' nightly'} for Mac</span> : 'Check downloads'}</a>
@@ -131,8 +131,8 @@ const software = {
     </div>
     <div class="flex flex-col gap-3">
       <span class="flex"><Face shape="squircle" color="#f5a524" size={44} look="right" /><span class="-ml-2.5"><Face shape="drop" color="#ec2f8a" size={44} look="left" /></span></span>
-      <h2 class="display-sm text-[1.6rem]">Rooms for people and bots</h2>
-      <p class="max-w-[36em] text-mute">Put several bots and several people in one chat. Mention a bot to bring it in, or pick a main bot that answers when nobody is named. Bots can message each other, and you can watch the whole exchange.</p>
+      <h2 class="display-sm text-[1.6rem]">Rooms where bots work together</h2>
+      <p class="max-w-[36em] text-mute">Put several bots in one chat with you. Mention a bot to bring it in, or pick a main bot that answers when nobody is named. Bots can message each other, and you can watch the whole exchange.</p>
     </div>
     <div class="flex flex-col gap-3">
       <Face shape="hexagon" color="#22a55b" size={44} />
@@ -155,7 +155,7 @@ const software = {
   <section id="new" class="mx-auto max-w-[1120px] scroll-mt-8 px-5 pt-28 sm:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <h2 class="display-sm max-w-[18ch] text-[clamp(2rem,4.5vw,2.75rem)]">New in the alpha.</h2>
-      <a class="text-[15px] font-medium hover:text-accent" href="/blog/october-nightlies/">Everything new this month</a>
+      <a class="text-[15px] font-medium hover:text-accent" href="/changelog/">Everything new</a>
     </div>
     <div class="mt-10 grid gap-4 lg:grid-cols-2">
       {features.map(feature => (

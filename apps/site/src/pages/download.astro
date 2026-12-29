@@ -58,7 +58,7 @@ const steps = [
   ]],
 ] as const
 ---
-<Base title="Download" description="Download Hexbot packages for Mac, Linux or Windows x64, or get Hexbot for iPhone on TestFlight. In alpha, free and open source.">
+<Base title="Download" description="Download Hexbot for Mac or Linux, or get Hexbot for iPhone on TestFlight. In alpha, free and open source.">
   <section class="mx-auto max-w-[720px] px-5 pt-14 text-center sm:px-8 lg:pt-20">
     <Logo tile size={112} class="mx-auto" />
     <p class="mt-8"><span class="eyebrow"><span class="nightly-dot" aria-hidden="true"></span>Alpha: very early development</span></p>
@@ -107,7 +107,7 @@ const steps = [
   {first && (
     <section class="mx-auto max-w-[720px] px-5 pt-20 sm:px-8">
       <h2 class="display-sm text-center text-[1.75rem]">A few more steps</h2>
-      {steps.filter(([kind]) => kind === 'full' || installers).map(([kind, os, list]) => (
+      {steps.filter(([kind, os]) => (kind === 'full' || installers) && (os !== 'win' || choices.some(build => build.key === 'win-x64'))).map(([kind, os, list]) => (
         <ol class="mt-8 grid gap-3 sm:grid-cols-2" data-for={kind} data-os={os} hidden={kind !== firstFor || os !== firstOs}>
           {list.map((step, i) => (
             <li class="step"><span class="step-number">{i + 1}</span><span>{step}</span></li>
