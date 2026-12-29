@@ -39,7 +39,12 @@ export function AlertFaces({ bots, device }: { bots: Bot[]; device?: string }) {
 
   useEffect(() => {
     // No bots means the list has not loaded: there is always a primary bot.
-    if (device && names) void alerts?.keepFaces(device, names.split(',')).catch(() => undefined)
+    if (!device || !names) return
+    const kept = names.split(',')
+
+    // A bot made again under a deleted one's name needs its face saved again.
+    setSaved(now => Object.fromEntries(Object.entries(now).filter(([key]) => kept.some(bot => key === `${device}/${bot}`))))
+    void alerts?.keepFaces(device, kept).catch(() => undefined)
   }, [device, names])
 
   if (!alerts || !device) return null

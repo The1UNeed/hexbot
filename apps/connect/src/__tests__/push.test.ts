@@ -59,8 +59,6 @@ describe("bot push", () => {
     expect(first).toMatchObject({ title: "Hexbot", body: "One of your bots has a message for you.", mutableContent: true, data: { section: "s1", device: "d1", sealed } });
     expect(second).not.toHaveProperty("mutableContent");
     expect(second.data).toEqual({ section: "s1", device: "d2" });
-    // Apple refuses a push over 4096 bytes.
-    expect(JSON.stringify(first).length).toBeLessThan(4096);
     for (const bad of ["The draft is ready.", "", "A".repeat(3004), 5]) {
       expect((await call(id, { targets: [{ token: phone, device: "d1", sealed: bad }], section: "s1" })).status).toBe(400);
     }

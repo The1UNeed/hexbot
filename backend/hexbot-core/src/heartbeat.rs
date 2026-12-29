@@ -2014,11 +2014,11 @@ mod tests {
             send_push(home.path(), &push, now).await.unwrap();
             let (body, _) = relay.event(PATH).await;
             // Connect sees neither who wrote nor what.
-            let seen = body.to_string();
-            assert!(!seen.contains("Owl") && !seen.contains("draft") && !seen.contains("date"));
             let targets = body["targets"].as_array().unwrap();
             let sealed =
                 |id| targets.iter().find(|t| t["device"] == id).unwrap()["sealed"].as_str();
+            let seen = body.to_string().replace(sealed("first").unwrap(), "");
+            assert!(!seen.contains("Owl") && !seen.contains("draft") && !seen.contains("date"));
             assert_eq!(phone.open(sealed("first").unwrap()), Some(words));
             assert_eq!(sealed("second"), None);
         }
