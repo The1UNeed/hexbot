@@ -372,7 +372,7 @@ describe('a connection that outlives its socket', () => {
     const [request] = second.requests()
     expect(request?.params).toEqual({ text: 'Hello' })
 
-    if (failure === 'throws') {expect(second.sent).toEqual(first.sent)}
+    if (failure === 'throws') {expect(second.requests()).toEqual(first.requests())}
     second.frame({ id: request!.id, result: 'accepted' })
     await expect(pending).resolves.toBe('accepted')
     client.close()
@@ -392,7 +392,7 @@ describe('a connection that outlives its socket', () => {
     expect(sockets).toHaveLength(2)
     client.probe()
     const next = await resumeOn()
-    expect(next.sent).toEqual(first.sent)
+    expect(next.requests()).toEqual(first.requests())
     next.frame({ id: next.requests()[0]!.id, result: true })
     await expect(outcome).resolves.toBe(true)
     client.close()
@@ -420,7 +420,7 @@ describe('a connection that outlives its socket', () => {
     const second = await resumeOn()
     expect(second.param('gz')).toBeNull()
     expect(second.param('resume')).toBe('epoch-1.9')
-    expect(second.sent).toEqual(first.sent)
+    expect(second.requests()).toEqual(first.requests())
     second.frame({ id: second.requests()[0]!.id, result: 'history' })
     await expect(call).resolves.toBe('history')
     client.close()
@@ -436,9 +436,10 @@ describe('a connection that outlives its socket', () => {
       socket.event('message.delta', i)
     }
 
-    expect(socket.sent).toHaveLength(0)
-    await vi.advanceTimersByTimeAsync(8000)
+    // Only the one that timed the round trip as the socket opened.
     expect(socket.sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(socket.sent).toHaveLength(2)
     client.close()
   })
 
@@ -612,7 +613,15 @@ describe('a connection that outlives its socket', () => {
   it('replaces a socket that went silent, and one that does not answer a probe', async () => {
     vi.useFakeTimers()
 
-    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+    // Nothing answers anywhere, so only time can judge the socket.
+    let reachable = false
+
+    const client = makeClient({
+      heartbeatDeadlineMs: 10_000,
+      heartbeatIntervalMs: 4000,
+      reopen: () => (reachable ? Promise.resolve('ws://daemon.test/api/ws?ticket=t1') : Promise.reject(new Error('offline')))
+    })
+
     const first = await connected(client)
 
     await vi.advanceTimersByTimeAsync(8000)
@@ -625,7 +634,8 @@ describe('a connection that outlives its socket', () => {
     await vi.advanceTimersByTimeAsync(4000)
     expect(client.linkState).toBe('down')
 
-    await vi.advanceTimersByTimeAsync(0)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(400)
 
     const second = sockets.at(-1)!
 
@@ -641,8 +651,22 @@ describe('a connection that outlives its socket', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(client.linkState).toBe('up')
 
+    reachable = false
     client.probe(3000)
     await vi.advanceTimersByTimeAsync(3000)
+    expect(client.linkState).toBe('down')
+    client.close()
+  })
+
+  it('replaces a socket whose first missed ping the daemon answers elsewhere', async () => {
+    vi.useFakeTimers()
+
+    const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000 })
+
+    await connected(client)
+    await vi.advanceTimersByTimeAsync(6400)
+    expect(client.linkState).toBe('up')
+    await vi.advanceTimersByTimeAsync(200)
     expect(client.linkState).toBe('down')
     client.close()
   })
@@ -666,6 +690,113 @@ describe('a connection that outlives its socket', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(client.linkState).toBe('down')
     client.close()
+  })
+
+  describe('a call on a socket that went quiet', () => {
+    const pong = (socket: FakeWebSocket) =>
+      socket.frame({ id: JSON.parse(socket.sent.findLast(data => data.includes('gateway.ping'))!).id, result: {} })
+
+    /** A connection that knows its round trip, then hears nothing for a while. */
+    async function quiet(roundTripMs: number, options: Parameters<typeof makeClient>[0] = {}) {
+      vi.useFakeTimers()
+
+      const client = makeClient({ heartbeatDeadlineMs: 10_000, heartbeatIntervalMs: 4000, ...options })
+      const socket = await connected(client)
+
+      await vi.advanceTimersByTimeAsync(roundTripMs)
+      pong(socket)
+      await vi.advanceTimersByTimeAsync(1500)
+
+      return { client, socket }
+    }
+
+    it('replaces a dead one in about a second, with the address that proved it dead', async () => {
+      const { client, socket } = await quiet(4)
+      const sent = client.request('prompt.submit', { text: 'Hello' })
+
+      // The ping goes ahead of the call.
+      expect(socket.sent.slice(-2).map(data => JSON.parse(data).method)).toEqual(['gateway.ping', 'prompt.submit'])
+      await vi.advanceTimersByTimeAsync(990)
+      expect(client.linkState).toBe('up')
+      await vi.advanceTimersByTimeAsync(40)
+      expect(client.linkState).toBe('down')
+
+      const next = await resumeOn()
+
+      expect(addresses).toHaveLength(1)
+      expect(next.requests()).toEqual(socket.requests())
+      next.frame({ id: next.requests()[0]!.id, result: 'sent' })
+      await expect(sent).resolves.toBe('sent')
+      client.close()
+    })
+
+    it('gives a far one the time a lost packet takes', async () => {
+      const { client, socket } = await quiet(300)
+      const answer = client.request('hexbot.info')
+
+      await vi.advanceTimersByTimeAsync(2400)
+      expect(client.linkState).toBe('up')
+      pong(socket)
+      socket.frame({ id: socket.requests()[0]!.id, result: 'late' })
+      await expect(answer).resolves.toBe('late')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(client.linkState).toBe('up')
+      client.close()
+    })
+
+    it('checks a socket that died right after it answered a ping', async () => {
+      const { client, socket } = await quiet(4)
+
+      const pings = () => socket.sent.filter(data => data.includes('gateway.ping')).length
+      const before = pings()
+
+      // The heartbeat's ping is answered; the computer sleeps and wakes.
+      await vi.advanceTimersByTimeAsync(6500)
+      expect(pings()).toBe(before + 1)
+      pong(socket)
+      await vi.advanceTimersByTimeAsync(300)
+      client.probe()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(client.linkState).toBe('down')
+      client.close()
+    })
+
+    it('leaves the socket to the heartbeat while the daemon answers nowhere', async () => {
+      const reopen = vi.fn(() => Promise.reject(new Error('offline')))
+      const { client } = await quiet(4, { reopen })
+
+      client.request('hexbot.info').catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reopen).toHaveBeenCalled()
+      expect(client.linkState).toBe('up')
+      client.close()
+      reopen.mockClear()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reopen).not.toHaveBeenCalled()
+    })
+
+    it('checks once for a burst, and not at all while events arrive or an upload leaves', async () => {
+      const { client, socket } = await quiet(4)
+      const pings = () => socket.sent.filter(data => data.includes('gateway.ping')).length
+      const before = pings()
+
+      client.request('a').catch(() => undefined)
+      client.request('b').catch(() => undefined)
+      expect(pings()).toBe(before + 1)
+      pong(socket)
+      client.request('c').catch(() => undefined)
+      expect(pings()).toBe(before + 1)
+
+      // Its ping would wait behind the upload, and prove nothing.
+      client.request('upload', { data: 'x'.repeat(20_000) }).catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(1500)
+      client.request('d').catch(() => undefined)
+      expect(pings()).toBe(before + 1)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(addresses).toHaveLength(0)
+      expect(client.linkState).toBe('up')
+      client.close()
+    })
   })
 
   it.each(['prompt.submit', 'hexbot.rooms.send'])('gives %s sent near expiry time to reconnect', async method => {

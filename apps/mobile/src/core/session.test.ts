@@ -168,6 +168,19 @@ describe('a phone that changes network', () => {
     expect(links).toEqual([])
     session.stop()
   })
+  it('checks the socket when the phone changes network, but never from the background', async () => {
+    const { session } = start()
+    await connect(session)
+    const pings = () => sockets[0]!.sent.filter(data => data.includes('gateway.ping')).length
+    const before = pings()
+    session.networkChanged()
+    expect(pings()).toBe(before + 1)
+    session.suspend()
+    session.networkChanged()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(sockets).toHaveLength(1)
+    session.stop()
+  })
   it('starts push registration before chat sync, even if loading the chat fails', async () => {
     const { ready, session } = start()
     ready.mockRejectedValueOnce(new Error('history failed'))
@@ -194,9 +207,10 @@ describe('a phone that changes network', () => {
     await vi.waitFor(() => expect(links).toEqual(['down', 'up']))
     expect(watchPush).toHaveBeenCalledTimes(2)
     expect(ready).toHaveBeenCalledOnce()
-    expect(second.sent).toEqual(first.sent)
+    const calls = (socket: FakeWebSocket) => socket.sent.filter(data => !data.includes('gateway.ping'))
+    expect(calls(second)).toEqual(calls(first))
     second.dispatchEvent(new MessageEvent('message', {
-      data: JSON.stringify({ id: JSON.parse(first.sent[0]!).id, result: 'sent' })
+      data: JSON.stringify({ id: JSON.parse(calls(first)[0]!).id, result: 'sent' })
     }))
     await expect(call).resolves.toBe('sent')
     await session.connect()

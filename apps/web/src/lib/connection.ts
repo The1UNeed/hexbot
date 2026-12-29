@@ -23,6 +23,7 @@ import {
   DeviceAuthError,
   DeviceProofError,
   DeviceRoutes,
+  firstAnswer,
   isDeviceProofCode,
   type PairingReply,
   readDeviceProofError,
@@ -102,8 +103,8 @@ function onThisComputer(origin: string): boolean {
 
 /**
  * How long each try at a ticket for a replacement socket may take. The first
- * is short: on a link that works a ticket takes a round trip or two, and a
- * request that sits on a dead connection never fails by itself.
+ * is short: on a link that works a ticket takes a round trip or two, and
+ * `firstAnswer` gets past the dead connections a request may be given.
  */
 const REOPEN_TIMEOUTS_MS = [2_500, 4_000, 8_000]
 
@@ -208,25 +209,6 @@ export async function probeDaemon(origin: string, deps: ConnectionDeps = {}): Pr
   }
 }
 
-/** The first address to arrive; if none does, the first reason why. */
-function firstTicket(tries: Promise<string>[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let failed = 0
-    let reason: unknown
-
-    for (const attempt of tries) {
-      attempt.then(resolve, error => {
-        reason ??= error
-        failed += 1
-
-        if (failed === tries.length) {
-          reject(reason)
-        }
-      })
-    }
-  })
-}
-
 function withDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -327,8 +309,12 @@ export async function resolveWsUrl(
   const saved = targetOrigin(target)
   const bearer = await bearerToken(target, deps)
 
-  const mint = (address: string) =>
-    mintTicket(address, bearer, target.kind === 'remote', deps, timeoutMs)
+  const mint = (address: string) => {
+    const ask = (limitMs = timeoutMs) =>
+      mintTicket(address, bearer, target.kind === 'remote', deps, limitMs)
+
+    return retry || timeoutMs !== undefined ? firstAnswer(ask) : ask()
+  }
 
   const { origin, ticket } =
     routes && target.kind === 'remote' && bearer
@@ -728,15 +714,7 @@ export class ConnectionSupervisor {
     const timeoutMs = REOPEN_TIMEOUTS_MS[attempt - 1] ?? 10_000
 
     try {
-      // What killed the socket often killed the idle connections a request
-      // would reuse. After a first try that went nowhere, two go out at
-      // once: they cannot both be given the same dead connection, and a
-      // ticket nobody uses expires by itself.
-      return await firstTicket(
-        Array.from({ length: attempt === 1 || this.routes.hasAlternatives ? 1 : 2 }, () =>
-          resolveWsUrl(target, this.deps, timeoutMs, this.routes, attempt > 1)
-        )
-      )
+      return await resolveWsUrl(target, this.deps, timeoutMs, this.routes, attempt > 1)
     } catch (error) {
       if (error instanceof UnauthorizedError || error instanceof DeviceProofError) {
         return null
@@ -943,6 +921,7 @@ export function getSupervisor(): ConnectionSupervisor {
 
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => created.nudge())
+      getBridge()?.onWake?.(() => created.nudge())
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           created.nudge()

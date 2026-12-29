@@ -414,7 +414,11 @@ the same on both apps.
   WebSocket at `/api/ws`, extended by `hexbot.*` methods. A request carries
   a key and runs once however often it is sent. Events have a position, and
   a new socket resumes from the last one seen. A phone can do the same after
-  a brief sleep. The client tries for 30 seconds and gives the first new
+  a brief sleep. A socket can die without closing, so the client checks one
+  that has gone quiet when it sends, and when the computer wakes or the
+  network changes. It replaces the socket only if the daemon answers a new
+  request while the socket stays silent, and never waits for an address that
+  does not answer. The client tries for 30 seconds and gives the first new
   send during a drop a fresh 30 seconds. Retrying an unconfirmed message
   keeps its ID in both chats and rooms. A second draft stays separate
   until the first send is confirmed or discarded.
