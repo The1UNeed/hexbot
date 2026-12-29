@@ -48,6 +48,26 @@ describe("bot push", () => {
     send.mockRestore();
   });
 
+  it("relays a sealed alert it cannot read, only to the phone it is for", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ data: [{ status: "ok" }, { status: "ok" }] })));
+    const id = store.daemons[0].id;
+    const sealed = `${"Ab+/".repeat(528)}`;
+    const targets = [{ token: phone, device: "d1", sealed }, { token: "ExpoPushToken[old]", device: "d2" }];
+    expect((await call(id, { targets, section: "s1" })).status).toBe(200);
+    const [first, second] = JSON.parse(String(send.mock.calls[0][1]?.body));
+    // Connect's words stay, for a phone that cannot open it.
+    expect(first).toMatchObject({ title: "Hexbot", body: "One of your bots has a message for you.", mutableContent: true, data: { section: "s1", device: "d1", sealed } });
+    expect(second).not.toHaveProperty("mutableContent");
+    expect(second.data).toEqual({ section: "s1", device: "d2" });
+    // Apple refuses a push over 4096 bytes.
+    expect(JSON.stringify(first).length).toBeLessThan(4096);
+    for (const bad of ["The draft is ready.", "", "A".repeat(3004), 5]) {
+      expect((await call(id, { targets: [{ token: phone, device: "d1", sealed: bad }], section: "s1" })).status).toBe(400);
+    }
+    expect(send).toHaveBeenCalledOnce();
+    send.mockRestore();
+  });
+
   it("opens a room the same way, with the same words, and never a section and a room at once", async () => {
     const send = vi.fn(async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "r1" }] })));
     await sendBotPush({ targets: [{ token: phone, device: "d1" }], room: "garden", badge: 2 }, send as typeof fetch);

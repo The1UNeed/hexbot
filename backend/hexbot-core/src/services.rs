@@ -572,7 +572,8 @@ pub struct PushResult {
 /// Asks Hex Connect to wake the owner's phones about a heartbeat message, an
 /// unread reply or a bot waiting on them. `targets` are
 /// `{token, device}`; the push carries only the section or room and the device
-/// id to open it from, never the message: chat stays off Connect. Without
+/// id to open it from. The bot's name and message go sealed for that phone
+/// (`push_seal.rs`), so chat stays unreadable to Connect. Without
 /// either it is silent and only sets the number on the app's icon. A successful
 /// HTTP response may still report failed phones alongside accepted tickets.
 pub async fn push(
@@ -594,25 +595,32 @@ pub async fn push(
         None => {}
     }
     let path = format!("/api/daemons/{}/push", config.daemon_id);
-    let reply = match daemon_request(home, &config, Method::POST, &path, Some(body.clone())).await {
-        // A Connect deployment predating sounds rejects the new fields before sending.
-        Err(error)
-            if targets.iter().any(|t| t.get("sound").is_some())
-                && error
-                    .data
-                    .as_ref()
-                    .is_some_and(|d| d["status"] == 400 && d["error"] == "invalid_request") =>
-        {
-            body["targets"] = Value::Array(
-                targets
-                    .iter()
-                    .map(|t| json!({"token":t["token"], "device":t["device"]}))
-                    .collect(),
-            );
-            daemon_request(home, &config, Method::POST, &path, Some(body)).await?
+    let mut reply = daemon_request(home, &config, Method::POST, &path, Some(body.clone())).await;
+    // A Connect deployment predating a field rejects it before sending. Leave
+    // out the newest first.
+    for fields in [&["sealed"][..], &["sound", "notice"]] {
+        let refused = reply.as_ref().is_err_and(|error| {
+            error
+                .data
+                .as_ref()
+                .is_some_and(|d| d["status"] == 400 && d["error"] == "invalid_request")
+        });
+        if !refused {
+            break;
         }
-        other => other?,
-    };
+        let mut dropped = false;
+        for target in body["targets"].as_array_mut().into_iter().flatten() {
+            for field in fields {
+                dropped |= target
+                    .as_object_mut()
+                    .is_some_and(|t| t.remove(*field).is_some());
+            }
+        }
+        if dropped {
+            reply = daemon_request(home, &config, Method::POST, &path, Some(body.clone())).await;
+        }
+    }
+    let reply = reply?;
     serde_json::from_value(reply)
         .map_err(|_| Error::new(5241, "Hex Connect returned an invalid push result"))
 }

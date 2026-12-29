@@ -44,6 +44,7 @@ const config: ExpoConfig = {
     'expo-font',
     'expo-web-browser',
     './plugins/notification-sounds.cjs',
+    './plugins/notification-extension.cjs',
     [
       'expo-image-picker',
       {

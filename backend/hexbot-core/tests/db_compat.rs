@@ -114,6 +114,7 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
                 "push_sounds",
                 "hostname",
                 "os",
+                "push_key",
             ],
             "sections" => &["peer_bot", "purpose"],
             "bot_messages" => &["source_section"],
@@ -186,6 +187,7 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
                 Some("'message'".into()),
                 0,
             ),
+            text("text", false),
         ],
     ));
     expected.push((

@@ -28,6 +28,7 @@ import * as WebBrowser from 'expo-web-browser'
 import * as Crypto from 'expo-crypto'
 import { openAppLink } from '../web/src/lib/app-link'
 import { composerTools } from '../web/src/lib/composer-tools'
+import { AlertFaces } from './src/AlertFaces'
 import type { PendingApproval, SkillInfo } from './src/core/types'
 import { avatarSrc } from './src/core/avatar'
 import { offersComputer } from './src/core/computer'
@@ -3096,6 +3097,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             />
           ) : null}
           <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
+          <AlertFaces bots={mobile.bots} device={mobile.active?.deviceId} />
           <View
             accessibilityElementsHidden={!!connection}
             importantForAccessibility={connection ? 'no-hide-descendants' : 'auto'}

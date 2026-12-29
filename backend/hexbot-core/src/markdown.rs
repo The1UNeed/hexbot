@@ -33,7 +33,6 @@ pub(crate) enum Block {
 }
 
 /// The plain text of some runs.
-#[cfg(test)]
 pub(crate) fn plain(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }

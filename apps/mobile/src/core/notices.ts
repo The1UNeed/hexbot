@@ -1,7 +1,7 @@
 /**
  * What pops up while the app is open: a bot's reply or heartbeat message in
  * its chat, or a message in a room, unless that conversation is on screen.
- * The daemon's push, which names no bot and holds no message, waits a few
+ * The daemon's push, which only this phone can read, waits a few
  * seconds for a reply nobody saw (heartbeat.rs); with the app open this shows
  * at once, from the event itself, with the bot's name and its words, which
  * never leave the phone. The push that follows for the same chat stays quiet.
@@ -16,6 +16,8 @@ import type { Bot, Room, RoomEvent } from './types'
 export interface Notice {
   kind?: SoundKind
   id?: string
+  /** The handle of the bot it is from. */
+  bot?: string
   title: string
   body: string
   /** The bot chat or room a tap opens. */
@@ -78,6 +80,7 @@ export function noticeFor(
     const destination = room || section
     if (!destination || destination === context.open) return null
     const target = {
+      bot: bot.name,
       ...(typeof p.notice_id === 'string' && { id: p.notice_id }),
       ...(room ? { room } : { section: destination })
     }
@@ -134,6 +137,7 @@ export function noticeFor(
   if (kind === 'none' && e.kind === 'turn.failed') return null
   const name = bot.display_name || bot.name
   const notice: Notice = {
+    bot: bot.name,
     id: `room-${e.seq}`,
     kind: kind === 'none' ? 'message' : kind,
     title: kind === 'stopped' ? `${name} stopped in ${room.name}` : `${name} in ${room.name}`,

@@ -7,7 +7,10 @@ export const pushTokenPattern = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]{1,160}\]$/
 /** Daemon-side ids: a section, a room, or the phone's paired device. */
 export const daemonIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
-export interface PushTarget { token: string; device: string; sound?: string; notice?: string }
+/** An alert only that phone can open: the daemon pads each to one size (push_seal.rs), 2112 characters. */
+export const sealedPattern = /^[A-Za-z0-9+/]{64,2998}={0,2}$/;
+
+export interface PushTarget { token: string; device: string; sound?: string; notice?: string; sealed?: string }
 /** `tickets` pairs Expo's receipt ids with tokens, for the daemon to ask about later. */
 export interface PushResult { gone: string[]; failed: number; tickets: { id: string; token: string }[] }
 export const EXPO_RECEIPTS_URL = "https://exp.host/--/api/v2/push/getReceipts";
@@ -16,10 +19,11 @@ export const RECEIPTS_MAX = 300;
 
 /**
  * Wakes the owner's phones about a bot's heartbeat message, an unread reply or a bot waiting on them, or silently
- * sets the number on the app's icon. The words are Connect's own: a
+ * sets the number on the app's icon. The words Connect can read are its own: a
  * daemon chooses only which section or room to open, which saved daemon (by the
- * phone's device id) to open it on, a bundled sound, an opaque notice id and the unread count on the app's icon, so it can neither put chat on Connect nor
- * send its own text through Connect's Expo account. Returns the tokens Expo no
+ * phone's device id) to open it on, a bundled sound, an opaque notice id and the unread count on the app's icon. The bot's name and
+ * message come `sealed` for that phone, whose app opens them before the alert shows; Connect has no key, and a phone
+ * that cannot open them shows Connect's words. Returns the tokens Expo no
  * longer knows, for the daemon to forget, and how many others failed.
  */
 export async function sendBotPush(input: { targets: PushTarget[]; section?: string; room?: string; badge?: number }, send: typeof fetch = fetch): Promise<PushResult> {
@@ -31,7 +35,9 @@ export async function sendBotPush(input: { targets: PushTarget[]; section?: stri
     ? { to: target.token, badge: input.badge ?? 0 }
     : {
         to: target.token, title: "Hexbot", body: "One of your bots has a message for you.",
-        data: { ...opens, device: target.device, notice: target.notice },
+        data: { ...opens, device: target.device, notice: target.notice, sealed: target.sealed },
+        // Lets the iPhone app's extension replace the words with the sealed ones.
+        ...(target.sealed !== undefined && { mutableContent: true }),
         // Android takes its sound from the channel. iOS takes the bundled filename.
         sound: target.sound?.endsWith("_0") ? null : target.sound ? target.sound + ".wav" : "default",
         channelId: target.sound ?? "checkins", priority: "high",

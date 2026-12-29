@@ -18,7 +18,7 @@ const sections: [string, string][] = [
   ['contact', 'Contact'],
 ]
 ---
-<Legal title="Privacy Policy" description="What hexbot.app, Hex Connect, and the app collect, and what they never see." lede="Hexbot is built so that your data stays on your hardware. This policy explains the small amount that this website, Hex Connect, and the Hexbot apps handle, and the much larger amount they never see." effective="25 September 2026" updated="31 October 2026" sections={sections}>
+<Legal title="Privacy Policy" description="What hexbot.app, Hex Connect, and the app collect, and what they never see." lede="Hexbot is built so that your data stays on your hardware. This policy explains the small amount that this website, Hex Connect, and the Hexbot apps handle, and the much larger amount they never see." effective="25 September 2026" updated="30 December 2026" sections={sections}>
   <section id="overview">
     <h2>The short version</h2>
     <ul>
@@ -80,7 +80,7 @@ const sections: [string, string][] = [
       <dt>Crash reports</dt>
       <dd>Off by default. If you turn on Settings, Privacy, "Send crash reports" in the desktop app, Electron uploads a crash report, which can include the app's memory at that moment, when the desktop process crashes.</dd>
       <dt>Phone notifications</dt>
-      <dd>If you allow notifications on a phone, the app gives the daemon you pair with a push token from Expo. When a bot's heartbeat posts a message in a chat, the daemon asks Connect to send a notification; Connect passes the token, the chat's ID, and the fixed text "One of your bots has a message for you" to Expo, which delivers it through Apple or Google. Connect does not store the token. Message text never leaves your daemon this way. Turn notifications off in your phone's settings, or remove the device from the daemon, to stop them.</dd>
+      <dd>If you allow notifications on a phone, the app gives the daemon you pair with a push token from Expo. When a bot has a message for you, the daemon asks Connect to send a notification; Connect passes the token, the chat's ID, and the fixed text "One of your bots has a message for you" to Expo, which delivers it through Apple or Google. For an iPhone, the daemon adds the bot's name and the start of its message, encrypted with a key only that phone can open, so the phone can show them; Connect, Expo, and Apple cannot read them. Connect does not store the token or the encrypted text. Turn notifications off in your phone's settings, or remove the device from the daemon, to stop them.</dd>
       <dt>Updates and app stores</dt>
       <dd>Update checks fetch a small manifest from updates.hexbot.app and send nothing about you. If you install the phone app from the App Store, TestFlight, or Google Play, Apple or Google handle the download and any crash reports or feedback you choose to share with us there, under their own privacy policies.</dd>
     </dl>
@@ -94,7 +94,7 @@ const sections: [string, string][] = [
       <li><strong>Neon</strong> (database): the Connect records described above.</li>
       <li><strong>Vercel</strong> (hosting): request logs for this website and Connect.</li>
       <li><strong>PostHog</strong> (analytics): the website and Connect analytics and the anonymous app and daemon usage data described above, only with your consent.</li>
-      <li><strong>Expo</strong> (phone notifications): push tokens, chat IDs, and the fixed notification text, to deliver notifications.</li>
+      <li><strong>Expo</strong> (phone notifications): push tokens, chat IDs, the fixed notification text, and encrypted text they cannot read, to deliver notifications.</li>
       <li><strong>Apple</strong> and <strong>Google</strong> (app stores and notification delivery): delivering notifications to your phone, and app downloads, crash reports, and feedback you choose to send through their stores.</li>
       <li><strong>Youform</strong> (contact form): what you send us through the form.</li>
       <li><strong>GitHub</strong> (source code and downloads): standard access logs when you visit our repository or download a release from it.</li>

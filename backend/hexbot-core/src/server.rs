@@ -3147,11 +3147,17 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     } else {
         None
     };
+    // A phone that can open sealed alerts sends the key to seal them for.
+    let key = match &p["key"] {
+        Value::Null => None,
+        Value::String(key) if crate::push_seal::valid_key(key) => token.map(|_| key),
+        _ => return Err(Error::new(4202, "invalid push key")),
+    };
     let mut conn = db::open(home)?;
     let tx = conn.transaction()?;
     let changed = tx.execute(
-        "UPDATE devices SET push_token=?,push_platform=?,push_sounds=? WHERE id=? AND owner_id=? AND revoked_at IS NULL",
-        rusqlite::params![token, token.and(platform), sounds, device, owner],
+        "UPDATE devices SET push_token=?,push_platform=?,push_sounds=?,push_key=? WHERE id=? AND owner_id=? AND revoked_at IS NULL",
+        rusqlite::params![token, token.and(platform), sounds, key, device, owner],
     )?;
     if changed == 0 {
         return Err(Error::new(4302, "this connection has no paired device"));
@@ -3160,7 +3166,7 @@ fn set_push(home: &std::path::Path, owner: &str, device: &str, p: &Value) -> Res
     // the phone gets each push once.
     if let Some(token) = token {
         tx.execute(
-            "UPDATE devices SET push_token=NULL,push_platform=NULL,push_sounds=NULL WHERE push_token=? AND id<>?",
+            "UPDATE devices SET push_token=NULL,push_platform=NULL,push_sounds=NULL,push_key=NULL WHERE push_token=? AND id<>?",
             rusqlite::params![token, device],
         )?;
     }

@@ -1250,7 +1250,8 @@ impl Runtime {
             if let Some(request) = payload["request_id"].as_str() {
                 match kind {
                     "approval.request" | "clarify.request" => {
-                        heartbeat::push_card_later(&self.home, &s.stored, request);
+                        let asks = heartbeat::card_words(kind, &payload);
+                        heartbeat::push_card_later(&self.home, &s.bot, &s.stored, request, asks);
                         payload["notice_id"] = json!(heartbeat::card_id(request));
                     }
                     "approval.resolved" | "approval.expire" | "clarify.resolved"
@@ -3202,7 +3203,9 @@ impl Runtime {
                     drop(state);
                     if !closed {
                         let now = common::now();
-                        if let Err(stamp) = runtime.mark_done(&s, now, Some("stopped")) {
+                        if let Err(stamp) =
+                            runtime.mark_done(&s, now, Some(("stopped", &error.message)))
+                        {
                             eprintln!(
                                 "Failed turn in {} not marked done: {}",
                                 s.stored, stamp.message
@@ -4881,7 +4884,8 @@ impl Runtime {
     /// until someone sees it. Called before the turn's `message.complete`,
     /// because an app with the chat on screen marks it read at once and a
     /// later stamp would undo that.
-    fn mark_done(&self, s: &Live, now: f64, notification: Option<&str>) -> Result<()> {
+    /// `notification` is the alert it makes, if any: its kind and the words it is about.
+    fn mark_done(&self, s: &Live, now: f64, notification: Option<(&str, &str)>) -> Result<()> {
         let mut conn = db::open(&self.home)?;
         let tx = conn.transaction()?;
         tx.execute(
@@ -4890,7 +4894,7 @@ impl Runtime {
         )?;
         crate::catalog::stamp_chat_activity(&tx, &s.stored, now)?;
         let queued = match notification {
-            Some(kind) => heartbeat::queue_reply(&tx, &s.stored, now, kind)?,
+            Some((kind, text)) => heartbeat::queue_reply(&tx, &s.stored, now, kind, text)?,
             None => false,
         };
         tx.commit()?;
@@ -7521,7 +7525,8 @@ impl Runtime {
         } else {
             "message"
         };
-        let stamped = self.mark_done(s, now, (!interrupted).then_some(notification));
+        let said = error.as_deref().unwrap_or(text.as_str());
+        let stamped = self.mark_done(s, now, (!interrupted).then_some((notification, said)));
         // A reply in a bot's own chat notifies every app, whichever chat it shows.
         let chat = db::open(&self.home)
             .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
@@ -9235,7 +9240,9 @@ fn pump(
                 runtime.expired(&s, pending);
                 if busy {
                     let now = common::now();
-                    if let Err(stamp) = runtime.mark_done(&s, now, Some("stopped")) {
+                    if let Err(stamp) =
+                        runtime.mark_done(&s, now, Some(("stopped", &error.message)))
+                    {
                         eprintln!(
                             "Failed turn in {} not marked done: {}",
                             s.stored, stamp.message

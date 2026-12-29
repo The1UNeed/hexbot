@@ -70,6 +70,8 @@ If you’re chatting with one bot and another replies, you get an alert. Only th
 
 In **Settings → Notifications**, send a test, see which phones receive alerts, or turn off **Notify me** for a bot across all devices. A browser needs permission and a secure connection such as Hex Connect or localhost.
 
+On iPhone, each bot's alerts show its name, face and message, and stack separately, even when Hexbot is closed. Your daemon encrypts them for your phone, so Hex Connect can't read them. To hide messages on the lock screen, open the iPhone's **Settings → Apps → Hexbot → Notifications → Show Previews**. On Android, an alert shows the bot and message while Hexbot is open, and only that a bot has a message while it's closed.
+
 ### Choose your sounds
 
 Open **Settings → Notifications** on each device. Pick an event, choose a sound to hear it, then select **Save**. Each event has 20 sounds. **Silent** keeps the alert on screen without playing a sound.

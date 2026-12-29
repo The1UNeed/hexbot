@@ -102,6 +102,7 @@ vi.mock('../ui', () => ({
   Button: () => null, Field: () => null, Form: () => null,
   Group: () => null, Row: () => null, mono: 'monospace'
 }))
+vi.mock('../AlertFaces', () => ({ AlertFaces: () => null }))
 vi.mock('../Management', () => ({ Management: () => null }))
 vi.mock('../MarkdownText', () => ({ MarkdownText: () => null }))
 vi.mock('../VisualFrame', () => ({ VisualFrame: () => null }))

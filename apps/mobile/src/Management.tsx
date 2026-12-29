@@ -2959,7 +2959,7 @@ export function Management({
           </Group>
           <NotificationSounds />
           <Group
-            footer="Hex Connect alerts these phones about unread messages and unanswered requests. The bot’s name and message stay private."
+            footer="Hex Connect alerts these phones about unread messages and unanswered requests. It cannot read the bot’s name or message."
             title="Phones"
           >
             {rows.length ? (

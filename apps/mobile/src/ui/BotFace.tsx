@@ -1,6 +1,6 @@
 import { forwardRef, type Ref, useEffect, useId, useRef } from 'react'
 import { AccessibilityInfo, Animated, Easing, Image, StyleSheet, View } from 'react-native'
-import Svg, { Circle, Defs, Ellipse, type EllipseProps, G, LinearGradient, Path, Stop } from 'react-native-svg'
+import Svg, { Circle, Defs, Ellipse, type EllipseProps, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg'
 
 import {
   ballTransform,
@@ -76,14 +76,17 @@ function useStatusColor(status?: BotStatus) {
 
 /**
  * The bare drawing: a shape in a colour with two capsule eyes on its ball.
- * `drawing` reaches the picture itself, to save it as a PNG.
+ * `drawing` reaches the picture itself, to save it as a PNG. With a
+ * `background` it fills the square and keeps clear of a round crop.
  */
 export function FaceDrawing({
+  background,
   drawing,
   mood = 'idle',
   size,
   style
 }: {
+  background?: string
   drawing?: Ref<Svg>
   mood?: FaceMood
   size: number
@@ -93,6 +96,7 @@ export function FaceDrawing({
 
   return (
     <FaceSvg
+      background={background}
       color={color.value}
       drawing={drawing}
       eyes={eyes}
@@ -124,6 +128,7 @@ export function HexbotMark({ size }: { size: number }) {
 }
 
 function FaceSvg({
+  background,
   color,
   drawing,
   eyes,
@@ -131,6 +136,7 @@ function FaceSvg({
   shape,
   size
 }: {
+  background?: string
   color: string
   drawing?: Ref<Svg>
   eyes: string
@@ -138,8 +144,8 @@ function FaceSvg({
   shape: ReturnType<typeof resolveFace>['shape']
   size: number
 }) {
-  return (
-    <Svg height={size} ref={drawing} viewBox="0 0 100 100" width={size}>
+  const face = (
+    <>
       <Path d={shape.path} fill={color} />
       <G transform={ballTransform(shape.ball)}>
         <G transform={facePose(mood)}>
@@ -148,6 +154,19 @@ function FaceSvg({
           ))}
         </G>
       </G>
+    </>
+  )
+
+  return (
+    <Svg height={size} ref={drawing} viewBox="0 0 100 100" width={size}>
+      {background ? (
+        <>
+          <Rect fill={background} height={100} width={100} />
+          <G transform="translate(14 14) scale(0.72)">{face}</G>
+        </>
+      ) : (
+        face
+      )}
     </Svg>
   )
 }

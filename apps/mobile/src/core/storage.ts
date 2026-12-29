@@ -4,6 +4,7 @@ import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { ChatFile } from '../../../web/src/lib/recent-files'
+import { alerts } from './alerts'
 import type { ComputerQuality, SavedDaemon } from './types'
 const memory = new Map<string, string>()
 // The browser preview never writes credentials to localStorage.
@@ -41,9 +42,14 @@ export async function loadDaemons(): Promise<SavedDaemon[]> {
   )
 }
 export const loadToken = (id: string) => secret.get(`hexbot.device.${id}`)
+/** The faces its bots' alerts show go with a pairing (AlertFaces.tsx). */
+const dropFaces = (daemon?: SavedDaemon) =>
+  daemon && alerts?.keepFaces(daemon.deviceId, []).catch(() => undefined)
 export async function saveDaemon(daemon: SavedDaemon, token: string): Promise<void> {
   await secret.set(`hexbot.device.${daemon.id}`, token)
   const list = await loadDaemons()
+  const before = list.find(d => d.id === daemon.id)
+  if (before?.deviceId !== daemon.deviceId) await dropFaces(before)
   await AsyncStorage.setItem(
     'hexbot.daemons',
     JSON.stringify([...list.filter(d => d.id !== daemon.id), daemon])
@@ -52,10 +58,9 @@ export async function saveDaemon(daemon: SavedDaemon, token: string): Promise<vo
 }
 export async function forgetDaemon(id: string): Promise<void> {
   await secret.delete(`hexbot.device.${id}`)
-  await AsyncStorage.setItem(
-    'hexbot.daemons',
-    JSON.stringify((await loadDaemons()).filter(d => d.id !== id))
-  )
+  const list = await loadDaemons()
+  await dropFaces(list.find(d => d.id === id))
+  await AsyncStorage.setItem('hexbot.daemons', JSON.stringify(list.filter(d => d.id !== id)))
   if ((await AsyncStorage.getItem('hexbot.active')) === id)
     await AsyncStorage.removeItem('hexbot.active')
 }

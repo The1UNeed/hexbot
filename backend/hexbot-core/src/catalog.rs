@@ -1516,6 +1516,18 @@ fn set_avatar(home: &Path, name: &str, value: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// What people call a bot: its own name, or one made from its handle.
+pub(crate) fn shown_name(conn: &rusqlite::Connection, name: &str) -> Result<String> {
+    let set: Option<String> = conn
+        .query_row("SELECT display_name FROM bots WHERE name=?", [name], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    Ok(set
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_name(name)))
+}
 fn display_name(name: &str) -> String {
     name.split(['-', '_'])
         .map(|s| {
@@ -3680,7 +3692,9 @@ mod parity_tests {
             [],
         )
         .unwrap();
-        assert!(crate::dreaming::heartbeat::queue_reply(&conn, "first", 1., "message").unwrap());
+        assert!(
+            crate::dreaming::heartbeat::queue_reply(&conn, "first", 1., "message", "").unwrap()
+        );
         let pending = || {
             !rows(
                 &conn,

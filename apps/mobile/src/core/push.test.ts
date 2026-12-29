@@ -14,7 +14,13 @@ const mock = vi.hoisted(() => ({
   openSettings: vi.fn(),
   token: vi.fn(),
   channel: vi.fn(),
-  badge: vi.fn()
+  badge: vi.fn(),
+  alerts: null as null | Record<string, ReturnType<typeof vi.fn>>
+}))
+vi.mock('./alerts', () => ({
+  get alerts() {
+    return mock.alerts
+  }
 }))
 vi.mock('./storage', () => ({ loadDaemons: mock.daemons, loadToken: async (id: string) => id }))
 vi.mock('./transport', () => ({ openGateway: mock.gateway, RevokedError: class extends Error {} }))
@@ -61,6 +67,7 @@ import {
 
 beforeEach(() => {
   resetNoticesForTests()
+  mock.alerts = null
   mock.os = 'ios'
   mock.projectId = 'project-1'
   mock.status = 'granted'
@@ -186,6 +193,29 @@ describe('notices while the app is open', () => {
     mock.projectId = undefined
     await presentNotice({ title: 'Owl', body: 'Done.', section: 's1' }, null)
     expect(mock.schedule).not.toHaveBeenCalled()
+  })
+  it('gives an iPhone each bot’s own alert, and the daemon the key to seal pushes for it', async () => {
+    mock.alerts = { publicKey: vi.fn(async () => 'key'), present: vi.fn(async () => undefined) }
+    const rpc = vi.fn().mockResolvedValue({ ok: true })
+    await registerPush(rpc, 'device-key')
+    expect(rpc).toHaveBeenCalledWith('hexbot.devices.set_push', expect.objectContaining({ key: 'key' }))
+    await presentNotice({ bot: 'owl', title: 'Owl in Plans', body: 'Done.', room: 'r1' }, 'd1')
+    expect(mock.alerts.present).toHaveBeenCalledWith({
+      bot: 'owl',
+      title: 'Owl in Plans',
+      body: 'Done.',
+      sound: 'hex_message_6.wav',
+      conversation: 'r1',
+      device: 'd1',
+      data: { room: 'r1', device: 'd1', local: true }
+    })
+    expect(mock.schedule).not.toHaveBeenCalled()
+  })
+  it('still registers when the phone cannot make a key', async () => {
+    mock.alerts = { publicKey: vi.fn().mockRejectedValue(new Error('locked')) }
+    const rpc = vi.fn().mockResolvedValue({ ok: true })
+    await registerPush(rpc, 'device-locked')
+    expect(rpc.mock.calls[0]![1]).not.toHaveProperty('key')
   })
   it('puts the unread count on the icon', () => {
     mock.badge.mockReset().mockResolvedValue(true)

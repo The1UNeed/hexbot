@@ -8,7 +8,7 @@
 //! reaches the chat's context with the user's next message there. A checklist
 //! with nothing on it skips the run without calling the model.
 use super::*;
-use crate::services::Opens;
+use crate::{push_seal::Alert, services::Opens};
 
 /// The checklist, beside SOUL.md in the bot's profile.
 pub(crate) const FILE: &str = "HEARTBEAT.md";
@@ -319,8 +319,8 @@ fn post(
         params![id, owner, bot, section, run, message, now],
     )?;
     tx.execute(
-        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification) VALUES (?,?,?,?,?)",
-        params![section, id, now, now + REPLY_PUSH_DELAY.as_secs_f64(), notification],
+        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification,text) VALUES (?,?,?,?,?,?)",
+        params![section, id, now, now + REPLY_PUSH_DELAY.as_secs_f64(), notification, crate::push_seal::preview(message)],
     )?;
     if let Some(run) = run {
         tx.execute(
@@ -401,8 +401,8 @@ impl Push {
     }
 }
 
-/// Phones get a push with no message text: Connect relays it, and chat never
-/// passes through Connect. The bot's Notify me switch silences it, as it does
+/// Phones get a push whose words only they can read (`push_seal.rs`): Connect
+/// relays it. The bot's Notify me switch silences it, as it does
 /// the app's notifications; the message still lands in the chat.
 fn push_later(home: &Path, push: Push, delay: Duration) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -460,51 +460,69 @@ async fn send_push(home: &Path, push: &Push, now: f64) -> Result<Vec<Value>> {
     let (created, owner, targets, badge, opens) = {
         let conn = db::open(home)?;
         let (table, key, conversation, id) = push.key();
-        let claimed: Option<(f64, Option<String>, String)> = conn
+        // A room's words are in its event.
+        let text = match push {
+            Push::Chat(..) => "text",
+            Push::Room(..) => "NULL",
+        };
+        type Claimed = (f64, Option<String>, String, Option<String>);
+        let claimed: Option<Claimed> = conn
             .query_row(
                 &format!(
                     "UPDATE {table} SET due_at=?3+MIN(?4,MAX(60,?3-created_at))
              WHERE {key} AND due_at<=?3 AND created_at>?5
-             RETURNING created_at,pending_devices,notification"
+             RETURNING created_at,pending_devices,notification,{text}"
                 ),
                 params![conversation, id, now, PUSH_RETRY_MAX, now - PUSH_GRACE],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((created, pending, notification)) = claimed else {
+        let Some((created, pending, notification, text)) = claimed else {
             return Ok(vec![]);
         };
-        let (owner, opens, notice) = match push {
+        let (owner, opens, notice, alert) = match push {
             Push::Chat(section, message) => {
                 let owner = if message.is_empty() || message.starts_with("reply-") {
                     unread_reply(&conn, section, Some(created))?
                 } else {
                     card_owner(&conn, section)?
                 };
-                (owner, Opens::Section(section), message.clone())
-            }
-            Push::Room(room, seq) => {
                 let bot: Option<String> = conn
-                    .query_row(
-                        "SELECT actor_id FROM room_events WHERE room_id=? AND seq=?",
-                        params![room, seq],
-                        |r| r.get(0),
-                    )
+                    .query_row("SELECT bot FROM sections WHERE id=?", [section], |r| {
+                        r.get(0)
+                    })
                     .optional()?;
                 let Some(bot) = bot else { return Ok(vec![]) };
+                let text = text.unwrap_or_default();
+                let alert = alert(&conn, &notification, &bot, None, &text)?;
+                (owner, Opens::Section(section), message.clone(), alert)
+            }
+            Push::Room(room, seq) => {
+                let said: Option<(Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT actor_id,COALESCE(json_extract(payload_json,'$.error'),json_extract(payload_json,'$.text')) FROM room_events WHERE room_id=? AND seq=?",
+                        params![room, seq],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((Some(bot), text)) = said else {
+                    return Ok(vec![]);
+                };
                 let owner = if notification == "ask" {
                     room_wait_owner(&conn, room, &bot, *seq)?
                 } else {
                     unread_room_owner(&conn, room, &bot, *seq)?
                 };
-                (owner, Opens::Room(room), format!("room-{seq}"))
+                let text = crate::push_seal::preview(&text.unwrap_or_default());
+                let alert = alert(&conn, &notification, &bot, Some(room), &text)?;
+                (owner, Opens::Room(room), format!("room-{seq}"), alert)
             }
         };
         let Some(owner) = owner else {
             finish_push(&conn, push, created, &[])?;
             return Ok(vec![]);
         };
-        let mut targets = phones(&conn, &owner, &notification, &notice)?;
+        let mut targets = phones(&conn, &owner, &notification, &notice, &alert)?;
         if let Some(pending) = pending {
             let devices: Vec<String> = serde_json::from_str(&pending)
                 .map_err(|_| Error::new(5200, "Invalid queued phone ids"))?;
@@ -550,29 +568,52 @@ fn push_target(row: Value) -> Option<Value> {
     crate::services::valid_push_token(token).then(|| json!({"token":token,"device":row["id"]}))
 }
 
+/// What a phone says about `bot`, in `room` if it wrote there. `text` is a preview.
+fn alert(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    bot: &str,
+    room: Option<&str>,
+    text: &str,
+) -> Result<Alert> {
+    let room: Option<String> = match room {
+        Some(room) => conn
+            .query_row("SELECT name FROM rooms WHERE id=?", [room], |r| r.get(0))
+            .optional()?,
+        None => None,
+    };
+    let name = crate::catalog::shown_name(conn, bot)?;
+    Ok(Alert::new(kind, bot, &name, room.as_deref(), text))
+}
+
 /// The owner's phones that take pushes. Each learns which of its saved
-/// daemons to open from its own device id.
+/// daemons to open from its own device id, and one with a key what to say.
 fn phones(
     conn: &rusqlite::Connection,
     owner: &str,
     kind: &str,
     notice: &str,
+    alert: &Alert,
 ) -> Result<Vec<Value>> {
     Ok(common::rows(
         conn,
-        "SELECT id,push_token,json_extract(push_sounds,'$.' || ?1) AS sound FROM devices
+        "SELECT id,push_token,push_key,json_extract(push_sounds,'$.' || ?1) AS sound FROM devices
          WHERE owner_id=?2 AND revoked_at IS NULL AND push_token IS NOT NULL",
         &[&kind, &owner],
     )?
     .into_iter()
     .filter_map(|row| {
         let id = row["sound"].as_u64();
+        let sealed = row["push_key"].as_str().and_then(|key| alert.seal(key));
         let mut target = push_target(row)?;
         if let Some(id) = id {
             target["sound"] = json!(format!("hex_{kind}_{id}"));
             if !notice.is_empty() {
                 target["notice"] = json!(notice);
             }
+        }
+        if let Some(sealed) = sealed {
+            target["sealed"] = json!(sealed);
         }
         Some(target)
     })
@@ -866,19 +907,21 @@ pub(crate) fn reply_id(done_at: f64) -> String {
     format!("reply-{:x}", done_at.to_bits())
 }
 
-/// Queue every reply in the transaction that marks the chat unread.
+/// Queue every reply in the transaction that marks the chat unread. `text` is
+/// the reply, or why it stopped.
 pub(crate) fn queue_reply(
     conn: &rusqlite::Connection,
     section: &str,
     done_at: f64,
     notification: &str,
+    text: &str,
 ) -> Result<bool> {
     if unread_reply(conn, section, None)?.is_none() {
         return Ok(false);
     }
     conn.execute(
-        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification) VALUES (?,?,?,?,?)",
-        params![section, reply_id(done_at), done_at, done_at + REPLY_PUSH_DELAY.as_secs_f64(), notification],
+        "INSERT INTO chat_pushes(section_id,message_id,created_at,due_at,notification,text) VALUES (?,?,?,?,?,?)",
+        params![section, reply_id(done_at), done_at, done_at + REPLY_PUSH_DELAY.as_secs_f64(), notification, crate::push_seal::preview(text)],
     )?;
     Ok(true)
 }
@@ -1065,11 +1108,23 @@ pub(crate) fn card_id(request: &str) -> String {
     format!("{:x}", Sha256::digest(request.as_bytes()))
 }
 
+/// What a card asks: its first question, or what needs approval.
+pub(crate) fn card_words<'a>(kind: &str, payload: &'a Value) -> &'a str {
+    if kind == "approval.request" {
+        return payload["title"].as_str().unwrap_or("Approval needed.");
+    }
+    payload["questions"][0]["question"]
+        .as_str()
+        .or(payload["question"].as_str())
+        .unwrap_or_default()
+}
+
 /// An approval or question card in `section`. Still unanswered after
 /// CARD_PUSH_DELAY, it wakes the owner's phones, as an unread reply does:
-/// answered at once on a computer, it wakes nothing. Like the others, the push
-/// carries no text and the bot's Notify me switch silences it.
-pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
+/// answered at once on a computer, it wakes nothing. Like the others, only the
+/// phone can read what `bot` asks (`text`), and the bot's Notify me switch
+/// silences it.
+pub(crate) fn push_card_later(home: &Path, bot: &str, section: &str, request: &str, text: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -1077,7 +1132,8 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
     if !card_opened(&key) {
         return;
     }
-    let section = section.to_owned();
+    let (bot, section) = (bot.to_owned(), section.to_owned());
+    let text = crate::push_seal::preview(text);
     handle.spawn(async move {
         tokio::time::sleep(CARD_PUSH_DELAY).await;
         if !card_due(&key) {
@@ -1095,7 +1151,8 @@ pub(crate) fn push_card_later(home: &Path, section: &str, request: &str) {
                         None => return Ok(()),
                     },
                 };
-                let targets = phones(&conn, &owner, "ask", &card_id(&key.1))?;
+                let alert = alert(&conn, "ask", &bot, room.as_deref(), &text)?;
+                let targets = phones(&conn, &owner, "ask", &card_id(&key.1), &alert)?;
                 let badge = unread_total(&conn, &owner)?;
                 (owner, room, targets, badge)
             };
@@ -1671,6 +1728,10 @@ mod tests {
         assert_eq!(read(home.path(), "owl").unwrap(), "- Has Sam replied?");
     }
 
+    fn hello() -> Alert {
+        Alert::new("message", "owl", "Owl", None, "Hi")
+    }
+
     fn phones_fixture() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         db::migrate(home.path()).unwrap();
@@ -1698,7 +1759,7 @@ mod tests {
         )
         .unwrap();
         for (kind, id) in [("message", 2), ("ask", 0), ("done", 20), ("stopped", 1)] {
-            let targets = phones(&conn, "local", kind, "test").unwrap();
+            let targets = phones(&conn, "local", kind, "test", &hello()).unwrap();
             for target in targets {
                 if target["device"] == "first" {
                     assert_eq!(target["sound"], format!("hex_{kind}_{id}"));
@@ -1720,7 +1781,12 @@ mod tests {
             [format!("ExpoPushToken[{}]", "x".repeat(161))],
         )
         .unwrap();
-        assert_eq!(phones(&conn, "local", "message", "test").unwrap().len(), 2);
+        assert_eq!(
+            phones(&conn, "local", "message", "test", &hello())
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(badge_phones(&conn, "local").unwrap().is_empty());
     }
 
@@ -1728,9 +1794,9 @@ mod tests {
     fn each_unread_reply_is_due_even_if_the_bot_finishes_twice_in_four_seconds() {
         let home = phones_fixture();
         let conn = db::open(home.path()).unwrap();
-        assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
+        assert!(queue_reply(&conn, "chat", 5., "message", "Hi").unwrap());
         conn.execute("UPDATE sections SET done_at=6", []).unwrap();
-        assert!(queue_reply(&conn, "chat", 6., "done").unwrap());
+        assert!(queue_reply(&conn, "chat", 6., "done", "").unwrap());
         assert_eq!(
             due_pushes(&conn, 10.).unwrap(),
             vec![
@@ -1756,7 +1822,7 @@ mod tests {
         relay.configure(home.path());
         relay.persist_registration(home.path());
         let conn = db::open(home.path()).unwrap();
-        assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
+        assert!(queue_reply(&conn, "chat", 5., "message", "Hi").unwrap());
         *relay.data.bad.lock().await = true;
         send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 9.)
             .await
@@ -1798,7 +1864,12 @@ mod tests {
         );
         assert_eq!(a.unwrap().len() + b.unwrap().len(), 1);
         relay.event(PATH).await;
-        assert_eq!(phones(&conn, "local", "message", "test").unwrap().len(), 2);
+        assert_eq!(
+            phones(&conn, "local", "message", "test", &hello())
+                .unwrap()
+                .len(),
+            2
+        );
         // A rotated token is picked up, and previously accepted devices
         // get no duplicate even when two workers raced to send.
         conn.execute(
@@ -1897,6 +1968,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_bots_alert_is_sealed_for_the_phone_that_has_a_key() {
+        const PATH: &str = "/api/daemons/daemon-1/push";
+        let home = phones_fixture();
+        let mut relay = connect_mock::Mock::new().await;
+        relay.configure(home.path());
+        relay.persist_registration(home.path());
+        let conn = db::open(home.path()).unwrap();
+        conn.execute_batch(
+            "UPDATE bots SET display_name='Night Owl';
+             INSERT INTO rooms(id,name) VALUES ('room','Plans');
+             INSERT INTO room_members(room_id,member_kind,member_id) VALUES ('room','human','local');",
+        )
+        .unwrap();
+        let event = crate::rooms::append(
+            home.path(),
+            "local",
+            "room",
+            "message.bot",
+            "bot",
+            Some("owl"),
+            json!({"text":"Which **date**?","notification":"ask"}),
+        )
+        .unwrap();
+        let asked = event["created_at"].as_f64().unwrap() + 31.;
+        assert!(queue_reply(&conn, "chat", 5., "message", "The *draft* is ready.").unwrap());
+        for (push, now, words) in [
+            (
+                Push::Chat("chat".into(), reply_id(5.)),
+                9.,
+                json!({"bot":"owl","title":"Night Owl","body":"The draft is ready."}),
+            ),
+            (
+                Push::Room("room".into(), 1),
+                asked,
+                json!({"bot":"owl","title":"Night Owl in Plans","body":"Which date?"}),
+            ),
+        ] {
+            let phone = crate::push_seal::TestPhone::new();
+            conn.execute(
+                "UPDATE devices SET push_key=? WHERE id='first'",
+                [&phone.key],
+            )
+            .unwrap();
+            send_push(home.path(), &push, now).await.unwrap();
+            let (body, _) = relay.event(PATH).await;
+            // Connect sees neither who wrote nor what.
+            let seen = body.to_string();
+            assert!(!seen.contains("Owl") && !seen.contains("draft") && !seen.contains("date"));
+            let targets = body["targets"].as_array().unwrap();
+            let sealed =
+                |id| targets.iter().find(|t| t["device"] == id).unwrap()["sealed"].as_str();
+            assert_eq!(phone.open(sealed("first").unwrap()), Some(words));
+            assert_eq!(sealed("second"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_connect_still_gets_the_push_without_fields_it_refuses() {
+        const PATH: &str = "/api/daemons/daemon-1/push";
+        let home = phones_fixture();
+        let mut relay = connect_mock::Mock::new().await;
+        relay.configure(home.path());
+        relay.persist_registration(home.path());
+        relay
+            .data
+            .overrides
+            .lock()
+            .await
+            .insert(PATH.into(), (400, json!({"error":"invalid_request"})));
+        let target =
+            json!({"token":"t","device":"d","sound":"hex_done_1","notice":"n","sealed":"s"});
+        let sent =
+            crate::services::push(home.path(), &[target], Some(Opens::Section("chat")), 1).await;
+        assert!(sent.is_err());
+        for expected in [
+            json!({"token":"t","device":"d","sound":"hex_done_1","notice":"n","sealed":"s"}),
+            json!({"token":"t","device":"d","sound":"hex_done_1","notice":"n"}),
+            json!({"token":"t","device":"d"}),
+        ] {
+            assert_eq!(relay.event(PATH).await.0["targets"], json!([expected]));
+        }
+    }
+
+    #[test]
+    fn a_card_alert_says_what_the_bot_asks() {
+        for (kind, payload, words) in [
+            (
+                "approval.request",
+                json!({"title":"Run npm test"}),
+                "Run npm test",
+            ),
+            ("approval.request", json!({}), "Approval needed."),
+            (
+                "clarify.request",
+                json!({"questions":[{"question":"Which one?"}]}),
+                "Which one?",
+            ),
+            ("clarify.request", json!({"question":"Go on?"}), "Go on?"),
+            ("clarify.request", json!({}), ""),
+        ] {
+            assert_eq!(card_words(kind, &payload), words);
+        }
+    }
+
+    #[tokio::test]
     async fn reading_muting_or_revoking_during_an_outage_cancels_the_retry() {
         for change in [
             "UPDATE sections SET done_at=NULL",
@@ -1909,7 +2085,7 @@ mod tests {
             let mut relay = connect_mock::Mock::new().await;
             relay.persist_registration(home.path());
             let conn = db::open(home.path()).unwrap();
-            assert!(queue_reply(&conn, "chat", 5., "message").unwrap());
+            assert!(queue_reply(&conn, "chat", 5., "message", "Hi").unwrap());
             *relay.data.bad.lock().await = true;
             send_push(home.path(), &Push::Chat("chat".into(), reply_id(5.)), 9.)
                 .await

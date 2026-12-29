@@ -1021,10 +1021,27 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
         &mut socket,
         "set",
         "hexbot.devices.set_push",
-        json!({"token":"ExponentPushToken[abc-123_X]","platform":"ios","sounds":{"done":20,"message":0,"stopped":1,"ask":10}}),
+        json!({"token":"ExponentPushToken[abc-123_X]","platform":"ios","key":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","sounds":{"done":20,"message":0,"stopped":1,"ask":10}}),
     )
     .await;
     assert_eq!(set["result"]["ok"], true, "{set}");
+    let keys = || -> Vec<Option<String>> {
+        let conn = db::open(&fixture.home).unwrap();
+        [&phone, &other]
+            .map(|device| {
+                conn.query_row(
+                    "SELECT push_key FROM devices WHERE id=?",
+                    [device["device_id"].as_str().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            })
+            .to_vec()
+    };
+    assert_eq!(
+        keys()[0].as_deref(),
+        Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+    );
     assert_eq!(
         token(&phone["device_id"]).as_deref(),
         Some("ExponentPushToken[abc-123_X]")
@@ -1069,6 +1086,8 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
     )
     .await;
     assert_eq!(token(&phone["device_id"]), None);
+    // An app that sends no key gets no sealed alerts.
+    assert_eq!(keys(), [None, None]);
     assert_eq!(
         token(&other["device_id"]).as_deref(),
         Some("ExponentPushToken[abc-123_X]")
@@ -1088,6 +1107,8 @@ async fn a_paired_phone_sets_and_clears_only_its_own_push_token() {
         json!({"token":"ExponentPushToken[abc]","platform":"ios","sounds":{"message":1,"done":21,"stopped":2,"ask":1}}),
         json!({"token":"ExponentPushToken[abc]","platform":"ios","sounds":{"message":"abc.wav"}}),
         json!({"token":123,"platform":"ios"}),
+        json!({"token":"ExponentPushToken[abc]","platform":"ios","key":"short"}),
+        json!({"token":"ExponentPushToken[abc]","platform":"ios","key":7}),
     ] {
         let refused = request(&mut socket, "bad", "hexbot.devices.set_push", bad).await;
         assert_eq!(refused["error"]["code"], 4202, "{refused}");
