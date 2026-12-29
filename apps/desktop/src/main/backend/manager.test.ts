@@ -293,7 +293,17 @@ describe('daemon helpers', () => {
       server.close = callback => callback()
       return server
     }) as never
-    expect(await findFreePort(9119, createServer)).toBe(9121)
+    expect(await findFreePort(9119, createServer, async () => false)).toBe(9121)
+  })
+  it('skips a port another daemon has on every address', async () => {
+    const lanDaemon = net.createServer()
+    await new Promise<void>(resolve => lanDaemon.listen(0, '0.0.0.0', resolve))
+    const { port } = lanDaemon.address() as net.AddressInfo
+    try {
+      expect(await findFreePort(port)).toBeGreaterThan(port)
+    } finally {
+      await new Promise(resolve => lanDaemon.close(resolve))
+    }
   })
 })
 

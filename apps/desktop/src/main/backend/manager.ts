@@ -37,9 +37,27 @@ export function parseUpdateRequestLine(line: string): string | undefined {
   return match?.[1]
 }
 
+// macOS lets a server bind 127.0.0.1 on a port another server already has on
+// every address (a daemon with LAN access on), and then takes its local
+// connections. Binding can't show that, so ask whether anything answers.
+// A listener here answers at once; Windows takes seconds to refuse.
+function portAnswers(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.connect({ port, host: '127.0.0.1', timeout: 250 })
+    const done = (answers: boolean): void => {
+      socket.destroy()
+      resolve(answers)
+    }
+    socket.once('connect', () => done(true))
+    socket.once('timeout', () => done(false))
+    socket.once('error', () => done(false))
+  })
+}
+
 export async function findFreePort(
   start = 9119,
-  createServer: typeof net.createServer = net.createServer
+  createServer: typeof net.createServer = net.createServer,
+  answers: (port: number) => Promise<boolean> = portAnswers
 ): Promise<number> {
   for (let port = start; port <= 65_535; port += 1) {
     const free = await new Promise<boolean>(resolve => {
@@ -47,7 +65,7 @@ export async function findFreePort(
       server.once('error', () => resolve(false))
       server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
     })
-    if (free) return port
+    if (free && !(await answers(port))) return port
   }
   throw new Error(`No free port at or above ${start}`)
 }
