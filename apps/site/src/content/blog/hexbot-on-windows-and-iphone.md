@@ -1,6 +1,6 @@
 ---
 title: Hexbot on Windows, and on every iPhone
-description: Hexbot now runs on 64-bit Windows as Full, Client, or Headless. Anyone can install the iPhone app from TestFlight, and every nightly reaches it.
+description: Anyone can install the iPhone app from TestFlight, and every nightly reaches it. Hexbot also came to 64-bit Windows, though there are no Windows downloads at the moment.
 date: 2026-11-11
 ---
 
@@ -38,4 +38,4 @@ Android is still built from source for now.
 
 ## Get it
 
-[Download Hexbot](/download/) for Windows, Mac, or Linux, or [get it on TestFlight](https://testflight.apple.com/join/byKAKWMW) for iPhone. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).
+[Download Hexbot](/download/) for Mac or Linux, or [get it on TestFlight](https://testflight.apple.com/join/byKAKWMW) for iPhone. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).

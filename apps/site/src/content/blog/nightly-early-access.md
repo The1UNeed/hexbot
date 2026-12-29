@@ -1,6 +1,6 @@
 ---
 title: Hexbot is open for nightly early access
-description: You can download Hexbot today as a nightly build for Mac, Linux, and 64-bit Windows. Here is what you get and what to expect.
+description: Hexbot's first public builds were nightlies. Here is what you get and what to expect.
 date: 2026-09-24
 image: /screens/room.webp
 ---
@@ -38,4 +38,4 @@ There is no stable release yet, and until there is, nightly is the only way in. 
 
 ## Get it
 
-[Download the nightly](/download/) for Mac, Linux, or 64-bit Windows. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).
+[Download Hexbot](/download/) for Mac or Linux. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).

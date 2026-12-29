@@ -105,7 +105,7 @@ const steps = [
   </section>
 
   {first && (
-    <section class="mx-auto max-w-[720px] px-5 pt-20 sm:px-8">
+    <section id="dl-steps" class="mx-auto max-w-[720px] px-5 pt-20 sm:px-8">
       <h2 class="display-sm text-center text-[1.75rem]">A few more steps</h2>
       {steps.filter(([kind, os]) => (kind === 'full' || installers) && (os !== 'win' || choices.some(build => build.key === 'win-x64'))).map(([kind, os, list]) => (
         <ol class="mt-8 grid gap-3 sm:grid-cols-2" data-for={kind} data-os={os} hidden={kind !== firstFor || os !== firstOs}>

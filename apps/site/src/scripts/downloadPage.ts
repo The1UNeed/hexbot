@@ -10,6 +10,7 @@ const sub = document.querySelector<HTMLElement>('#dl-sub')
 const primary = document.querySelector<HTMLAnchorElement>('#dl-primary')
 const label = document.querySelector<HTMLElement>('#dl-primary-label')
 const iphone = document.querySelector<HTMLElement>('#dl-iphone')
+const steps = document.querySelector<HTMLElement>('#dl-steps')
 
 async function architecture(): Promise<{ architecture?: string; bitness?: string } | undefined> {
   try {
@@ -47,6 +48,7 @@ function show(target: Target) {
     title.textContent = 'Install Hexbot on another computer.'
     sub.textContent = 'There is no download for this one yet. Install Hexbot on a computer listed below, then open it here in a browser.'
     primary.hidden = true
+    if (steps) steps.hidden = true
     return
   }
   const name = build.name
