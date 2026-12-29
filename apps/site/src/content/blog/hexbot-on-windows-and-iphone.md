@@ -1,10 +1,10 @@
 ---
 title: Hexbot on Windows, and on every iPhone
-description: Hexbot now runs on 64-bit Windows as Full, Client, or Headless. Anyone can install the iPhone app from TestFlight, and every nightly reaches it.
+description: Anyone can install the iPhone app from TestFlight, and every nightly reaches it. Hexbot also came to 64-bit Windows, though there are no Windows downloads at the moment.
 date: 2026-11-11
 ---
 
-*Update: Windows daemons currently have no AppContainer sandbox. In Auto and Manual, local commands, Python code, and file tools refuse to run; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills refuse on Windows daemons in every mode, and Bypass has no sandbox or credential protection. See [Approvals](/docs/approvals/) for the current status.*
+*Update, December 2026: there are no Windows downloads at the moment. [Install](/docs/install/) lists what each release supports. Windows daemons currently have no AppContainer sandbox. In Auto and Manual, local commands, Python code, and file tools refuse to run; scheduled scripts, local Computer Use (this computer and the bots' computer), and Vault fills refuse on Windows daemons in every mode, and Bypass has no sandbox or credential protection. See [Approvals](/docs/approvals/) for the current status.*
 
 Hexbot started on the Mac and Linux. From today it's officially on Windows too, and the iPhone app is open to everyone through TestFlight.
 
@@ -38,4 +38,4 @@ Android is still built from source for now.
 
 ## Get it
 
-[Download Hexbot](/download/) for Windows, Mac, or Linux, or [get it on TestFlight](https://testflight.apple.com/join/byKAKWMW) for iPhone. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).
+[Download Hexbot](/download/) for Mac or Linux, or [get it on TestFlight](https://testflight.apple.com/join/byKAKWMW) for iPhone. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).

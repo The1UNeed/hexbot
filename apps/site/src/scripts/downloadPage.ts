@@ -10,6 +10,7 @@ const sub = document.querySelector<HTMLElement>('#dl-sub')
 const primary = document.querySelector<HTMLAnchorElement>('#dl-primary')
 const label = document.querySelector<HTMLElement>('#dl-primary-label')
 const iphone = document.querySelector<HTMLElement>('#dl-iphone')
+const steps = document.querySelector<HTMLElement>('#dl-steps')
 
 async function architecture(): Promise<{ architecture?: string; bitness?: string } | undefined> {
   try {
@@ -34,7 +35,7 @@ function show(target: Target) {
   if (!title || !sub || !primary || !label) return
   if (target === 'ios') {
     title.textContent = 'Hexbot for iPhone is on TestFlight.'
-    sub.textContent = 'Anyone can install it through TestFlight. Then pair it with Hexbot on your Mac, Linux or Windows computer, or server.'
+    sub.textContent = 'Anyone can install it through TestFlight. Then pair it with Hexbot on your Mac, Linux computer or server.'
     primary.href = testflightUrl
     primary.removeAttribute('download')
     label.textContent = 'Get it on TestFlight'
@@ -44,11 +45,10 @@ function show(target: Target) {
   const builds: DownloadChoice[] = JSON.parse(primary.dataset.builds ?? '[]')
   const build = builds.find(build => build.key === target)
   if (target === 'other' || !build) {
-    title.textContent = 'Choose a download for your computer.'
-    sub.textContent = document.querySelector('#dl-terminal')
-      ? 'Choose a package below. Windows downloads are for x64 computers. The shell command is for macOS and Linux.'
-      : 'Choose a package below. Windows downloads are for x64 computers.'
+    title.textContent = 'Install Hexbot on another computer.'
+    sub.textContent = 'There is no download for this one yet. Install Hexbot on a computer listed below, then open it here in a browser.'
     primary.hidden = true
+    if (steps) steps.hidden = true
     return
   }
   const name = build.name

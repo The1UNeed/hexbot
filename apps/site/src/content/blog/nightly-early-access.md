@@ -1,9 +1,11 @@
 ---
 title: Hexbot is open for nightly early access
-description: You can download Hexbot today as a nightly build for Mac, Linux, and 64-bit Windows. Here is what you get and what to expect.
+description: Hexbot's first public builds were nightlies. Here is what you get and what to expect.
 date: 2026-09-24
 image: /screens/room.webp
 ---
+
+*Update, December 2026: Hexbot now has a [Stable release](/changelog/) for Mac and Linux, and there are no Windows downloads at the moment.*
 
 Hexbot is a desktop app that runs a small crew of AI bots on your own computer. Each bot has a face, a name, a model you pick, and a memory it keeps between conversations. Put a few of them in a room with you and they split the work.
 
@@ -36,4 +38,4 @@ There is no stable release yet, and until there is, nightly is the only way in. 
 
 ## Get it
 
-[Download the nightly](/download/) for Mac, Linux, or 64-bit Windows. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).
+[Download Hexbot](/download/) for Mac or Linux. It's free and open source under Apache-2.0. If something breaks, [open an issue on GitHub](https://github.com/The1UNeed/hexbot/issues).

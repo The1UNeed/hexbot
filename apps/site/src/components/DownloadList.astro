@@ -14,6 +14,8 @@ const groups = [
   ['Hexbot for Windows', 'An .exe for Windows 10 or later, 64-bit. Updates itself.', rows('full', 'win')],
   ['Hexbot Client', 'Just the app, for a second computer that connects to the one running your bots.', rows('client')],
 ] as const
+// A system this release has no build for gets no card.
+const available = groups.filter(([, , list]) => list.length > 0)
 ---
 <div class="flex flex-col gap-4">
   {installers && (
@@ -30,7 +32,7 @@ const groups = [
       </div>
     </div>
   )}
-  {groups.map(([title, blurb, list]) => (
+  {available.map(([title, blurb, list]) => (
     <div class="rounded-[20px] bg-wash p-6">
       <h3 class="text-[1.15rem] font-semibold">{title}</h3>
       <p class="mt-1 text-mute">{blurb}</p>
