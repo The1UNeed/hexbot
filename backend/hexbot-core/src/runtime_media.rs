@@ -70,11 +70,16 @@ fn shared(args: &Value, add: &mut impl FnMut(&str)) {
     }
 }
 
-fn generated(value: &Value, add: &mut impl FnMut(&str)) {
+/// Every `MEDIA:<path>` in a tool's result, as JSON or its text.
+pub(crate) fn generated(value: &Value, add: &mut impl FnMut(&str)) {
     match value {
         Value::String(text) => {
             if let Some(path) = text.strip_prefix("MEDIA:") {
                 add(path.trim());
+            } else if text.trim_start().starts_with(['{', '['])
+                && let Ok(parsed) = serde_json::from_str(text)
+            {
+                generated(&parsed, add);
             }
         }
         Value::Array(items) => items.iter().for_each(|v| generated(v, add)),
@@ -144,12 +149,7 @@ pub(super) fn add_dimensions(home: &Path, bot: &str, stored: &str, rows: &mut [V
         if row["name"] == "hexbot_share_file" {
             shared(&row["args"], &mut add);
         } else if row["name"] == "image_generate" {
-            let result = row.get("result_text").unwrap_or(&row["text"]);
-            if let Some(parsed) = result.as_str().and_then(|s| serde_json::from_str(s).ok()) {
-                generated(&parsed, &mut add);
-            } else {
-                generated(result, &mut add);
-            }
+            generated(row.get("result_text").unwrap_or(&row["text"]), &mut add);
         }
         if !sizes.is_empty() {
             row["image_dimensions"] = Value::Object(sizes);

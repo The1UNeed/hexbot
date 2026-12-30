@@ -77,7 +77,7 @@ import {
 } from '../../stores/file-comments'
 import { holdCopy, stillHeld } from '../../stores/page-copies'
 import { useChatReactions } from '../../stores/reactions'
-import { useSearch } from '../../stores/search'
+import { useJump } from '../../stores/search'
 import {
   knownChat,
   liveSectionsOf,
@@ -96,6 +96,7 @@ import {
 } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 import { useVisuals, visualsActions } from '../../stores/visuals'
+import { useWholeChat } from '../panel/use-whole-chat'
 
 import { AddMenu } from './add-menu'
 import { AskingRow } from './asking-row'
@@ -125,7 +126,7 @@ import { providerGone, ProviderGoneCard } from './provider-gone-card'
 import { BubbleReactions, ReactButton } from './reactions'
 import { ResourceDialog } from './resource-dialog'
 import { RoomConversation } from './room'
-import { useSearchJump } from './search-jump'
+import { nearEnd, useSearchJump } from './search-jump'
 import { sharedAttachments } from './shared-files'
 import { SignInCard } from './sign-in-card'
 import { asks, liveMood, liveMoodsOf } from './steps'
@@ -2325,7 +2326,6 @@ function BotConversation() {
 
     earlierAnchor.current = null
   }, [visible, params.section])
-  useSearchJump(viewport, visible)
   const togglePanel = useUi(state => state.toggleRightPanel)
   const panelOpen = useUi(state => state.rightPanelOpen)
   const filesShown = useVisuals(state => state.shown && state.tabs.length > 0)
@@ -2408,13 +2408,25 @@ function BotConversation() {
   }
 
   // A search result older than the shown part widens the window to reach it.
-  const jump = useSearch(state => state.jump)
-  const jumpIndex = jump ? messages.findIndex(message => message.id === jump.id) : -1
+  const jump = useJump(params.section)
 
-  if (jumpIndex >= 0 && messages.length - jumpIndex > visible) {
-    // At least a page, so filling the first page later cannot move the jump.
+  // One reply can hold several of the daemon's rows, the found one among them.
+  const jumpIndex = jump
+    ? messages.findIndex(
+        message => message.id === jump.id || message.fragmentIds?.includes(jump.id)
+      )
+    : -1
+
+  // At least a page, even for one already shown: filling the page later would move the jump.
+  if (jumpIndex >= 0 && (visible < PAGE || messages.length - jumpIndex > visible)) {
     setWindow({ section: params.section, count: Math.max(PAGE, messages.length - jumpIndex + 20) })
   }
+
+  // One older than this window holds is read from the daemon first.
+  useWholeChat(params.section ?? null, Boolean(jump) && jumpIndex < 0, jump)
+  useSearchJump(viewport, jump, messages[jumpIndex]?.id, visible, node =>
+    setAtBottom(nearEnd(node))
+  )
 
   const approvals = useMemo(() => transcript?.approvals ?? [], [transcript?.approvals])
   const clarifies = useMemo(() => transcript?.clarifies ?? [], [transcript?.clarifies])
@@ -3354,7 +3366,7 @@ function BotConversation() {
         className="hex-fade-mask absolute inset-0 overflow-y-auto"
         onScroll={event => {
           const node = event.currentTarget
-          setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 80)
+          setAtBottom(nearEnd(node))
           history.onScroll(node)
         }}
         ref={viewport}

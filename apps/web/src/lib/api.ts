@@ -43,6 +43,7 @@ import type {
   DiscordMode,
   DiscordStatus,
   EmailDraftAnswer,
+  FoundEverywhere,
   HeartbeatStatus,
   IdentityField,
   Message,
@@ -757,6 +758,11 @@ export function roomsLog(
         background: true
       })
     : rpcCall<{ events: RoomEvent[] }>('hexbot.rooms.log', params)
+}
+
+/** Every chat and room at once, for the search box over the list of bots. */
+export function searchEverywhere(query: string): Promise<FoundEverywhere> {
+  return rpcCall<FoundEverywhere>('hexbot.search', { query })
 }
 
 export function roomsStop(id: string): Promise<{ stopped: boolean }> {

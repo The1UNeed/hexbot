@@ -102,8 +102,13 @@ own comes later; until then, consistency beats novelty.
   desktop's sidebar, in the same order with the same names and icons.
 - **Phone home:** one list, newest first, the primary bot pinned. Your
   initials at the top left open Settings. The dock at the bottom holds + (new
-  bot, new room) and Search. Search also finds bots, rooms and scheduled
-  jobs. There are no tabs and no other home buttons.
+  bot, new room) and Search. There are no tabs and no other home buttons.
+- **Search everything:** the search box over the list, on every client,
+  finds bots and rooms by name, then messages, files and visuals in every
+  chat and room, newest first. The daemon searches (`search.rs`); every word
+  must appear, and case and accents do not matter. A result opens its chat
+  or room on that message, however old. Threads between bots, jobs and
+  dreams stay out. Search inside one conversation stays in that conversation.
 - **Chats and rooms** open on the newest messages. Scrolling up
   loads earlier messages a page at a time and keeps the reader's place.
 - **Status** is shown where it happens: a face's mood, "Waiting for you" in

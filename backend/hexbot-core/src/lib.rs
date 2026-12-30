@@ -50,6 +50,7 @@ pub mod rooms;
 pub mod rpc;
 pub mod runtime;
 pub mod runtime_store;
+pub mod search;
 pub mod searxng;
 mod send_order;
 pub mod server;

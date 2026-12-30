@@ -536,8 +536,16 @@ impl App {
                 "history_pages": true,
                 // `hexbot.reactions.*`: an emoji on a message in a bot's chat.
                 "reactions": true,
+                // `hexbot.search`: words, files and visuals in every chat and room.
+                "search": true,
                 "home": self.home
             })),
+            "hexbot.search" => {
+                let (home, owner, p) = (self.home.clone(), owner.to_owned(), p.clone());
+                tokio::task::spawn_blocking(move || crate::search::call(&home, &owner, &p))
+                    .await
+                    .map_err(|error| Error::new(5200, error.to_string()))?
+            }
             "hexbot.sections.history" => {
                 let (home, owner, p) = (self.home.clone(), owner.to_owned(), p.clone());
                 tokio::task::spawn_blocking(move || catalog::section_history(&home, &owner, &p))
