@@ -511,8 +511,6 @@ async fn only_the_user_sends_a_draft_and_sends_what_they_left() {
     assert_eq!(got.lock().unwrap().len(), 5);
 }
 
-/// IMAP mail works as Gmail does: the bot searches and drafts, the user
-/// sends from the card, and only from the mailbox the card showed.
 /// With Gmail and Outlook both on, the card offers both, and the email goes
 /// from the one the user chose. A reply moved to the other mailbox leaves its
 /// thread, and an account the card didn't offer sends nothing.
@@ -676,6 +674,8 @@ async fn the_user_picks_which_mailbox_a_draft_goes_from() {
     assert_eq!(outlook_got.lock().unwrap().len(), 2);
 }
 
+/// IMAP mail works as Gmail does: the bot searches and drafts, the user
+/// sends from the card, and only from the mailbox the card showed.
 #[tokio::test]
 async fn imap_mail_sends_only_what_the_user_sends() {
     use crate::imap::tests::{Seen, imap_server, smtp_server};
