@@ -159,43 +159,6 @@ describe('Settings, Plugins', () => {
     })
   })
 
-  it('shows each bot in WeChat as it is and disconnects one before turning it off', async () => {
-    vi.mocked(pluginsSetBots).mockClear()
-    vi.mocked(pluginsList).mockResolvedValue(
-      list({
-        connectors: [
-          {
-            bots: ['owl'],
-            description: 'Scan a QR code and talk to a bot in WeChat.',
-            enabled_bots: ['owl'],
-            enabled_for_bot: null,
-            fields: [],
-            group: 'social_home',
-            icon: 'wechat',
-            id: 'wechat',
-            kind: 'connector',
-            last_error: null,
-            name: 'WeChat',
-            ready: true,
-            scope: 'bot',
-            state: 'ready',
-            state_text: '1 bot online',
-            wechat: { owl: { error: null, status: 'online' } }
-          } as PluginsList['connectors'][number]
-        ]
-      })
-    )
-    render(<PluginsSettings />)
-    const card = await screen.findByTestId('plugin-connector:wechat')
-    fireEvent.click(within(card).getByRole('button', { name: 'WeChat' }))
-    const bots = sheet('connector:wechat').getByRole('group', { name: 'Bots that use WeChat' })
-    expect(within(bots).getByText('Online in WeChat')).toBeVisible()
-    expect(within(bots).getByRole('button', { name: 'Open' })).toBeVisible()
-    fireEvent.click(within(bots).getByRole('switch', { name: 'WeChat for Owl' }))
-    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'wechat', []))
-    expect(wechatDisconnect).toHaveBeenCalledWith('owl')
-  })
-
   it("turns Discord on for a bot and opens that bot's Discord settings", async () => {
     const discord = (bots: string[], states: Connector['discord'] = {}) =>
       ({
@@ -254,7 +217,10 @@ describe('Settings, Plugins', () => {
     expect(refreshBots).toHaveBeenCalled()
   })
 
-  it('disconnects a bot in Discord before turning Discord off for it', async () => {
+  it.each([
+    ['Discord', 'discord', discordDisconnect],
+    ['WeChat', 'wechat', wechatDisconnect]
+  ])('shows a bot online in %s and disconnects it before turning it off', async (name, id, disconnect) => {
     vi.mocked(pluginsSetBots).mockClear()
     vi.mocked(pluginsList).mockResolvedValue(
       list({
@@ -262,33 +228,33 @@ describe('Settings, Plugins', () => {
           { ...search, bots: [], kind: 'connector', ready: true },
           {
             bots: ['owl'],
-            description: 'Bots join your Discord servers as their own Discord apps.',
-            discord: { owl: { error: null, status: 'online', username: 'Owl' } },
+            description: `Talk to your bots in ${name}.`,
             enabled_bots: ['owl'],
             enabled_for_bot: null,
             fields: [],
             group: 'social_home',
-            icon: 'discord',
-            id: 'discord',
+            icon: id,
+            id,
             kind: 'connector',
             last_error: null,
-            name: 'Discord',
+            name,
             ready: true,
             scope: 'bot',
             state: 'ready',
-            state_text: '1 bot online'
-          }
+            state_text: '1 bot online',
+            [id]: { owl: { error: null, status: 'online', username: 'Owl' } }
+          } as PluginsList['connectors'][number]
         ]
       })
     )
     render(<PluginsSettings />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Discord' }))
-    const bots = sheet('connector:discord').getByRole('group', { name: 'Bots that use Discord' })
-    expect(within(bots).getByText('Online in Discord')).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name }))
+    const bots = sheet(`connector:${id}`).getByRole('group', { name: `Bots that use ${name}` })
+    expect(within(bots).getByText(`Online in ${name}`)).toBeVisible()
     expect(within(bots).getByRole('button', { name: 'Open' })).toBeVisible()
-    fireEvent.click(within(bots).getByRole('switch', { name: 'Discord for Owl' }))
-    await waitFor(() => expect(discordDisconnect).toHaveBeenCalledWith('owl'))
-    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'discord', []))
+    fireEvent.click(within(bots).getByRole('switch', { name: `${name} for Owl` }))
+    await waitFor(() => expect(disconnect).toHaveBeenCalledWith('owl'))
+    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', id, []))
   })
 
   it('keeps installed MCP servers and skills together in My plugins', async () => {

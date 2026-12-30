@@ -1378,6 +1378,9 @@ impl Runtime {
             .find(|q| q["request_id"] == request)?;
         Some((s.id.clone(), question))
     }
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
     /// Whether a run is going in a stored session, or input waits for one.
     pub(crate) fn working(&self, stored: &str) -> bool {
         self.open_live(stored).is_some_and(|s| {
@@ -7665,7 +7668,7 @@ impl Runtime {
                 match message["role"].as_str().unwrap_or("") {
                     "user" => {
                         let mut seed = observed.seed.clone().unwrap_or_else(|| json!({}));
-                        let (display, intent) = {
+                        let (display, intent, joined) = {
                             let mut state = s.state.lock().unwrap();
                             // A started preflight proves its input; otherwise the
                             // ledger's oldest matching input owns this projection.
@@ -7689,10 +7692,12 @@ impl Runtime {
                             if let Some(index) = index {
                                 let input = state.inputs.remove(index).unwrap();
                                 state.display.remove(index);
-                                (input.display, Some(input.intent))
+                                let joined = input.queued.then(|| input.intent.clone());
+                                (input.display, Some(input.intent), joined)
                             } else {
                                 (
                                     state.display.pop_front().unwrap_or_else(|| "normal".into()),
+                                    None,
                                     None,
                                 )
                             }
@@ -7703,6 +7708,17 @@ impl Runtime {
                             seed["_input_intent"] = json!(intent);
                         }
                         self.persist_message(s, message, Some(&display), Some(seed));
+                        // It joined a run that had started, and no app has it
+                        // yet: what follows answers it.
+                        if let Some(input) = joined
+                            && crate::wechat::wrote(&self.home, &input)
+                            && let Ok(Some(message)) = store::sent_message(&self.home, &input)
+                        {
+                            let mut started = observed.fields.clone();
+                            started["input_id"] = json!(input);
+                            started["message"] = message;
+                            self.emit(s, "message.start", started);
+                        }
                     }
                     "assistant" => {
                         let occurrences: Vec<Value> = {

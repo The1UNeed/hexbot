@@ -161,6 +161,7 @@ function end(){emit({type:'agent_end'});emit({type:'agent_settled'});}
 function complete(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});end();}
 rl.on('line',line=>{const c=JSON.parse(line);
 if(c.type==='extension_ui_response'){complete('Heard: '+c.value);return;}
+if(c.type==='prompt'&&c.message.endsWith('refuse')){emit({type:'response',id:c.id,command:c.type,success:false,error:'No API key found'});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_available_models'?{models:[{id:'test-model',provider:'test'}]}:{}});
 if(c.type==='abort'){emit({type:'agent_settled'});return;}
 if(c.type!=='prompt')return;
@@ -366,6 +367,11 @@ fn message(id: u64, from: &str, items: Value) -> Value {
         "context_token":format!("ctx-{id}"),"item_list":items})
 }
 
+fn photo(param: &str) -> Value {
+    let hex: String = KEY.iter().map(|b| format!("{b:02x}")).collect();
+    json!({"type":2,"image_item":{"aeskey":hex,"media":{"encrypt_query_param":param}}})
+}
+
 #[tokio::test]
 async fn a_scanned_code_connects_a_bot_that_answers_its_owner_and_nobody_else() {
     let mut w = World::new().await;
@@ -566,8 +572,6 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
 async fn photos_and_voice_reach_the_bot_and_what_it_cant_read_is_said() {
     let mut w = World::new().await;
     w.connect("owl", "wx-1").await;
-    let hex: String = KEY.iter().map(|b| format!("{b:02x}")).collect();
-    let photo = |param: &str| json!({"type":2,"image_item":{"aeskey":hex,"media":{"encrypt_query_param":param}}});
     w.deliver(
         json!([message(
             1,
@@ -633,7 +637,10 @@ async fn replies_outlive_trouble_and_restarts() {
         2,
         "the restart reads on from where it was"
     );
-    // A token WeChat no longer takes needs a new code.
+    // A token WeChat no longer takes needs a new code. What was said and what
+    // waits to go out stay, as the same person scans it.
+    w.fake.refusals.lock().unwrap().push(json!({"ret":-14}));
+    w.say(4, "kept");
     w.fake
         .updates
         .0
@@ -646,7 +653,35 @@ async fn replies_outlive_trouble_and_restarts() {
             .unwrap()
             .contains("Scan a new code")
     );
-    w.connect("owl", "wx-1").await;
+    while within("a try", w.tried.recv()).await["item_list"][0]["text_item"]["text"]
+        != "Reply: kept"
+    {}
+    w.connect("owl", "wx-2").await;
+    assert_eq!(w.hears().await, "Reply: kept");
+    w.say(4, "kept");
     w.say(9, "again");
     assert_eq!(w.hears().await, "Reply: again");
+}
+
+#[tokio::test]
+async fn a_message_the_bot_keeps_refusing_says_why_and_lets_the_next_through() {
+    let mut w = World::new().await;
+    w.connect("owl", "wx-1").await;
+    w.deliver(
+        json!([message(
+            1,
+            "me",
+            json!([
+                {"type":1,"text_item":{"text":"refuse"}},
+                photo("a+b/c=")
+            ])
+        )]),
+        "c1",
+    );
+    w.say(2, "hello");
+    assert_eq!(
+        w.hears().await,
+        "Hexbot couldn't take that message: No API key found"
+    );
+    assert_eq!(w.hears().await, "Reply: hello");
 }

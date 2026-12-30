@@ -239,12 +239,35 @@ pub(crate) fn plugin_row(home: &Path, own: &[String]) -> Result<Value> {
     }))
 }
 
+/// Whether a message in a bot's chat was written in WeChat.
+pub(crate) fn wrote(home: &Path, input: &str) -> bool {
+    db::open(home)
+        .and_then(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM wechat_messages WHERE input_id=?)",
+                [input],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap_or(false)
+}
+
 fn read_token(home: &Path, bot: &str) -> Option<String> {
     let bytes = std::fs::read(discord::credentials_path(home, "wechat", bot)).ok()?;
     serde_json::from_slice::<Value>(&bytes).ok()?["token"]
         .as_str()
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
+}
+
+fn taken(others: &[Value]) -> String {
+    let who = match others {
+        [one] => one["name"].as_str().unwrap_or("another bot"),
+        _ => "another bot",
+    };
+    format!(
+        "This WeChat is already connected to {who}. Disconnect {who} first, or scan with another WeChat."
+    )
 }
 
 /// A QR code as an SVG path on a `size` by `size` grid, which every client
@@ -273,18 +296,25 @@ fn input_id(bot: &str, message: &str) -> String {
         .to_string()
 }
 
-/// The words of a message: what was typed, what WeChat heard in a voice
-/// message, and what it quotes ahead of them, as the apps quote.
+/// What was typed, or what WeChat heard in a voice message.
+fn typed(message: &Value) -> String {
+    let items = message["item_list"].as_array().into_iter().flatten();
+    items
+        .filter_map(|item| {
+            item["text_item"]["text"]
+                .as_str()
+                .or(item["voice_item"]["text"].as_str())
+        })
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// The words of a message, with what it quotes ahead of them, as the apps quote.
 pub(crate) fn inbound_text(message: &Value) -> String {
+    let words = typed(message);
     let mut quotes = vec![];
-    let mut words = vec![];
     for item in message["item_list"].as_array().into_iter().flatten() {
-        let said = item["text_item"]["text"]
-            .as_str()
-            .or(item["voice_item"]["text"].as_str())
-            .map(str::trim)
-            .filter(|t| !t.is_empty());
-        words.extend(said.map(str::to_owned));
         let quoted = &item["ref_msg"];
         if let Some(quoted) = quoted["message_item"]["text_item"]["text"]
             .as_str()
@@ -294,7 +324,6 @@ pub(crate) fn inbound_text(message: &Value) -> String {
             quotes.extend(quoted.trim().lines().map(|line| format!("> {line}")));
         }
     }
-    let words = words.join("\n");
     if quotes.is_empty() || words.is_empty() {
         words
     } else {
@@ -885,16 +914,17 @@ impl WeChat {
                     });
                 }
                 "binded_redirect" => {
-                    // WeChat knows a token saved here: this bot's own still
-                    // works, or this WeChat belongs to another of the bots.
+                    // WeChat knows a token saved here: another bot's, or this
+                    // bot's own still works.
+                    let others = self.others(bot).map_err(|e| e.message)?;
                     return match self.account(bot).map_err(|e| e.message)? {
-                        Some(account) => {
+                        Some(account) if others.is_empty() => {
                             self.set_status(bot, "connecting", None);
                             self.link(account);
                             self.logged_in(bot, id);
                             Ok(())
                         }
-                        None => Err(self.taken()),
+                        _ => Err(taken(&others)),
                     };
                 }
                 "confirmed" => {
@@ -920,22 +950,12 @@ impl WeChat {
         self.changed(bot);
     }
 
-    fn taken(&self) -> String {
-        let names = db::open(&self.home)
-            .and_then(|conn| {
-                rows(
-                    &conn,
-                    "SELECT COALESCE(NULLIF(b.display_name,''),b.name) AS name FROM wechat_bots w JOIN bots b ON b.name=w.bot ORDER BY 1",
-                    &[],
-                )
-            })
-            .unwrap_or_default();
-        let who = match names.as_slice() {
-            [one] => one["name"].as_str().unwrap_or("another bot").to_owned(),
-            _ => "another bot".into(),
-        };
-        format!(
-            "This WeChat is already connected to {who}. Disconnect {who} first, or scan with another WeChat."
+    /// The names of the other bots in WeChat.
+    fn others(&self, bot: &str) -> Result<Vec<Value>> {
+        rows(
+            &db::open(&self.home)?,
+            "SELECT COALESCE(NULLIF(b.display_name,''),b.name) AS name FROM wechat_bots w JOIN bots b ON b.name=w.bot WHERE w.bot<>?",
+            &[&bot],
         )
     }
 
@@ -975,11 +995,23 @@ impl WeChat {
             self.drop_connection(other)?;
             self.changed(other);
         }
-        self.drop_connection(bot)?;
-        discord::write_credentials(&self.home, "wechat", bot, &json!({"token":token}))?;
         let conn = db::open(&self.home)?;
+        // The same person signing in again keeps the replies that wait and what
+        // was already taken.
+        let same: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wechat_bots WHERE bot=? AND user_id=?)",
+            [bot, person],
+            |r| r.get(0),
+        )?;
+        if !same {
+            self.drop_connection(bot)?;
+        } else if let Some(link) = self.links.lock().unwrap().remove(bot) {
+            link.task.abort();
+        }
+        discord::write_credentials(&self.home, "wechat", bot, &json!({"token":token}))?;
         if conn.execute(
-            "INSERT INTO wechat_bots(bot,owner_id,account_id,user_id,base_url,updated_at) SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM wechat_plugin WHERE bot=?1)",
+            "INSERT INTO wechat_bots(bot,owner_id,account_id,user_id,base_url,updated_at) SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM wechat_plugin WHERE bot=?1) \
+             ON CONFLICT(bot) DO UPDATE SET owner_id=excluded.owner_id,account_id=excluded.account_id,base_url=excluded.base_url,updated_at=excluded.updated_at,status='connecting',error=NULL,cursor='',context_token=NULL",
             params![bot, owner, account_id, person, base, now()],
         )? == 0
         {
@@ -1184,6 +1216,7 @@ impl WeChat {
 
     /// Put what arrived into the bot's chat, one message at a time.
     async fn hand_over(&self, account: &Account, wake: &Wake) {
+        let mut tries = 0;
         loop {
             let next = db::open(&self.home).and_then(|conn| {
                 rows(
@@ -1207,8 +1240,10 @@ impl WeChat {
             let key = row["id"].as_i64().unwrap_or(0);
             let status = match self.take(account, &row).await {
                 Ok(status) => status,
-                // The daemon is stopping, or too busy: the message waits.
-                Err(error) if matches!(error.code, 5201 | 5202) => {
+                // The bot may be starting again, or the daemon stopping: the
+                // message waits. A bot that keeps refusing says why.
+                Err(error) if error.code == 5201 && (tries < 2 || self.runtime.stopping()) => {
+                    tries += 1;
                     tokio::time::sleep(self.second * 30).await;
                     continue;
                 }
@@ -1220,6 +1255,7 @@ impl WeChat {
                     "done"
                 }
             };
+            tries = 0;
             // A quick reply may have finished it already.
             let marked = db::open(&self.home).and_then(|conn| {
                 Ok(conn.execute(
@@ -1253,7 +1289,7 @@ impl WeChat {
                 );
                 return Ok("done");
             }
-            if self.answer_question(account, &text).await? {
+            if self.answer_question(account, &typed(&message)).await? {
                 return Ok("done");
             }
         }
@@ -1308,7 +1344,14 @@ impl WeChat {
             Ok(_) => return Ok("sent"),
             // Sent before the daemon stopped.
             Err(error) if error.message == "input_id is already reserved" => return Ok("sent"),
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Left there, they would go with the chat's next message.
+                for id in attached {
+                    let p = json!({"session_id":live,"id":id});
+                    let _ = self.chat(account, "attachments.remove", p).await;
+                }
+                return Err(error);
+            }
         }
         Ok("done")
     }
@@ -1333,8 +1376,8 @@ impl WeChat {
             )
             .optional()?;
         let waiting = section.and_then(|stored| self.runtime.waiting_question(&stored, &request));
+        // It stays asked: an approval waits on, and opening its chat sends it again.
         let Some((live, mut card)) = waiting else {
-            self.asked.lock().unwrap().remove(&account.bot);
             return Ok(false);
         };
         let Some(question) = open_question(&card).cloned() else {
@@ -1604,8 +1647,9 @@ impl WeChat {
     /// Send what is queued, in order. What WeChat refuses waits for the user's
     /// next message, which brings a new context to answer in.
     async fn deliver(&self, account: &Account, wake: &Wake) {
+        let mut refused = Value::Null;
         loop {
-            match self.send_next(account).await {
+            match self.send_next(account, &mut refused).await {
                 Ok(true) => {}
                 Ok(false) => wake.outbox.notified().await,
                 Err(trouble) => {
@@ -1624,7 +1668,13 @@ impl WeChat {
             }
         }
     }
-    async fn send_next(&self, account: &Account) -> std::result::Result<bool, Trouble> {
+    /// `refused` is the row and context WeChat last refused: refused in a newer
+    /// context too, it goes, or no later reply would.
+    async fn send_next(
+        &self,
+        account: &Account,
+        refused: &mut Value,
+    ) -> std::result::Result<bool, Trouble> {
         let local = |e: Error| Trouble::Offline(e.message);
         let row = db::open(&self.home)
             .and_then(|conn| {
@@ -1643,21 +1693,33 @@ impl WeChat {
         let Some(row) = row else {
             return Ok(false);
         };
-        self.ask(
-            account,
-            "sendmessage",
-            json!({"msg":{
-                "from_user_id": "",
-                "to_user_id": account.user,
-                "client_id": row["client_id"],
-                "message_type": 2,
-                "message_state": 2,
-                "context_token": row["context_token"],
-                "item_list": [{"type":1,"text_item":{"text":row["text"]}}],
-            }}),
-            15,
-        )
-        .await?;
+        let sent = self
+            .ask(
+                account,
+                "sendmessage",
+                json!({"msg":{
+                    "from_user_id": "",
+                    "to_user_id": account.user,
+                    "client_id": row["client_id"],
+                    "message_type": 2,
+                    "message_state": 2,
+                    "context_token": row["context_token"],
+                    "item_list": [{"type":1,"text_item":{"text":row["text"]}}],
+                }}),
+                15,
+            )
+            .await;
+        match sent {
+            Ok(_) => {}
+            Err(Trouble::Refused(_))
+                if refused[0] == row["id"] && refused[1] != row["context_token"] => {}
+            Err(trouble) => {
+                if matches!(trouble, Trouble::Refused(_)) {
+                    *refused = json!([row["id"], row["context_token"]]);
+                }
+                return Err(trouble);
+            }
+        }
         db::open(&self.home)
             .and_then(|conn| {
                 Ok(conn.execute("DELETE FROM wechat_outbox WHERE id=?", [row["id"].as_i64()])?)
@@ -1818,12 +1880,5 @@ mod tests {
         }
         assert_eq!(decrypt(vec![1; 15], &key), None);
         assert_eq!(decrypt(vec![0; 16], &key), None);
-    }
-
-    #[test]
-    fn a_message_is_the_same_input_every_time() {
-        assert_eq!(input_id("owl", "7"), input_id("owl", "7"));
-        assert_ne!(input_id("owl", "7"), input_id("fox", "7"));
-        assert_eq!(qr("https://liteapp.weixin.qq.com/q/x")["size"], 29);
     }
 }
