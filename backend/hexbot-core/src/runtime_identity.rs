@@ -6,12 +6,15 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Clone)]
 pub(super) struct Ending {
     pub fields: Value,
+    /// Every turn of the run: trying again after a failure starts another.
+    pub turns: Vec<String>,
     pub text: String,
     pub error: Option<String>,
     will_retry: bool,
 }
 struct Operation {
     turn: String,
+    turns: Vec<String>,
     fragment: Option<String>,
     last_fragment: Option<String>,
     initial: bool,
@@ -68,13 +71,14 @@ impl Identity {
                 // Pi's prompt preflight immediately precedes its initial run.
                 // A continuation has no new started preflight and shares its
                 // pending settlement, while still receiving a new turn_id.
-                if started.is_empty() {
-                    self.endings.pop_back();
-                }
+                let continued = started.is_empty().then(|| self.endings.pop_back());
+                let mut turns = continued.flatten().map_or_else(Vec::new, |end| end.turns);
                 let turn = id();
+                turns.push(turn.clone());
                 self.latest = Some(turn.clone());
                 self.active = Some(Operation {
                     turn,
+                    turns,
                     fragment: None,
                     last_fragment: None,
                     initial: true,
@@ -139,6 +143,7 @@ impl Identity {
                     }
                     self.endings.push_back(Ending {
                         fields,
+                        turns: op.turns,
                         text: text.into(),
                         error,
                         will_retry: event["willRetry"] == true,

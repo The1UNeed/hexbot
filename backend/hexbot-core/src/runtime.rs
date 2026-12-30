@@ -7404,6 +7404,7 @@ impl Runtime {
             .as_ref()
             .map(|end| end.fields.clone())
             .unwrap_or_else(|| json!({}));
+        let turns = ending.as_ref().map(|end| end.turns.clone());
         let (text, error, pending, last_provider, last_model, superseded, completed_tool) = {
             let mut state = s.state.lock().unwrap();
             if !state.display.is_empty() {
@@ -7558,7 +7559,7 @@ impl Runtime {
         let chat = db::open(&self.home)
             .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
             .unwrap_or(false);
-        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now,"interrupted":interrupted,"notification":notification,"notice_id":heartbeat::reply_id(now)}), &fields));
+        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now,"interrupted":interrupted,"notification":notification,"notice_id":heartbeat::reply_id(now),"turns":turns}), &fields));
         self.emit_usage(s, false);
         self.emit(s, "status.update", json!({"kind":"idle","text":""}));
         s.settled.send_modify(|v| *v += 1);
@@ -8931,7 +8932,7 @@ impl Runtime {
                 }
                 if !latest {
                     if let Some(end) = ending {
-                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored,"interrupted":stopped}), &end.fields));
+                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored,"interrupted":stopped,"turns":end.turns}), &end.fields));
                     }
                     return Ok(());
                 }

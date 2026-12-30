@@ -1691,15 +1691,14 @@ impl WeChat {
             };
             // Stopped, what waited behind it is still being handed back.
             let stopped = ended.is_some_and(|end| end["interrupted"] == true);
-            // The next run may have started by now, or ended too. A run that
-            // tries again has another turn than its message.
-            let turn = ended
-                .map(|end| &end["turn_id"])
-                .filter(|turn| turn.is_string());
-            let over = turn == Some(&answer.turn) && answer.closed.as_ref() != turn;
+            // The next run may have started by now, or ended too: this end is
+            // for what was said in its own turns.
+            let turns = ended.and_then(|end| end["turns"].as_array());
+            let ran = |turn: &Value| turns.is_some_and(|turns| turns.contains(turn));
+            let over = ran(&answer.turn) && !answer.closed.as_ref().is_some_and(ran);
             let open = answer.closed.is_none() || over;
-            let earlier = turn.is_some_and(|turn| turn.as_str() == answer.before.as_deref());
-            if open && !over && (earlier || working && !stopped) {
+            let other = turns.is_some() && answer.turn.is_string();
+            if open && !over && (other || working && !stopped) {
                 continue;
             }
             let mut text = answer.text;
@@ -1847,10 +1846,10 @@ impl WeChat {
                 }
             }
             Err(Trouble::Refused(_))
-                if refused[0] == row["id"] && refused[1] != row["context_token"] => {}
+                if refused[0] == row["client_id"] && refused[1] != row["context_token"] => {}
             Err(trouble) => {
                 if matches!(trouble, Trouble::Refused(_)) {
-                    *refused = json!([row["id"], row["context_token"]]);
+                    *refused = json!([row["client_id"], row["context_token"]]);
                 }
                 return Err(trouble);
             }
