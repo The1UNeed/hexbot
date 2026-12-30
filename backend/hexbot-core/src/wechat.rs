@@ -48,6 +48,8 @@ const LIMIT: usize = 4000;
 const CODES: usize = 3;
 /// How long WeChat holds a poll, and a little more for the way back.
 const POLL: u64 = 45;
+/// Seconds a login may take, as in Tencent's plugin.
+const LOGIN: u32 = 480;
 /// The largest file taken from WeChat: the largest a chat takes.
 const FILE_LIMIT: usize = 45 * 1024 * 1024;
 /// A reply older than this no longer goes out, and a message no run answered
@@ -136,7 +138,7 @@ pub struct WeChat {
     links: Mutex<HashMap<String, Link>>,
     logins: Mutex<HashMap<String, Login>>,
     /// The question last passed on to each bot's WeChat.
-    asked: Mutex<HashMap<String, String>>,
+    asked: Mutex<HashMap<String, Vec<String>>>,
     events_task: Mutex<Option<AbortHandle>>,
     /// Held while a connection is saved and started, and while one is dropped.
     lifecycle: Mutex<()>,
@@ -252,6 +254,27 @@ pub(crate) fn wrote(home: &Path, input: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Everything saved of a bot's connection.
+fn drop_saved(home: &Path, bot: &str) -> Result<()> {
+    match std::fs::remove_file(discord::credentials_path(home, "wechat", bot)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut conn = db::open(home)?;
+    let tx = conn.transaction()?;
+    for table in ["wechat_bots", "wechat_messages", "wechat_outbox"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE bot=?"), [bot])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+/// A deleted bot leaves no WeChat for a new bot of its name.
+pub(crate) fn forget_bot(home: &Path, bot: &str) -> Result<()> {
+    drop_saved(home, bot)?;
+    db::open(home)?.execute("DELETE FROM wechat_plugin WHERE bot=?", [bot])?;
+    Ok(())
+}
+
 fn read_token(home: &Path, bot: &str) -> Option<String> {
     let bytes = std::fs::read(discord::credentials_path(home, "wechat", bot)).ok()?;
     serde_json::from_slice::<Value>(&bytes).ok()?["token"]
@@ -334,8 +357,13 @@ pub(crate) fn inbound_text(message: &Value) -> String {
 /// A reply as WeChat shows it. WeChat draws the usual Markdown, but no picture
 /// by its address, and a Hexbot tag leads nowhere there: both keep their words.
 pub(crate) fn outbound(text: &str) -> Vec<String> {
-    let link = regex::Regex::new(r"!?\[([^\]\n]*)\]\(([^)\s]+)[^)\n]*\)").unwrap();
+    // Code comes first: brackets in it are no link.
+    let link = regex::Regex::new(r"(?s:```.*?```)|`[^`\n]*`|!?\[([^\]\n]*)\]\(([^)\s]+)[^)\n]*\)")
+        .unwrap();
     let text = link.replace_all(text, |c: &regex::Captures| {
+        if c.get(2).is_none() {
+            return c[0].to_owned();
+        }
         let web = c[2].starts_with("https://") || c[2].starts_with("http://");
         if web && !c[0].starts_with('!') {
             c[0].to_owned()
@@ -672,13 +700,13 @@ impl WeChat {
             body => serde_json::from_str(body)
                 .map_err(|_| Trouble::Offline("WeChat's answer made no sense.".into()))?,
         };
-        let code = [&answer["ret"], &answer["errcode"]]
-            .into_iter()
-            .filter_map(Value::as_i64)
-            .find(|code| *code != 0);
-        match code {
+        let codes = [&answer["ret"], &answer["errcode"]].map(|code| code.as_i64().unwrap_or(0));
+        // Either says the bot was signed out.
+        if codes.contains(&STALE) {
+            return Err(Trouble::SignedOut);
+        }
+        match codes.into_iter().find(|code| *code != 0) {
             None => Ok(answer),
-            Some(STALE) => Err(Trouble::SignedOut),
             Some(code) => Err(Trouble::Refused(format!(
                 "WeChat refused: {} ({code}).",
                 answer["errmsg"]
@@ -747,7 +775,11 @@ impl WeChat {
         // It waits for `logins`, so it finds the login below in place.
         let task = tokio::spawn(async move {
             let (id, typed) = login;
-            if let Err(error) = me.scan(&owner, &name, &id, &typed, code).await {
+            let scan = me.scan(&owner, &name, &id, &typed, code);
+            let scanned = tokio::time::timeout(me.second * LOGIN, scan)
+                .await
+                .unwrap_or_else(|_| Err("That took too long. Show a new code.".into()));
+            if let Err(error) = scanned {
                 me.login(&name, &id, |login| {
                     login.state = "failed";
                     login.error = Some(error);
@@ -831,7 +863,11 @@ impl WeChat {
             answer["qrcode"].as_str(),
             answer["qrcode_img_content"].as_str(),
         ) {
-            (Some(code), Some(url)) if !code.is_empty() && !url.is_empty() => {
+            // The apps link to it.
+            (Some(code), Some(url))
+                if !code.is_empty()
+                    && (url.starts_with("https://") || url.starts_with("http://")) =>
+            {
                 Ok((code.to_owned(), url.to_owned()))
             }
             _ => Err(Trouble::Refused("WeChat gave no QR code.".into())),
@@ -1015,7 +1051,8 @@ impl WeChat {
         discord::write_credentials(&self.home, "wechat", bot, &json!({"token":token}))?;
         if conn.execute(
             "INSERT INTO wechat_bots(bot,owner_id,account_id,user_id,base_url,updated_at) SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM wechat_plugin WHERE bot=?1) \
-             ON CONFLICT(bot) DO UPDATE SET owner_id=excluded.owner_id,account_id=excluded.account_id,base_url=excluded.base_url,updated_at=excluded.updated_at,status='connecting',error=NULL,cursor='',context_token=NULL",
+             ON CONFLICT(bot) DO UPDATE SET owner_id=excluded.owner_id,account_id=excluded.account_id,base_url=excluded.base_url,updated_at=excluded.updated_at,status='connecting',error=NULL,cursor='',\
+             context_token=CASE account_id WHEN excluded.account_id THEN context_token END",
             params![bot, owner, account_id, person, base, now()],
         )? == 0
         {
@@ -1045,23 +1082,7 @@ impl WeChat {
             link.task.abort();
         }
         self.asked.lock().unwrap().remove(bot);
-        match std::fs::remove_file(discord::credentials_path(&self.home, "wechat", bot)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-        let mut conn = db::open(&self.home)?;
-        let tx = conn.transaction()?;
-        for table in ["wechat_bots", "wechat_messages", "wechat_outbox"] {
-            tx.execute(&format!("DELETE FROM {table} WHERE bot=?"), [bot])?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-    /// A deleted bot leaves no WeChat for a new bot of its name.
-    pub fn forget_bot(&self, bot: &str) -> Result<()> {
-        self.forget(bot)?;
-        db::open(&self.home)?.execute("DELETE FROM wechat_plugin WHERE bot=?", [bot])?;
-        Ok(())
+        drop_saved(&self.home, bot)
     }
 
     fn account(&self, bot: &str) -> Result<Option<Account>> {
@@ -1246,7 +1267,10 @@ impl WeChat {
                 Ok(status) => status,
                 // The bot may be starting again, or the daemon stopping: the
                 // message waits. A bot that keeps refusing says why.
-                Err(error) if error.code == 5201 && (tries < 2 || self.runtime.stopping()) => {
+                Err(error)
+                    if matches!(error.code, 4001 | 5201)
+                        && (tries < 2 || self.runtime.stopping()) =>
+                {
                     tries += 1;
                     tokio::time::sleep(self.second * 30).await;
                     continue;
@@ -1377,11 +1401,10 @@ impl WeChat {
             .unwrap_or_else(|| Err(Error::new(5201, "daemon is shutting down")))
     }
 
-    /// A message answers the question WeChat was last asked, while it waits.
+    /// A message answers the first question WeChat was asked that still waits.
     async fn answer_question(&self, account: &Account, text: &str) -> Result<bool> {
-        let Some(request) = self.asked.lock().unwrap().get(&account.bot).cloned() else {
-            return Ok(false);
-        };
+        let asked = self.asked.lock().unwrap().get(&account.bot).cloned();
+        let asked = asked.unwrap_or_default();
         let section: Option<String> = db::open(&self.home)?
             .query_row(
                 "SELECT section_id FROM wechat_messages WHERE bot=? AND section_id IS NOT NULL ORDER BY id DESC LIMIT 1",
@@ -1389,16 +1412,22 @@ impl WeChat {
                 |r| r.get(0),
             )
             .optional()?;
-        let waiting = section.and_then(|stored| self.runtime.waiting_question(&stored, &request));
-        // It stays asked: an approval waits on, and opening its chat sends it again.
-        let Some((live, mut card)) = waiting else {
+        let Some((live, waiting, _)) =
+            section.and_then(|stored| self.runtime.waiting_cards(&stored))
+        else {
+            return Ok(false);
+        };
+        let mut cards = asked
+            .iter()
+            .filter_map(|id| waiting.iter().find(|q| q["request_id"] == *id));
+        let Some(mut card) = cards.next().cloned() else {
             return Ok(false);
         };
         let Some(question) = open_question(&card).cloned() else {
             return Ok(false);
         };
         let answer = chosen(&question, text);
-        let mut p = json!({"session_id":live,"request_id":request,"answer":answer});
+        let mut p = json!({"session_id":live,"request_id":card["request_id"],"answer":answer});
         if card["questions"].is_array() {
             p["question_id"] = question["qid"].clone();
         }
@@ -1420,7 +1449,10 @@ impl WeChat {
                 return Ok(true);
             }
         }
-        self.asked.lock().unwrap().remove(&account.bot);
+        // Asked before, it may be off the screen by now.
+        if let Some(next) = cards.next().and_then(question_text) {
+            self.say(account, &next);
+        }
         Ok(true)
     }
 
@@ -1547,25 +1579,33 @@ impl WeChat {
 
     /// A card came up while the bot works on something said in WeChat.
     fn ask_owner(&self, bot: &str, section: &str, kind: &str, card: &Value) -> Result<()> {
-        if !self
-            .waiting(bot)?
-            .iter()
-            .any(|row| row["section_id"] == section)
-        {
-            return Ok(());
+        // One that waits behind something said in Hexbot has no part in it.
+        let mut working = false;
+        for row in self.waiting(bot)? {
+            let input = required(&row, "input_id")?;
+            working |= row["section_id"] == section
+                && crate::runtime_store::pi_took(&self.home, input)?
+                && crate::runtime_store::answer_to(&self.home, section, input)?
+                    .is_some_and(|answer| answer.closed.is_none());
         }
-        let Some(request) = card["request_id"].as_str() else {
+        let (Some(request), Some((_, _, open))) = (
+            card["request_id"].as_str(),
+            self.runtime.waiting_cards(section),
+        ) else {
             return Ok(());
         };
-        // A client that opens the chat has its cards sent again.
-        if self
-            .asked
-            .lock()
-            .unwrap()
-            .insert(bot.to_owned(), request.to_owned())
-            .is_some_and(|last| last == request)
-        {
+        if !working {
             return Ok(());
+        }
+        {
+            let mut asked = self.asked.lock().unwrap();
+            let asked = asked.entry(bot.to_owned()).or_default();
+            asked.retain(|id| open.contains(id));
+            // A client that opens the chat has its cards sent again.
+            if asked.iter().any(|id| id == request) {
+                return Ok(());
+            }
+            asked.push(request.to_owned());
         }
         let text = if kind == "approval.request" {
             let title = crate::dreaming::heartbeat::card_words(kind, card);
@@ -1618,17 +1658,24 @@ impl WeChat {
             };
             // Stopped, what waited behind it is still being handed back.
             let stopped = ended.is_some_and(|end| end["interrupted"] == true);
-            if working && !answer.closed && !stopped {
+            // The next run may have started by now.
+            let over = ended.is_some_and(|end| {
+                end["turn_id"].is_string()
+                    && end["turn_id"] == answer.turn
+                    && answer.closed.as_ref() != Some(&answer.turn)
+            });
+            let open = answer.closed.is_none() || over;
+            if working && open && !over && !stopped {
                 continue;
             }
             let mut text = answer.text;
             // The error is the open message's, or the one's just closed.
-            if let Some(error) = error.filter(|_| !stopped && answer.closed == ended.is_none()) {
+            if let Some(error) = error.filter(|_| !stopped && open == ended.is_some()) {
                 // Words before a tool are not the answer.
                 text = format!("{text}\n\nI couldn't finish: {error}")
                     .trim()
                     .to_owned();
-            } else if text.trim().is_empty() && !answer.closed {
+            } else if text.trim().is_empty() && open {
                 text = match ended {
                     // Stopped by the user, who knows.
                     Some(_) if stopped => String::new(),
@@ -1863,9 +1910,9 @@ mod tests {
     fn a_reply_keeps_web_links_and_only_the_words_of_the_rest() {
         assert_eq!(
             outbound(
-                "See [the plan](hexbot:file//tmp/a.md) by [@owl](@owl), ![A cat](https://x.test/c.png) and [news](https://x.test/n)."
+                "See [the plan](hexbot:file//tmp/a.md) by [@owl](@owl), ![A cat](https://x.test/c.png) and [news](https://x.test/n). Run `on[name](event)`."
             ),
-            ["See the plan by @owl, A cat and [news](https://x.test/n)."]
+            ["See the plan by @owl, A cat and [news](https://x.test/n). Run `on[name](event)`."]
         );
         let long = "word ".repeat(1700);
         let parts = outbound(&long);

@@ -380,8 +380,11 @@ pub(crate) struct Answer {
     pub text: String,
     /// It also shared a file or a visual, which only the apps show.
     pub extras: bool,
-    /// Another message followed, so nothing more is said to this one.
-    pub closed: bool,
+    /// The run it was said in.
+    pub turn: Value,
+    /// The run of the message that followed, if one did: nothing more is said
+    /// to this one.
+    pub closed: Option<Value>,
 }
 /// The answer to the message sent as `input`, or None until the bot read it.
 pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option<Answer>> {
@@ -408,12 +411,15 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
         let row: Value = serde_json::from_str(&row.get::<_, String>(0)?)
             .map_err(|e| crate::Error::new(5200, e.to_string()))?;
         let Some(answer) = answer.as_mut() else {
-            answer = Some(Answer::default());
+            answer = Some(Answer {
+                turn: row["turn_id"].clone(),
+                ..Default::default()
+            });
             continue;
         };
         let shows = |name: &Value| name == "hexbot_share_file" || name == "hexbot_show_html";
         if is_owner_user_message(&row) == 1 {
-            answer.closed = true;
+            answer.closed = Some(row["turn_id"].clone());
             break;
         } else if row["role"] == "assistant" {
             if let Some(text) = row["text"].as_str().filter(|t| !t.trim().is_empty()) {

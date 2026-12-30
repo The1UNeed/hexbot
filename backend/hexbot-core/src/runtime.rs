@@ -1369,14 +1369,12 @@ impl Runtime {
         let ids = state.pending.keys().cloned().collect();
         (approval, clarify, ids, state.busy)
     }
-    /// The live session of a stored one, and a question still waiting in it.
-    pub(crate) fn waiting_question(&self, stored: &str, request: &str) -> Option<(String, Value)> {
+    /// The live session of a stored one, the questions waiting in it, and the
+    /// ids of all its waiting cards.
+    pub(crate) fn waiting_cards(&self, stored: &str) -> Option<(String, Vec<Value>, Vec<String>)> {
         let s = self.open_live(stored)?;
-        let question = Self::pending_cards(&s)
-            .1
-            .into_iter()
-            .find(|q| q["request_id"] == request)?;
-        Some((s.id.clone(), question))
+        let (_, questions, ids, _) = Self::pending_cards(&s);
+        Some((s.id.clone(), questions, ids))
     }
     pub(crate) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
@@ -7707,13 +7705,17 @@ impl Runtime {
                         {
                             seed["_input_intent"] = json!(intent);
                         }
+                        // Read first: saving it takes its photos along.
+                        let joined = joined
+                            .filter(|input| crate::wechat::wrote(&self.home, input))
+                            .and_then(|input| {
+                                let sent = store::sent_message(&self.home, &input).ok()??;
+                                Some((input, sent))
+                            });
                         self.persist_message(s, message, Some(&display), Some(seed));
                         // It joined a run that had started, and no app has it
                         // yet: what follows answers it.
-                        if let Some(input) = joined
-                            && crate::wechat::wrote(&self.home, &input)
-                            && let Ok(Some(message)) = store::sent_message(&self.home, &input)
-                        {
+                        if let Some((input, message)) = joined {
                             let mut started = observed.fields.clone();
                             if let Some(fields) = started.as_object_mut() {
                                 // It names the reply before.
@@ -7722,7 +7724,7 @@ impl Runtime {
                             started["input_id"] = json!(input);
                             started["message"] = message;
                             // How the reply before ended, if it failed.
-                            started["error"] = json!(s.state.lock().unwrap().error);
+                            started["error"] = json!(s.state.lock().unwrap().error.take());
                             started["bot"] = json!(s.bot);
                             started["section_id"] = json!(s.stored);
                             self.emit(s, "message.start", started);
@@ -8929,7 +8931,7 @@ impl Runtime {
                 }
                 if !latest {
                     if let Some(end) = ending {
-                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({}))}), &end.fields));
+                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored}), &end.fields));
                     }
                     return Ok(());
                 }

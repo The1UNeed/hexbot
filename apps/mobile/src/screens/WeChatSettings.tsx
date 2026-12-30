@@ -50,6 +50,8 @@ export function WeChatSettings({
   const [busy, setBusy] = useState(false)
   const [code, setCode] = useState('')
   const [copied, setCopied] = useState(false)
+  const link = state?.login?.url
+  useEffect(() => setCopied(false), [link])
   // Only the newest read or change may say what the state is.
   const latest = useRef(0)
 

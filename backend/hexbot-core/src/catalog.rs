@@ -2861,6 +2861,7 @@ fn finish_bot_delete_locked(home: &Path, name: &str) -> Result<()> {
     crate::plugins::forget_bot(home, name)?;
     crate::vault::forget_bot(home, name)?;
     crate::machines::forget_bot(home, name)?;
+    crate::wechat::forget_bot(home, name)?;
     runtime_store::purge_bot_targets(home, name, &targets)?;
     let jobs = runtime_store::open(home)?;
     jobs.execute("DELETE FROM native_jobs WHERE bot=?", [name])?;

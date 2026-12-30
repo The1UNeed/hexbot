@@ -158,21 +158,24 @@ const fs=require('node:fs');
 const rl=require('node:readline').createInterface({input:process.stdin});
 const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 const usage={input:1,output:1,cacheRead:0,cacheWrite:0,cost:{total:0}};
+const card=(kind,id,method,body,options)=>emit({type:'extension_ui_request',id,method,title:'__HEXBOT_'+kind+'__'+JSON.stringify(body),options});
 function end(){emit({type:'agent_end'});emit({type:'agent_settled'});}
 function said(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});}
 function failed(){emit({type:'message_end',message:{role:'assistant',content:[],model:'m',provider:'test',stopReason:'error',errorMessage:'Provider down'}});}
 function complete(text){said(text);end();}
 rl.on('line',line=>{const c=JSON.parse(line);
-if(c.type==='extension_ui_response'){complete('Heard: '+c.value);return;}
+if(c.type==='extension_ui_response'){if(c.id!=='q2')complete('Heard: '+c.value);return;}
 if(c.type==='prompt'&&c.message.endsWith('queue')&&!fs.existsSync(__filename+'.once')){fs.writeFileSync(__filename+'.once','');emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});return;}
 if(c.type==='prompt'&&c.message.endsWith('join')){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});said('First answer');if(c.message.startsWith('fail'))failed();emit({type:'message_end',message:{role:'user',content:c.message}});return;}
+if(c.type==='prompt'&&c.message.endsWith('behind')){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});card('CLARIFY','q4','input',{question:'For Hexbot?'});return;}
+if(c.type==='prompt'&&c.message.endsWith('late')){said('Late answer');failed();emit({type:'agent_end'});emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'started'}});emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content:c.message}});emit({type:'agent_settled'});return;}
 if(c.type==='prompt'&&c.message.endsWith('refuse')){emit({type:'response',id:c.id,command:c.type,success:false,error:'No API key found'});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_available_models'?{models:[{id:'test-model',provider:'test'}]}:{}});
 if(c.type==='abort'){emit({type:'agent_settled'});return;}
 if(c.type!=='prompt')return;
 emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content:c.message}});
-const card=(kind,id,method,body,options)=>emit({type:'extension_ui_request',id,method,title:'__HEXBOT_'+kind+'__'+JSON.stringify(body),options});
 if(c.message.endsWith('ask'))card('CLARIFY','q1','input',{questions:[{qid:'color',question:'Color?',choices:['red','blue']},{qid:'shape',question:'Shape?'}]});
+else if(c.message.endsWith('both')){card('CLARIFY','q2','input',{question:'Size?'});card('APPROVAL','a2','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);card('CLARIFY','q3','input',{question:'Name?'});}
 else if(c.message.endsWith('approval'))card('APPROVAL','a1','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);
 else if(c.message.endsWith('fail')){said('Let me check.');failed();end();}
 else if(c.message.endsWith('wait')){}
@@ -528,6 +531,14 @@ async fn a_wechat_belongs_to_the_bot_connected_last() {
     assert_eq!(failed["wechat"], Value::Null);
     let cancelled = w.call("cancel", json!({"bot":"owl"})).await.unwrap();
     assert_eq!(cancelled["login"], Value::Null);
+    // A deleted bot's goes before its name is free again.
+    let saved = w.home.path().join("accounts/wechat/fox.json");
+    assert!(saved.exists());
+    let p = json!({"name":"fox"});
+    hexbot_core::catalog::call(w.home.path(), "alice", "hexbot.bots.delete", &p)
+        .unwrap()
+        .unwrap();
+    assert!(!saved.exists());
 }
 
 #[tokio::test]
@@ -574,6 +585,50 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
         .unwrap();
     assert_eq!(w.hears().await, "Heard: deny");
     assert_eq!(w.hears().await, "Reply: yes, approve");
+    // Several cards at once: a message answers the first question.
+    w.say(7, "both");
+    assert_eq!(w.hears().await, "Size?");
+    assert!(w.hears().await.ends_with("deny it in Hexbot."));
+    assert_eq!(w.hears().await, "Name?");
+    w.say(8, "large");
+    assert_eq!(w.hears().await, "Name?");
+    w.say(9, "Bo");
+    assert_eq!(w.hears().await, "Heard: Bo");
+}
+
+#[tokio::test]
+async fn a_question_from_a_run_started_in_hexbot_stays_there() {
+    let mut w = World::new().await;
+    w.connect("owl", "wx-1").await;
+    w.say(1, "hello");
+    assert_eq!(w.hears().await, "Reply: hello");
+    let chat = hexbot_core::catalog::chat_section(w.home.path(), "alice", "owl").unwrap();
+    let opened = w
+        .runtime
+        .call("alice", "hexbot.sections.open", &json!({"id":chat["id"]}))
+        .await
+        .unwrap()
+        .unwrap();
+    w.runtime
+        .call(
+            "alice",
+            "prompt.submit",
+            &json!({"session_id":opened["section"]["live_session_id"],"text":"wait"}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    w.say(2, "behind");
+    within("the card", async {
+        while w.events.recv().await.unwrap().frame["params"]["type"] != "clarify.request" {}
+        Some(())
+    })
+    .await;
+    w.deliver(
+        json!([message(3, "me", json!([{"type":9,"sticker":{}}]))]),
+        "c3",
+    );
+    assert!(w.hears().await.starts_with("Hexbot can't read that"));
 }
 
 #[tokio::test]
@@ -589,6 +644,12 @@ async fn an_answer_does_not_wait_for_the_message_that_joined_its_run() {
     assert_eq!(
         w.hears().await,
         "First answer\n\nI couldn't finish: Provider down"
+    );
+    // The next run can start before the end of this one is known.
+    w.say(4, "late");
+    assert_eq!(
+        w.hears().await,
+        "Late answer\n\nI couldn't finish: Provider down"
     );
 }
 

@@ -656,7 +656,7 @@ impl App {
                                 error.message
                             );
                         }
-                        if let Err(error) = wechat.forget_bot(&name) {
+                        if let Err(error) = wechat.forget(&name) {
                             eprintln!("Could not disconnect {name} from WeChat: {}", error.message);
                         }
                         events.emit(
