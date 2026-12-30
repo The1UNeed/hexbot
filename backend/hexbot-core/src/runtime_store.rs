@@ -390,7 +390,8 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
     let sent: Option<i64> = conn.query_row(
         "SELECT COALESCE(
            (SELECT p.projection_seq FROM native_prompt_intents i JOIN native_pi_journal p ON p.journal_id=i.consumed_by WHERE i.id=?2 AND i.session_id=?1 AND p.active=1),
-           (SELECT MAX(seq) FROM native_messages WHERE session_id=?1 AND json_extract(message_json,'$.input_id')=?2))",
+           (SELECT MAX(m.seq) FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq
+            WHERE m.session_id=?1 AND (p.active IS NULL OR p.active=1) AND json_extract(m.message_json,'$.input_id')=?2))",
         params![stored, input],
         |r| r.get(0),
     )?;
@@ -2450,6 +2451,14 @@ pub(crate) fn check_input_id(home: &Path, input_id: &str) -> Result<()> {
         return Err(crate::Error::new(4202, "input_id is already reserved"));
     }
     Ok(())
+}
+/// Whether Pi read the message sent as `input` and saved it.
+pub(crate) fn pi_took(home: &Path, input: &str) -> Result<bool> {
+    Ok(open(home)?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_prompt_intents WHERE id=? AND consumed_by IS NOT NULL)",
+        [input],
+        |r| r.get(0),
+    )?)
 }
 /// Reserve `input_id` for a row the daemon stores itself, such as manual
 /// `/compact`. The reservation names that row from the start, so no Pi user

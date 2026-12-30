@@ -1590,10 +1590,12 @@ impl WeChat {
             let Some(answer) = crate::runtime_store::answer_to(&self.home, section, input)? else {
                 if row["created_at"].as_f64().unwrap_or(0.) < now() - TOO_OLD {
                     self.done(key)?;
-                } else if !working
-                    && row["status"] == "sent"
-                    && crate::runtime_store::check_input_id(&self.home, input).is_ok()
-                {
+                } else if !working && row["status"] == "sent" {
+                    if crate::runtime_store::pi_took(&self.home, input)? {
+                        // Recalled in an app.
+                        self.done(key)?;
+                        continue;
+                    }
                     // It waited for the bot when Pi went away.
                     let words = typed(&json_field(&row["payload"]));
                     let words: String = words.chars().take(60).collect();
@@ -1602,11 +1604,8 @@ impl WeChat {
                     } else {
                         format!("“{words}”")
                     };
-                    self.enqueue(
-                        bot,
-                        &format!("{which} wasn't answered. Send it again."),
-                        Some(key),
-                    )?;
+                    let text = format!("{which} wasn't answered. Send it again.");
+                    self.enqueue(bot, &text, Some(key))?;
                 }
                 continue;
             };
