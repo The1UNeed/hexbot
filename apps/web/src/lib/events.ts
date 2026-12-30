@@ -2,7 +2,7 @@
  * Routes gateway notifications to store actions. The mapping table in
  * DESIGN.md, "Architecture" is the spec:
  *
- *   message.start          begin assistant message (streaming)
+ *   message.start          begin assistant message (streaming), under the message it answers
  *   message.delta          append text
  *   message.interim        append commentary when `already_streamed` is false
  *   message.complete       finalize, attach usage, `hexbot.sections.touch`
@@ -50,7 +50,9 @@ import { useUi } from '../stores/ui'
 import { useUpdateRun } from '../stores/update-run'
 import { refreshVaultIfLoaded } from '../stores/vault'
 import { refreshVoiceIfLoaded } from '../stores/voice'
+import { useWeChat } from '../stores/wechat'
 
+import { type HistoryRow, messagesFromHistory } from './api'
 import { handleAppUpdateRequest } from './app-reporter'
 import { getBridge } from './bridge'
 import { handleComputerRequest } from './computer-endpoint'
@@ -420,6 +422,15 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
 
       return
 
+    // A bot's WeChat code was scanned, or its connection changed.
+    case 'hexbot.wechat.changed':
+      void useWeChat
+        .getState()
+        .refreshLoaded(typeof payload.bot === 'string' ? payload.bot : undefined)
+      refreshPluginsIfLoaded()
+
+      return
+
     case 'hexbot.vault.changed':
       refreshVaultIfLoaded()
 
@@ -704,7 +715,8 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
     case 'message.start':
       transcripts.messageStart(
         sessionId,
-        typeof payload.input_id === 'string' ? payload.input_id : undefined
+        typeof payload.input_id === 'string' ? payload.input_id : undefined,
+        messagesFromHistory(payload.message ? [payload.message as HistoryRow] : [])[0]
       )
 
       return

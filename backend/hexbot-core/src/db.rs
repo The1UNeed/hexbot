@@ -145,6 +145,26 @@ CREATE TABLE IF NOT EXISTS discord_plugin(
 CREATE TABLE IF NOT EXISTS discord_guilds(
  bot TEXT NOT NULL, guild_id TEXT NOT NULL, name TEXT, mode TEXT,
  present INTEGER NOT NULL DEFAULT 1, joined_at REAL, PRIMARY KEY(bot,guild_id));
+-- WeChat (wechat.rs): the bots it is turned on for in Plugins, and each
+-- connected bot's ClawBot. user_id: the person who scanned its code; cursor:
+-- where WeChat's updates were read to; context_token: what a reply needs.
+CREATE TABLE IF NOT EXISTS wechat_plugin(
+ bot TEXT PRIMARY KEY, owner_id TEXT NOT NULL, enabled_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS wechat_bots(
+ bot TEXT PRIMARY KEY, owner_id TEXT NOT NULL, account_id TEXT NOT NULL,
+ user_id TEXT NOT NULL, base_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'connecting',
+ error TEXT, connected_at REAL, updated_at REAL, cursor TEXT NOT NULL DEFAULT '',
+ context_token TEXT);
+-- What came from WeChat, until its reply is on its way: 'new', then 'sent' to
+-- the bot's chat (section_id) as the input input_id, then 'done'.
+CREATE TABLE IF NOT EXISTS wechat_messages(
+ id INTEGER PRIMARY KEY, bot TEXT NOT NULL, message_id TEXT NOT NULL,
+ input_id TEXT NOT NULL, section_id TEXT, status TEXT NOT NULL DEFAULT 'new',
+ payload TEXT, created_at REAL NOT NULL, UNIQUE(bot,message_id));
+-- What waits to go to WeChat, in order.
+CREATE TABLE IF NOT EXISTS wechat_outbox(
+ id INTEGER PRIMARY KEY, bot TEXT NOT NULL, client_id TEXT NOT NULL, text TEXT NOT NULL,
+ created_at REAL NOT NULL);
 -- Persistent Auto-mode approval rules (approval_rules.rs): rules the user
 -- saves via Always allow on a card or manages in Settings, Approvals.
 CREATE TABLE IF NOT EXISTS approval_rules(

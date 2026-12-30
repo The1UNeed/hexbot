@@ -425,6 +425,8 @@ export interface Bot {
   primary?: boolean
   /** Discord is on for it in Plugins, so its settings show Discord. Older daemons leave it out. */
   discord?: boolean
+  /** WeChat is on for it in Plugins, so its settings show WeChat. Older daemons leave it out. */
+  wechat?: boolean
   provider: null | string
   /**
    * Whether `provider` has a key or sign-in right now; null without a provider.
@@ -666,6 +668,8 @@ export interface Connector {
   description: string
   /** Discord: each bot it is on for, with its own Discord app's state. */
   discord?: Record<string, DiscordBotState>
+  /** WeChat: each bot it is on for, with its own connection's state. */
+  wechat?: Record<string, WeChatBotState>
   enabled_bots: string[]
   /** Null when the list was fetched without a bot. */
   enabled_for_bot: boolean | null
@@ -798,6 +802,8 @@ export interface Plugin {
   disabled_globally?: boolean
   /** Discord: each bot it is on for, with its own Discord app's state. */
   discord?: Record<string, DiscordBotState>
+  /** WeChat: each bot it is on for, with its own connection's state. */
+  wechat?: Record<string, WeChatBotState>
   icon: string
   id: string
   installed_by?: null | string
@@ -1555,6 +1561,40 @@ export interface DiscordBotState {
   error: null | string
   status: 'connecting' | 'error' | 'not_connected' | 'online'
   username: null | string
+}
+
+/** A bot's WeChat connection (`hexbot.wechat.*`). */
+export interface WeChatStatus {
+  bot: string
+  connected_at: null | number
+  /** What went wrong, in words, when `status` is `error`. */
+  error: null | string
+  status: 'connecting' | 'error' | 'online'
+}
+
+/** The QR code being scanned to connect a bot to WeChat. */
+export interface WeChatLogin {
+  error: null | string
+  /** Black squares as an SVG path on a `size` by `size` grid; only while it can be scanned. */
+  qr: { path: string; size: number } | null
+  /** `code`: WeChat shows digits on the phone to type here. */
+  state: 'code' | 'failed' | 'scan' | 'scanned'
+  /** The address in the code, a page that shows it. */
+  url: string
+}
+
+export interface WeChatState {
+  /** WeChat is on for the bot in Plugins. */
+  enabled: boolean
+  login: null | WeChatLogin
+  /** null: not connected. */
+  wechat: null | WeChatStatus
+}
+
+/** A bot's WeChat as Plugins shows it; `not_connected` before its first scan. */
+export interface WeChatBotState {
+  error: null | string
+  status: 'connecting' | 'error' | 'not_connected' | 'online'
 }
 
 export interface Room {

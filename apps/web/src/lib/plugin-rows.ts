@@ -12,6 +12,7 @@ import type {
   PluginsList,
   SkillRequirement
 } from './types'
+import { wechatDisconnectDetail } from './wechat'
 
 /** Google or Microsoft, as people call the account. */
 export const ACCOUNT_NAMES: Record<AccountProvider, string> = {
@@ -223,6 +224,7 @@ export function pluginRows(list: PluginsList): Plugin[] {
       connector: row,
       description: row.description,
       ...(row.discord ? { discord: row.discord } : {}),
+      ...(row.wechat ? { wechat: row.wechat } : {}),
       icon: row.mcp ? serverIcon(row.mcp.name ?? row.name, row.server) : row.icon,
       id: row.id,
       kind: 'connector',
@@ -283,14 +285,40 @@ export function pluginRows(list: PluginsList): Plugin[] {
   ]
 }
 
-/** Discord, the one connector each bot sets up in its own settings. */
-export function isDiscord(plugin: Plugin): boolean {
-  return plugin.kind === 'connector' && plugin.id === 'discord'
+/** A connector each bot sets up in its own settings, under a tab of its own. */
+export interface ChatApp {
+  /** What a bot loses when it is turned off. */
+  disconnects: (bot: string) => string
+  /** Over its list of bots. */
+  how: string
+  id: 'discord' | 'wechat'
+  name: string
 }
 
-/** A bot's Discord app, in a few words, as its row in Plugins says it. */
-export function discordBotText(plugin: Plugin, bot: string): string {
-  const state = plugin.discord?.[bot]
+const CHAT_APPS: ChatApp[] = [
+  {
+    disconnects: bot =>
+      `${bot} goes offline in Discord, the token is deleted and its Discord choices are reset. Its Discord rooms stay here.`,
+    how: "Each bot joins Discord as its own app. Turn it on for a bot, then connect it and choose how it acts in that bot's settings.",
+    id: 'discord',
+    name: 'Discord'
+  },
+  {
+    disconnects: wechatDisconnectDetail,
+    how: "Each bot has its own place in WeChat. Turn it on for a bot, then scan a QR code in that bot's settings.",
+    id: 'wechat',
+    name: 'WeChat'
+  }
+]
+
+/** Discord or WeChat, when the plugin is one. */
+export function chatApp(plugin: Plugin): ChatApp | undefined {
+  return plugin.kind === 'connector' ? CHAT_APPS.find(app => app.id === plugin.id) : undefined
+}
+
+/** A bot's connection to a chat app, in a few words, as its row in Plugins says it. */
+export function chatAppBotText(app: ChatApp, plugin: Plugin, bot: string): string {
+  const state = plugin[app.id]?.[bot]
 
   if (!plugin.bots.includes(bot) || !state) {
     return 'Off'
@@ -298,7 +326,7 @@ export function discordBotText(plugin: Plugin, bot: string): string {
 
   switch (state.status) {
     case 'online':
-      return 'Online in Discord'
+      return `Online in ${app.name}`
 
     case 'connecting':
       return 'Connecting'

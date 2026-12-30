@@ -54,3 +54,4 @@ mod server_rooms;
 mod services;
 mod skills;
 mod unused_chat_fork;
+mod wechat;

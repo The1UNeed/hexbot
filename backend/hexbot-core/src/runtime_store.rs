@@ -373,6 +373,60 @@ pub(super) fn for_apps(mut row: Value) -> Value {
     }
     row
 }
+/// What the bot has said so far to one message sent with an `input_id`.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Answer {
+    /// Its last words, without what it said between tools.
+    pub text: String,
+    /// It also shared a file or a visual, which only the apps show.
+    pub extras: bool,
+    /// Another message followed, so nothing more is said to this one.
+    pub closed: bool,
+}
+/// The answer to the message sent as `input`, or None until the bot read it.
+pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option<Answer>> {
+    let conn = open(home)?;
+    // Its row: the one Pi saved for it, or until then the one its sender saw.
+    let sent: Option<i64> = conn.query_row(
+        "SELECT COALESCE(
+           (SELECT p.projection_seq FROM native_prompt_intents i JOIN native_pi_journal p ON p.journal_id=i.consumed_by WHERE i.id=?2 AND i.session_id=?1),
+           (SELECT MAX(seq) FROM native_messages WHERE session_id=?1 AND json_extract(message_json,'$.input_id')=?2))",
+        params![stored, input],
+        |r| r.get(0),
+    )?;
+    let Some(sent) = sent else {
+        return Ok(None);
+    };
+    let mut stmt = conn.prepare(
+        "SELECT m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq
+         WHERE m.session_id=?1 AND (p.active IS NULL OR p.active=1) AND m.seq>=?2 ORDER BY m.seq",
+    )?;
+    let mut rows = stmt.query(params![stored, sent])?;
+    let mut answer = None;
+    while let Some(row) = rows.next()? {
+        let row: Value = serde_json::from_str(&row.get::<_, String>(0)?)
+            .map_err(|e| crate::Error::new(5200, e.to_string()))?;
+        let Some(answer) = answer.as_mut() else {
+            answer = Some(Answer::default());
+            continue;
+        };
+        let shows = |name: &Value| name == "hexbot_share_file" || name == "hexbot_show_html";
+        if is_owner_user_message(&row) == 1 {
+            answer.closed = true;
+            break;
+        } else if row["role"] == "assistant" {
+            if let Some(text) = row["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                answer.text = text.to_owned();
+            }
+        } else if row["role"] == "tool" && row["is_error"] != true {
+            answer.extras |= shows(&row["name"])
+                || row["nested_calls"]["calls"]
+                    .as_array()
+                    .is_some_and(|calls| calls.iter().any(|call| shows(&call["name"])));
+        }
+    }
+    Ok(answer)
+}
 fn is_owner_user_message(message: &Value) -> i64 {
     i64::from(
         message["role"] == "user"
@@ -2344,6 +2398,26 @@ pub(crate) fn stage_prompt_with_photos(
     }
     tx.commit()?;
     Ok(id)
+}
+/// The message sent as `intent`, as history will show it, for the clients that
+/// didn't send it. None when it is hidden there.
+pub(crate) fn sent_message(home: &Path, intent: &str) -> Result<Option<Value>> {
+    let conn = open(home)?;
+    let sent: Option<(String, f64)> = conn
+        .query_row(
+            "SELECT text,created_at FROM native_prompt_intents WHERE id=? AND display_kind='normal'",
+            [intent],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((text, at)) = sent else {
+        return Ok(None);
+    };
+    let mut message = json!({"role":"user","text":text,"timestamp":at,"input_id":intent});
+    if let Some(paths) = photo_paths(&conn, intent)? {
+        message["image_paths"] = paths;
+    }
+    Ok(Some(message))
 }
 fn photo_paths(conn: &Connection, intent: &str) -> Result<Option<Value>> {
     let paths: Option<String> = conn

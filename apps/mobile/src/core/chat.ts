@@ -1027,8 +1027,15 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
           ? [...(state.interimIds ?? []), state.streamId]
           : (state.interimIds ?? [])
         : []
+      // The message this answers, when another client or WeChat sent it.
+      const known = state.messages.some(m => m.role === 'user' && m.inputId === p.input_id)
+      const messages =
+        p.message && !known
+          ? [...state.messages, ...historyMessages([p.message]).map(m => ({ ...m, id: String(p.input_id) }))]
+          : state.messages
       return {
         ...state,
+        messages,
         busy: true,
         streaming: '',
         interim,
@@ -1044,8 +1051,8 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         tools: continuation ? state.tools : [],
         error: null,
         turnAt: continuation
-          ? (state.turnAt ?? state.messages.length)
-          : replyPlace(state.messages, p.input_id)
+          ? (state.turnAt ?? messages.length)
+          : replyPlace(messages, p.input_id)
       }
     }
     case 'message.delta':

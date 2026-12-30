@@ -14,7 +14,8 @@ import {
   pluginsSetBots,
   skillsDelete,
   skillsSave,
-  skillsSetGlobal
+  skillsSetGlobal,
+  wechatDisconnect
 } from '../../lib/api'
 import type { Bot, Connector, PluginsList } from '../../lib/types'
 import { useBots } from '../../stores/bots'
@@ -31,6 +32,7 @@ vi.mock('../../lib/api', async importOriginal => ({
   grantDeviceService: vi.fn().mockResolvedValue({ ok: true }),
   connectorsTest: vi.fn().mockResolvedValue({ message: 'Connected.', ok: true }),
   discordDisconnect: vi.fn().mockResolvedValue({ discord: null }),
+  wechatDisconnect: vi.fn().mockResolvedValue({ enabled: true, login: null, wechat: null }),
   pluginsConfigure: vi.fn().mockResolvedValue({}),
   pluginsInstall: vi.fn().mockResolvedValue({}),
   pluginsList: vi.fn(),
@@ -155,6 +157,43 @@ describe('Settings, Plugins', () => {
       byName: { hexbot: bot('hexbot', 'HexBot', true), owl: bot('owl', 'Owl') },
       order: ['owl', 'hexbot']
     })
+  })
+
+  it('shows each bot in WeChat as it is and disconnects one before turning it off', async () => {
+    vi.mocked(pluginsSetBots).mockClear()
+    vi.mocked(pluginsList).mockResolvedValue(
+      list({
+        connectors: [
+          {
+            bots: ['owl'],
+            description: 'Scan a QR code and talk to a bot in WeChat.',
+            enabled_bots: ['owl'],
+            enabled_for_bot: null,
+            fields: [],
+            group: 'social_home',
+            icon: 'wechat',
+            id: 'wechat',
+            kind: 'connector',
+            last_error: null,
+            name: 'WeChat',
+            ready: true,
+            scope: 'bot',
+            state: 'ready',
+            state_text: '1 bot online',
+            wechat: { owl: { error: null, status: 'online' } }
+          } as PluginsList['connectors'][number]
+        ]
+      })
+    )
+    render(<PluginsSettings />)
+    const card = await screen.findByTestId('plugin-connector:wechat')
+    fireEvent.click(within(card).getByRole('button', { name: 'WeChat' }))
+    const bots = sheet('connector:wechat').getByRole('group', { name: 'Bots that use WeChat' })
+    expect(within(bots).getByText('Online in WeChat')).toBeVisible()
+    expect(within(bots).getByRole('button', { name: 'Open' })).toBeVisible()
+    fireEvent.click(within(bots).getByRole('switch', { name: 'WeChat for Owl' }))
+    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'wechat', []))
+    expect(wechatDisconnect).toHaveBeenCalledWith('owl')
   })
 
   it("turns Discord on for a bot and opens that bot's Discord settings", async () => {

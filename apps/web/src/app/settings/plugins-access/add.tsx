@@ -28,7 +28,7 @@ import {
 } from '../../../lib/plugin-access'
 import { DEFAULT_SERVER_ICON, DEFAULT_SKILL_ICON } from '../../../lib/plugin-icons'
 import { marketOffers } from '../../../lib/plugin-market'
-import { ACCOUNT_NAMES, isDiscord } from '../../../lib/plugin-rows'
+import { ACCOUNT_NAMES, chatApp } from '../../../lib/plugin-rows'
 import type { AccountSignIn, Bot, Plugin } from '../../../lib/types'
 import { useHeight } from '../../../lib/use-height'
 import { type AddStep, usePluginAccess } from '../../../stores/plugin-access'
@@ -220,7 +220,7 @@ function AddWindow({ data, step }: { data: AccessData; step: AddStep }) {
                   onOpen={plugin => {
                     setError(null)
 
-                    if (isDiscord(plugin)) {
+                    if (chatApp(plugin)) {
                       close()
                       setSheet(pluginKey(plugin))
                     } else {

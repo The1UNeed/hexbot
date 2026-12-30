@@ -1369,6 +1369,30 @@ impl Runtime {
         let ids = state.pending.keys().cloned().collect();
         (approval, clarify, ids, state.busy)
     }
+    /// The live session of a stored one, and a question still waiting in it.
+    pub(crate) fn waiting_question(&self, stored: &str, request: &str) -> Option<(String, Value)> {
+        let s = self.open_live(stored)?;
+        let question = Self::pending_cards(&s)
+            .1
+            .into_iter()
+            .find(|q| q["request_id"] == request)?;
+        Some((s.id.clone(), question))
+    }
+    /// Whether a run is going in a stored session, or input waits for one.
+    pub(crate) fn working(&self, stored: &str) -> bool {
+        self.open_live(stored).is_some_and(|s| {
+            let state = s.state.lock().unwrap();
+            state.busy || state.recovering || !state.inputs.is_empty()
+        })
+    }
+    fn open_live(&self, stored: &str) -> Option<Arc<Live>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.stored == stored)
+            .cloned()
+    }
     /// The request_ids an owner's live session still waits on.
     pub fn pending_requests(&self, owner: &str, live: &str) -> Option<Vec<String>> {
         let s = self
@@ -7600,6 +7624,13 @@ impl Runtime {
                             )
                         })
                         .is_ok_and(|count| count > 0);
+                // Another client may have sent it, or WeChat: the apps that have
+                // the chat open show it from here.
+                if let Some(input) = started["input_id"].as_str()
+                    && let Ok(Some(message)) = store::sent_message(&self.home, input)
+                {
+                    started["message"] = message;
+                }
                 self.emit(s, "message.start", started);
                 self.emit(
                     s,
@@ -10091,6 +10122,33 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         let hub = EventHub::new();
         let runtime = Runtime::new(home.path().into(), hub.clone(), script).unwrap();
         (home, runtime, hub)
+    }
+    #[tokio::test]
+    async fn a_starting_run_brings_the_message_it_answers_unless_it_is_hidden() {
+        let (home, runtime, hub) = setup();
+        let mut events = hub.subscribe();
+        for (section, display) in [("shown", "normal"), ("quiet", "hidden")] {
+            let s = runtime.open_session("alice", "owl", section).await.unwrap();
+            let intent = store::stage_prompt(home.path(), section, "Hi there", display).unwrap();
+            for event in [
+                json!({"type":"hexbot_input_preflight","intent":intent,"disposition":"started"}),
+                json!({"type":"agent_start"}),
+            ] {
+                runtime.event(&s, event).unwrap();
+            }
+            let started = std::iter::from_fn(|| events.try_recv().ok())
+                .map(|event| event.frame["params"].clone())
+                .find(|params| params["type"] == "message.start")
+                .unwrap();
+            let message = &started["payload"]["message"];
+            if display == "normal" {
+                assert_eq!(message["text"], "Hi there");
+                assert_eq!(message["role"], "user");
+                assert_eq!(message["input_id"], json!(intent));
+            } else {
+                assert!(message.is_null());
+            }
+        }
     }
     #[tokio::test]
     async fn diagnostics_follow_the_runtime_through_late_recovered_and_rejected_prompts() {

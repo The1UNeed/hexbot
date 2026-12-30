@@ -64,6 +64,14 @@ describe('chat event projection', () => {
     s = reduceChat(s, event('message.complete', { text: 'on its own' }))
     expect(s.messages.map(m => m.text)).toEqual(['first', 'to first', 'second', 'to second', 'on its own'])
   })
+  it('shows a message sent from WeChat or another client once', () => {
+    const message = { input_id: 'w', role: 'user', text: 'From WeChat', timestamp: 5 }
+    let s = reduceChat(emptyChat(), event('message.start', { input_id: 'w', message }))
+    expect(s.messages).toMatchObject([{ createdAt: 5000, id: 'w', inputId: 'w', text: 'From WeChat' }])
+    s = reduceChat(s, event('message.complete', { text: 'Hello' }))
+    s = reduceChat(s, event('message.start', { input_id: 'w', message }))
+    expect(s.messages.map(m => m.text)).toEqual(['From WeChat', 'Hello'])
+  })
   it('shows Auto mode checking a step and keeps the turn busy after', () => {
     let s = reduceChat(emptyChat(), event('status.update', { kind: 'working', text: 'Working' }))
     s = reduceChat(s, event('tool.start', { tool_id: 't', name: 'terminal' }))

@@ -47,6 +47,7 @@ pub struct App {
     pub rooms: Arc<RoomEngine>,
     pub dreaming: Arc<crate::dreaming::Dreaming>,
     pub discord: Arc<crate::discord::Discord>,
+    pub wechat: Arc<crate::wechat::WeChat>,
     memory: MemoryStore,
     tickets: Mutex<HashMap<String, (String, f64)>>,
     /// Answers kept for a client that lost its socket and asks again.
@@ -156,6 +157,7 @@ impl App {
         let dreaming =
             crate::dreaming::Dreaming::new(home.clone(), runtime.clone(), events.clone());
         let discord = crate::discord::Discord::new(home.clone(), events.clone(), rooms.clone());
+        let wechat = crate::wechat::WeChat::new(home.clone(), events.clone(), runtime.clone());
         auth::local_token(&home)?;
         let (stop, _) = tokio::sync::watch::channel(false);
         let app = Arc::new(Self {
@@ -168,6 +170,7 @@ impl App {
             rooms,
             dreaming,
             discord,
+            wechat,
             tickets: Mutex::new(HashMap::new()),
             route_key: services::route_key()?,
             replies: Arc::default(),
@@ -206,6 +209,7 @@ impl App {
             rooms: self.rooms.clone(),
             dreaming: self.dreaming.clone(),
             discord: self.discord.clone(),
+            wechat: self.wechat.clone(),
             tickets: Mutex::new(std::mem::take(&mut *self.tickets.lock().unwrap())),
             replies: self.replies.clone(),
             send_order: self.send_order.clone(),
@@ -590,6 +594,8 @@ impl App {
             _ => {
                 if let Some(result) = self.discord.call(owner, method, p).await {
                     result
+                } else if let Some(result) = self.wechat.call(owner, method, p).await {
+                    result
                 } else if let Some(result) = self.dreaming.call(owner, method, p).await {
                     result
                 } else if let Some(result) = self.runtime.call(owner, method, p).await {
@@ -626,6 +632,7 @@ impl App {
                     let owner_owned = owner.to_owned();
                     let name = common::required(p, "name")?.to_owned();
                     let discord = self.discord.clone();
+                    let wechat = self.wechat.clone();
                     let events = self.events.clone();
                     let delete_rooms = std::mem::take(&mut affected_rooms);
                     tokio::spawn(async move {
@@ -648,6 +655,9 @@ impl App {
                                 "Could not disconnect {name} from Discord: {}",
                                 error.message
                             );
+                        }
+                        if let Err(error) = wechat.forget_bot(&name) {
+                            eprintln!("Could not disconnect {name} from WeChat: {}", error.message);
                         }
                         events.emit(
                             &owner_owned,
@@ -1031,6 +1041,9 @@ impl App {
     pub async fn shutdown(&self) {
         self.disconnect();
         self.discord.shutdown().await;
+        // Before the runtime stops its runs: a reply cut off now carries on at
+        // the next start, and WeChat gets it then.
+        self.wechat.shutdown().await;
         self.rooms.shutdown().await;
         self.dreaming.shutdown().await;
         self.runtime.shutdown().await;

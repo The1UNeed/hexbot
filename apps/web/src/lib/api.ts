@@ -66,7 +66,8 @@ import type {
   VaultItem,
   VaultItemType,
   VaultKeyStore,
-  VaultRevealed
+  VaultRevealed,
+  WeChatState
 } from './types'
 import type {
   CurrentUser,
@@ -908,6 +909,17 @@ export const discordConnect = (bot: string, token: string) =>
 /** Disconnects and drops the token; the bot's Discord rooms stay. */
 export const discordDisconnect = (bot: string) =>
   rpcCall<{ discord: null }>('hexbot.discord.disconnect', { bot })
+/** The bot's WeChat: its connection, and the QR code being scanned. */
+export const wechatGet = (bot: string) => rpcCall<WeChatState>('hexbot.wechat.get', { bot })
+/** Shows a QR code to scan with WeChat. */
+export const wechatConnect = (bot: string) => rpcCall<WeChatState>('hexbot.wechat.connect', { bot })
+/** The digits WeChat shows after the scan. */
+export const wechatVerify = (bot: string, code: string) =>
+  rpcCall<WeChatState>('hexbot.wechat.verify', { bot, code })
+export const wechatCancel = (bot: string) => rpcCall<WeChatState>('hexbot.wechat.cancel', { bot })
+/** Disconnects and drops the sign-in; what was said stays in the chat. */
+export const wechatDisconnect = (bot: string) =>
+  rpcCall<WeChatState>('hexbot.wechat.disconnect', { bot })
 export const heartbeatStatus = (bot: string) =>
   rpcCall<HeartbeatStatus>('hexbot.heartbeat.status', { bot })
 /** Replaces the bot's HEARTBEAT.md. */

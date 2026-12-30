@@ -23,6 +23,7 @@ export const docGroups = [
       { title: 'Memory', summary: "Edit a bot's soul and memory, and your About you text.", href: '/docs/memory/' },
       { title: 'Rooms', summary: 'Work with several bots and people, and see how bots ask each other for context.', href: '/docs/rooms/' },
       { title: 'Discord', summary: 'Add a bot to a Discord server, choose when it answers and what it reads, and watch the conversation in Hexbot.', href: '/docs/discord/' },
+      { title: 'WeChat', summary: 'Scan a QR code to talk to one of your bots in WeChat, in the same chat as in Hexbot.', href: '/docs/wechat/' },
       { title: 'Scheduled work', summary: 'Ask a bot to run reminders, recurring jobs, or scripts.', href: '/docs/scheduling/' },
       { title: 'Dreaming', summary: 'Review recent conversations and restore earlier bot memory.', href: '/docs/dreaming/' },
     ],

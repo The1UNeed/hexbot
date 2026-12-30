@@ -293,8 +293,11 @@ export interface TranscriptsState {
   messageComplete: (sessionId: string, payload?: MessageCompletePayload) => void
   messageDelta: (sessionId: string, text: string) => void
   messageInterim: (sessionId: string, text: string, alreadyStreamed?: boolean) => void
-  /** `inputId` names the message this turn answers, when the daemon says. */
-  messageStart: (sessionId: string, inputId?: string) => void
+  /**
+   * `inputId` names the message this turn answers, when the daemon says, and
+   * `asked` is that message, shown when another client or WeChat sent it.
+   */
+  messageStart: (sessionId: string, inputId?: string, asked?: Message) => void
   open: (
     sessionId: string,
     sectionId: string,
@@ -1402,7 +1405,7 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
       return message
     },
 
-    messageStart(sessionId, inputId) {
+    messageStart(sessionId, inputId, asked) {
       update(sessionId, transcript => {
         const message = identifyMessage(
           newAssistantMessage(transcript.checking),
@@ -1414,6 +1417,10 @@ export const useTranscripts = create<TranscriptsState>((set, get) => {
             ? settle({ ...previous, streaming: false })
             : previous
         )
+
+        if (asked && !messages.some(item => item.role === 'user' && item.inputId === inputId)) {
+          messages.push(asked)
+        }
 
         messages.splice(replyPlace(messages, inputId), 0, message)
 

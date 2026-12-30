@@ -334,6 +334,53 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
             real("joined_at", false),
         ],
     ));
+    let starts = |name: &str, default: &str| -> (String, String, bool, Option<String>, i64) {
+        (name.into(), "TEXT".into(), true, Some(default.into()), 0)
+    };
+    let row_id = || ("id".to_owned(), "INTEGER".to_owned(), false, None, 1);
+    expected.push((
+        "wechat_plugin".into(),
+        vec![key("bot"), text("owner_id", true), real("enabled_at", true)],
+    ));
+    expected.push((
+        "wechat_bots".into(),
+        vec![
+            key("bot"),
+            text("owner_id", true),
+            text("account_id", true),
+            text("user_id", true),
+            text("base_url", true),
+            starts("status", "'connecting'"),
+            text("error", false),
+            real("connected_at", false),
+            real("updated_at", false),
+            starts("cursor", "''"),
+            text("context_token", false),
+        ],
+    ));
+    expected.push((
+        "wechat_messages".into(),
+        vec![
+            row_id(),
+            text("bot", true),
+            text("message_id", true),
+            text("input_id", true),
+            text("section_id", false),
+            starts("status", "'new'"),
+            text("payload", false),
+            real("created_at", true),
+        ],
+    ));
+    expected.push((
+        "wechat_outbox".into(),
+        vec![
+            row_id(),
+            text("bot", true),
+            text("client_id", true),
+            text("text", true),
+            real("created_at", true),
+        ],
+    ));
     expected.push((
         "approval_rules".into(),
         vec![
