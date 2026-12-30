@@ -540,11 +540,8 @@ pub(crate) fn change_mcp_bots(
             .get_mut(server)
             .filter(|v| v.is_object())
             .ok_or_else(|| Error::new(4213, format!("unknown MCP server: {server}")))?;
-        let mut bots = if entry["bots"].is_array() {
-            strings(&entry["bots"])
-        } else {
-            assigned_bots(home, server)?
-        };
+        // The list takes over what a profile still withholds: its copy goes.
+        let mut bots = mcp_bots(home, server)?;
         change(&mut bots)?;
         bots.sort();
         bots.dedup();
@@ -567,13 +564,21 @@ fn forget_profile_copies(home: &Path, server: &str) -> Result<()> {
     Ok(())
 }
 /// The bots a daemon-level server is given to: its stored list, which counts
-/// while the server is switched off, or for an entry without one the bots
-/// that use it now.
+/// while the server is switched off, less those whose own profile withholds
+/// it, or for an entry without one the bots that use it now.
 pub(crate) fn mcp_bots(home: &Path, server: &str) -> Result<Vec<String>> {
-    match read_config(home)?["mcp_servers"].get(server) {
-        Some(entry) if entry["bots"].is_array() => Ok(strings(&entry["bots"])),
-        _ => assigned_bots(home, server),
+    let config = read_config(home)?;
+    let entry = &config["mcp_servers"][server];
+    if !entry["bots"].is_array() {
+        return assigned_bots(home, server);
     }
+    let mut bots = strings(&entry["bots"]);
+    for bot in names(home)? {
+        if read_config(&profile(home, &bot)?)?["mcp_servers"][server]["disabled"] == true {
+            bots.retain(|b| *b != bot);
+        }
+    }
+    Ok(bots)
 }
 pub(crate) fn assigned_bots(home: &Path, server: &str) -> Result<Vec<String>> {
     let mut bots = vec![];
@@ -796,6 +801,63 @@ pub(crate) fn set_toolsets(home: &Path, bot: &str, id: &str, on: bool) -> Result
     switch_toolsets(home, bot, &strings(&service["toolsets"]), on)?;
     if !on && service["group"] == "devices" {
         crate::machines::cancel_service(home, bot, id, None);
+    }
+    Ok(())
+}
+/// Whether two bots reach a connector with the same keys.
+fn same_keys(home: &Path, a: &str, b: &str, spec: &Value) -> Result<bool> {
+    for field in spec["fields"].as_array().into_iter().flatten() {
+        let key = field["key"].as_str().unwrap_or("");
+        if value(home, Some(a), key)? != value(home, Some(b), key)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// The connectors of `bot`, a copy of `source`. It never gets more than
+/// `source` has, and without `accounts` none that reach the user's accounts:
+/// only web search and the Computer Use a new bot starts with, and no MCP
+/// server, those every new bot gets included. A copy gets no devices: each was
+/// shared with the bot by name. A key saved for `source` alone stays with it,
+/// and the daemon's own key for another account does not take its place.
+pub(crate) fn copy_access(home: &Path, source: &str, bot: &str, accounts: bool) -> Result<()> {
+    for s in catalog() {
+        let id = s["id"].as_str().unwrap_or("");
+        let has = enabled(home, bot, id)?;
+        let given = enabled(home, source, id)?;
+        let allowed = match s["group"].as_str() {
+            Some("computer") => has || accounts,
+            Some("search") => true,
+            Some("devices") => false,
+            _ => accounts && same_keys(home, source, bot, &s)?,
+        };
+        let want = given && allowed;
+        if want != has && (!want || ready_for(home, bot, id)?) {
+            set_enabled(home, bot, id, want)?;
+        }
+        // A skill turned off for every bot hides the switch the copy took from
+        // `source`, which would count again once the skill is back.
+        if !allowed && let Some(skill) = s["skill"].as_str() {
+            crate::skills::set_many(home, Some(bot), &[skill.to_owned()], false)?;
+        }
+    }
+    let servers = read_config(home)?["mcp_servers"].clone();
+    let (from, to) = (credentials(home, source)?, credentials(home, bot)?);
+    for (server, entry) in servers.as_object().into_iter().flatten() {
+        let bots = mcp_bots(home, server)?;
+        let has = bots.iter().any(|b| b == bot);
+        let want = accounts
+            && bots.iter().any(|b| b == source)
+            && expand_config(entry, &from) == expand_config(entry, &to);
+        if want != has {
+            change_mcp_bots(home, server, |bots| {
+                bots.retain(|b| b != bot);
+                if want {
+                    bots.push(bot.to_owned());
+                }
+                Ok(())
+            })?;
+        }
     }
     Ok(())
 }

@@ -261,6 +261,18 @@ export function botsUpdate(name: string, patch: BotUpdatePatch): Promise<{ bot: 
   return withFace<{ bot: Bot }>('hexbot.bots.update', { name, ...patch })
 }
 
+/**
+ * Copy a bot's soul, face, model, skills and tools under a new name. `plugins`
+ * also gives the copy the accounts the original can use.
+ */
+export function botsDuplicate(
+  bot: string,
+  name: string,
+  plugins: boolean
+): Promise<{ bot: Bot; section: Section }> {
+  return rpcCall<{ bot: Bot; section: Section }>('hexbot.bots.duplicate', { bot, name, plugins })
+}
+
 /** Pin a bot's chat in the list, or unpin it. */
 export function botsPin(name: string, pinned: boolean): Promise<{ bot: Bot }> {
   return rpcCall<{ bot: Bot }>('hexbot.bots.pin', { name, pinned })

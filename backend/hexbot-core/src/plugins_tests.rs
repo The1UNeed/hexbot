@@ -1586,3 +1586,285 @@ fn two_accounts_at_one_mcp_url_keep_separate_credentials_and_grants() {
     assert!(servers(home, "owl").is_empty());
     assert_eq!(credentials("cat", "personal"), "other-secret");
 }
+
+fn duplicate(home: &Path, p: Value) -> crate::Result<Value> {
+    crate::catalog::call(home, "alice", "hexbot.bots.duplicate", &p).unwrap()
+}
+
+/// What a copy takes along, and what stays the bot's own.
+#[tokio::test]
+async fn a_copy_keeps_the_soul_and_leaves_out_the_life() {
+    let home = setup();
+    let h = home.path();
+    let owl = h.join("profiles/owl");
+    crate::catalog::call(
+        h,
+        "alice",
+        "hexbot.bots.update",
+        &json!({"name":"owl","display_name":"Owl","title":"Researcher","persona":"You are Owl. You read slowly.","provider":"openai","model":"gpt-x","reasoning_effort":"high","approval_mode":"off","dream_enabled":false,"tools":["files","scheduling"],"memory_char_limit":900}),
+    )
+    .unwrap()
+    .unwrap();
+    fs::create_dir_all(owl.join("skills/own/reading")).unwrap();
+    fs::write(
+        owl.join("skills/own/reading/SKILL.md"),
+        "---\nname: reading\ndescription: How to read\n---\nSlowly\n",
+    )
+    .unwrap();
+    skill(h, "off-for-owl", "");
+    crate::skills::set_enabled(h, Some("owl"), "off-for-owl", false).unwrap();
+    fs::create_dir_all(owl.join("memories/notes")).unwrap();
+    fs::write(owl.join("memories/MEMORY.md"), "Alice's secret").unwrap();
+    fs::write(owl.join("memories/notes/2026-01-01.md"), "Alice's day").unwrap();
+    fs::write(owl.join("HEARTBEAT.md"), "- check Alice's mail").unwrap();
+    fs::write(owl.join(".env"), "OWN_KEY=secret").unwrap();
+    crate::catalog::chat_section(h, "alice", "owl").unwrap();
+    crate::runtime_store::open(h)
+        .unwrap()
+        .execute(
+            "INSERT INTO native_jobs VALUES('job','alice','owl','{}')",
+            [],
+        )
+        .unwrap();
+
+    let made = duplicate(h, json!({"bot":"owl","name":"Night Owl"})).unwrap();
+    let copy = &made["bot"];
+    assert_eq!(copy["name"], "night-owl");
+    assert_eq!(copy["display_name"], "Night Owl");
+    for (key, value) in [
+        ("title", json!("Researcher")),
+        ("persona", json!("You are Night Owl. You read slowly.")),
+        ("provider", json!("openai")),
+        ("model", json!("gpt-x")),
+        ("reasoning_effort", json!("high")),
+        ("dream_enabled", json!(false)),
+        ("tools", json!(["files", "scheduling"])),
+        ("memory_char_limit", json!(900)),
+        // Bypass is never copied.
+        ("approval_mode", json!("inherit")),
+        ("primary", json!(false)),
+    ] {
+        assert_eq!(copy[key], value, "{key}");
+    }
+    let skills = copy["skills"].as_array().unwrap();
+    assert!(skills.iter().any(|s| s == "reading"), "{skills:?}");
+    assert!(!skills.iter().any(|s| s == "off-for-owl"));
+    // Its own copy: changing one leaves the other.
+    let dir = h.join("profiles/night-owl");
+    assert!(dir.join("skills/own/reading/SKILL.md").is_file());
+    // Nothing in the new profile holds what the bot lived through.
+    let mut left = vec![dir.clone()];
+    while let Some(path) = left.pop() {
+        for entry in fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            assert!(
+                !text.contains("Alice's") && !text.contains("OWN_KEY"),
+                "{path:?}"
+            );
+        }
+    }
+    assert_eq!(made["section"]["bot"], "night-owl");
+    assert_eq!(copy["sections_total"], 1);
+    let jobs: i64 = crate::runtime_store::open(h)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM native_jobs WHERE bot='night-owl'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(jobs, 0);
+
+    // The same name again gets its own handle; someone else's bot is not found.
+    let again = duplicate(h, json!({"bot":"owl","name":"Night Owl"})).unwrap();
+    assert_eq!(again["bot"]["name"], "night-owl-2");
+    assert_eq!(
+        duplicate(h, json!({"bot":"fox","name":"Mine"}))
+            .unwrap_err()
+            .code,
+        4302
+    );
+    assert!(duplicate(h, json!({"bot":"owl","name":"  "})).is_err());
+    // Only a plain introduction is renamed.
+    fs::write(owl.join("SOUL.md"), "You are Owl-only.").unwrap();
+    let odd = duplicate(h, json!({"bot":"owl","name":"Odd"})).unwrap();
+    assert_eq!(odd["bot"]["persona"], "You are Owl-only.");
+    // An emptied soul is copied as it is.
+    fs::write(owl.join("SOUL.md"), "").unwrap();
+    crate::catalog::call(
+        h,
+        "alice",
+        "hexbot.bots.update",
+        &json!({"name":"owl","title":"T".repeat(400),"soul_char_limit":500}),
+    )
+    .unwrap()
+    .unwrap();
+    let plain = duplicate(h, json!({"bot":"owl","name":"貓頭鷹"})).unwrap();
+    assert_eq!(plain["bot"]["name"], "bot");
+    assert_eq!(plain["bot"]["persona"], "");
+}
+
+#[tokio::test]
+async fn a_copy_reaches_accounts_only_when_asked() {
+    let home = setup();
+    let h = home.path();
+    for server in ["files", "other"] {
+        add_mcp(h, json!({"name":server,"command":"node"})).await;
+    }
+    call(
+        h,
+        "alice",
+        "hexbot.plugins.set_bots",
+        json!({"kind":"connector","id":"mcp:files","bots":["owl"]}),
+    )
+    .unwrap();
+    // Saved in the daemon's config, so a new bot would start with it.
+    common::update_config(h, |config| {
+        config["tools"]["enabled_toolsets"] = json!(["file", "skills", "gmail"]);
+        Ok(())
+    })
+    .unwrap();
+    connectors::set_toolsets(h, "owl", "phone_calendar", true).unwrap();
+    // Owl's own GitHub account, not the daemon's; and Notion is off for
+    // everyone for now.
+    common::atomic_write(
+        &h.join(".env"),
+        b"HEXBOT_GITHUB_TOKEN=mine\nNOTION_API_KEY=n\n",
+    )
+    .unwrap();
+    common::atomic_write(&h.join("profiles/owl/.env"), b"HEXBOT_GITHUB_TOKEN=work\n").unwrap();
+    for id in ["github", "notion"] {
+        connectors::set_enabled(h, "owl", id, true).unwrap();
+    }
+    crate::skills::set_enabled(h, None, "notion", false).unwrap();
+    // A server that signs in with that token would use the daemon's account.
+    add_mcp(
+        h,
+        json!({"name":"work","command":"node","env":{"TOKEN":"${HEXBOT_GITHUB_TOKEN}"}}),
+    )
+    .await;
+    connectors::set_enabled(h, "owl", "mcp:work", true).unwrap();
+
+    // Given to every bot, later ones too, and owl keeps to the bots' computer.
+    let mut package = github();
+    package["mcp"]["env"]["GITHUB_TOKEN"] = json!("ghp_0123456789");
+    call(h, "alice", "hexbot.plugins.install", package).unwrap();
+    // Given to owl only.
+    call(
+        h,
+        "alice",
+        "hexbot.plugins.install",
+        json!({"name":"writing","bots":["owl"],"skills":[{"name":"house-style","content":SKILL}]}),
+    )
+    .unwrap();
+    call(
+        h,
+        "alice",
+        "hexbot.plugins.set_bots",
+        json!({"kind":"package","id":"github","bots":["owl","cat"]}),
+    )
+    .unwrap();
+    common::update_config(h, |config| {
+        config["computers"] =
+            json!({"defaults":{"host_terminal":true},"host":{"terminal":[]},"vm":{"terminal":["owl"]}});
+        Ok(())
+    })
+    .unwrap();
+
+    let shy = duplicate(h, json!({"bot":"owl","name":"Shy"})).unwrap();
+    assert_eq!(shy["bot"]["name"], "shy");
+    assert!(servers(h, "shy").is_empty());
+    assert_eq!(skill_on(h, "shy", "github-issues"), Some(false));
+    assert_eq!(skill_on(h, "shy", "house-style"), Some(true));
+    assert!(!crate::machines::has(h, "shy", "host", "terminal").unwrap());
+    for id in ["gmail", "phone_calendar", "notion", "github"] {
+        assert!(!connectors::enabled(h, "shy", id).unwrap(), "{id}");
+    }
+
+    let twin = duplicate(h, json!({"bot":"owl","name":"Twin","plugins":true})).unwrap();
+    assert_eq!(twin["bot"]["name"], "twin");
+    assert_eq!(skill_on(h, "twin", "house-style"), Some(true));
+    assert_eq!(servers(h, "twin"), ["files", "github"]);
+    assert!(connectors::enabled(h, "twin", "gmail").unwrap());
+    assert!(!connectors::enabled(h, "twin", "github").unwrap());
+    crate::skills::set_enabled(h, None, "notion", true).unwrap();
+    assert!(connectors::enabled(h, "twin", "notion").unwrap());
+    assert!(!connectors::enabled(h, "shy", "notion").unwrap());
+    // A device answers to the bot it was shared with.
+    assert!(!connectors::enabled(h, "twin", "phone_calendar").unwrap());
+    assert_eq!(servers(h, "owl"), ["files", "github", "work"]);
+
+    // What a profile from an earlier build withholds stays withheld.
+    for bot in ["owl", "cat"] {
+        assert!(servers(h, bot).contains(&"github".into()));
+        common::update_config(&h.join("profiles").join(bot), |config| {
+            config["mcp_servers"] = json!({"github":{"disabled":true}});
+            Ok(())
+        })
+        .unwrap();
+        duplicate(h, json!({"bot":"owl","name":"Third","plugins":true})).unwrap();
+        assert!(!servers(h, bot).contains(&"github".into()), "{bot}");
+    }
+    assert_eq!(servers(h, "third-2"), ["files"]);
+
+    // Taking the package from another bot gives them no part they lack.
+    call(
+        h,
+        "alice",
+        "hexbot.plugins.set_bots",
+        json!({"kind":"package","id":"github","bots":["owl","third-2"]}),
+    )
+    .unwrap();
+    for bot in ["owl", "third-2"] {
+        assert_eq!(skill_on(h, bot, "github-issues"), Some(true), "{bot}");
+        assert!(!servers(h, bot).contains(&"github".into()), "{bot}");
+    }
+}
+
+#[test]
+fn the_primary_bot_has_no_copy() {
+    let home = setup();
+    db::open(home.path())
+        .unwrap()
+        .execute("UPDATE bots SET is_primary=1 WHERE name='owl'", [])
+        .unwrap();
+    let error = duplicate(home.path(), json!({"bot":"owl","name":"Second"})).unwrap_err();
+    assert_eq!(error.code, 4214);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_leaves_no_bot() {
+    let home = setup();
+    let h = home.path();
+    // Never the default: that is the real ~/Hexbot.
+    let (folder, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let workspace = folder.path();
+    std::os::unix::fs::symlink(elsewhere.path(), workspace.join("Shared")).unwrap();
+    db::open(h)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('workspace_dir',?)",
+            [json!(workspace).to_string()],
+        )
+        .unwrap();
+    common::update_config(h, |config| {
+        config["computers"] = json!({"defaults":{"host_terminal":true},"host":{"terminal":["owl"]},"vm":{"off":true}});
+        Ok(())
+    })
+    .unwrap();
+    let error = duplicate(h, json!({"bot":"owl","name":"Second"})).unwrap_err();
+    assert!(error.message.contains("without links"), "{}", error.message);
+    let left: i64 = db::open(h)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM bots WHERE name='second'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, 0);
+}

@@ -317,6 +317,13 @@ the same on both apps.
   resumes the same turn, even if other cards are still open. A Vault card
   returns only the saved item's details or an error. Actions that require
   approval still wait for it.
+- **Duplicate bot:** copies the soul, face, model, skills and tools under a
+  new name. It never copies the chat, memory, notes, scheduled jobs, Discord,
+  WeChat, shared devices or Vault items given only to the original. **Copy
+  plugin access** is off each time, so a copy reaches no account unless the
+  user says so. Computers are those a new bot gets, less any the original does
+  not have. The primary bot cannot be copied, and a copy of a bot in Bypass
+  follows the daemon's approval mode.
 - **Delete bot:** type the bot's displayed name exactly, including capitals
   and spaces. On success, desktop fades from settings to a remaining chat
   and the phone dismisses the card over the updated list.

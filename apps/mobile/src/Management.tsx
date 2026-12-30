@@ -174,6 +174,7 @@ export type Panel = {
     | 'bot'
     | 'bot-create'
     | 'bot-delete'
+    | 'bot-duplicate'
     | 'computer'
     | 'device'
     | 'connect'
@@ -985,7 +986,10 @@ export function Management({
     setNotice(null)
     try {
       await action()
-      if (kind === 'bot-delete') {
+      // The copy is made and its chat open. Lists that fail to load must not
+      // leave the card there to make a second one.
+      if (kind === 'bot-duplicate') void mobile.refresh().catch(() => {})
+      if (kind === 'bot-delete' || kind === 'bot-duplicate') {
         if (current === epoch.current) onClose()
         return
       }
@@ -1347,6 +1351,9 @@ export function Management({
         }
         break
       }
+      case 'bot-duplicate':
+        fields = { name: `${bot?.display_name || bot?.name} copy`, plugins: false }
+        break
       case 'job':
       case 'job-create':
         fields = {
@@ -2334,6 +2341,9 @@ export function Management({
               ) : null}
               <Group title="Notifications">{toggle('notify', 'Notify me')}</Group>
               <Group>
+                {bot.primary || !mobile.info?.duplicate_bots
+                  ? null
+                  : row('Duplicate bot', 'bot-duplicate')}
                 {action('Clear stopped status', () =>
                   rpc('hexbot.bots.clear_status', { name: bot.name })
                 )}
@@ -2375,6 +2385,30 @@ export function Management({
               </Group>
             </>
           ) : null}
+        </>
+      )
+      break
+    case 'bot-duplicate':
+      saveLabel = 'Duplicate'
+      saveDisabled = !str(values.name).trim()
+      save = async () => {
+        const made = await rpc<{ bot: Bot; section: Section }>('hexbot.bots.duplicate', {
+          bot: bot?.name,
+          name: str(values.name).trim(),
+          plugins: values.plugins === true
+        })
+        await mobile.openSection(made.bot, made.section)
+      }
+      content = (
+        <>
+          <Text tone="muted">
+            Copies its soul, face, model, skills and tools. Its chat, memory, notes and
+            scheduled jobs stay with the original, and so do Vault items shared only with it.
+          </Text>
+          {field('name', 'Name')}
+          <Group footer="Off, the copy can’t use your mail, calendar or other accounts until you give it access.">
+            {toggle('plugins', 'Copy plugin access')}
+          </Group>
         </>
       )
       break
@@ -5424,6 +5458,7 @@ export function Management({
     connect: 'Hex Connect',
     updates: 'Daemon updates',
     jobs: 'Scheduled jobs',
+    'bot-duplicate': 'Duplicate bot',
     job: 'Scheduled job',
     'job-create': 'New scheduled job',
     activity: 'Bot activity'

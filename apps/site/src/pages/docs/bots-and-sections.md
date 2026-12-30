@@ -89,7 +89,7 @@ On a Mac, macOS decides whether the app's notifications show, and the app cannot
 
 ## Keep the chat going
 
-Right-click a bot or a room in the sidebar to pin it, mark it as read, rename it, or open its settings. Pinned bots and rooms sit above the list as large faces, in the order you pinned them; a search lists them as rows again. Renaming a bot changes the name you see; its handle stays the same. On the phone app, long-press a chat for the same menu.
+Right-click a bot or a room in the sidebar to pin it, mark it as read, rename it, or open its settings. Pinned bots and rooms sit above the list as large faces, in the order you pinned them; a search lists them as rows again. Renaming a bot changes the name you see; its handle stays the same. On the phone app, long-press a chat for the same menu. You can also [duplicate a bot](#duplicate-a-bot) from it.
 
 Select a bot in the sidebar to open its chat and carry on where you left off. Closing the app or restarting the daemon does not end it. Behind the chat is one persistent Pi conversation.
 
@@ -180,6 +180,18 @@ In the web and desktop apps, choose the search button at the top of a bot's side
 While the bot is working on your latest message, or after its answer stopped, you can take that message back. In the web and desktop apps, hover over it and choose **Recall**. On the phone, long-press it. A running answer stops first. The message and what the bot said after it leave the chat in every app, and the bot forgets them. The text goes back in the message box to edit; attached files do not, so attach them again. Anything the bot already did, such as changing a file, stays done.
 
 Only your latest message can be recalled, and only in a bot's chat, not in a room, a conversation between bots, or an earlier Check-ins. Recalling keeps the conversation before that message as it was, so the bot's next answer still uses the provider's prompt cache.
+
+## Duplicate a bot
+
+Right-click a bot in the sidebar and choose **Duplicate…**, or use **Duplicate this bot** in its settings. On the phone app, long-press its chat, or open its profile.
+
+The copy has the same soul, face, model, skills and tools under a name you choose. It starts with an empty chat: messages, memory, notes, scheduled jobs, Discord and WeChat stay with the original, and so does access to your devices and to Vault items shared only with it. Like any new bot, the copy can use Vault items shared with every bot. If the original runs in Bypass, the copy follows the daemon's approval mode instead.
+
+**Copy plugin access** is off each time. Turn it on to let the copy use the accounts the original can, such as your mail and calendar. A key saved for the original alone isn't copied. You can also give it access later in **Settings, Plugins**.
+
+The copy can use the computers a new bot can, except any the original can't. Give it others in **Settings, Devices**.
+
+The primary bot can't be duplicated.
 
 ## Delete a bot
 

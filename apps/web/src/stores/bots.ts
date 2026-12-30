@@ -6,7 +6,15 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 
-import { botsCreate, botsDelete, botsGet, botsList, botsPin, botsUpdate } from '../lib/api'
+import {
+  botsCreate,
+  botsDelete,
+  botsDuplicate,
+  botsGet,
+  botsList,
+  botsPin,
+  botsUpdate
+} from '../lib/api'
 import { CatalogAuthority, type CatalogRead, type ReadOutcome } from '../lib/catalog-authority'
 import { ClearedWaits } from '../lib/cleared-waits'
 import type { Bot, BotCreateInput, BotUpdatePatch, Section } from '../lib/types'
@@ -18,6 +26,12 @@ export interface BotsState {
   byName: Record<string, Bot>
   answers: Record<string, ReadOutcome>
   create: (input: BotCreateInput) => Promise<{ bot: Bot; section: Section }>
+  /** Copies a bot under a new name; `plugins` copies its account access too. */
+  duplicate: (
+    bot: string,
+    name: string,
+    plugins: boolean
+  ) => Promise<{ bot: Bot; section: Section }>
   error: null | string
   loaded: boolean
   /** The first list came back, or failed. Stays set through later lists until reset. */
@@ -83,6 +97,27 @@ let listing: null | Promise<void> = null
 let following: null | Promise<void> = null
 
 export const useBots = create<BotsState>((set, get) => {
+  /** A bot the daemon just made, shown at once. */
+  async function added(make: () => Promise<{ bot: Bot; section: Section }>) {
+    const connected = connectionRead()
+    const ticket = authority.request()
+    const result = await make()
+
+    if (!connected() || !authority.commit(result.bot.name, ticket, 'present')) {
+      return result
+    }
+
+    set(state => ({
+      answers: authority.outcomes(),
+      byName: { ...state.byName, [result.bot.name]: result.bot },
+      order: state.order.includes(result.bot.name) ? state.order : [result.bot.name, ...state.order]
+    }))
+
+    await get().refresh()
+
+    return result
+  }
+
   async function list() {
     const current = connectionRead()
     const ticket = authority.request()
@@ -194,27 +229,9 @@ export const useBots = create<BotsState>((set, get) => {
       }
     },
 
-    async create(input) {
-      const connected = connectionRead()
-      const ticket = authority.request()
-      const result = await botsCreate(input)
+    create: input => added(() => botsCreate(input)),
 
-      if (!connected() || !authority.commit(result.bot.name, ticket, 'present')) {
-        return result
-      }
-
-      set(state => ({
-        answers: authority.outcomes(),
-        byName: { ...state.byName, [result.bot.name]: result.bot },
-        order: state.order.includes(result.bot.name)
-          ? state.order
-          : [result.bot.name, ...state.order]
-      }))
-
-      await get().refresh()
-
-      return result
-    },
+    duplicate: (bot, name, plugins) => added(() => botsDuplicate(bot, name, plugins)),
 
     async update(name, patch) {
       const connected = connectionRead()

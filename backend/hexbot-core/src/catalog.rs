@@ -2205,7 +2205,171 @@ fn configure(home: &Path, name: &str, p: &Value) -> Result<()> {
     write_yaml(home, &path, &meta)
 }
 fn create_bot(home: &Path, caller: &str, p: &Value) -> Result<Value> {
-    create(home, caller, p, false)
+    let mut p = p.clone();
+    // A form sends an empty soul for one nobody wrote.
+    if let Some(fields) = p.as_object_mut()
+        && fields
+            .get("persona")
+            .and_then(Value::as_str)
+            .is_some_and(|soul| soul.trim().is_empty())
+    {
+        fields.remove("persona");
+    }
+    create(home, caller, &p, false)
+}
+/// A free handle for a bot called `display`: "Research Scout" is
+/// `research-scout`, then `research-scout-2`.
+fn free_handle(home: &Path, display: &str) -> Result<String> {
+    let mut base = String::new();
+    for c in display.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            base.push(c);
+        } else if !base.ends_with('-') {
+            base.push('-');
+        }
+    }
+    let base = base.trim_matches(['-', '_']);
+    let base = if base.is_empty() { "bot" } else { base };
+    let base = &base[..base.len().min(58)];
+    let conn = db::open(home)?;
+    for n in 1..10_000 {
+        let name = if n == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}-{n}")
+        };
+        if !valid_new_name(&name)
+            || name == PRIMARY_NAME
+            || profile(home, &name)?.try_exists()?
+            || bot_delete_journal(&conn, &name)?.is_some()
+        {
+            continue;
+        }
+        let taken: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bots WHERE name=?)",
+            [&name],
+            |r| r.get(0),
+        )?;
+        if !taken {
+            return Ok(name);
+        }
+    }
+    Err(Error::new(4208, format!("bot already exists: {base}")))
+}
+/// A new bot like `bot`: its soul, face, model, skills, tools and settings.
+/// What it lived through and what it was trusted with stay its own: chats,
+/// memory, notes, scheduled jobs, heartbeat, Vault items, Discord, WeChat,
+/// working folder and devices. `plugins` true also gives the copy the
+/// connectors, MCP servers and packages `bot` has; without it the copy reaches
+/// no account.
+fn duplicate_bot(home: &Path, caller: &str, p: &Value) -> Result<Value> {
+    let source = required(p, "bot")?;
+    if bot_row(home, caller, source)?["is_primary"].as_i64() == Some(1) {
+        return Err(Error::new(4214, "The primary bot can't be duplicated."));
+    }
+    let display = required(p, "name")?.trim();
+    if display.is_empty() {
+        return Err(Error::new(4200, "missing parameter: name"));
+    }
+    let plugins = match &p["plugins"] {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        _ => return Err(Error::new(4202, "plugins must be a boolean")),
+    };
+    let from = bot(home, caller, source)?;
+    let mut patch = json!({
+        "name": free_handle(home, display)?,
+        "display_name": display,
+        "avatar": from["avatar"]["data"],
+        "reasoning_effort": from["reasoning_effort"],
+    });
+    for key in [
+        "title",
+        "description",
+        "persona",
+        "provider",
+        "model",
+        "fast",
+        "face",
+        "dream_enabled",
+        "notify",
+        "tools",
+        "soul_char_limit",
+        "memory_char_limit",
+    ] {
+        if !from[key].is_null() {
+            patch[key] = from[key].clone();
+        }
+    }
+    // Bypass is given to one bot by hand; a copy starts from Settings.
+    if from["approval_mode"] != "off" {
+        patch["approval_mode"] = from["approval_mode"].clone();
+    }
+    // A soul that starts by naming the bot names the copy. Other words after
+    // the name, as in "Python-only" or "Sam's assistant", can mean more than it.
+    if let Some(rest) = from["persona"]
+        .as_str()
+        .and_then(|soul| soul.strip_prefix("You are "))
+        .and_then(|soul| soul.strip_prefix(from["display_name"].as_str()?))
+        .filter(|rest| rest.is_empty() || rest.starts_with(['.', ',', ';', ':', '!', '\n', '\r']))
+    {
+        let soul = format!("You are {display}{rest}");
+        // A longer name must not push it over its limit.
+        if from["soul_cap"]
+            .as_u64()
+            .is_none_or(|cap| soul.chars().count() as u64 <= cap)
+        {
+            patch["persona"] = json!(soul);
+        }
+    }
+    let name = required(&patch, "name")?;
+    let made = create(home, caller, &patch, false).and_then(|created| {
+        copy_abilities(home, source, name, plugins)?;
+        Ok(json!({"bot":bot(home, caller, name)?,"section":created["section"]}))
+    });
+    // Half a copy could hold access the user did not choose. The handle was
+    // free and the daemon's `bot_lifecycle` lock lets nobody else make a bot
+    // meanwhile, so a bot that has it now is this one.
+    if made.is_err()
+        && bot_row(home, caller, name).is_ok()
+        && let Err(undo) = delete_bot(home, caller, name)
+    {
+        eprintln!("Could not remove the unfinished copy {name}: {undo}");
+    }
+    made
+}
+/// The skills and plugins of a copy, once `create` made it as any new bot.
+fn copy_abilities(home: &Path, source: &str, name: &str, plugins: bool) -> Result<()> {
+    let own = profile(home, source)?.join("skills");
+    safe(home, &own)?;
+    {
+        let _guard = crate::skills::LOCK
+            .write()
+            .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
+        if own.is_dir() {
+            copy_tree(&own, &profile(home, name)?.join("skills"))?;
+        }
+        let disabled = config(home, source)?["skills"]["disabled"].clone();
+        common::update_config(&profile(home, name)?, |config| {
+            if !config["skills"].is_object() {
+                config["skills"] = json!({});
+            }
+            config["skills"]["disabled"] = if disabled.is_array() {
+                disabled
+            } else {
+                json!([])
+            };
+            Ok(())
+        })?;
+    }
+    // A new bot gets what setup chose; a copy no computer its source lacks.
+    for computer in [crate::machines::VM, crate::machines::HOST] {
+        if !crate::machines::has(home, source, computer, crate::machines::TERMINAL)? {
+            crate::machines::set(home, computer, crate::machines::TERMINAL, name, false)?;
+        }
+    }
+    crate::connectors::copy_access(home, source, name, plugins)?;
+    crate::plugins::copy_access(home, source, name, plugins)
 }
 /// The caller's primary bot, if they have one.
 pub fn primary_bot(home: &Path, caller: &str) -> Result<Option<String>> {
@@ -2309,21 +2473,23 @@ fn apply_model_defaults(home: &Path, patch: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn valid_new_name(name: &str) -> bool {
+    name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && !["default", "hermes", "test", "tmp", "root", "sudo"].contains(&name)
+}
+
 fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> {
     user(home, caller)?;
     validate_patch(home, p)?;
     let name = required(p, "name")?;
-    if name.len() > 64
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-        || !name
-            .bytes()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        || ["default", "hermes", "test", "tmp", "root", "sudo"].contains(&name)
-        || (name == PRIMARY_NAME && !primary)
-    {
+    if !valid_new_name(name) || (name == PRIMARY_NAME && !primary) {
         return Err(Error::new(4202, "invalid or reserved bot name"));
     }
     let mut patch = p.clone();
@@ -2363,7 +2529,7 @@ fn create(home: &Path, caller: &str, p: &Value, primary: bool) -> Result<Value> 
         .map(str::to_owned)
         .unwrap_or_else(|| display_name(name));
     patch["display_name"] = json!(display);
-    if !p["persona"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+    if !p["persona"].is_string() {
         let role = p["title"]
             .as_str()
             .map(str::trim)
@@ -3062,6 +3228,7 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
     }
     Some((|| match method {
         "hexbot.bots.create" => create_bot(home, caller, p),
+        "hexbot.bots.duplicate" => duplicate_bot(home, caller, p),
         "hexbot.bots.create_primary" => create_primary(home, caller, p),
         "hexbot.bots.set_primary" => set_primary(home, caller, required(p, "name")?),
         "hexbot.bots.update" => update_bot(home, caller, p),

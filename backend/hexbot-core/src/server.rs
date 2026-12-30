@@ -243,7 +243,10 @@ impl App {
         // cancellation-safe task, including through a rebound listener.
         let bot_lifecycle = if matches!(
             method,
-            "hexbot.bots.create" | "hexbot.bots.create_primary" | "hexbot.bots.delete"
+            "hexbot.bots.create"
+                | "hexbot.bots.create_primary"
+                | "hexbot.bots.duplicate"
+                | "hexbot.bots.delete"
         ) {
             Some(self.bot_lifecycle.clone().lock_owned().await)
         } else {
@@ -540,6 +543,8 @@ impl App {
                 "history_pages": true,
                 // `hexbot.reactions.*`: an emoji on a message in a bot's chat.
                 "reactions": true,
+                // `hexbot.bots.duplicate`: a new bot like one there is.
+                "duplicate_bots": true,
                 "home": self.home
             })),
             "hexbot.sections.history" => {
@@ -696,6 +701,7 @@ impl App {
                             method,
                             "hexbot.bots.create"
                                 | "hexbot.bots.create_primary"
+                                | "hexbot.bots.duplicate"
                                 | "hexbot.bots.update"
                                 | "profiles.configure"
                         )
@@ -1002,8 +1008,10 @@ impl App {
         // Creating a bot gives it computers, and a tools change can give or
         // take them: Settings, Devices reads again (bot delete emits inside
         // its daemon-owned cleanup task).
-        if matches!(method, "hexbot.bots.create" | "hexbot.bots.create_primary")
-            || method == "hexbot.bots.update" && p.get("tools").is_some()
+        if matches!(
+            method,
+            "hexbot.bots.create" | "hexbot.bots.create_primary" | "hexbot.bots.duplicate"
+        ) || method == "hexbot.bots.update" && p.get("tools").is_some()
         {
             crate::machines::changed(&self.home, owner);
         }
@@ -1201,6 +1209,7 @@ impl App {
             action,
             "create"
                 | "create_primary"
+                | "duplicate"
                 | "set_primary"
                 | "update"
                 | "pin"
@@ -1234,6 +1243,12 @@ impl App {
         }
         if result["deleted"] == true || result["room"]["deleted"] == true {
             payload["deleted"] = json!(true);
+        }
+        // A copy may join the servers, packages and skills of its source.
+        if method == "hexbot.bots.duplicate" {
+            for event in ["hexbot.connectors.changed", "hexbot.skills.changed"] {
+                self.events.emit(owner, None, event, json!({}));
+            }
         }
         if let Some(bot) = result["bot"]["name"]
             .as_str()
