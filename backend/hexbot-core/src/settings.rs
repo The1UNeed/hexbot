@@ -6,7 +6,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+/// Moves each time `update` saves, so a poll reads the settings only after a
+/// change. Only this process's changes count.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
+}
 
 pub const PLATFORM_HINT: &str = "Hexbot renders GitHub-flavored Markdown. Hand over files by absolute path or URL. Scheduled job output doesn't come back to this chat.";
 
@@ -248,6 +256,7 @@ fn update_if_current(
         writer.write(profile, config)?;
     }
     tx.commit()?;
+    CHANGES.fetch_add(1, Ordering::Release);
     match patch["usage_data"].as_bool() {
         Some(false) => crate::usage::forget(home),
         // Counted from the moment it is turned on, not at the next hourly check.
