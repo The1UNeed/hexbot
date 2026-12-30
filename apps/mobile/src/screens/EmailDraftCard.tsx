@@ -10,6 +10,7 @@ import {
   messageTitle,
   NEW_THREAD,
   senderLabel,
+  senderName,
   unsentDrafts as unsent
 } from '../../../web/src/lib/draft-card'
 import type { EmailDraft, EmailDraftForm, MailService } from '../../../web/src/lib/types'
@@ -251,7 +252,7 @@ export function EmailDraftCard({
       {form.senders && form.senders.length > 1 ? (
         <>
           <Pressable
-            accessibilityLabel={`Send from ${senderLabel(sender)}`}
+            accessibilityLabel={`Send from ${senderName(sender)}`}
             accessibilityRole="button"
             disabled={busy !== null}
             hitSlop={8}

@@ -19,6 +19,10 @@ export function draftSender(form: EmailDraftForm, account?: MailService): MailSe
 /** How a draft card names a mailbox: its address, or its name when it has none. */
 export const senderLabel = (sender: MailSender) => sender.from || sender.service_name
 
+/** The same for a screen reader, which can't see the icon: two mailboxes can share an address. */
+export const senderName = (sender: MailSender) =>
+  sender.from ? `${sender.from}, ${sender.service_name}` : sender.service_name
+
 /** Said on a reply the user moved to another mailbox, which doesn't have its thread. */
 export const NEW_THREAD = 'This will go out as a new email, not as a reply in the thread.'
 

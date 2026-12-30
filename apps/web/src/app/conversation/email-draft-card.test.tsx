@@ -106,9 +106,9 @@ describe('email draft card', () => {
     }
 
     const choose = async (from: string, to: string) => {
-      fireEvent.click(screen.getByRole('button', { name: `Send from ${from}` }))
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Send from ${from}`) }))
       fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(to) }))
-      await screen.findByRole('button', { name: `Send from ${to}` })
+      await screen.findByRole('button', { name: new RegExp(`^Send from ${to}`) })
     }
 
     it('sends from the one the user chose, and says a reply leaves its thread', async () => {
@@ -120,7 +120,7 @@ describe('email draft card', () => {
       // The choice is kept while the user looks away, like their edits.
       first.unmount()
       render(<ApprovalCard approval={several} />)
-      expect(screen.getByRole('button', { name: 'Send from alice@work.example' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Send from alice@work.example, Outlook' })).toBeVisible()
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
         expect(approvalRespond).toHaveBeenCalledWith(

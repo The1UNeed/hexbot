@@ -15,6 +15,7 @@ import {
   messageTitle,
   NEW_THREAD,
   senderLabel,
+  senderName,
   unsentDrafts as unsent
 } from '../../lib/draft-card'
 import type { ApprovalRequest, EmailDraft, EmailDraftForm, MailService } from '../../lib/types'
@@ -243,6 +244,7 @@ export function EmailDraftCard({
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     <ConnectorIcon className="size-5" icon={draftIcon(option.service)} />
                     <span className="min-w-0 flex-1 truncate">{senderLabel(option)}</span>
+                    {option.from ? <span className="text-muted">{option.service_name}</span> : null}
                     {option.service === sender.service ? (
                       <MenuCheckIcon aria-label="Chosen" size={14} />
                     ) : null}
@@ -252,7 +254,7 @@ export function EmailDraftCard({
               }))}
               trigger={
                 <button
-                  aria-label={`Send from ${senderLabel(sender)}`}
+                  aria-label={`Send from ${senderName(sender)}`}
                   className="hex-focus flex min-w-0 items-center gap-2 rounded text-[length:var(--text-secondary)] text-muted hover:text-foreground disabled:opacity-50"
                   disabled={busy !== null}
                   type="button"
