@@ -6,7 +6,7 @@ import {
   eyePlacements,
   eyeTransform,
   facePose
-} from '../ui/face-geometry'
+} from '../../../web/src/lib/face-geometry'
 
 describe('settled mobile poses', () => {
   it('draws two capsule eyes for every activity and keeps the outlines the web app draws', () => {

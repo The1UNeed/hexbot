@@ -49,7 +49,7 @@ export {
   resolveFace
 } from './faces'
 export { Field, type FieldProps, SearchField, type SearchFieldProps } from './Field'
-export { dividesChat, formatAgo, formatDayDivider, formatListTime, formatNextRun } from './format'
+export { dividesChat, formatAgo, formatDayDivider, formatListTime } from './format'
 export { Glass, glassMaterial, type GlassProps } from './Glass'
 export {
   ChoiceRow,
@@ -66,7 +66,6 @@ export {
 export { type Notice, NoticeStack, sortNotices } from './NoticeStack'
 export { duration, Layer, LayerRoot, type LayerProps, PEEK, useCover, useCovered } from './Layer'
 export {
-  LargeHeader,
   Screen,
   type ScreenProps,
   SystemAvoidsKeyboard,

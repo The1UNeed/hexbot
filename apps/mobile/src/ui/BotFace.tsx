@@ -13,7 +13,7 @@ import {
   CAPSULE_EYE,
   resolveFace
 } from './faces'
-import { DEFAULT_AVATAR_STYLE } from './face-geometry'
+import { DEFAULT_AVATAR_STYLE } from '../../../web/src/lib/face-geometry'
 import { BRAND_ICONS } from '../../../web/src/lib/connector-icons'
 
 import { Text } from './Text'

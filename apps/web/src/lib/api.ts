@@ -63,7 +63,6 @@ import type {
   Section,
   Settings,
   SkillInfo,
-  Usage,
   VaultItem,
   VaultItemType,
   VaultKeyStore,
@@ -764,10 +763,6 @@ export function roomsStop(id: string): Promise<{ stopped: boolean }> {
   return rpcCall<{ stopped: boolean }>('hexbot.rooms.stop', { id })
 }
 
-export function roomsArchive(id: string): Promise<{ room: Room }> {
-  return rpcCall<{ room: Room }>('hexbot.rooms.archive', { id })
-}
-
 export function roomsDelete(id: string): Promise<{ deleted: boolean }> {
   return rpcCall<{ deleted: boolean }>('hexbot.rooms.delete', { id })
 }
@@ -1315,11 +1310,6 @@ export async function providerModels(provider: string): Promise<ModelOption[]> {
   return [...curated, ...all.filter(item => !recommended.has(item.id))]
 }
 
-/** Raw Hexbot picker payload; `hexbot.models.list` is the projected form. */
-export function modelOptions(): Promise<Record<string, unknown>> {
-  return rpcCall<Record<string, unknown>>('model.options')
-}
-
 // ---------------------------------------------------------------------------
 // Network, pairing and devices
 // ---------------------------------------------------------------------------
@@ -1370,10 +1360,6 @@ export function promptSubmit(
   })
 }
 
-export function sessionInterrupt(sessionId: string): Promise<{ status: string }> {
-  return rpcCall<{ status: string }>('session.interrupt', { session_id: sessionId })
-}
-
 /**
  * Take back your latest message in a bot's chat, named by its input id or
  * history row id. A turn working on it stops first; the bot forgets it and
@@ -1387,24 +1373,6 @@ export function sessionRecall(
     session_id: sessionId,
     ...(message.inputId && { input_id: message.inputId }),
     ...(message.rowId && { row_id: message.rowId })
-  })
-}
-
-export function sessionUsage(sessionId: string): Promise<{ usage: Usage }> {
-  return rpcCall<{ usage: Usage }>('session.usage', { session_id: sessionId })
-}
-
-/** Per-section model override; never writes the global config. */
-export function setSectionModel(
-  sessionId: string,
-  model: string,
-  options: { confirmExpensiveModel?: boolean } = {}
-): Promise<{ confirm_message?: string; confirm_required?: boolean }> {
-  return rpcCall('config.set', {
-    confirm_expensive_model: options.confirmExpensiveModel ?? false,
-    key: 'model',
-    session_id: sessionId,
-    value: model
   })
 }
 
@@ -1472,10 +1440,6 @@ export function approvalRulesAdd(
 
 export function approvalRulesRemove(id: string): Promise<{ removed: boolean }> {
   return rpcCall<{ removed: boolean }>('hexbot.approvals.rules.remove', { id })
-}
-
-export function approvalRulesClear(kind?: ApprovalRuleKind): Promise<{ removed: number }> {
-  return rpcCall<{ removed: number }>('hexbot.approvals.rules.clear', kind ? { kind } : {})
 }
 
 // ---------------------------------------------------------------------------

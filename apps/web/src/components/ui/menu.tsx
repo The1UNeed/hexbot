@@ -1,6 +1,6 @@
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
-import { Check, ChevronRight } from 'lucide-react'
+import { Check } from 'lucide-react'
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
 
 import { cn } from '../../lib/cn'
@@ -83,4 +83,4 @@ export function ContextMenu({ above, children, items, ...trigger }: ContextMenuP
   )
 }
 
-export { Check as MenuCheckIcon, ChevronRight as MenuSubmenuIcon }
+export { Check as MenuCheckIcon }

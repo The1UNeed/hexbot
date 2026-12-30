@@ -1,12 +1,5 @@
 import { cn } from '../../lib/cn'
 
-/** A shimmering placeholder the size of the content that is on its way. */
-export function Skeleton({ className, label = 'Loading' }: { className?: string; label?: string }) {
-  return (
-    <div aria-label={label} className={cn('hex-skeleton h-4 w-full', className)} role="status" />
-  )
-}
-
 /** A few lines of text still loading, in the rhythm of a list or a paragraph. */
 export function SkeletonLines({
   className,
