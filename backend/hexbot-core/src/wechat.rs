@@ -1577,7 +1577,7 @@ impl WeChat {
             // At a start, another message joined the run: the one before has
             // its answer.
             "message.complete" | "message.start" => self.settle(bot, section, Some((kind, p))),
-            "clarify.resolved" => self.next_question(bot, section),
+            "clarify.resolved" => self.next_question(bot, section, p),
             _ => self.ask_owner(bot, section, kind, p),
         };
         if let Err(error) = result {
@@ -1638,12 +1638,12 @@ impl WeChat {
         }
         self.ask_next(bot, card)
     }
-    /// A question was answered: it isn't sent any more, and the next one,
-    /// which waited for it, is.
-    fn next_question(&self, bot: &str, section: &str) -> Result<()> {
+    /// A card was answered: its question isn't sent any more, and the next one,
+    /// which waited for it, is. That one can be on its way already.
+    fn next_question(&self, bot: &str, section: &str, card: &Value) -> Result<()> {
         db::open(&self.home)?.execute(
-            "DELETE FROM wechat_outbox WHERE bot=? AND question IS NOT NULL",
-            [bot],
+            "DELETE FROM wechat_outbox WHERE bot=? AND json_extract(question,'$[0]')=?",
+            params![bot, card["request_id"].as_str()],
         )?;
         let waiting = self.runtime.waiting_cards(section);
         for question in waiting.map(|(_, questions, _)| questions).iter().flatten() {
