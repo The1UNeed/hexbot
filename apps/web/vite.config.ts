@@ -66,6 +66,10 @@ export default defineConfig({
     css: { include: [/tokens\.css/] },
     environment: 'jsdom',
     globals: true,
-    setupFiles: './src/test/setup.ts'
+    // A context per file in shared processes: a new process and a new jsdom
+    // for every file took longer than the tests themselves.
+    pool: 'vmForks',
+    setupFiles: './src/test/setup.ts',
+    vmMemoryLimit: '1GB'
   }
 })
