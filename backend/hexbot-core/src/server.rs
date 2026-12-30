@@ -3254,8 +3254,8 @@ async fn frame_policy(request: axum::extract::Request, next: axum::middleware::N
 }
 /// Vite names every file under `/assets/` by its content hash, so a browser
 /// keeps it until a new bundle names another and reloads without asking.
-/// The build writes a `.gz` beside each one, which `ServeDir` picks by
-/// Accept-Encoding.
+/// The build writes a `.br` and a `.gz` beside each one, which `ServeDir`
+/// picks by Accept-Encoding.
 async fn immutable_assets(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -3306,6 +3306,7 @@ pub fn router(app: Arc<App>) -> Router {
     if let Some(dist) = app.web_dist.clone() {
         router = router.fallback_service(
             tower_http::services::ServeDir::new(dist)
+                .precompressed_br()
                 .precompressed_gzip()
                 .fallback(get(spa).with_state(app.clone())),
         );
