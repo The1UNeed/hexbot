@@ -1,5 +1,12 @@
 import '@testing-library/jest-dom/vitest'
 
+import { webcrypto } from 'node:crypto'
+
+// jsdom's own `crypto` has no `subtle`, and in a VM context it hides Node's.
+if (!globalThis.crypto?.subtle) {
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto })
+}
+
 // Node 25+ defines its own `localStorage` getter, which shadows jsdom's and is
 // undefined without `--localstorage-file`. Persisted stores (`stores/ui`) need
 // one that works, so tests get a plain in-memory Storage when none is there.

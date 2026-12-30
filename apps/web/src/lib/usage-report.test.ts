@@ -47,7 +47,12 @@ describe('usageWindow', () => {
   })
 
   afterEach(() => {
-    process.env.TZ = zone
+    // Files share a process; an unset zone put back as a string would be UTC.
+    if (zone === undefined) {
+      delete process.env.TZ
+    } else {
+      process.env.TZ = zone
+    }
   })
 
   it('ends now and starts exactly the range before it', () => {
