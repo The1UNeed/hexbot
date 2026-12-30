@@ -7721,6 +7721,8 @@ impl Runtime {
                             }
                             started["input_id"] = json!(input);
                             started["message"] = message;
+                            // How the reply before ended, if it failed.
+                            started["error"] = json!(s.state.lock().unwrap().error);
                             started["bot"] = json!(s.bot);
                             started["section_id"] = json!(s.stored);
                             self.emit(s, "message.start", started);

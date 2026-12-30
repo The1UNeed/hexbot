@@ -160,11 +160,12 @@ const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 const usage={input:1,output:1,cacheRead:0,cacheWrite:0,cost:{total:0}};
 function end(){emit({type:'agent_end'});emit({type:'agent_settled'});}
 function said(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});}
+function failed(){emit({type:'message_end',message:{role:'assistant',content:[],model:'m',provider:'test',stopReason:'error',errorMessage:'Provider down'}});}
 function complete(text){said(text);end();}
 rl.on('line',line=>{const c=JSON.parse(line);
 if(c.type==='extension_ui_response'){complete('Heard: '+c.value);return;}
 if(c.type==='prompt'&&c.message.endsWith('queue')&&!fs.existsSync(__filename+'.once')){fs.writeFileSync(__filename+'.once','');emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});return;}
-if(c.type==='prompt'&&c.message.endsWith('join')){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});said('First answer');emit({type:'message_end',message:{role:'user',content:c.message}});return;}
+if(c.type==='prompt'&&c.message.endsWith('join')){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});said('First answer');if(c.message.startsWith('fail'))failed();emit({type:'message_end',message:{role:'user',content:c.message}});return;}
 if(c.type==='prompt'&&c.message.endsWith('refuse')){emit({type:'response',id:c.id,command:c.type,success:false,error:'No API key found'});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_available_models'?{models:[{id:'test-model',provider:'test'}]}:{}});
 if(c.type==='abort'){emit({type:'agent_settled'});return;}
@@ -173,7 +174,7 @@ emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content
 const card=(kind,id,method,body,options)=>emit({type:'extension_ui_request',id,method,title:'__HEXBOT_'+kind+'__'+JSON.stringify(body),options});
 if(c.message.endsWith('ask'))card('CLARIFY','q1','input',{questions:[{qid:'color',question:'Color?',choices:['red','blue']},{qid:'shape',question:'Shape?'}]});
 else if(c.message.endsWith('approval'))card('APPROVAL','a1','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);
-else if(c.message.endsWith('fail')){said('Let me check.');emit({type:'message_end',message:{role:'assistant',content:[],model:'m',provider:'test',stopReason:'error',errorMessage:'Provider down'}});end();}
+else if(c.message.endsWith('fail')){said('Let me check.');failed();end();}
 else if(c.message.endsWith('wait')){}
 else complete('Reply: '+c.message+(c.images?.length?' with '+c.images.length+' picture':''));
 });
@@ -583,6 +584,12 @@ async fn an_answer_does_not_wait_for_the_message_that_joined_its_run() {
     // Pi goes on with this one in the same run, which doesn't end here.
     w.say(2, "join");
     assert_eq!(w.hears().await, "First answer");
+    // Nor is it lost that it failed.
+    w.say(3, "fail, then join");
+    assert_eq!(
+        w.hears().await,
+        "First answer\n\nI couldn't finish: Provider down"
+    );
 }
 
 #[tokio::test]

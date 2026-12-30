@@ -1527,9 +1527,9 @@ impl WeChat {
             return;
         }
         let result = match kind {
-            "message.complete" => self.settle(bot, section, Some(p)),
-            // Another message joined the run: the one before has its answer.
-            "message.start" => self.settle(bot, section, None),
+            // At a start, another message joined the run: the one before has
+            // its answer.
+            "message.complete" | "message.start" => self.settle(bot, section, Some((kind, p))),
             _ => self.ask_owner(bot, section, kind, p),
         };
         if let Err(error) = result {
@@ -1579,9 +1579,12 @@ impl WeChat {
         }
     }
 
-    /// Send the replies that are ready to messages from WeChat. `ended` is the
-    /// run that just ended, when that is why this looks.
-    fn settle(&self, bot: &str, section: &str, ended: Option<&Value>) -> Result<()> {
+    /// Send the replies that are ready to messages from WeChat. `event` is the
+    /// run that just ended or went on to the next message, when that is why
+    /// this looks.
+    fn settle(&self, bot: &str, section: &str, event: Option<(&str, &Value)>) -> Result<()> {
+        let ended = event.and_then(|(kind, p)| (kind == "message.complete").then_some(p));
+        let error = event.and_then(|(_, p)| p["error"].as_str());
         // Read first: a message handed over since would look forgotten.
         let waiting = self.waiting(bot)?;
         let working = self.runtime.working(section);
@@ -1619,8 +1622,8 @@ impl WeChat {
                 continue;
             }
             let mut text = answer.text;
-            let failed = ended.filter(|_| !stopped && !answer.closed);
-            if let Some(error) = failed.and_then(|end| end["error"].as_str()) {
+            // The error is the open message's, or the one's just closed.
+            if let Some(error) = error.filter(|_| !stopped && answer.closed == ended.is_none()) {
                 // Words before a tool are not the answer.
                 text = format!("{text}\n\nI couldn't finish: {error}")
                     .trim()
