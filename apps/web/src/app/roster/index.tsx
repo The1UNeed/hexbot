@@ -56,6 +56,7 @@ import { rememberedTab } from '../bot-settings/tabs'
 import { type LiveMood, liveMoodsOf } from '../conversation/steps'
 import { UpdatePill } from '../update-pill'
 
+import { DuplicateDialog, useCanDuplicate } from './duplicate-dialog'
 import { needsPrimary, PrimaryChoice } from './primary-choice'
 import { WaitingThreads } from './waiting-threads'
 
@@ -138,6 +139,7 @@ export const orderedRosterItems = (bots: Bot[], rooms: Room[]): RosterItem[] =>
 
 /** What a right click on a row or a pinned face offers. */
 function rowMenu({
+  onDuplicate,
   onMarkRead,
   onPin,
   onRename,
@@ -145,6 +147,8 @@ function rowMenu({
   pinned,
   unread
 }: {
+  /** Left out for rooms, the primary bot and a daemon that can't copy a bot. */
+  onDuplicate?: () => void
   onMarkRead: () => void
   /** Left out for a daemon from before pins, which can't pin. */
   onPin?: () => void
@@ -157,6 +161,7 @@ function rowMenu({
     ...(onPin ? [{ label: pinned ? 'Unpin' : 'Pin', onSelect: onPin }] : []),
     { disabled: !unread, label: 'Mark as read', onSelect: onMarkRead },
     { label: 'Rename…', onSelect: onRename },
+    ...(onDuplicate ? [{ label: 'Duplicate…', onSelect: onDuplicate }] : []),
     { label: null, separator: true },
     { label: 'Settings', onSelect: onSettings }
   ]
@@ -296,6 +301,7 @@ interface BotRowProps {
   live: LiveSections
   /** The live face of each section with a reply streaming. */
   moods: Record<string, LiveMood>
+  onDuplicate: (bot: Bot) => void
   onOpen: (bot: string) => void
   onRename: (renaming: Renaming) => void
   onSettings: (bot: string) => void
@@ -314,6 +320,7 @@ function BotRow({
   focused,
   live,
   moods,
+  onDuplicate,
   onOpen,
   onRename,
   onSettings,
@@ -322,6 +329,7 @@ function BotRow({
   tile = false
 }: BotRowProps) {
   const emotion = useEmotion(bot.name)
+  const canDuplicate = useCanDuplicate(bot)
 
   if (query && !`${bot.display_name} ${bot.name}`.toLowerCase().includes(query)) {
     return null
@@ -344,6 +352,7 @@ function BotRow({
   const pinned = isPinned({ item: bot, kind: 'bot' })
 
   const menu = rowMenu({
+    onDuplicate: canDuplicate ? () => onDuplicate(bot) : undefined,
     onMarkRead: () =>
       void markSectionsRead(unread.map(section => section.id)).catch(() => undefined),
     onPin:
@@ -468,6 +477,7 @@ export function RosterColumn() {
   const [botDialog, setBotDialog] = useState(false)
   const [roomDialog, setRoomDialog] = useState(false)
   const [renaming, setRenaming] = useState<null | Renaming>(null)
+  const [duplicating, setDuplicating] = useState<Bot | null>(null)
 
   const [newBot, setNewBot] = useState<{
     fast?: boolean
@@ -785,6 +795,7 @@ export function RosterColumn() {
         key={`bot:${(entry.item as Bot).name}`}
         live={liveSections}
         moods={liveMoods}
+        onDuplicate={setDuplicating}
         onOpen={name => void openChat(name)}
         onRename={setRenaming}
         onSettings={openBotSettings}
@@ -1105,6 +1116,11 @@ export function RosterColumn() {
         </form>
       </Dialog>
       <NewRoomDialog onClose={() => setRoomDialog(false)} onCreated={openRoom} open={roomDialog} />
+      <DuplicateDialog
+        bot={duplicating}
+        onClose={() => setDuplicating(null)}
+        onCreated={(bot, section) => open(bot.name, section.id)}
+      />
       <RenameDialog onClose={() => setRenaming(null)} onRefused={setRenaming} renaming={renaming} />
     </div>
   )

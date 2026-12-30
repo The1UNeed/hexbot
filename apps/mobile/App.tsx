@@ -2501,6 +2501,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
       openComputer: () => setComputerOpen(true),
       openFiles: () => setFilesOpen(true),
       openHome: (c: ConversationSummary) => actionsRef.current.openHome(c),
+      duplicate: (c: ConversationSummary) => {
+        const bot = mobileRef.current.bots.find(b => b.name === c.id)
+        if (bot) setPanels([{ kind: 'bot-duplicate', bot }])
+      },
       openJobs: () => setPanels([{ kind: 'jobs' }]),
       openLibrary: () => actionsRef.current.openLibrary(),
       openPanelFor: (c: ConversationSummary) => actionsRef.current.openPanelFor(c),
@@ -2965,6 +2969,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     [showPrimaryChoice, hasHexbotName, stable]
   )
   const canSwitchDaemon = saved.length > 1
+  const canDuplicate = !demo && mobile.info?.duplicate_bots === true
   const homeSelected = selected === 'chat' ? (opening && askedRow) || openChatRow || null : selected
   const homeLoading = !demo && !mobile.info && mobile.connection === 'connecting'
   const homeProps = useMemo<HomeScreenProps>(
@@ -2979,6 +2984,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onPin: canPin ? stable.pinConversation : undefined,
       onMarkRead: demo ? undefined : stable.markConversationRead,
       onRename: demo ? undefined : stable.renameConversation,
+      onDuplicate: canDuplicate ? stable.duplicate : undefined,
       waiting: demo ? EMPTY_BOTS : waitingElsewhere,
       onOpenPulse: stable.openPulse,
       onNewBot: demo ? undefined : stable.newBot,
@@ -3003,6 +3009,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       conversations,
       demo,
       canPin,
+      canDuplicate,
       waitingElsewhere,
       notificationsPrompt,
       primaryChoice,

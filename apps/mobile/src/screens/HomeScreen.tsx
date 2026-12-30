@@ -58,6 +58,8 @@ export interface HomeScreenProps {
   onPin?: (conversation: ConversationSummary, pinned: boolean) => void
   onMarkRead?: (conversation: ConversationSummary) => void
   onRename?: (conversation: ConversationSummary, name: string) => Promise<unknown>
+  /** Copies a bot; not the primary bot, there is only one. */
+  onDuplicate?: (conversation: ConversationSummary) => void
   /** Bots waiting on you in a conversation between bots, which has no row of its own. */
   waiting?: BotSummary[]
   onOpenPulse?: (id: string) => void
@@ -391,6 +393,7 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
       ) : null}
       <RowMenu
         onClose={() => setMenu(null)}
+        onDuplicate={props.onDuplicate}
         onMarkRead={props.onMarkRead}
         onOpen={props.onOpen}
         onPin={props.onPin}
@@ -529,10 +532,11 @@ function PinnedFaceBody({ conversation: c }: { conversation: ConversationSummary
 
 /**
  * What a long press offers, beside the lifted face or row: Pin, Mark as read,
- * Rename and Settings. Check-ins only open the primary bot's profile.
+ * Rename, Duplicate for a bot, and Settings. Check-ins only open the primary bot's profile.
  */
 function RowMenu({
   onClose,
+  onDuplicate,
   onMarkRead,
   onOpen,
   onPin,
@@ -543,6 +547,7 @@ function RowMenu({
   pressed: Pressed | null
   onClose: () => void
   onOpen: (c: ConversationSummary) => void
+  onDuplicate?: (c: ConversationSummary) => void
   onMarkRead?: (c: ConversationSummary) => void
   onPin?: (c: ConversationSummary, pinned: boolean) => void
   onRename?: (c: ConversationSummary) => void
@@ -570,6 +575,14 @@ function RowMenu({
           : null,
         onRename && own
           ? { icon: 'pencil' as const, key: 'rename', label: 'Rename', run: () => onRename(c) }
+          : null,
+        onDuplicate && c.kind === 'bot' && !c.primary
+          ? {
+              icon: 'copy-outline' as const,
+              key: 'duplicate',
+              label: 'Duplicate',
+              run: () => onDuplicate(c)
+            }
           : null,
         onSettings
           ? {

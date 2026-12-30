@@ -92,6 +92,14 @@ hexbot bots create writer --description "Looks after the newsletter and its draf
 
 Creation accepts `--title`, `--description`, `--persona`, `--provider`, `--model`, and `--reasoning-effort`, each followed by its value. The description tells teammates what the bot would know about you and your work. Use the app to configure provider credentials before sending a message.
 
+To copy a bot's soul, face, model, skills and tools, without its chat, memory or jobs:
+
+```sh
+hexbot bots duplicate writer "Second writer"
+```
+
+Add `--plugins` to let the copy use the accounts the original can.
+
 To remove a bot:
 
 ```sh

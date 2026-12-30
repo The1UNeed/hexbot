@@ -254,9 +254,15 @@ pub(crate) fn set_bots(home: &Path, caller: &str, p: &Value) -> Result<Value> {
         {
             return Err(connectors::not_set_up(id));
         }
-        assign_package(home, caller, id, &chosen)?;
-        // Choosing every bot means every bot, including later ones.
+        // A bot that keeps the package keeps the parts it has.
         let own = own_bots(home, caller)?;
+        let changed = own
+            .iter()
+            .filter(|b| given.contains(b) != chosen.contains(b))
+            .cloned()
+            .collect::<Vec<_>>();
+        assign_package(home, &changed, id, &chosen)?;
+        // Choosing every bot means every bot, including later ones.
         let scope = (!own.iter().all(|b| chosen.contains(b))).then_some(chosen);
         set_scope(home, id, scope.as_deref())?;
         return Ok(json!({"plugin": find(home, caller, kind, id)?}));
@@ -597,7 +603,6 @@ pub(crate) fn install(
     installed_by: Option<&str>,
     bots: Option<&[String]>,
 ) -> Result<()> {
-    let own = own_bots(home, caller)?;
     {
         let _guard = skills::LOCK
             .write()
@@ -696,8 +701,10 @@ pub(crate) fn install(
     if package.files.is_some() {
         return Ok(());
     }
-    let chosen = bots.map(<[String]>::to_vec).unwrap_or(own);
-    if let Err(error) = assign_package(home, caller, &package.name, &chosen) {
+    // Read now that the package is in place: a bot made meanwhile counts too.
+    let assigned = own_bots(home, caller)
+        .and_then(|own| assign_package(home, &own, &package.name, bots.unwrap_or(&own)));
+    if let Err(error) = assigned {
         undo_install(home, package);
         return Err(error);
     }
@@ -743,13 +750,13 @@ fn has_server(home: &Path, name: &str) -> Result<bool> {
         && read_config(home)?["mcp_servers"][name].is_object())
 }
 
-/// Give every part of a package to exactly `chosen` of the caller's bots.
-fn assign_package(home: &Path, caller: &str, name: &str, chosen: &[String]) -> Result<()> {
-    let own = own_bots(home, caller)?;
+/// Give every part of a package to those of `targets` in `chosen`, and take
+/// it from the others in `targets`.
+fn assign_package(home: &Path, targets: &[String], name: &str, chosen: &[String]) -> Result<()> {
     if has_server(home, name)? {
         connectors::change_mcp_bots(home, name, |bots| {
-            bots.retain(|b| !own.contains(b));
-            bots.extend(chosen.iter().filter(|b| own.contains(b)).cloned());
+            bots.retain(|b| !targets.contains(b));
+            bots.extend(chosen.iter().filter(|b| targets.contains(b)).cloned());
             Ok(())
         })?;
     }
@@ -757,7 +764,7 @@ fn assign_package(home: &Path, caller: &str, name: &str, chosen: &[String]) -> R
     let _guard = skills::LOCK
         .write()
         .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
-    for bot in &own {
+    for bot in targets {
         skills::set_many(home, Some(bot), &parts, chosen.contains(bot))?;
     }
     Ok(())
@@ -902,6 +909,43 @@ pub(crate) fn scope_new_bot(home: &Path, bot: &str) -> Result<()> {
         if !on {
             skills::set_many(home, Some(bot), &package_skills(home, &name)?, false)?;
         }
+    }
+    Ok(())
+}
+
+/// The packages of `bot`, a copy of `source` that has its skill switches.
+/// It joins those given to `source`; without `accounts` only those that are
+/// skills and no server, which reach no account, and the skills of the others
+/// go off. `connectors::copy_access` settled their servers.
+pub(crate) fn copy_access(home: &Path, source: &str, bot: &str, accounts: bool) -> Result<()> {
+    let mut left = vec![];
+    {
+        let _guard = skills::LOCK
+            .write()
+            .map_err(|_| Error::new(5200, "skills lock unavailable"))?;
+        for name in package_names(home)? {
+            let Ok(mut manifest) = manifest(home, &name) else {
+                continue;
+            };
+            let allowed = !has_server(home, &name)?
+                || accounts && {
+                    let bots = connectors::mcp_bots(home, &name)?;
+                    bots.iter().any(|b| b == bot) || !bots.iter().any(|b| b == source)
+                };
+            if !allowed {
+                left.push(name);
+            } else if let Some(scope) = manifest["bots"].as_array_mut()
+                && scope.iter().any(|b| b == source)
+                && !scope.iter().any(|b| b == bot)
+            {
+                scope.push(json!(bot));
+                write_manifest(home, &name, &manifest)?;
+            }
+        }
+    }
+    // Reading a package's skills takes the lock again.
+    for name in left {
+        skills::set_many(home, Some(bot), &package_skills(home, &name)?, false)?;
     }
     Ok(())
 }

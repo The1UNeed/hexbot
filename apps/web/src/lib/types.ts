@@ -883,6 +883,8 @@ export interface DaemonInfo {
    * so a long chat opens on its newest rows and pages back; absent on older daemons.
    */
   history_pages?: true
+  /** True once `hexbot.bots.duplicate` copies a bot; absent on older daemons. */
+  duplicate_bots?: true
   /** Input, run and assistant fragment correlation metadata; absent on older daemons. */
   transcript_identity?: boolean
   /** How the daemon can update itself when asked; absent on older daemons. */

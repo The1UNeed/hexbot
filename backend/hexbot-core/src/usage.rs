@@ -126,7 +126,7 @@ pub fn event_for(method: &str, result: &crate::Result<Value>) -> Option<(&'stati
         (_, Err(_)) => None,
         ("prompt.submit", _) => Some(("message_sent", json!({"place":"chat"}))),
         ("hexbot.rooms.send", _) => Some(("message_sent", json!({"place":"room"}))),
-        ("hexbot.bots.create" | "hexbot.bots.create_primary", _) => {
+        ("hexbot.bots.create" | "hexbot.bots.create_primary" | "hexbot.bots.duplicate", _) => {
             Some(("bot_created", json!({})))
         }
         ("hexbot.rooms.create", _) => Some(("room_created", json!({}))),

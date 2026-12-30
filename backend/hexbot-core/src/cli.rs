@@ -26,6 +26,7 @@ pub const USAGE: &str = concat!(
     "hexbot diagnostics\n",
     "hexbot pair\n",
     "hexbot bots list | create NAME [--title TEXT] [--description TEXT] [--persona TEXT] [--provider NAME] [--model NAME] [--reasoning-effort LEVEL] | delete NAME\n",
+    "hexbot bots duplicate BOT NAME [--plugins]\n",
     "hexbot bots primary [NAME]\n",
     "hexbot heartbeat on | off | status BOT | now BOT | set BOT TEXT\n",
     "hexbot computer [on | off | restart | reset | pause | resume | size small|medium|large]\n",
@@ -99,6 +100,13 @@ fn command(args: &[String]) -> Result<(&'static str, Value)> {
         ["devices", "list"] => Ok(("hexbot.devices.list", json!({}))),
         ["devices", "revoke", id] => Ok(("hexbot.devices.revoke", json!({"id":id}))),
         ["bots", "delete", name] => Ok(("hexbot.bots.delete", json!({"name":name}))),
+        ["bots", "duplicate", bot, name] if !name.starts_with("--") => {
+            Ok(("hexbot.bots.duplicate", json!({"bot":bot,"name":name})))
+        }
+        ["bots", "duplicate", bot, name, "--plugins"] if !name.starts_with("--") => Ok((
+            "hexbot.bots.duplicate",
+            json!({"bot":bot,"name":name,"plugins":true}),
+        )),
         ["bots", "primary"] => Ok(("hexbot.bots.create_primary", json!({}))),
         ["bots", "primary", name] => Ok(("hexbot.bots.set_primary", json!({"name":name}))),
         ["heartbeat", toggle @ ("on" | "off")] => Ok((
