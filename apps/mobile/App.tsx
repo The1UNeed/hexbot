@@ -2386,7 +2386,17 @@ function MobileApp({ children }: { children?: ReactNode }) {
     setBotPage(null)
     act(() => mobile.openRoom(room))
   }
+  const askBot = (bot: Bot, text: string) => {
+    const shown = route?.kind === 'section' && !route.section.peer_bot && route.bot.name === bot.name
+    setPanels([])
+    setBotPage(null)
+    if (shown)
+      return draftStore.set(previous => (previous.trim() ? `${text}\n\n${previous}` : text))
+    earlyRef.current = { row: `bot-${bot.name}`, text }
+    act(() => mobile.openSection(bot))
+  }
   const actions = {
+    askBot,
     attach,
     closeChat,
     disconnect: () => {
@@ -2559,6 +2569,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       openPanelFor: (c: ConversationSummary) => actionsRef.current.openPanelFor(c),
       openProviders: () => setPanels([{ kind: 'providers' }]),
       openPulse: (id: string) => actionsRef.current.openPulse(id),
+      askBot: (bot: Bot, text: string) => actionsRef.current.askBot(bot, text),
       openRoomFromPanel: (room: Room) => actionsRef.current.openRoomFromPanel(room),
       openRooms: () => setPanels([{ kind: 'rooms' }]),
       openSearch: () => setSearchOpen(true),
@@ -3086,6 +3097,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
           onNavigate={navigate}
           mobile={panelMobile}
           onOpenRoom={stable.openRoomFromPanel}
+          onAsk={stable.askBot}
           phoneShares={panelPhoneShares}
           phoneUsage={panelPhoneUsage}
         />
@@ -3324,6 +3336,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
             onNavigate={navigate}
             mobile={mobile}
             onOpenRoom={openRoomFromPanel}
+            onAsk={askBot}
             phoneShares={phoneShares}
             phoneUsage={phoneUsage}
           />

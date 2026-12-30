@@ -288,7 +288,7 @@ pub(crate) async fn imap_server(seen: Arc<Mutex<Seen>>) -> String {
                                 ("BODY[]<0>", raw.to_owned())
                             };
                             out.push_str(&format!(
-                                "* {uid} FETCH (UID {uid} FLAGS ({flags}) RFC822.SIZE {} {section} {{{}}}\r\n{data})\r\n",
+                                "* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"01-Mar-2026 09:00:00 +0000\" RFC822.SIZE {} {section} {{{}}}\r\n{data})\r\n",
                                 raw.len(),
                                 data.len()
                             ));
@@ -436,6 +436,7 @@ async fn search_and_read_never_mark_mail_read() {
     assert_eq!(rows[0]["unread"], true);
     assert_eq!(rows[0]["snippet"], "See the menu Bo");
     assert_eq!(rows[1]["snippet"], "Lunch on Friday?");
+    assert_eq!(rows[1]["received_at"], "2026-03-01T09:00:00+00:00");
     assert_eq!(rows[1]["unread"], false);
 
     let unread = search(&cfg, "is:unread", 10).await.unwrap();

@@ -11,6 +11,7 @@ import { connectionRead, useConnection } from '../stores/connection'
 
 import { type AskCall, askExpectedSent, asksCompatible, asksOf, askTarget } from './asks'
 import { targetOrigin } from './daemon-origin'
+import type { Job, JobAddress } from './jobs'
 import { type ImageDimensions, type ImageSize, mediaSource, splitAttached } from './media'
 import { COLLECTION_INSTALL_MS } from './plugin-market'
 import { activeRpc, type HexbotRpcClient, rpcCall } from './rpc'
@@ -921,6 +922,20 @@ export const heartbeatSet = (bot: string, text: string) =>
   rpcCall<HeartbeatStatus>('hexbot.heartbeat.set', { bot, text })
 export const heartbeatRunNow = (bot: string) =>
   rpcCall<{ id: string }>('hexbot.heartbeat.run_now', { bot })
+/** A bot's scheduled jobs, the paused ones too. */
+export const jobsList = (bot: string) =>
+  rpcCall<{ jobs: Job[] }>('hexbot.jobs.list', { bot, include_disabled: true })
+/** Adds a job, or changes the one with `job_id`. */
+export const jobsSave = (
+  bot: string,
+  job: { job_id?: string; name: string; notify: boolean; prompt: string; schedule?: string }
+) =>
+  rpcCall<{ job: Job }>(job.job_id ? 'hexbot.jobs.update' : 'hexbot.jobs.create', { bot, ...job })
+export const jobsAct = (bot: string, id: string, action: 'pause' | 'remove' | 'resume' | 'run') =>
+  rpcCall<{ job?: Job }>(`hexbot.jobs.${action}`, { bot, job_id: id })
+/** Where other services call a job; `renew` makes a new address and ends the old one. */
+export const jobsAddress = (bot: string, id: string, renew = false) =>
+  rpcCall<JobAddress>('hexbot.jobs.hook', { bot, job_id: id, ...(renew && { renew }) })
 /** Delete a section that is not a bot's chat, such as an earlier Check-ins (4202 for a chat). */
 export const sectionsDelete = (id: string) =>
   rpcCall<{ deleted: boolean }>('hexbot.sections.delete', { id })

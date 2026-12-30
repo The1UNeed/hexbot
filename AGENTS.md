@@ -228,6 +228,8 @@ Use these words in code comments, UI copy, docs and commits.
 - **Plugin:** a connector, MCP server or skill a bot can use. **Plugin
   package:** an MCP server with its skills, installed as one.
 - **Connector:** a service Hexbot supports (Gmail, Notion, web search…).
+- **Job address:** the private URL other services call to start a scheduled
+  job. Internal: hook. UI says address, not webhook.
 - **Environment:** a place a bot works: the bots' computer (`vm`), this
   computer (`host`), or a client turned into one (`device:<id>`). Internal
   `machines.rs`, `hexbot.computers.*`.

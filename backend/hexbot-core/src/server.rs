@@ -538,6 +538,8 @@ impl App {
                 "reactions": true,
                 // `hexbot.search`: words, files and visuals in every chat and room.
                 "search": true,
+                // Jobs that start on new mail, an event, GitHub or a call.
+                "job_triggers": true,
                 "home": self.home
             })),
             "hexbot.search" => {
@@ -936,6 +938,26 @@ impl App {
                 self.address.port()
             ));
             result["addresses"] = json!(self.addresses());
+        }
+        // Where other computers reach the job: only while the daemon listens there.
+        if method == "hexbot.jobs.hook" {
+            let hosts = if self.address.ip().is_unspecified() {
+                self.addresses()
+            } else {
+                vec![self.address.ip().to_string()]
+            };
+            let path = common::required(&result, "path")?.to_owned();
+            let mut urls: Vec<_> = hosts
+                .iter()
+                .map(|host| format!("http://{host}:{}{path}", self.address.port()))
+                .collect();
+            // Hex Connect's tunnel brings calls from the internet.
+            let tunnel = services::ConnectConfig::load(&self.home)?
+                .map(|c| c.tunnel_hostname)
+                .filter(|host| !host.is_empty());
+            result["local_only"] = json!(self.address.ip().is_loopback() && tunnel.is_none());
+            urls.extend(tunnel.map(|host| format!("https://{host}{path}")));
+            result["urls"] = json!(urls);
         }
         if method == "hexbot.network.get" || method == "hexbot.network.set" {
             result["port"] = json!(self.address.port());
@@ -3260,6 +3282,34 @@ async fn frame_policy(request: axum::extract::Request, next: axum::middleware::N
     }
     response
 }
+/// A call to a scheduled job's own address, from any service that knows it:
+/// the address is the whole permission (`job_triggers.rs`).
+async fn job_hook(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(token): axum::extract::Path<String>,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    use crate::dreaming::job_triggers::Hook;
+    let mut text = String::from_utf8_lossy(&body).into_owned();
+    if let Some(query) = uri.query().filter(|q| !q.is_empty()) {
+        text = format!("Query: {query}\n{text}");
+    }
+    let (status, message) = match app.dreaming.hook(&token, &text) {
+        Ok(Hook::Taken) => return (StatusCode::ACCEPTED, Json(json!({"ok":true}))).into_response(),
+        Ok(Hook::Unknown) => (StatusCode::NOT_FOUND, "No job has this address."),
+        Ok(Hook::Paused) => (StatusCode::CONFLICT, "This job is paused."),
+        Ok(Hook::Full) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many calls are waiting for this job.",
+        ),
+        Err(error) => {
+            eprintln!("A job's address could not be served: {}", error.message);
+            (StatusCode::INTERNAL_SERVER_ERROR, "Try again later.")
+        }
+    };
+    (status, Json(json!({"ok":false,"error":message}))).into_response()
+}
 /// Vite names every file under `/assets/` by its content hash, so a browser
 /// keeps it until a new bundle names another and reloads without asking.
 /// The build writes a `.br` and a `.gz` beside each one, which `ServeDir`
@@ -3301,6 +3351,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/oauth/google", get(sign_in_return))
         .route("/oauth/mcp", get(sign_in_return))
         .route("/api/ws", get(upgrade))
+        .route(
+            "/api/hooks/{token}",
+            post(job_hook).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/api/media/{key}", get(media::serve))
         .route("/api/app-tunnel/{key}", get(app_tunnel))
         .route("/hexbot/apps/{key}", any(app_page))

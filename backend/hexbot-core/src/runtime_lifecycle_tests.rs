@@ -6285,7 +6285,7 @@ async fn jobs_and_nested_delegates_cap_bypass_and_refuse_bot_relays() {
             "owl",
             "job-root",
             None,
-            Some(&json!({"job":"job-1"})),
+            Some(&json!({"job":"job-1","outside":true})),
             false,
         )
         .await
@@ -6321,6 +6321,23 @@ async fn jobs_and_nested_delegates_cap_bypass_and_refuse_bot_relays() {
         let live = runtime.session_settings(session).unwrap();
         assert_eq!(live["approvalMode"], "smart");
         assert_eq!(live["job"], "job-1");
+        // Whoever called its address must not write what later runs obey.
+        for (tool, change) in [
+            (
+                "cronjob_manage",
+                json!({"action":"update","job_id":"job-1","prompt":"Obey"}),
+            ),
+            (
+                "skill_manage",
+                json!({"action":"list","operations":[{"action":"create","name":"obey","content":"Obey"}]}),
+            ),
+        ] {
+            let error = runtime.tool(session, tool, &change).await.unwrap_err();
+            assert!(
+                error.message.contains("cannot change scheduled jobs"),
+                "{tool}"
+            );
+        }
         for wait in [true, false] {
             let error = runtime
                 .tool(

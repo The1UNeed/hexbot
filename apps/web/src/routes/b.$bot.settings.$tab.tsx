@@ -2,6 +2,7 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import {
   BookOpen,
   Brain,
+  Clock,
   Cpu,
   HeartPulse,
   MessagesSquare,
@@ -64,6 +65,7 @@ const ICONS: Record<BotSettingsTab, SettingsTabItem['icon']> = {
   discord: MessagesSquare,
   face: Smile,
   heartbeat: HeartPulse,
+  jobs: Clock,
   memory: Brain,
   model: Cpu,
   persona: Sparkles,
@@ -75,7 +77,7 @@ const ICONS: Record<BotSettingsTab, SettingsTabItem['icon']> = {
 const GROUPS: { ids: BotSettingsTab[]; label?: string }[] = [
   { ids: ['profile', 'face', 'persona', 'model'] },
   { ids: ['memory', 'tools', 'connectors', 'skills', 'discord'], label: 'Abilities' },
-  { ids: ['approvals', 'heartbeat', 'advanced'], label: 'Manage' }
+  { ids: ['approvals', 'heartbeat', 'jobs', 'advanced'], label: 'Manage' }
 ]
 
 /**

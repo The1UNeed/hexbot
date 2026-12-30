@@ -518,7 +518,9 @@ export default function hexbot(pi: any) {
     // action of these tools that is not one of its reads.
     const reads = ACCOUNT_READS[event.toolName];
     const account = reads !== undefined && !reads.includes(event.input?.action);
-    if (!['bash', 'read', 'grep', 'find', 'ls', 'write', 'edit'].includes(event.toolName) && !browser && !mcp && !resource && !script && !connector && !account && event.toolName !== 'execute_code') return;
+    // A job that watches a plugin's tool: Hexbot calls that tool from now on.
+    const watch = ['cronjob_manage', 'hexbot_jobs'].includes(event.toolName) && typeof event.input?.watch?.server === 'string' ? event.input.watch : undefined;
+    if (!['bash', 'read', 'grep', 'find', 'ls', 'write', 'edit'].includes(event.toolName) && !browser && !mcp && !resource && !script && !connector && !account && !watch && event.toolName !== 'execute_code') return;
     try {
       await refresh(ctx);
       // A tool's own card can be refused too; only the daemon sees that.
@@ -649,6 +651,10 @@ export default function hexbot(pi: any) {
           ask = {key: `mcp:${server}`, command: args === '{}' ? label : `${label} ${args.length > 300 ? args.slice(0, 300) + '…' : args}`,
             reason: live.approvalMode === 'manual' ? 'Manual mode asks before a connected tool runs.' : 'This connected tool can change something.'};
         }
+      }
+      if (watch && live.approvalMode === 'manual') {
+        ask = {key: `mcp:${watch.server}:watch:${event.input.bot ?? ''}`, command: `${watch.server}/${watch.tool} ${JSON.stringify(watch.args ?? {}).slice(0, 300)}`,
+          reason: 'Manual mode asks before a connected tool runs. Hexbot would run this one every minute for the job.'};
       }
       if (connector) {
         const {connector: id, method, path, body} = event.input ?? {};

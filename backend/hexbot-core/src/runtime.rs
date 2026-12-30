@@ -51,6 +51,8 @@ mod recall;
 mod review;
 #[path = "runtime_stop.rs"]
 mod stop;
+#[path = "runtime_triggers.rs"]
+pub(crate) mod triggers;
 #[path = "runtime_vault.rs"]
 mod vault_tool;
 #[path = "runtime_workspace.rs"]
@@ -2471,6 +2473,11 @@ impl Runtime {
         // A scheduled job's session, and any delegate under it, proposes memory.
         opts["job"] = overrides
             .and_then(|p| p.get("job"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        // Something outside Hexbot started it, with words of its own.
+        opts["outside"] = overrides
+            .and_then(|p| p.get("outside"))
             .cloned()
             .unwrap_or(Value::Null);
         opts["heartbeat"] = overrides
@@ -6423,6 +6430,17 @@ impl Runtime {
             common::bot_owner(&self.home, &s.owner, bot)?;
             crate::dreaming::require_supported_job_request(&self.home, &s.owner, bot, args)?;
         }
+        // Someone else's words started the run: a job or skill they talked it
+        // into would read as the user's from then on.
+        if (name == "skill_manage"
+            || matches!(name, "cronjob_manage" | "hexbot_jobs") && args["action"] != "list")
+            && self.session_settings(s)?["outside"] == true
+        {
+            return Err(Error::new(
+                4302,
+                "A job that something outside Hexbot started cannot change scheduled jobs or skills. Say in your answer what should change, and the user can ask for it in the chat.",
+            ));
+        }
         // Check-in tools are filtered when frozen; refuse here too.
         // Heartbeats replaced check-ins. The line above stays as it was so the
         // Windows security job's pinned build still takes this patch.
@@ -6794,6 +6812,7 @@ impl Runtime {
                             .await?;
                     }
                 }
+                self.confirm_watch(s, name, &s.bot, args).await?;
                 let mut args = args.clone();
                 if args["action"] == "create" && args["workdir"].is_null() {
                     args["workdir"] = self.session_settings(s)?["cwd"].clone();
@@ -10012,6 +10031,16 @@ pub(crate) fn session_room_id(home: &Path, owner: &str, stored: &str) -> Result<
         }
     }
     crate::rooms::session_room_id(home, &cur)
+}
+
+/// The approval mode of a bot outside rooms.
+pub(crate) fn bot_approval(home: &Path, bot: &str) -> Result<&'static str> {
+    let db = db::open(home)?;
+    let mode: Option<String> =
+        db.query_row("SELECT approval_mode FROM bots WHERE name=?", [bot], |r| {
+            r.get(0)
+        })?;
+    session_approval(&db, &crate::settings::get(home)?, "", mode.as_deref())
 }
 
 /// The approval mode of a stored session: the bot's own mode (or the global

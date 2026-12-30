@@ -1382,7 +1382,10 @@ pub(crate) async fn list(
             unread.push(calendar);
             continue;
         };
-        for event in events_from(&xml, calendar) {
+        for mut event in events_from(&xml, calendar) {
+            if calendar.zone.name != chosen[0].zone.name {
+                event["time_zone"] = json!(calendar.zone.name);
+            }
             let end = event["end"].as_str().unwrap_or("");
             // An all-day event's last day is included, so it ends after it.
             let ends = if event["all_day"] == true {

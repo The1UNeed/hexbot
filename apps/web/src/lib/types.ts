@@ -872,6 +872,8 @@ export interface DaemonInfo {
   history_pages?: true
   /** True once `hexbot.search` looks through every chat and room; absent on older daemons. */
   search?: true
+  /** True once a job can start on an event or a call to its address; absent on older daemons. */
+  job_triggers?: true
   /** Input, run and assistant fragment correlation metadata; absent on older daemons. */
   transcript_identity?: boolean
   /** How the daemon can update itself when asked; absent on older daemons. */

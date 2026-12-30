@@ -75,7 +75,21 @@ import {
 import { healthCategories, healthLabel, isHealthService } from './core/phone'
 import { botPhoto, refusesFace } from './core/avatar'
 import { currentComputers, latestReads } from './core/computer'
-import { scheduleChange } from './core/jobs'
+import {
+  type Job,
+  JOB_GITHUB,
+  JOB_START_HINTS,
+  type JobAddress,
+  jobAddressHint,
+  jobRequest,
+  jobScheduleChange,
+  type JobStart,
+  jobStartFields,
+  type JobStartFields,
+  jobStarts,
+  jobStartText,
+  jobStateText
+} from '../../web/src/lib/jobs'
 import { requirementText } from './core/skills'
 import {
   ACCOUNT_NAMES,
@@ -873,6 +887,7 @@ export function Management({
   mobile,
   onSaved,
   onOpenRoom,
+  onAsk,
   frame,
   active = true,
   phoneShares,
@@ -887,6 +902,8 @@ export function Management({
   mobile: ReturnType<typeof useMobile>
   onSaved?: () => void
   onOpenRoom?: (room: Room) => void
+  /** Opens a bot's chat with `text` waiting in the composer. */
+  onAsk?: (bot: Bot, text: string) => void
   /** What this phone shares with bots; leave out where it can't share. */
   phoneShares?: PhoneSharing
   /** This phone's own anonymous usage data switch; leave out where it can't send. */
@@ -1347,11 +1364,20 @@ export function Management({
       }
       case 'job':
       case 'job-create':
+        // Where other services call it; never part of the job, which its bot reads.
+        if ((panel?.data?.schedule as RowData)?.kind === 'webhook')
+          detail = {
+            address: await rpc<JobAddress>('hexbot.jobs.hook', {
+              bot: panel?.data?.bot,
+              job_id: panel?.data?.id
+            })
+          }
         fields = {
           name: str(panel?.data?.name),
           bot: str(bot?.name ?? panel?.data?.bot ?? mobile.bots[0]?.name),
           prompt: str(panel?.data?.prompt),
-          schedule: str((panel?.data?.schedule as RowData)?.display ?? 'every day at 8:00'),
+          ...jobStartFields((panel?.data as unknown as Job | undefined)?.schedule),
+          notify: kind === 'job-create' || panel?.data?.notify === true,
           script: str(panel?.data?.script),
           workdir: str(panel?.data?.workdir),
           provider: str(panel?.data?.provider),
@@ -1576,7 +1602,9 @@ export function Management({
     return () => clearInterval(timer)
   }, [signingIn, extra.login_id])
   const set = (key: string, value: string | boolean) => {
-    setValues(v => ({ ...v, [key]: value }))
+    // Minutes are a number, as the desktop's field keeps them.
+    const next = key === 'minutes' ? String(value).replace(/\D/g, '') : value
+    setValues(v => ({ ...v, [key]: next }))
     // A connector's result was for what it tested: an edit clears it.
     if (resultBelow) {
       setNotice(null)
@@ -1824,6 +1852,8 @@ export function Management({
 
   let save: (() => Promise<unknown>) | undefined
   let saveDisabled = false
+  // A save that goes to a chat: this page is gone, with nothing to close.
+  let saveLeaves = false
   let saveLabel = kind === 'bot-create' ? 'Create' : 'Save'
   let content: React.ReactNode
   switch (kind) {
@@ -5228,7 +5258,14 @@ export function Management({
             <Row
               key={str(j.id)}
               title={str(j.name)}
-              subtitle={`${j.bot}, ${j.enabled ? str((j.schedule as RowData)?.display) : 'Paused'}`}
+              subtitle={[
+                mobile.bots.find(b => b.name === j.bot)?.display_name || str(j.bot),
+                jobStartText((j as unknown as Job).schedule),
+                j.enabled ? str(j.trigger_error) : 'Paused'
+              ]
+                .filter(Boolean)
+                .join(', ')}
+              subtitleLines={2}
               testID={`job-${j.id}`}
               chevron
               onPress={() => navigate('job', j)}
@@ -5241,16 +5278,29 @@ export function Management({
     case 'job-create': {
       // A job belongs to its bot; a different bot means a new job.
       const jobBot = kind === 'job' ? str(panel?.data?.bot) : str(values.bot)
-      save = () =>
-        rpc(kind === 'job' ? 'hexbot.jobs.update' : 'hexbot.jobs.create', {
+      const job = kind === 'job' ? (panel?.data as unknown as Job) : undefined
+      const starts = values as unknown as JobStartFields
+      const address = extra.address as JobAddress | undefined
+      const asked =
+        starts.start === 'ask' ? mobile.bots.find(b => b.name === jobBot) : undefined
+      saveDisabled =
+        (starts.start === 'ask' && !asked) ||
+        !str(values.prompt).trim() ||
+        !str(starts.start === 'ask' ? starts.when : values.name).trim()
+      if (asked) {
+        saveLabel = `Ask ${asked.display_name || asked.name}`
+        saveLeaves = true
+      }
+      save = async () => {
+        if (asked)
+          return onAsk?.(asked, jobRequest(starts.when, str(values.prompt), job?.name))
+        return rpc(kind === 'job' ? 'hexbot.jobs.update' : 'hexbot.jobs.create', {
           bot: jobBot,
           ...(kind === 'job' ? { job_id: panel?.data?.id } : {}),
           name: values.name,
           prompt: values.prompt,
-          ...scheduleChange(
-            str(values.schedule),
-            kind === 'job' ? str((panel?.data?.schedule as RowData)?.display) : undefined
-          ),
+          notify: values.notify === true,
+          ...jobScheduleChange(starts, job?.schedule),
           script: values.script || null,
           workdir: values.workdir || null,
           provider: values.provider || null,
@@ -5262,9 +5312,10 @@ export function Management({
             .filter(Boolean),
           repeat: num(values.repeat)
         })
+      }
       content = (
         <>
-          {field('name', 'Job name')}
+          {starts.start === 'ask' ? null : field('name', 'Job name')}
           {kind === 'job' ? (
             <Group>
               <Row
@@ -5277,25 +5328,117 @@ export function Management({
             field('bot', 'Bot name')
           )}
           {field('prompt', 'Instructions', true)}
-          {field(
-            'schedule',
-            'Schedule',
-            false,
-            'For example every 2h, every day at 8:00, or a five-field cron schedule.'
+          {mobile.info?.job_triggers ? (
+            <Group footer={JOB_START_HINTS[starts.start]} title="Starts">
+              {jobStarts(job?.schedule).map(({ label, value }) => (
+                <ChoiceRow
+                  key={value}
+                  onPress={() => set('start', value satisfies JobStart)}
+                  selected={starts.start === value}
+                  testID={`job-start-${value}`}
+                  title={label}
+                />
+              ))}
+            </Group>
+          ) : null}
+          {starts.start === 'time'
+            ? field(
+                'time',
+                'Schedule',
+                false,
+                mobile.info?.job_triggers ? undefined : JOB_START_HINTS.time
+              )
+            : null}
+          {starts.start === 'ask'
+            ? field(
+                'when',
+                'Whenever',
+                true,
+                'For example: a page is added to the Launch database in Notion.'
+              )
+            : null}
+          {starts.start === 'calendar' ? field('minutes', 'Minutes before') : null}
+          {starts.start === 'github' ? (
+            <>
+              {field('repo', 'Repository', false, 'As owner/repository.')}
+              <Group>
+                {JOB_GITHUB.map(({ label, value }) => (
+                  <ChoiceRow
+                    key={value || 'all'}
+                    onPress={() => set('only', value)}
+                    selected={starts.only === value}
+                    testID={`job-github-${value || 'all'}`}
+                    title={label}
+                  />
+                ))}
+              </Group>
+            </>
+          ) : null}
+          {starts.start === 'mail' || starts.start === 'calendar' || starts.start === 'github'
+            ? field(
+                'filter',
+                'Only with these words',
+                false,
+                starts.start === 'mail'
+                  ? 'Optional, for example from:sam invoice.'
+                  : 'Optional, for example title:launch.'
+              )
+            : null}
+          {starts.start === 'webhook' && address ? (
+            <Group
+              footer={
+                address.local_only
+                  ? 'Only the daemon’s own computer can call it now. Turn on access from your network in Settings, Devices.'
+                  : jobAddressHint(address)
+              }
+              title="Address"
+            >
+              {address.urls.map(url => (
+                <Row
+                  key={url}
+                  onPress={() => void Clipboard.setStringAsync(url).then(() => setNotice('Copied'))}
+                  subtitle="Tap to copy"
+                  testID="job-address"
+                  title={url}
+                />
+              ))}
+              {action(
+                'New address',
+                async () => {
+                  const next = await rpc<JobAddress>('hexbot.jobs.hook', {
+                    bot: jobBot,
+                    job_id: job?.id,
+                    renew: true
+                  })
+                  setExtra(previous => ({ ...previous, address: next }))
+                },
+                true,
+                'The old one stops working at once.'
+              )}
+            </Group>
+          ) : starts.start === 'webhook' ? (
+            <Text tone="muted">Save the job, then open it to copy its address.</Text>
+          ) : null}
+          {starts.start === 'ask' ? null : (
+            <>
+              <Group footer="Posts each run’s result in your chat with the bot and notifies your devices.">
+                {toggle('notify', 'Tell me what came of it')}
+              </Group>
+              {field('script', 'Script on the daemon', false, 'Optional. Relative to the workspace.')}
+              {field('workdir', 'Workspace on the daemon')}
+              {field('provider', 'Provider override')}
+              {field('model', 'Model override')}
+              {field('reasoning_effort', 'Reasoning effort')}
+              {field('skills', 'Skills', false, 'Comma-separated skill names.')}
+              {field('repeat', 'Number of runs', false, 'Leave empty to repeat indefinitely.')}
+            </>
           )}
-          {field('script', 'Script on the daemon', false, 'Optional. Relative to the workspace.')}
-          {field('workdir', 'Workspace on the daemon')}
-          {field('provider', 'Provider override')}
-          {field('model', 'Model override')}
-          {field('reasoning_effort', 'Reasoning effort')}
-          {field('skills', 'Skills', false, 'Comma-separated skill names.')}
-          {field('repeat', 'Number of runs', false, 'Leave empty to repeat indefinitely.')}
           {kind === 'job' ? (
             <Group title="Last run">
               <Row
                 testID="job-last-status"
                 title="Status"
-                meta={str(panel?.data?.last_status) || 'Not run yet'}
+                meta={job ? jobStateText(job, iso => new Date(iso).toLocaleString()) : null}
               />
               {panel?.data?.last_error ? (
                 <Text selectable tone="danger">
@@ -5452,7 +5595,7 @@ export function Management({
           label: saveLabel,
           busy,
           disabled: saveDisabled || mobile.connection !== 'connected',
-          onPress: () => void run(save!, true)
+          onPress: () => void (saveLeaves ? save!() : run(save!, true))
         }
       : undefined
   const body = (
