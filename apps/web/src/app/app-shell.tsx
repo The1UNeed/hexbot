@@ -186,7 +186,10 @@ function Shell({ children }: { children?: ReactNode }) {
     setClosingThread(null)
   }, [closeThread, params.bot, params.room, params.section])
   useEffect(() => visualsActions().closeAll(), [params.bot, params.room, params.section])
-  useEffect(() => searchActions().reset(), [params.bot, params.room, params.section])
+  useEffect(
+    () => searchActions().reset(params.section ?? params.room),
+    [params.bot, params.room, params.section]
+  )
 
   // The tabs stay mounted beneath the details, so an edit not saved yet survives.
   const panel = (

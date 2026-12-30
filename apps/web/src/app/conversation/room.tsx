@@ -25,7 +25,7 @@ import { useEmotion, useEmotions, useRoomFeelings } from '../../stores/emotions'
 import { fileCommentsActions, useChatComments, withComments } from '../../stores/file-comments'
 import { useMe } from '../../stores/me'
 import { roomFailure, type RoomsState, roomStatus, useRooms } from '../../stores/rooms'
-import { useSearch } from '../../stores/search'
+import { useJump, useSearch } from '../../stores/search'
 import { useTranscripts } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 
@@ -38,7 +38,7 @@ import { useHistoryScroll } from './history-scroll'
 import { MessageMenu, saidBy, Transcript } from './message-menu'
 import { useNotificationsNotice, useToolsNotice, waitingNotice } from './notices/chat-notices'
 import { NoticeDock } from './notices/notice-dock'
-import { useSearchJump } from './search-jump'
+import { nearEnd, useSearchJump } from './search-jump'
 import { type Ask, liveMood } from './steps'
 import { TagScope } from './tags'
 import { DeliveryMark, NotSent, useLate } from './unsent'
@@ -414,15 +414,31 @@ export function RoomConversation() {
   }
 
   // A search result older than the shown part widens the window to reach it.
-  const jump = useSearch(state => state.jump)
+  const jump = useJump(roomId)
   const jumpSeq = jump ? Number(jump.id) : NaN
 
-  if (jumpSeq < (events[start]?.seq ?? 0) && events.some(event => event.seq === jumpSeq)) {
+  const jumpHeld = events.some(event => event.seq === jumpSeq)
+
+  if (jumpSeq < (events[start]?.seq ?? 0) && jumpHeld) {
     setWindow({ room: roomId, first: jumpSeq })
   }
 
+  // One older than this window holds is read from the daemon first.
+  const jumpOlder = jumpSeq < (events[0]?.seq ?? 0)
+  useEffect(() => {
+    if (jumpOlder) {
+      void useRooms
+        .getState()
+        .loadBack(roomId, jumpSeq)
+        .catch(() => undefined)
+    }
+    // The jump itself: choosing a result again reads on after a page failed.
+  }, [jump, jumpOlder, jumpSeq, roomId])
+
   const shown = events.slice(start)
-  useSearchJump(viewport, start)
+  useSearchJump(viewport, jump, jumpHeld ? String(jumpSeq) : undefined, start, node => {
+    atBottom.current = nearEnd(node)
+  })
 
   const loadEarlier = () => {
     setWindow({ room: roomId, first: events[Math.max(0, start - 60)]?.seq })
@@ -764,7 +780,7 @@ export function RoomConversation() {
         className="h-full"
         onScroll={event => {
           const node = event.currentTarget
-          atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80
+          atBottom.current = nearEnd(node)
           history.onScroll(node)
         }}
         top={

@@ -135,6 +135,7 @@ import {
 import { type FileComment, withComments } from '../web/src/lib/file-comments'
 import { asksOf, askTarget, askWords } from '../web/src/lib/asks'
 import { settledCard } from '../web/src/lib/settled-cards'
+import type { FoundEverywhere, FoundPlace } from '../web/src/lib/types'
 import { namedPlugin, pluginRows } from '../web/src/lib/plugin-rows'
 import { mediaUri } from './src/core/media'
 import type { OpenedFile } from './src/core/files'
@@ -384,7 +385,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   useEffect(() => {
     void loadOpenedFiles().then(saved => setOpenedFiles(current => ({ ...saved, ...current })))
   }, [])
-  const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
+  // `place` is the chat or room it is in, for a result found from the home list.
+  const [focus, setFocus] = useState<{ id: string; nonce: number; place?: string } | null>(null)
   const [searchMemory, setSearchMemory] = useState('')
   const draftStore = useMemo(() => createDraftStore(), [])
   const earlyStore = useMemo(() => createDraftStore(), [])
@@ -677,13 +679,24 @@ function MobileApp({ children }: { children?: ReactNode }) {
       if (path) router.navigate(path)
     }
   }, [split])
-  // Search belongs to the conversation it was opened in.
+  // Search belongs to the conversation it was opened in. A result from the home
+  // list waits for its own conversation, and goes once that one is left.
+  const searchedIn = useRef(chatKey)
   useEffect(() => {
+    const left = searchedIn.current
+    searchedIn.current = chatKey
     setSearchOpen(false)
     setFilesOpen(false)
-    setFocus(null)
+    setFocus(f =>
+      f?.place && f.place !== left && (chatKey === null || chatKey === f.place) ? f : null
+    )
     setSearchMemory('')
   }, [chatKey])
+  const focusHere = focus && (!focus.place || focus.place === chatKey) ? focus : null
+  const focusOlder =
+    !!focusHere &&
+    mobile.chat.messages.length > 0 &&
+    !mobile.chat.messages.some(m => m.id === focusHere.id)
   const searchBot = route?.kind === 'section' ? route.bot.name : null
   // A bot's memory is searched too; read it when search opens.
   useEffect(() => {
@@ -2088,19 +2101,22 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : [],
     [searchOpen, mobile.chat.messages, mobile.bots, mobile.user?.id, route]
   )
-  // A long bot chat holds only its newest messages; Search and Files read the
-  // rest, so they find what is older too. One page at a time, the next once it
-  // lands, and none after a page fails.
-  const wholeWanted = searchOpen || filesOpen
-  const wholeReads = wholeWanted && route?.kind === 'section' && mobile.hasEarlier
+  // A long bot chat holds only its newest messages; Search and Files, and a
+  // found message older than those, read the rest, so they find what is older
+  // too. One page at a time, the next once it lands, and none after a page fails
+  // until a result is chosen again.
+  const wholeWanted = searchOpen || filesOpen || focusOlder
+  const wholeReads = wholeWanted && (route?.kind === 'section' || focusOlder) && mobile.hasEarlier
   const wholeFailed = useRef(false)
-  if (!wholeWanted) wholeFailed.current = false
+  const wholeFor = useRef(focus)
+  if (!wholeWanted || wholeFor.current !== focus) wholeFailed.current = false
+  wholeFor.current = focus
   useEffect(() => {
     if (!wholeReads || mobile.loadingEarlier || wholeFailed.current) return
     void mobileRef.current.loadEarlier(WHOLE_ROWS).catch(() => {
       wholeFailed.current = true
     })
-  }, [wholeReads, mobile.loadingEarlier])
+  }, [wholeReads, mobile.loadingEarlier, focus])
   const recent = useMemo(
     () =>
       filesOpen
@@ -2302,7 +2318,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     }
   }
   /** Shows a chat's row, Settings or Bots & jobs beside the iOS sidebar; null goes back to it. */
-  const select = (key: string | null) => {
+  const select = (key: string | null, open = openConversation) => {
     const row = conversations.find(c => `${c.kind}-${c.id}` === key)
     if (key && key !== 'settings' && key !== 'library' && !row) return
     if (selected === 'chat' && key === null && mobileRef.current.hasThreadReturn) {
@@ -2330,7 +2346,40 @@ function MobileApp({ children }: { children?: ReactNode }) {
     setSelected(row ? 'chat' : (key as 'settings' | 'library' | null))
     // Until the daemon names the chat, its face loads in the column.
     setAsked(row && key !== openChatRow ? row : null)
-    if (row && key !== openChatRow) openConversation(row)
+    if (row && key !== openChatRow) open(row)
+  }
+  /** Opens the chat or room a search from the home list found something in, on that message. */
+  const openFound = (place: FoundPlace) => {
+    const id = place.room_id ?? place.bot
+    const c = conversations.find(item => item.kind === (place.room_id ? 'room' : 'bot') && item.id === id)
+    if (!c) return
+    const b = place.bot ? botByName(place.bot) : undefined
+    const s = mobile.sections.find(item => item.id === place.section_id)
+    const row = `${c.kind}-${c.id}`
+    const here = split && selected === 'chat' && row === openChatRow
+    // A file still uploading keeps its chat open.
+    if (split && uploading && !here) return
+    const focusOn = () =>
+      setFocus(previous => ({
+        id: place.room_id ? `room-${place.id}` : String(place.id),
+        nonce: (previous?.nonce ?? 0) + 1,
+        place: place.room_id ?? place.section_id
+      }))
+    // Pages pushed beside the sidebar cover the message.
+    if (here) setPanels([])
+    if (here && b && s) {
+      // What arrived while it was open has the daemon's ids once read again.
+      act(async () => {
+        await mobile.openSection(b, s)
+        // Another chat opened meanwhile keeps its place.
+        if (openChat.current === s.id) focusOn()
+      })
+      return
+    }
+    const open = () => (b && s ? void act(() => mobile.openSection(b, s)) : openConversation(c))
+    focusOn()
+    if (split) select(row, open)
+    else open()
   }
   const openRoomFromPanel = (room: Room) => {
     setPanels([])
@@ -2386,6 +2435,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     },
     openConversation,
     openHome: (c: ConversationSummary) => (split ? select(`${c.kind}-${c.id}`) : openConversation(c)),
+    openFound,
     openLibrary: () => (split ? select('library') : router.navigate('/bots')),
     openPanelFor,
     openPulse,
@@ -2501,6 +2551,9 @@ function MobileApp({ children }: { children?: ReactNode }) {
       openComputer: () => setComputerOpen(true),
       openFiles: () => setFilesOpen(true),
       openHome: (c: ConversationSummary) => actionsRef.current.openHome(c),
+      openFound: (place: FoundPlace) => actionsRef.current.openFound(place),
+      searchEverywhere: (query: string) =>
+        mobileRef.current.rpc<FoundEverywhere>('hexbot.search', { query }),
       openJobs: () => setPanels([{ kind: 'jobs' }]),
       openLibrary: () => actionsRef.current.openLibrary(),
       openPanelFor: (c: ConversationSummary) => actionsRef.current.openPanelFor(c),
@@ -2555,7 +2608,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       loadingEarlier: mobile.loadingEarlier,
       onLoadEarlier: stable.loadEarlier,
       onOpenSearch: stable.openSearch,
-      focus,
+      focus: focusHere,
       renderMessageText,
       loadMedia: sectionMedia,
       loadThumbnail: sectionMedia ? loadThumbnail : undefined,
@@ -2602,7 +2655,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       mobile.hasEarlier,
       mobile.loadingEarlier,
       stable,
-      focus,
+      focusHere,
       renderMessageText,
       sectionMedia,
       loadThumbnail,
@@ -2865,8 +2918,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const userDisplayName = mobile.user?.display_name
   const hasUser = Boolean(mobile.user)
   const displayUser = useMemo(
-    () => (hasUser ? { name: userDisplayName! } : null),
-    [hasUser, userDisplayName]
+    () => (hasUser ? { id: mobile.user?.id, name: userDisplayName! } : null),
+    [hasUser, mobile.user?.id, userDisplayName]
   )
   const settingsScreen = useMemo(
     () => (
@@ -2965,6 +3018,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
     [showPrimaryChoice, hasHexbotName, stable]
   )
   const canSwitchDaemon = saved.length > 1
+  const canSearch = !demo && mobile.info?.search === true && mobile.connection === 'connected'
   const homeSelected = selected === 'chat' ? (opening && askedRow) || openChatRow || null : selected
   const homeLoading = !demo && !mobile.info && mobile.connection === 'connecting'
   const homeProps = useMemo<HomeScreenProps>(
@@ -2979,6 +3033,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
       onPin: canPin ? stable.pinConversation : undefined,
       onMarkRead: demo ? undefined : stable.markConversationRead,
       onRename: demo ? undefined : stable.renameConversation,
+      onSearch: canSearch ? stable.searchEverywhere : undefined,
+      onOpenFound: canSearch ? stable.openFound : undefined,
       waiting: demo ? EMPTY_BOTS : waitingElsewhere,
       onOpenPulse: stable.openPulse,
       onNewBot: demo ? undefined : stable.newBot,
@@ -3003,6 +3059,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       conversations,
       demo,
       canPin,
+      canSearch,
       waitingElsewhere,
       notificationsPrompt,
       primaryChoice,

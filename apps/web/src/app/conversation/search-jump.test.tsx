@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef, useState } from 'react'
 import { vi } from 'vitest'
 
-import { searchActions } from '../../stores/search'
+import { searchActions, useJump, useSearch } from '../../stores/search'
 
 import { useSearchJump } from './search-jump'
 
@@ -10,7 +10,9 @@ function Transcript() {
   const viewport = useRef<HTMLDivElement>(null)
   const [rows, setRows] = useState(['b', 'c'])
 
-  useSearchJump(viewport, rows.length)
+  const jump = useJump('chat')
+
+  useSearchJump(viewport, jump, jump?.id, rows.length, () => undefined)
 
   return (
     <div ref={viewport}>
@@ -52,5 +54,23 @@ describe('useSearchJump', () => {
     act(() => searchActions().reset())
     act(() => searchActions().jumpTo('c'))
     expect(scroll).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps a jump into the conversation being opened, and only for that one', () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    searchActions().reset()
+    render(<Transcript />)
+
+    // Meant for another chat: this one leaves it alone.
+    act(() => searchActions().jumpTo('b', 'other'))
+    expect(scroll).not.toHaveBeenCalled()
+    act(() => searchActions().reset('chat'))
+    expect(useSearch.getState().jump).toBeNull()
+
+    act(() => searchActions().jumpTo('b', 'chat'))
+    act(() => searchActions().reset('chat'))
+    expect(useSearch.getState().jump?.id).toBe('b')
+    expect(scroll).toHaveBeenCalledTimes(1)
   })
 })

@@ -58,6 +58,8 @@ export interface RoomsState {
   /** A discarded response never establishes membership or absence. */
   refreshOne: (id: string) => Promise<ReadOutcome>
   remove: (id: string) => Promise<void>
+  /** Reads the log back to `seq`, for a found message older than what this window holds. */
+  loadBack: (id: string, seq: number) => Promise<void>
   /** Rooms and logs this device kept from the last time, drawn before the daemon answers. */
   restore: (
     rooms: Room[],
@@ -927,6 +929,29 @@ export const useRooms = create<RoomsState>((set, get) => ({
   drop(id) {
     authority.touch(id, 'gone')
     set(state => dropRoom(state, id))
+  },
+
+  async loadBack(id, seq) {
+    const connected = connectionRead()
+
+    for (;;) {
+      const before = get().eventsByRoom[id]?.[0]?.seq
+
+      if (!before || before <= seq) {
+        return
+      }
+
+      const { events } = await roomsLog(id, { before_seq: before, limit: LOG_PAGE })
+
+      if (!connected() || !events.length) {
+        return
+      }
+
+      // Another read, such as the room's first, may have moved the start: go on from there.
+      if (get().eventsByRoom[id]?.[0]?.seq === before) {
+        set(state => mergeLog(state, id, { events, latest: false }))
+      }
+    }
   },
 
   restore(rooms, eventsByRoom, baseline) {

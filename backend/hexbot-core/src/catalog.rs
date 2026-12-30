@@ -507,6 +507,47 @@ fn list_section_rows(conn: &Connection, caller: &str, p: &Value) -> Result<Vec<V
     }
     Ok(sections)
 }
+/// What an earlier build kept of a chat nobody opened since, oldest first.
+/// Opening the chat moves it to the runtime's store. One that can't be read,
+/// such as a bot's being deleted, must not end the search.
+pub(crate) fn unopened_chat(home: &Path, bot: &str, id: &str) -> Vec<Value> {
+    let read = || -> Result<Vec<Value>> {
+        let path = profile(home, bot)?.join("state.db");
+        safe(home, &path)?;
+        let opened = home.join("runtime/sessions").join(id);
+        if !path.exists()
+            || opened.join("conversation.jsonl").exists()
+            || runtime_store::fresh(home, id)?
+        {
+            return Ok(vec![]);
+        }
+        let reports = runtime_store::legacy_reports(home, bot, id)?;
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut rows = runtime_store::legacy_said(&conn, id)?;
+        rows.retain(|row| {
+            !runtime_store::dream_report_text(row).is_some_and(|text| reports.contains(&text))
+        });
+        Ok(rows)
+    };
+    read().unwrap_or_else(|error| {
+        unreadable_store(bot, &error);
+        vec![]
+    })
+}
+/// The chats search looks through: each bot's own, not threads between bots or
+/// hidden work, with the bot's name.
+pub(crate) fn searchable_chats(conn: &Connection, caller: &str) -> Result<Vec<(String, String)>> {
+    Ok(list_section_rows(conn, caller, &json!({}))?
+        .into_iter()
+        .filter(|row| row["purpose"].is_null())
+        .filter_map(|row| {
+            Some((
+                row["id"].as_str()?.to_owned(),
+                row["bot"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
 /// A bot's one chat with its owner, made on first use. Threads in which other
 /// bots ask it for help are not chats. A chat an older client archived comes back.
 /// A derived conversation is disposable until its catalog row commits.
