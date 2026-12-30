@@ -26,6 +26,7 @@ export function listsFor(type: string): ListPart[] {
     case 'hexbot.heartbeat.changed':
     case 'hexbot.vault.changed':
     case 'hexbot.voice.changed':
+    case 'hexbot.wechat.changed':
     case 'hexbot.memory.user.changed':
     case 'hexbot.computer.changed':
     case 'hexbot.computers.changed':

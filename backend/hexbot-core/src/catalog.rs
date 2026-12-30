@@ -1757,6 +1757,7 @@ fn shape_bot(
         "primary": row["is_primary"].as_i64() == Some(1),
         // Discord is on for it in Plugins, so its settings show Discord.
         "discord": crate::discord::enabled(conn, name)?,
+        "wechat": crate::wechat::enabled(conn, name)?,
         "pinned_at": row["pinned_at"],
         "persona": read_text(home, &profile(home, name)?.join("SOUL.md"))?,
         "persona_updated_at": crate::common::modified_at(&profile(home, name)?.join("SOUL.md"))?,
@@ -2860,6 +2861,7 @@ fn finish_bot_delete_locked(home: &Path, name: &str) -> Result<()> {
     crate::plugins::forget_bot(home, name)?;
     crate::vault::forget_bot(home, name)?;
     crate::machines::forget_bot(home, name)?;
+    crate::wechat::forget_bot(home, name)?;
     runtime_store::purge_bot_targets(home, name, &targets)?;
     let jobs = runtime_store::open(home)?;
     jobs.execute("DELETE FROM native_jobs WHERE bot=?", [name])?;

@@ -8,6 +8,7 @@ export const BOT_SETTINGS_TABS = [
   'connectors',
   'skills',
   'discord',
+  'wechat',
   'approvals',
   'heartbeat',
   'advanced'
@@ -27,7 +28,8 @@ export const TAB_LABELS: Record<BotSettingsTab, string> = {
   persona: 'Soul',
   profile: 'Profile',
   skills: 'Skills',
-  tools: 'Tools'
+  tools: 'Tools',
+  wechat: 'WeChat'
 }
 
 const TAB_KEY = 'hexbot.ui.botSettingsTab.'

@@ -64,6 +64,23 @@ describe('chat event projection', () => {
     s = reduceChat(s, event('message.complete', { text: 'on its own' }))
     expect(s.messages.map(m => m.text)).toEqual(['first', 'to first', 'second', 'to second', 'on its own'])
   })
+  it('shows a message sent from WeChat or another client once', () => {
+    const message = { input_id: 'w', role: 'user', text: 'From WeChat', timestamp: 5 }
+    let s = reduceChat(emptyChat(), event('message.start', { input_id: 'w', message }))
+    expect(s.messages).toMatchObject([{ createdAt: 5000, id: 'w', inputId: 'w', text: 'From WeChat' }])
+    s = reduceChat(s, event('message.complete', { text: 'Hello' }))
+    s = reduceChat(s, event('message.start', { input_id: 'w', message }))
+    expect(s.messages.map(m => m.text)).toEqual(['From WeChat', 'Hello'])
+    // Another joins the run: each reply goes under the message it answers.
+    s = reduceChat(s, event('message.delta', { text: 'One' }))
+    s = reduceChat(s, event('clarify.request', { request_id: 'q', question: 'Which shop?' }))
+    const next = { input_id: 'x', role: 'user', text: 'And this', timestamp: 6 }
+    s = reduceChat(s, event('message.start', { input_id: 'x', message: next }))
+    expect(s.questions).toHaveLength(1)
+    s = reduceChat(s, event('message.delta', { text: 'Two' }))
+    s = reduceChat(s, event('message.complete', { text: 'Two' }))
+    expect(s.messages.map(m => m.text)).toEqual(['From WeChat', 'Hello', 'One', 'And this', 'Two'])
+  })
   it('shows Auto mode checking a step and keeps the turn busy after', () => {
     let s = reduceChat(emptyChat(), event('status.update', { kind: 'working', text: 'Working' }))
     s = reduceChat(s, event('tool.start', { tool_id: 't', name: 'terminal' }))

@@ -1369,6 +1369,31 @@ impl Runtime {
         let ids = state.pending.keys().cloned().collect();
         (approval, clarify, ids, state.busy)
     }
+    /// The live session of a stored one, the questions waiting in it, and the
+    /// ids of all its waiting cards.
+    pub(crate) fn waiting_cards(&self, stored: &str) -> Option<(String, Vec<Value>, Vec<String>)> {
+        let s = self.open_live(stored)?;
+        let (_, questions, ids, _) = Self::pending_cards(&s);
+        Some((s.id.clone(), questions, ids))
+    }
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+    /// Whether a run is going in a stored session, or input waits for one.
+    pub(crate) fn working(&self, stored: &str) -> bool {
+        self.open_live(stored).is_some_and(|s| {
+            let state = s.state.lock().unwrap();
+            !state.closed && (state.busy || state.recovering || !state.inputs.is_empty())
+        })
+    }
+    fn open_live(&self, stored: &str) -> Option<Arc<Live>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.stored == stored)
+            .cloned()
+    }
     /// The request_ids an owner's live session still waits on.
     pub fn pending_requests(&self, owner: &str, live: &str) -> Option<Vec<String>> {
         let s = self
@@ -7379,6 +7404,7 @@ impl Runtime {
             .as_ref()
             .map(|end| end.fields.clone())
             .unwrap_or_else(|| json!({}));
+        let turns = ending.as_ref().map(|end| end.turns.clone());
         let (text, error, pending, last_provider, last_model, superseded, completed_tool) = {
             let mut state = s.state.lock().unwrap();
             if !state.display.is_empty() {
@@ -7533,7 +7559,7 @@ impl Runtime {
         let chat = db::open(&self.home)
             .and_then(|conn| heartbeat::bot_chat(&conn, &s.stored))
             .unwrap_or(false);
-        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now,"interrupted":interrupted,"notification":notification,"notice_id":heartbeat::reply_id(now)}), &fields));
+        self.emit(s, "message.complete", with_fields(json!({"text":text,"error":error,"status":if error.is_some(){"error"}else{"complete"},"usage":usage,"bot":s.bot,"section_id":s.stored,"chat":chat,"done_at":now,"interrupted":interrupted,"notification":notification,"notice_id":heartbeat::reply_id(now),"turns":turns}), &fields));
         self.emit_usage(s, false);
         self.emit(s, "status.update", json!({"kind":"idle","text":""}));
         s.settled.send_modify(|v| *v += 1);
@@ -7600,6 +7626,13 @@ impl Runtime {
                             )
                         })
                         .is_ok_and(|count| count > 0);
+                // Another client may have sent it, or WeChat: the apps that have
+                // the chat open show it from here.
+                if let Some(input) = started["input_id"].as_str()
+                    && let Ok(Some(message)) = store::sent_message(&self.home, input)
+                {
+                    started["message"] = message;
+                }
                 self.emit(s, "message.start", started);
                 self.emit(
                     s,
@@ -7634,7 +7667,7 @@ impl Runtime {
                 match message["role"].as_str().unwrap_or("") {
                     "user" => {
                         let mut seed = observed.seed.clone().unwrap_or_else(|| json!({}));
-                        let (display, intent) = {
+                        let (display, intent, joined) = {
                             let mut state = s.state.lock().unwrap();
                             // A started preflight proves its input; otherwise the
                             // ledger's oldest matching input owns this projection.
@@ -7658,10 +7691,12 @@ impl Runtime {
                             if let Some(index) = index {
                                 let input = state.inputs.remove(index).unwrap();
                                 state.display.remove(index);
-                                (input.display, Some(input.intent))
+                                let joined = input.queued.then(|| input.intent.clone());
+                                (input.display, Some(input.intent), joined)
                             } else {
                                 (
                                     state.display.pop_front().unwrap_or_else(|| "normal".into()),
+                                    None,
                                     None,
                                 )
                             }
@@ -7671,7 +7706,30 @@ impl Runtime {
                         {
                             seed["_input_intent"] = json!(intent);
                         }
+                        // Read first: saving it takes its photos along.
+                        let joined = joined
+                            .filter(|input| crate::wechat::wrote(&self.home, input))
+                            .and_then(|input| {
+                                let sent = store::sent_message(&self.home, &input).ok()??;
+                                Some((input, sent))
+                            });
                         self.persist_message(s, message, Some(&display), Some(seed));
+                        // It joined a run that had started, and no app has it
+                        // yet: what follows answers it.
+                        if let Some((input, message)) = joined {
+                            let mut started = observed.fields.clone();
+                            if let Some(fields) = started.as_object_mut() {
+                                // It names the reply before.
+                                fields.remove("message_id");
+                            }
+                            started["input_id"] = json!(input);
+                            started["message"] = message;
+                            // How the reply before ended, if it failed.
+                            started["error"] = json!(s.state.lock().unwrap().error.take());
+                            started["bot"] = json!(s.bot);
+                            started["section_id"] = json!(s.stored);
+                            self.emit(s, "message.start", started);
+                        }
                     }
                     "assistant" => {
                         let occurrences: Vec<Value> = {
@@ -8874,7 +8932,7 @@ impl Runtime {
                 }
                 if !latest {
                     if let Some(end) = ending {
-                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({}))}), &end.fields));
+                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored,"interrupted":stopped,"turns":end.turns}), &end.fields));
                     }
                     return Ok(());
                 }
@@ -9273,7 +9331,7 @@ fn pump(
                         &s,
                         "message.complete",
                         with_fields(
-                            json!({"text":"","error":error.message,"status":"error","done_at":now}),
+                            json!({"text":"","error":error.message,"status":"error","done_at":now,"bot":s.bot,"section_id":s.stored}),
                             &fields,
                         ),
                     );
@@ -10091,6 +10149,33 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
         let hub = EventHub::new();
         let runtime = Runtime::new(home.path().into(), hub.clone(), script).unwrap();
         (home, runtime, hub)
+    }
+    #[tokio::test]
+    async fn a_starting_run_brings_the_message_it_answers_unless_it_is_hidden() {
+        let (home, runtime, hub) = setup();
+        let mut events = hub.subscribe();
+        for (section, display) in [("shown", "normal"), ("quiet", "hidden")] {
+            let s = runtime.open_session("alice", "owl", section).await.unwrap();
+            let intent = store::stage_prompt(home.path(), section, "Hi there", display).unwrap();
+            for event in [
+                json!({"type":"hexbot_input_preflight","intent":intent,"disposition":"started"}),
+                json!({"type":"agent_start"}),
+            ] {
+                runtime.event(&s, event).unwrap();
+            }
+            let started = std::iter::from_fn(|| events.try_recv().ok())
+                .map(|event| event.frame["params"].clone())
+                .find(|params| params["type"] == "message.start")
+                .unwrap();
+            let message = &started["payload"]["message"];
+            if display == "normal" {
+                assert_eq!(message["text"], "Hi there");
+                assert_eq!(message["role"], "user");
+                assert_eq!(message["input_id"], json!(intent));
+            } else {
+                assert!(message.is_null());
+            }
+        }
     }
     #[tokio::test]
     async fn diagnostics_follow_the_runtime_through_late_recovered_and_rejected_prompts() {

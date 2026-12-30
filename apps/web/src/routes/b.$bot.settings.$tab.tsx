@@ -4,6 +4,7 @@ import {
   Brain,
   Cpu,
   HeartPulse,
+  MessageCircle,
   MessagesSquare,
   Plug,
   ShieldCheck,
@@ -62,6 +63,7 @@ const ICONS: Record<BotSettingsTab, SettingsTabItem['icon']> = {
   approvals: ShieldCheck,
   connectors: Plug,
   discord: MessagesSquare,
+  wechat: MessageCircle,
   face: Smile,
   heartbeat: HeartPulse,
   memory: Brain,
@@ -74,19 +76,19 @@ const ICONS: Record<BotSettingsTab, SettingsTabItem['icon']> = {
 
 const GROUPS: { ids: BotSettingsTab[]; label?: string }[] = [
   { ids: ['profile', 'face', 'persona', 'model'] },
-  { ids: ['memory', 'tools', 'connectors', 'skills', 'discord'], label: 'Abilities' },
+  { ids: ['memory', 'tools', 'connectors', 'skills', 'discord', 'wechat'], label: 'Abilities' },
   { ids: ['approvals', 'heartbeat', 'advanced'], label: 'Manage' }
 ]
 
 /**
- * Every bot has a heartbeat, on a daemon that has one. Discord shows once it
- * is on for the bot in Plugins, or on a daemon from before that.
+ * Every bot has a heartbeat, on a daemon that has one. Discord and WeChat show
+ * once they are on for the bot in Plugins; Discord also on a daemon from before
+ * that.
  */
-function tabsFor(heartbeat: boolean, discord: boolean): SettingsTabGroup<BotSettingsTab>[] {
+function tabsFor(shows: Partial<Record<BotSettingsTab, boolean>>): SettingsTabGroup<BotSettingsTab>[] {
   return GROUPS.map(group => ({
     items: group.ids
-      .filter(id => heartbeat || id !== 'heartbeat')
-      .filter(id => discord || id !== 'discord')
+      .filter(id => shows[id] !== false)
       .map(id => ({ icon: ICONS[id], id, label: TAB_LABELS[id] })),
     label: group.label
   }))
@@ -240,7 +242,11 @@ function BotSettingsDialog() {
           !leaving &&
           void navigate({ params: { bot: botName, tab: item }, to: '/b/$bot/settings/$tab' })
         }
-        tabs={tabsFor(heartbeat, bot?.discord !== false)}
+        tabs={tabsFor({
+          discord: bot?.discord !== false,
+          heartbeat,
+          wechat: bot?.wechat === true
+        })}
       >
         {closeError ? (
           <p className="px-6 pt-4 text-danger" role="alert">

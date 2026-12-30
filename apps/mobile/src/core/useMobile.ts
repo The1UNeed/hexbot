@@ -198,6 +198,8 @@ export function useMobile() {
   const [heartbeats, setHeartbeats] = useState(0)
   /** Counts Discord changes, so an open Discord page shows the connection as it is. */
   const [discordChanges, setDiscordChanges] = useState(0)
+  /** Counts WeChat changes, so an open WeChat page follows a scan. */
+  const [wechatChanges, setWeChatChanges] = useState(0)
   /** Counts vault changes, a site icon found included, so an open Vault shows them. */
   const [vaultChanges, setVaultChanges] = useState(0)
   /** Counts changes to Voice, so its open page reads it again. */
@@ -1335,6 +1337,7 @@ export function useMobile() {
       }
       if (event.type === 'hexbot.heartbeat.changed') setHeartbeats(n => n + 1)
       if (event.type === 'hexbot.discord.changed') setDiscordChanges(n => n + 1)
+      if (event.type === 'hexbot.wechat.changed') setWeChatChanges(n => n + 1)
       if (event.type === 'hexbot.vault.changed') setVaultChanges(n => n + 1)
       if (event.type === 'hexbot.voice.changed') setVoiceChanges(n => n + 1)
       if (
@@ -2496,6 +2499,7 @@ export function useMobile() {
     connects,
     heartbeats,
     discordChanges,
+    wechatChanges,
     vaultChanges,
     voiceChanges,
     /** Voice is installed on this daemon; null until it says. */

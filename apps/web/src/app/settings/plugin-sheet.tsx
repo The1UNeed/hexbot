@@ -20,7 +20,8 @@ import {
   discordDisconnect,
   pluginsSetBots,
   skillsDelete,
-  skillsSetGlobal
+  skillsSetGlobal,
+  wechatDisconnect
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
 import { cn } from '../../lib/cn'
@@ -29,8 +30,9 @@ import {
   accountProvider,
   accountSiblings,
   canGive,
-  discordBotText,
-  isDiscord,
+  type ChatApp,
+  chatApp,
+  chatAppBotText,
   notReadyText,
   shownBots,
   withWaiting
@@ -107,11 +109,11 @@ export function PluginSheet({
   const givable = (bot: string) => canGive(plugin, bot)
 
   const shown = shownBots(plugin)
-  // Discord is connected in each bot's own settings, never here.
-  const discord = isDiscord(plugin)
+  // A chat app is connected in each bot's own settings, never here.
+  const app = chatApp(plugin)
 
   const showBots =
-    !discord && bots.length > 0 && (bots.some(bot => givable(bot.name)) || shown.bots.length > 0)
+    !app && bots.length > 0 && (bots.some(bot => givable(bot.name)) || shown.bots.length > 0)
 
   const botSwitches =
     showBots && (!account || account.signed_in) ? (
@@ -286,8 +288,9 @@ export function PluginSheet({
             </section>
           ) : null}
 
-          {discord ? (
-            <DiscordBots
+          {app ? (
+            <ChatAppBots
+              app={app}
               bots={bots}
               onClose={onClose}
               onError={text => setMessage({ ok: false, text })}
@@ -350,7 +353,7 @@ export function PluginSheet({
               </Button>
             ) : null}
             {connector &&
-            !discord &&
+            !app &&
             (plugin.kind !== 'connector' || plugin.state !== 'not_set_up') ? (
               <Button busy={busy} onClick={test} size="sm">
                 Test
@@ -619,27 +622,27 @@ function AccountConnect({
  * settings, where the bot is connected; off, a connected bot is
  * disconnected first, once the user agrees.
  */
-export function useDiscordSwitch() {
+export function useChatAppSwitch() {
   const setBots = usePlugins(state => state.setBots)
   const navigate = useNavigate()
 
-  return async (plugin: Plugin, bot: Bot, on: boolean, beforeOpen?: () => void) => {
+  return async (app: ChatApp, plugin: Plugin, bot: Bot, on: boolean, beforeOpen?: () => void) => {
     if (on) {
       await setBots(plugin, [...new Set([...plugin.bots, bot.name])])
-      // The bot's settings show Discord once its row says so.
+      // The bot's settings show the app once its row says so.
       await useBots.getState().refresh()
       beforeOpen?.()
-      await navigate({ params: { bot: bot.name, tab: 'discord' }, to: '/b/$bot/settings/$tab' })
+      await navigate({ params: { bot: bot.name, tab: app.id }, to: '/b/$bot/settings/$tab' })
 
       return
     }
 
-    const state = plugin.discord?.[bot.name]?.status
+    const state = plugin[app.id]?.[bot.name]?.status
 
     if (state && state !== 'not_connected') {
       const yes = await confirm({
-        detail: `${bot.display_name} goes offline in Discord, the token is deleted and its Discord choices are reset. Its Discord rooms stay here.`,
-        title: `Turn off Discord for ${bot.display_name}?`
+        detail: app.disconnects(bot.display_name),
+        title: `Turn off ${app.name} for ${bot.display_name}?`
       })
 
       if (!yes) {
@@ -649,7 +652,7 @@ export function useDiscordSwitch() {
 
     // Harmless when the bot isn't connected, and right when another device
     // connected it since this list was read.
-    await discordDisconnect(bot.name)
+    await (app.id === 'discord' ? discordDisconnect : wechatDisconnect)(bot.name)
 
     await setBots(
       plugin,
@@ -659,40 +662,40 @@ export function useDiscordSwitch() {
 }
 
 /**
- * Discord's bots: on or off for each, with its own Discord app's state. A bot
- * it is on for opens its Discord settings, where it is connected and where
- * the user chooses how it acts.
+ * A chat app's bots: on or off for each, with its own connection's state. A bot
+ * it is on for opens its settings for the app, where it is connected.
  */
-function DiscordBots({
+function ChatAppBots({
+  app,
   bots,
   onClose,
   onError,
   plugin
 }: {
+  app: ChatApp
   bots: Bot[]
   onClose: () => void
   onError: (text: string) => void
   plugin: Plugin
 }) {
   const navigate = useNavigate()
-  const toggle = useDiscordSwitch()
+  const toggle = useChatAppSwitch()
 
   const open = (bot: Bot) => {
     onClose()
-    void navigate({ params: { bot: bot.name, tab: 'discord' }, to: '/b/$bot/settings/$tab' })
+    void navigate({ params: { bot: bot.name, tab: app.id }, to: '/b/$bot/settings/$tab' })
   }
 
   return (
     <section>
       <p className={label}>Bots</p>
       <p className="mb-3 text-muted">
-        Each bot joins Discord as its own app. Turn it on for a bot, then connect it and choose how
-        it acts in that bot&apos;s settings.
+        {app.how}
       </p>
-      <div aria-label="Bots that use Discord" className={cn(cardClass, dividerClass)} role="group">
+      <div aria-label={`Bots that use ${app.name}`} className={cn(cardClass, dividerClass)} role="group">
         {bots.map(bot => {
           const on = plugin.bots.includes(bot.name)
-          const state = plugin.discord?.[bot.name]?.status
+          const state = plugin[app.id]?.[bot.name]?.status
 
           return (
             <div className="flex min-h-[56px] items-center gap-3 px-4 py-2" key={bot.name}>
@@ -709,7 +712,7 @@ function DiscordBots({
                     state === 'error' ? 'text-danger' : 'text-muted'
                   )}
                 >
-                  {discordBotText(plugin, bot.name)}
+                  {chatAppBotText(app, plugin, bot.name)}
                 </span>
               </span>
               {on ? (
@@ -722,10 +725,10 @@ function DiscordBots({
                 </Button>
               ) : null}
               <Switch
-                aria-label={`Discord for ${bot.display_name}`}
+                aria-label={`${app.name} for ${bot.display_name}`}
                 checked={on}
                 onCheckedChange={next =>
-                  void toggle(plugin, bot, next, onClose).catch(cause => onError(errorText(cause)))
+                  void toggle(app, plugin, bot, next, onClose).catch(cause => onError(errorText(cause)))
                 }
               />
             </div>

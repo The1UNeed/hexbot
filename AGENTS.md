@@ -255,6 +255,8 @@ Use these words in code comments, UI copy, docs and commits.
 - **Quote:** words of a message you refer to in your next one, from Reply or
   Add to message. Waits above the composer (`apps/web/src/lib/quotes.ts`).
 - **Discord room:** a Discord channel a bot answers in as its own app.
+- **WeChat:** a bot's own chat reached from the WeChat of the person who
+  scanned its QR code (`wechat.rs`). Never a room.
 - **Pairing:** connecting a client with a one-time code over LAN.
 - **Hex Connect:** the optional cloud service for reaching a daemon from
   outside the LAN. Never carries chat traffic.

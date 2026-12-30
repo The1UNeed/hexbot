@@ -363,6 +363,11 @@ the same on both apps.
 - **Discord rooms:** a bot joins Discord as its own app. People there are
   not the owner, so a Discord room stays Manual with no main bot, and its
   bots get notes, the web and their server only.
+- **WeChat:** the user scans a QR code and the bot is reachable in their
+  WeChat, through WeChat's own bot feature. Only the person who scanned can
+  write to it, so it is the owner in the bot's one chat, not a room. Replies
+  to what came from WeChat go back there as text; approvals are only given
+  in Hexbot, and a question can be answered in either.
 - **Mail and messages** are drafted as cards in the bot's chat; only the
   user sends. No approval mode lets a bot send email on its own. The user
   can send a draft from any mailbox the bot has on; the daemon offers them

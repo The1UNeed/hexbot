@@ -92,15 +92,30 @@ fn connector_rows(home: &Path, own: &[String], bot: Option<&str>) -> Result<Vec<
             }
         }
     }
-    // Discord is set up in each bot's own settings; Plugins turns it on.
-    let mut discord = crate::discord::plugin_row(home, own)?;
-    discord["enabled_for_bot"] = json!(bot.map(|b| {
-        discord["bots"]
-            .as_array()
-            .is_some_and(|bots| bots.iter().any(|n| n == b))
-    }));
-    rows.push(discord);
+    // Discord and WeChat are set up in each bot's own settings; Plugins turns
+    // them on.
+    for mut chat in [
+        crate::discord::plugin_row(home, own)?,
+        crate::wechat::plugin_row(home, own)?,
+    ] {
+        chat["enabled_for_bot"] = json!(bot.map(|b| {
+            chat["bots"]
+                .as_array()
+                .is_some_and(|bots| bots.iter().any(|n| n == b))
+        }));
+        rows.push(chat);
+    }
     Ok(rows)
+}
+
+/// What turns a chat app on and off for bots, when `id` is one.
+type SetEnabled = fn(&Path, &str, &[(&str, bool)]) -> Result<()>;
+fn chat_app(kind: &str, id: &str) -> Option<SetEnabled> {
+    match (kind, id) {
+        ("connector", "discord") => Some(crate::discord::set_enabled_for),
+        ("connector", "wechat") => Some(crate::wechat::set_enabled_for),
+        _ => None,
+    }
 }
 
 /// Each of the caller's bots with its skills. Discovery is shared, so a
@@ -250,20 +265,20 @@ pub(crate) fn set_bots(home: &Path, caller: &str, p: &Value) -> Result<Value> {
     let own = own_bots(home, caller)?;
     // Every bot is asked about in turn; the roster is read once for all of them.
     let _listed = connectors::Listed::hold(home)?;
-    if kind == "connector" && id == "discord" {
+    if let Some(set_enabled_for) = chat_app(kind, id) {
         let chosen = connectors::chosen_bots(home, caller, &[], &p["bots"])?;
         let was = |bot: &str| {
             current["bots"]
                 .as_array()
                 .is_some_and(|b| b.iter().any(|n| n == bot))
         };
-        // A connected bot refuses to lose Discord, and then no bot changes.
+        // A connected bot refuses to lose it, and then no bot changes.
         let changes = own
             .iter()
             .map(|bot| (bot.as_str(), chosen.contains(bot)))
             .filter(|(bot, on)| *on != was(bot))
             .collect::<Vec<_>>();
-        crate::discord::set_enabled_for(home, caller, &changes)?;
+        set_enabled_for(home, caller, &changes)?;
         return Ok(json!({"plugin": find(home, caller, kind, id)?}));
     }
     // A switched-off server is still given to the bots on its stored list.
@@ -760,9 +775,9 @@ pub(crate) fn set_for_bots(
 ) -> Result<()> {
     check_targets(home, caller, targets)?;
     let current = find(home, caller, kind, id)?;
-    if kind == "connector" && id == "discord" {
+    if let Some(set_enabled_for) = chat_app(kind, id) {
         let changes = targets.iter().map(|b| (b.as_str(), on)).collect::<Vec<_>>();
-        return crate::discord::set_enabled_for(home, caller, &changes);
+        return set_enabled_for(home, caller, &changes);
     }
     // Recheck the whole selection after the user has answered and before writing.
     if on && targets.iter().any(|bot| !ready_for_bot(&current, bot)) {

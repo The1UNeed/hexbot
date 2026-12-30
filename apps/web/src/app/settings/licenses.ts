@@ -359,6 +359,12 @@ export const OPEN_SOURCE: OpenSourceGroup[] = [
       },
       {
         license: 'MIT OR Apache-2.0',
+        name: 'RustCrypto block ciphers',
+        packages: ['aes'],
+        repository: 'https://github.com/RustCrypto/block-ciphers'
+      },
+      {
+        license: 'MIT OR Apache-2.0',
         name: 'RustCrypto hashes',
         packages: ['sha2'],
         repository: 'https://github.com/RustCrypto/hashes'

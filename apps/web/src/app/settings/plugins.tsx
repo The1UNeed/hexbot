@@ -17,11 +17,11 @@ import { deviceDirectory, serviceDevices } from '../../lib/device-directory'
 import { marketOffers } from '../../lib/plugin-market'
 import {
   canGive,
+  chatApp,
+  chatAppBotText,
   CONNECTOR_SHELVES,
-  discordBotText,
   inMyPlugins,
   isConnected,
-  isDiscord,
   namedPlugin,
   onShelf,
   shelfOf
@@ -38,7 +38,7 @@ import { cardClass, errorText, fieldLabel, Group, Heading } from '../bot-setting
 
 import { OnePassword } from './onepassword'
 import { PluginMarket } from './plugin-market'
-import { PluginSheet, useDiscordSwitch } from './plugin-sheet'
+import { PluginSheet, useChatAppSwitch } from './plugin-sheet'
 import { PluginsAccess } from './plugins-access'
 import { voiceMatches, VoicePluginCard } from './voice-plugin'
 
@@ -549,7 +549,8 @@ function ConnectorCard({
   sources: string
 }) {
   const setBots = usePlugins(state => state.setBots)
-  const discordSwitch = useDiscordSwitch()
+  const chatSwitch = useChatAppSwitch()
+  const app = chatApp(plugin)
   const [error, setError] = useState<null | string>(null)
   const connected = isConnected(plugin)
   // Ready but with no bot yet, as a connector on your devices waits: it says
@@ -559,12 +560,12 @@ function ConnectorCard({
 
   const toggle = (bot: string, on: boolean) => {
     setError(null)
-    // Discord turned on for a bot opens its Discord settings to connect it.
+    // A chat app turned on for a bot opens that bot's settings to connect it.
     const target = bots.find(item => item.name === bot)
 
     void (
-      isDiscord(plugin) && target
-        ? discordSwitch(plugin, target, on)
+      app && target
+        ? chatSwitch(app, plugin, target, on)
         : setBots(plugin, on ? [...plugin.bots, bot] : plugin.bots.filter(name => name !== bot))
     ).catch(cause => setError(errorText(cause)))
   }
@@ -619,8 +620,8 @@ function ConnectorCard({
           >
             {sources ||
               (!waiting
-                ? focus && isDiscord(plugin)
-                  ? discordBotText(plugin, focus.name)
+                ? focus && app
+                  ? chatAppBotText(app, plugin, focus.name)
                   : plugin.state_text
                 : plugin.description)}
           </p>

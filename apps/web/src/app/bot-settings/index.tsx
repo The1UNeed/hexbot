@@ -18,6 +18,7 @@ import { errorText } from './shared'
 import { SkillsTab } from './skills'
 import { type BotSettingsTab, TAB_LABELS } from './tabs'
 import { ToolsTab } from './tools'
+import { WeChatTab } from './wechat'
 
 /** Complete window body; the file route owns the dialog and navigation. */
 export function BotSettingsPanel({
@@ -55,6 +56,7 @@ export function BotSettingsPanel({
       {tab === 'connectors' && <ConnectorsTab bot={bot} initialConnector={connector} />}
       {tab === 'skills' && <SkillsTab bot={bot} onSave={save} />}
       {tab === 'discord' && <DiscordTab bot={bot} />}
+      {tab === 'wechat' && <WeChatTab bot={bot} />}
       {tab === 'approvals' && <ApprovalsTab bot={bot} onSave={save} />}
       {tab === 'heartbeat' && <HeartbeatTab bot={bot} />}
       {tab === 'advanced' && <AdvancedTab bot={bot} onDelete={onDelete} />}

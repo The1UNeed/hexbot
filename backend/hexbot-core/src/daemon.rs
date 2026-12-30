@@ -420,6 +420,9 @@ async fn serve(
             app.discord.start().await?;
             diagnostics.launch_phase("Connect bots to Discord", phase);
             let phase = Instant::now();
+            app.wechat.start().await?;
+            diagnostics.launch_phase("Connect bots to WeChat", phase);
+            let phase = Instant::now();
             app.dreaming.start().await?;
             diagnostics.launch_phase("Schedule dreaming", phase);
         }

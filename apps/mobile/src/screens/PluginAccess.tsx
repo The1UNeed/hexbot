@@ -29,7 +29,7 @@ import {
   usual
 } from '../../../web/src/lib/plugin-access'
 import { DEFAULT_SERVER_ICON, DEFAULT_SKILL_ICON } from '../../../web/src/lib/plugin-icons'
-import { ACCOUNT_NAMES } from '../../../web/src/lib/plugin-rows'
+import { ACCOUNT_NAMES, chatApp } from '../../../web/src/lib/plugin-rows'
 import { parseSentence } from '../../../web/src/lib/plugin-sentence'
 import { botPhoto } from '../core/avatar'
 import { setAccess, useAccess } from '../core/plugin-access'
@@ -323,9 +323,9 @@ export function PluginAccess({
         key={`${plugin.kind}:${plugin.id}`}
         leading={<PluginIcon icon={plugin.icon} />}
         // What is connected opens its own page; the rest goes straight to connecting.
-        // Discord is connected bot by bot, on its page.
+        // A chat app is connected bot by bot, on its page.
         onPress={() =>
-          plugin.connector && plugin.id !== 'discord' && (plugin.state === 'not_set_up' || !plugin.ready)
+          plugin.connector && !chatApp(plugin) && (plugin.state === 'not_set_up' || !plugin.ready)
             ? onConnect(plugin)
             : onOpenPlugin(plugin)
         }

@@ -552,10 +552,14 @@ pub(crate) fn speaker(name: &str) -> String {
     }
 }
 
-fn token_path(home: &Path, bot: &str) -> PathBuf {
+/// Where a bot's own credentials for a chat service are kept.
+pub(crate) fn credentials_path(home: &Path, service: &str, bot: &str) -> PathBuf {
     home.join("accounts")
-        .join("discord")
+        .join(service)
         .join(format!("{bot}.json"))
+}
+fn token_path(home: &Path, bot: &str) -> PathBuf {
+    credentials_path(home, "discord", bot)
 }
 fn read_token(home: &Path, bot: &str) -> Option<String> {
     let bytes = std::fs::read(token_path(home, bot)).ok()?;
@@ -565,8 +569,17 @@ fn read_token(home: &Path, bot: &str) -> Option<String> {
         .map(str::to_owned)
 }
 fn write_token(home: &Path, bot: &str, token: &str) -> Result<()> {
-    let file = token_path(home, bot);
-    let dir = file.parent().expect("discord dir");
+    write_credentials(home, "discord", bot, &json!({"token":token}))
+}
+/// Saves a bot's credentials for a chat service, readable by the owner alone.
+pub(crate) fn write_credentials(
+    home: &Path,
+    service: &str,
+    bot: &str,
+    credentials: &Value,
+) -> Result<()> {
+    let file = credentials_path(home, service, bot);
+    let dir = file.parent().expect("credentials dir");
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -577,7 +590,7 @@ fn write_token(home: &Path, bot: &str, token: &str) -> Result<()> {
         )?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    atomic_write(&file, json!({"token":token}).to_string().as_bytes())?;
+    atomic_write(&file, credentials.to_string().as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -739,16 +752,22 @@ pub(crate) fn outbound(text: &str, ours: &HashMap<String, String>) -> (Vec<Strin
             }
         })
         .into_owned();
+    (chunks(&text, LIMIT), users)
+}
+
+/// Text cut into messages of at most `limit` characters, at line ends where
+/// it can.
+pub(crate) fn chunks(text: &str, limit: usize) -> Vec<String> {
     let mut chunks = vec![];
     let mut rest = text.trim();
     while !rest.is_empty() {
-        if rest.chars().count() <= LIMIT {
+        if rest.chars().count() <= limit {
             chunks.push(rest.to_owned());
             break;
         }
         let hard = rest
             .char_indices()
-            .nth(LIMIT)
+            .nth(limit)
             .map_or(rest.len(), |(i, _)| i);
         let cut = rest[..hard]
             .rfind('\n')
@@ -758,7 +777,7 @@ pub(crate) fn outbound(text: &str, ours: &HashMap<String, String>) -> (Vec<Strin
         chunks.push(rest[..cut].trim_end().to_owned());
         rest = rest[cut..].trim_start();
     }
-    (chunks, users)
+    chunks
 }
 
 enum End {

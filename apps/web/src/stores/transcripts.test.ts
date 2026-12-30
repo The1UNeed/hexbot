@@ -25,6 +25,29 @@ describe('transcript reducer', () => {
     actions.messageComplete('s')
     expect(useTranscripts.getState().bySession.s?.status).toBeNull()
   })
+  it('shows a message sent from WeChat or another client once, above its reply', () => {
+    const actions = useTranscripts.getState()
+    const [asked] = messagesFromHistory([
+      { input_id: 'w', role: 'user', text: 'From WeChat', timestamp: 5 }
+    ])
+    actions.open('s', 'sec', [])
+    actions.messageStart('s', 'w', asked)
+    actions.messageComplete('s', { text: 'Hello' })
+    actions.messageStart('s', 'w', asked)
+    expect(
+      useTranscripts.getState().bySession.s?.messages.map(item => [item.role, item.text])
+    ).toEqual([
+      ['user', 'From WeChat'],
+      ['assistant', 'Hello'],
+      ['assistant', '']
+    ])
+    // Its own message is already there: nothing is added.
+    const own = actions.appendUserMessage('s', 'Mine')
+    actions.messageStart('s', own.inputId, { ...asked!, inputId: own.inputId })
+    expect(
+      useTranscripts.getState().bySession.s?.messages.filter(item => item.role === 'user')
+    ).toHaveLength(2)
+  })
   it('updates picture sizes on cached attachments and completed tools without losing local previews', () => {
     const actions = useTranscripts.getState()
     const path = '/s/attachments/0123456789abcdef0123456789abcdef-photo.jpg'

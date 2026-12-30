@@ -83,8 +83,8 @@ import {
   accountSiblings,
   canGive,
   CONNECTOR_SHELVES,
-  discordBotText,
-  isDiscord,
+  chatApp,
+  chatAppBotText,
   inMyPlugins,
   notReadyText,
   pluginRows,
@@ -158,6 +158,7 @@ import { fileCopy } from './core/media'
 import { Directory } from 'expo-file-system'
 import { VoicePlugin } from './screens/VoicePlugin'
 import { VoiceSettings } from './screens/VoiceSettings'
+import { WeChatSettings } from './screens/WeChatSettings'
 import { loadPluginsTable, savePluginsTable } from './core/storage'
 import { botStatusOf, isOpenRoom } from './core/routes'
 import { allowPush, pushPermission, testNotification } from './core/push'
@@ -216,6 +217,7 @@ export type Panel = {
     | 'updates'
     | 'usage'
     | 'voice'
+    | 'wechat'
   bot?: Bot
   room?: Room
   data?: Record<string, unknown>
@@ -1445,16 +1447,19 @@ export function Management({
       newer = true
     }
   }, [mobile.heartbeats])
-  // A bot's Discord connection comes online, drops, or joins a room while its
-  // page, or the Discord plugin's, is open.
+  // A bot's Discord or WeChat connects, drops, or joins a room while the
+  // plugin's page is open, or Discord's own; WeChat's reads itself.
   useEffect(() => {
-    const discordPlugin = kind === 'plugin' && panel?.data?.kind === 'connector' && panel?.data?.id === 'discord'
-    if ((kind !== 'discord' && !discordPlugin) || panelLoading) return
+    const chatPlugin =
+      kind === 'plugin' &&
+      panel?.data?.kind === 'connector' &&
+      (panel?.data?.id === 'discord' || panel?.data?.id === 'wechat')
+    if ((kind !== 'discord' && !chatPlugin) || panelLoading) return
     const current = epoch.current
     void load(true).catch(e => {
       if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
     })
-  }, [mobile.discordChanges])
+  }, [mobile.discordChanges, mobile.wechatChanges])
   // The vault changes elsewhere, or a site's icon arrives, while its list is
   // open; one that comes while it loads is read once the load ends.
   const vaultSeen = useRef(mobile.vaultChanges)
@@ -2306,8 +2311,9 @@ export function Management({
                 {row('Tools', 'tools', `${bot.tools.length} on`)}
                 {row('Connectors', 'connectors')}
                 {row('Skills', 'skills', bot.skills.length ? `${bot.skills.length} on` : undefined)}
-                {/* Shown once Discord is on for the bot in Plugins. */}
+                {/* Each shown once it is on for the bot in Plugins. */}
                 {bot.discord !== false ? row('Discord', 'discord') : null}
+                {bot.wechat ? row('WeChat', 'wechat') : null}
               </Group>
               <Group title="What it remembers">
                 {toggle('dream_enabled', 'Dreaming')}
@@ -3859,6 +3865,18 @@ export function Management({
       )
       break
     }
+    case 'wechat':
+      content = bot ? (
+        <WeChatSettings
+          bot={bot.name}
+          changes={mobile.wechatChanges}
+          connected={mobile.connection === 'connected'}
+          name={bot.display_name}
+          onPlugins={() => onNavigate({ kind: 'plugins' })}
+          rpc={rpc}
+        />
+      ) : null
+      break
     case 'voice':
       content = (
         <VoiceSettings
@@ -3888,6 +3906,7 @@ export function Management({
     case 'plugin': {
       const bots = pluginRoster
       const p = (extra.plugin ?? panel!.data) as unknown as Plugin
+      const app = chatApp(p)
       const server = p.server
       const values_ = server ? (server.transport === 'http' ? server.headers : server.env) : []
       const valueKind = server?.transport === 'http' ? 'headers' : 'env'
@@ -3937,19 +3956,19 @@ export function Management({
           {p.connector?.group === 'devices' ? (
             <PluginSources mobile={mobile} service={p.id} bot={bot?.name} />
           ) : null}
-          {/* Discord is connected in each bot's own settings: turning it on for
+          {/* A chat app is connected in each bot's own settings: turning it on for
               a bot opens them, and a connected bot is disconnected before it
               is turned off, as on the web. */}
-          {isDiscord(p) ? (
+          {app ? (
             <Group
               title="Bots"
-              footer="Each bot joins Discord as its own app. Turn it on for a bot, then connect it and choose how it acts in that bot's settings."
+              footer={app.how}
             >
               {bots.map(b => {
                 const on = p.bots.includes(b.name)
                 const target = mobile.bots.find(item => item.name === b.name)
-                const state = p.discord?.[b.name]?.status
-                const open = () => target && onNavigate({ kind: 'discord', bot: target })
+                const state = p[app.id]?.[b.name]?.status
+                const open = () => target && onNavigate({ kind: app.id, bot: target })
                 const turnOn = async () => {
                   let done = false
                   await run(async () => {
@@ -3966,7 +3985,7 @@ export function Management({
                 // and right when it was connected from another device since.
                 const turnOff = () =>
                   void run(async () => {
-                    await rpc('hexbot.discord.disconnect', { bot: b.name })
+                    await rpc(`hexbot.${app.id}.disconnect`, { bot: b.name })
                     await rpc('hexbot.plugins.set_bots', {
                       kind: p.kind,
                       id: p.id,
@@ -3977,7 +3996,7 @@ export function Management({
                   <View key={b.name}>
                     <SwitchRow
                       title={b.display_name}
-                      subtitle={discordBotText(p, b.name)}
+                      subtitle={chatAppBotText(app, p, b.name)}
                       testID={`plugin-bot-${b.name}`}
                       value={on}
                       disabled={busy || mobile.connection !== 'connected'}
@@ -3986,7 +4005,7 @@ export function Management({
                         else if (state && state !== 'not_connected')
                           confirm(
                             'Turn off',
-                            `${b.display_name} goes offline in Discord, the token is deleted and its Discord choices are reset. Its Discord rooms stay here.`,
+                            app.disconnects(b.display_name),
                             turnOff
                           )
                         else turnOff()
@@ -3996,10 +4015,10 @@ export function Management({
                       <Row
                         title={
                           state === 'online'
-                            ? `Open ${b.display_name}'s Discord`
+                            ? `Open ${b.display_name}'s ${app.name}`
                             : `Connect ${b.display_name}`
                         }
-                        testID={`plugin-discord-open-${b.name}`}
+                        testID={`plugin-${app.id}-open-${b.name}`}
                         chevron
                         onPress={open}
                       />
@@ -4039,7 +4058,7 @@ export function Management({
                   ))}
               </Group>
             ) : null
-          ) : isDiscord(p) || (pluginsTable && !bot) ? null : (
+          ) : app || (pluginsTable && !bot) ? null : (
             <Group
               title="Bots"
               footer={p.ready ? undefined : notReadyText(p)}
@@ -4153,7 +4172,7 @@ export function Management({
             {/* A connector on your devices has nothing to set up here. */}
             {p.kind === 'connector' &&
             p.connector &&
-            !isDiscord(p) &&
+            !app &&
             (p.connector.account || p.connector.fields.length || p.connector.providers?.length)
               ? row(
                   // A Google or Microsoft connector signs in; others take keys.
@@ -4182,7 +4201,7 @@ export function Management({
                   category: p.category
                 })
               : null}
-            {p.connector && !isDiscord(p) && (p.kind !== 'connector' || p.state !== 'not_set_up')
+            {p.connector && !app && (p.kind !== 'connector' || p.state !== 'not_set_up')
               ? action('Test', async () => {
                   const result = await rpc('hexbot.connectors.test', { id: p.connector!.id })
                   setNotice(str(result.message))
@@ -5401,6 +5420,7 @@ export function Management({
     dreams: 'Dreaming',
     heartbeat: 'Heartbeat',
     discord: panel?.data?.server ? str(panel.data.name) : 'Discord',
+    wechat: 'WeChat',
     connect: 'Hex Connect',
     updates: 'Daemon updates',
     jobs: 'Scheduled jobs',

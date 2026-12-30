@@ -1017,6 +1017,16 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
       const continuation =
         state.busy &&
         (state.tools.length > 0 || state.interim.length > 0 || Boolean(state.streaming))
+      // The message this answers, when another client or WeChat sent it.
+      const known = state.messages.some(m => m.role === 'user' && m.inputId === p.input_id)
+      // It joined the run: what was said so far answers the message before.
+      if (continuation && p.message && !known) {
+        const said = { ...event, type: 'message.complete', payload: { turn_id: p.turn_id } }
+        // The run goes on, so its open cards stay.
+        const { approvals, questions } = state
+        const open = approvals.filter(card => !card.decision).map(card => ({ ...card, after: 0 }))
+        return reduceChat({ ...reduceChat(state, said as GatewayEvent), approvals: open, questions }, event)
+      }
       const interim = continuation
         ? state.streaming
           ? [...state.interim, state.streaming]
@@ -1027,8 +1037,13 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
           ? [...(state.interimIds ?? []), state.streamId]
           : (state.interimIds ?? [])
         : []
+      const messages =
+        p.message && !known
+          ? [...state.messages, ...historyMessages([p.message]).map(m => ({ ...m, id: String(p.input_id) }))]
+          : state.messages
       return {
         ...state,
+        messages,
         busy: true,
         streaming: '',
         interim,
@@ -1044,8 +1059,8 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
         tools: continuation ? state.tools : [],
         error: null,
         turnAt: continuation
-          ? (state.turnAt ?? state.messages.length)
-          : replyPlace(state.messages, p.input_id)
+          ? (state.turnAt ?? messages.length)
+          : replyPlace(messages, p.input_id)
       }
     }
     case 'message.delta':

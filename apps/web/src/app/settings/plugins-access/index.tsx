@@ -30,7 +30,7 @@ import {
   sharedLabels,
   waitingIds
 } from '../../../lib/plugin-access'
-import { ACCOUNT_NAMES, isDiscord, namedPlugin } from '../../../lib/plugin-rows'
+import { ACCOUNT_NAMES, chatApp, namedPlugin } from '../../../lib/plugin-rows'
 import { parseSentence } from '../../../lib/plugin-sentence'
 import type { Bot } from '../../../lib/types'
 import { useConnection } from '../../../stores/connection'
@@ -1059,9 +1059,9 @@ export function PluginsAccess() {
       <AddPlugin data={data} />
       {opened ? (
         // Grants are the table's to give, so the window holds only the plugin
-        // itself. Discord is the exception: each bot connects its own app there.
+        // itself. Discord and WeChat are the exception: each bot connects its own there.
         <PluginSheet
-          bots={isDiscord(opened) ? bots : []}
+          bots={chatApp(opened) ? bots : []}
           focus={null}
           onClose={() => setSheet(null)}
           plugin={opened}

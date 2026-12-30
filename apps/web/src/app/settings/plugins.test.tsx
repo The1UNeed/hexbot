@@ -14,7 +14,8 @@ import {
   pluginsSetBots,
   skillsDelete,
   skillsSave,
-  skillsSetGlobal
+  skillsSetGlobal,
+  wechatDisconnect
 } from '../../lib/api'
 import type { Bot, Connector, PluginsList } from '../../lib/types'
 import { useBots } from '../../stores/bots'
@@ -31,6 +32,7 @@ vi.mock('../../lib/api', async importOriginal => ({
   grantDeviceService: vi.fn().mockResolvedValue({ ok: true }),
   connectorsTest: vi.fn().mockResolvedValue({ message: 'Connected.', ok: true }),
   discordDisconnect: vi.fn().mockResolvedValue({ discord: null }),
+  wechatDisconnect: vi.fn().mockResolvedValue({ enabled: true, login: null, wechat: null }),
   pluginsConfigure: vi.fn().mockResolvedValue({}),
   pluginsInstall: vi.fn().mockResolvedValue({}),
   pluginsList: vi.fn(),
@@ -215,7 +217,10 @@ describe('Settings, Plugins', () => {
     expect(refreshBots).toHaveBeenCalled()
   })
 
-  it('disconnects a bot in Discord before turning Discord off for it', async () => {
+  it.each([
+    ['Discord', 'discord', discordDisconnect],
+    ['WeChat', 'wechat', wechatDisconnect]
+  ])('shows a bot online in %s and disconnects it before turning it off', async (name, id, disconnect) => {
     vi.mocked(pluginsSetBots).mockClear()
     vi.mocked(pluginsList).mockResolvedValue(
       list({
@@ -223,33 +228,33 @@ describe('Settings, Plugins', () => {
           { ...search, bots: [], kind: 'connector', ready: true },
           {
             bots: ['owl'],
-            description: 'Bots join your Discord servers as their own Discord apps.',
-            discord: { owl: { error: null, status: 'online', username: 'Owl' } },
+            description: `Talk to your bots in ${name}.`,
             enabled_bots: ['owl'],
             enabled_for_bot: null,
             fields: [],
             group: 'social_home',
-            icon: 'discord',
-            id: 'discord',
+            icon: id,
+            id,
             kind: 'connector',
             last_error: null,
-            name: 'Discord',
+            name,
             ready: true,
             scope: 'bot',
             state: 'ready',
-            state_text: '1 bot online'
-          }
+            state_text: '1 bot online',
+            [id]: { owl: { error: null, status: 'online', username: 'Owl' } }
+          } as PluginsList['connectors'][number]
         ]
       })
     )
     render(<PluginsSettings />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Discord' }))
-    const bots = sheet('connector:discord').getByRole('group', { name: 'Bots that use Discord' })
-    expect(within(bots).getByText('Online in Discord')).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name }))
+    const bots = sheet(`connector:${id}`).getByRole('group', { name: `Bots that use ${name}` })
+    expect(within(bots).getByText(`Online in ${name}`)).toBeVisible()
     expect(within(bots).getByRole('button', { name: 'Open' })).toBeVisible()
-    fireEvent.click(within(bots).getByRole('switch', { name: 'Discord for Owl' }))
-    await waitFor(() => expect(discordDisconnect).toHaveBeenCalledWith('owl'))
-    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', 'discord', []))
+    fireEvent.click(within(bots).getByRole('switch', { name: `${name} for Owl` }))
+    await waitFor(() => expect(disconnect).toHaveBeenCalledWith('owl'))
+    await waitFor(() => expect(pluginsSetBots).toHaveBeenCalledWith('connector', id, []))
   })
 
   it('keeps installed MCP servers and skills together in My plugins', async () => {
