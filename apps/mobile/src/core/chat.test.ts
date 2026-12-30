@@ -73,8 +73,10 @@ describe('chat event projection', () => {
     expect(s.messages.map(m => m.text)).toEqual(['From WeChat', 'Hello'])
     // Another joins the run: each reply goes under the message it answers.
     s = reduceChat(s, event('message.delta', { text: 'One' }))
+    s = reduceChat(s, event('clarify.request', { request_id: 'q', question: 'Which shop?' }))
     const next = { input_id: 'x', role: 'user', text: 'And this', timestamp: 6 }
     s = reduceChat(s, event('message.start', { input_id: 'x', message: next }))
+    expect(s.questions).toHaveLength(1)
     s = reduceChat(s, event('message.delta', { text: 'Two' }))
     s = reduceChat(s, event('message.complete', { text: 'Two' }))
     expect(s.messages.map(m => m.text)).toEqual(['From WeChat', 'Hello', 'One', 'And this', 'Two'])

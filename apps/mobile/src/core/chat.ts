@@ -1022,7 +1022,10 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
       // It joined the run: what was said so far answers the message before.
       if (continuation && p.message && !known) {
         const said = { ...event, type: 'message.complete', payload: { turn_id: p.turn_id } }
-        return reduceChat(reduceChat(state, said as GatewayEvent), event)
+        // The run goes on, so its open cards stay.
+        const { approvals, questions } = state
+        const open = approvals.filter(card => !card.decision).map(card => ({ ...card, after: 0 }))
+        return reduceChat({ ...reduceChat(state, said as GatewayEvent), approvals: open, questions }, event)
       }
       const interim = continuation
         ? state.streaming
