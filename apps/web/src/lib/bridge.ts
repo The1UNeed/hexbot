@@ -162,6 +162,8 @@ export interface HexbotBridge {
   /** Opens the system's page for Hexbot's notifications; apps from before it leave it out. */
   openNotificationSettings?(): Promise<void>
   onNavigate?(callback: (url: string) => void): () => void
+  /** This computer woke from sleep; apps from before it leave it out. */
+  onWake?(callback: () => void): () => void
   /** Whether the app's window is open and not minimized; apps from before it leave it out. */
   onWindowShown?(callback: (shown: boolean) => void): () => void
   pairWithGrant?(input: {

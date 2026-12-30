@@ -12,6 +12,55 @@ export interface SocketTicket {
   routes?: RouteHints
 }
 
+/** As many connections as a browser or phone keeps open to one server. */
+const FRESH_AT_ONCE = 6
+const FRESH_TRIES = FRESH_AT_ONCE + 3
+const FRESH_EVERY_MS = 300
+
+/**
+ * The first answer to a request made again every so often until one comes.
+ * What kills a socket kills the idle connections beside it, and a request
+ * given one of those hangs until its timeout. Each try takes one of them out
+ * of the way, so the answer comes over a new connection. When every
+ * connection is dead, the first tries must end to make room for a new one:
+ * `limitMs` ends each as the try that needs its place starts, and no sooner,
+ * since a slow link may be about to answer it.
+ * `make` must build each request anew: a device proof works once.
+ */
+export function firstAnswer<T>(make: (limitMs?: number) => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let tries = 0
+    let waiting = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const attempt = () => {
+      tries += 1
+      waiting += 1
+      timer = tries < FRESH_TRIES ? setTimeout(attempt, FRESH_EVERY_MS) : undefined
+
+      make(tries <= FRESH_TRIES - FRESH_AT_ONCE ? FRESH_AT_ONCE * FRESH_EVERY_MS : undefined).then(
+        value => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        error => {
+          waiting -= 1
+
+          // A refusal is an answer. A failure with nothing else on its way
+          // means there is no network to wait for.
+          if (error instanceof DeviceAuthError || !waiting) {
+            clearTimeout(timer)
+            tries = FRESH_TRIES
+            reject(error)
+          }
+        }
+      )
+    }
+
+    attempt()
+  })
+}
+
 interface Probe {
   address: string
   route: string
@@ -35,23 +84,35 @@ function routeName(url: URL) {
   return 'Direct'
 }
 
+/** Once another route answered, how much longer the paired address is waited for. */
+const PAIRED_GRACE_MS = 200
+
 // Scope the proof key and the candidate set to one paired session. A probe
 // carries a challenge and, for a downgrade, the public opt-in handle.
 export class DeviceRoutes {
   private hints?: RouteHints
   private rows: Probe[] = []
   private attempted = new Set<string>()
-
-  get hasAlternatives() {
-    return !!this.hints
-  }
+  /** Set while slower routes are still being checked for the report. */
+  private checking?: Promise<unknown>
 
   report(send: (params: { routes: Probe[] }) => Promise<unknown>) {
     // Both clients report once the socket has opened or resumed.
     this.attempted.clear()
 
-    if (this.rows.length > 1) {
-      void send({ routes: this.rows }).catch(() => {})
+    const rows = this.rows
+
+    const now = () => {
+      if (rows.length > 1 && this.rows === rows) {
+        void send({ routes: rows }).catch(() => {})
+      }
+    }
+
+    // The connection never waits for a slow or dead route; the report does.
+    if (this.checking) {
+      void this.checking.then(now)
+    } else {
+      now()
     }
   }
 
@@ -90,17 +151,39 @@ export class DeviceRoutes {
         return []
       }
 
-      return Promise.all(
-        Array.from(origins, async origin => {
-          const url = new URL(origin)
+      const found = Array.from(origins, origin => {
+        const url = new URL(origin)
 
-          const row: Probe = {
-            address: url.host,
-            route: routeName(url),
-            state: 'unavailable',
-            latency_ms: null
+        const row: Probe = {
+          address: url.host,
+          route: routeName(url),
+          state: 'unavailable',
+          latency_ms: null
+        }
+
+        return { origin, row, settled: false }
+      })
+
+      // All are asked at once, so the first to answer is the fastest and
+      // the rest need no waiting for: one dead address, such as the home
+      // LAN's while out, would hold up every connection until it timed out.
+      // The paired address gets a moment more, since only it renews hints.
+      await new Promise<void>(resolve => {
+        const enough = () => {
+          if (!found.some(p => p.row.state === 'standby' && !this.attempted.has(p.origin))) {
+            return
           }
 
+          if (found.some(p => p.origin === original && p.settled)) {
+            resolve()
+          } else {
+            setTimeout(resolve, PAIRED_GRACE_MS)
+          }
+        }
+
+        const checks = found.map(async candidate => {
+          const { origin, row } = candidate
+          const url = new URL(origin)
           const start = Date.now()
 
           try {
@@ -119,9 +202,22 @@ export class DeviceRoutes {
             // An unsigned, stale or unreachable address can never take a ticket.
           }
 
-          return { origin, row }
+          candidate.settled = true
+          enough()
         })
-      )
+
+        const checking = Promise.all(checks).then(() => {
+          if (this.checking === checking) {
+            this.checking = undefined
+          }
+
+          resolve()
+        })
+
+        this.checking = checking
+      })
+
+      return found
     }
 
     // On reconnect the paired address may be down. Only a fresh proof from
@@ -135,20 +231,31 @@ export class DeviceRoutes {
 
     // Prefer the paired address for refreshing hints. If its probe failed,
     // leave it last so a new key can still be learned after a daemon restart.
-    const verified = eligible()
-    const issuers = verified.map(p => p.origin).filter(origin => origin !== original)
+    const tried = new Set<string>()
 
-    if (verified.some(p => p.origin === original)) {
-      issuers.unshift(original)
-    } else {
-      issuers.push(original)
+    const verified = () => {
+      const left = eligible().map(p => p.origin).filter(origin => !tried.has(origin))
+
+      return left.includes(original) ? original : left[0]
     }
 
-    let issuer: string
+    const nextIssuer = async () => {
+      let next = verified()
+
+      if (!next) {
+        // A slower address may still turn out to work.
+        await this.checking
+        next = verified()
+      }
+
+      return next ?? (tried.has(original) ? undefined : original)
+    }
+
+    let issuer = (await nextIssuer())!
     let result: SocketTicket
 
     for (;;) {
-      issuer = issuers.shift()!
+      tried.add(issuer)
 
       try {
         result = await mint(issuer)
@@ -159,15 +266,19 @@ export class DeviceRoutes {
 
         break
       } catch (error) {
-        if (error instanceof DeviceAuthError || !issuers.length) {
-          throw error
-        }
-
-        const failed = verified.find(p => p.origin === issuer)
+        const failed = probes.find(p => p.origin === issuer)
 
         if (failed) {
           failed.row.state = 'unavailable'
         }
+
+        const next = error instanceof DeviceAuthError ? undefined : await nextIssuer()
+
+        if (!next) {
+          throw error
+        }
+
+        issuer = next
       }
     }
 

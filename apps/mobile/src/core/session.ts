@@ -116,6 +116,10 @@ export class MobileSession {
       this.connecting = false
     }
   }
+  /** The phone moved to another network, which can leave the old socket open but dead. */
+  networkChanged(): void {
+    if (!this.suspended && !this.stopped) void this.connect()
+  }
   /**
    * Another ticket for the socket's replacement, or null when this is not a
    * bad link: the session ended, or the daemon refused, which the full

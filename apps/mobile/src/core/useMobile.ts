@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { addNetworkStateListener } from 'expo-network'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
 import type { ComputerList, Device, DeviceService } from '../../../web/src/lib/types'
@@ -1758,12 +1759,16 @@ export function useMobile() {
         if (state === 'background') session.current?.suspend()
       }
     })
+    const network = addNetworkStateListener(state => {
+      if (state.isConnected !== false) session.current?.networkChanged()
+    })
     return () => {
       mounted.current = false
       navigation.current++
       openSequence.current++
       loadingEvents.current = null
       subscription.remove()
+      network.remove()
       session.current?.stop()
       if (refreshTimer.current) clearTimeout(refreshTimer.current)
     }

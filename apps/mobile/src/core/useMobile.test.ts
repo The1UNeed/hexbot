@@ -35,6 +35,7 @@ const appState = vi.hoisted(() => ({
 vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', () => ({ AppState: appState }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'message' }))
+vi.mock('expo-network', () => ({ addNetworkStateListener: () => ({ remove() {} }) }))
 vi.mock('./storage', () => ({
   activeDaemonId: async () => null,
   loadDaemons: async () => [],
