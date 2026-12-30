@@ -380,7 +380,7 @@ pub(crate) struct Answer {
     pub text: String,
     /// It also shared a file or a visual, which only the apps show.
     pub extras: bool,
-    /// The run it was said in.
+    /// The run that said it, or that the message came in.
     pub turn: Value,
     /// The run of the message that followed, if one did: nothing more is said
     /// to this one.
@@ -421,7 +421,11 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
         if is_owner_user_message(&row) == 1 {
             answer.closed = Some(row["turn_id"].clone());
             break;
-        } else if row["role"] == "assistant" {
+        } else if row["role"] == "assistant" && row["heartbeat"] != true {
+            // A run goes on in another after a failure.
+            if row["turn_id"].is_string() {
+                answer.turn = row["turn_id"].clone();
+            }
             if let Some(text) = row["text"].as_str().filter(|t| !t.trim().is_empty()) {
                 answer.text = text.to_owned();
             }

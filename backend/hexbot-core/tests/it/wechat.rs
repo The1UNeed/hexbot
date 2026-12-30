@@ -585,11 +585,10 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
         .unwrap();
     assert_eq!(w.hears().await, "Heard: deny");
     assert_eq!(w.hears().await, "Reply: yes, approve");
-    // Several cards at once: a message answers the first question.
+    // Several cards at once: one question at a time.
     w.say(7, "both");
     assert_eq!(w.hears().await, "Size?");
     assert!(w.hears().await.ends_with("deny it in Hexbot."));
-    assert_eq!(w.hears().await, "Name?");
     w.say(8, "large");
     assert_eq!(w.hears().await, "Name?");
     w.say(9, "Bo");

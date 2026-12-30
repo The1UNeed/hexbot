@@ -8931,7 +8931,7 @@ impl Runtime {
                 }
                 if !latest {
                     if let Some(end) = ending {
-                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored}), &end.fields));
+                        self.emit(s, "message.complete", with_fields(json!({"text":end.text,"error":end.error,"status":if end.error.is_some(){"error"}else{"complete"},"usage":store::usage(&self.home,&s.stored).unwrap_or_else(|_| json!({})),"bot":s.bot,"section_id":s.stored,"interrupted":stopped}), &end.fields));
                     }
                     return Ok(());
                 }

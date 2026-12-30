@@ -27,7 +27,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::Duration,
 };
 use tokio::{sync::Notify, task::AbortHandle};
@@ -105,6 +108,8 @@ struct Wake {
     inbox: Notify,
     outbox: Notify,
     typing: Notify,
+    /// WeChat isn't taking what the bot says.
+    stuck: AtomicBool,
 }
 
 /// A QR code being scanned.
@@ -137,7 +142,7 @@ pub struct WeChat {
     second: Duration,
     links: Mutex<HashMap<String, Link>>,
     logins: Mutex<HashMap<String, Login>>,
-    /// The question last passed on to each bot's WeChat.
+    /// The cards each bot's WeChat was told of, while they wait.
     asked: Mutex<HashMap<String, Vec<String>>>,
     events_task: Mutex<Option<AbortHandle>>,
     /// Held while a connection is saved and started, and while one is dropped.
@@ -1156,7 +1161,7 @@ impl WeChat {
                 )
                 .await;
             let trouble = match updates {
-                Ok(updates) => match self.keep(account, &updates) {
+                Ok(updates) => match self.keep(account, &updates, wake.stuck.load(Relaxed)) {
                     Ok(kept) => {
                         failures = 0;
                         self.set_status(bot, "online", None);
@@ -1191,8 +1196,9 @@ impl WeChat {
     }
 
     /// Save what arrived together with where WeChat was read to, so nothing is
-    /// lost or taken twice. Whether anything new came for the bot.
-    fn keep(&self, account: &Account, updates: &Value) -> Result<bool> {
+    /// lost or taken twice. Whether anything new came for the bot. `blind`: it
+    /// was written without seeing the bot's last words.
+    fn keep(&self, account: &Account, updates: &Value, blind: bool) -> Result<bool> {
         let bot = &account.bot;
         let mut kept = false;
         let mut conn = db::open(&self.home)?;
@@ -1210,9 +1216,11 @@ impl WeChat {
                 Value::Number(id) => id.to_string(),
                 _ => format!("{}:{}", message["seq"], message["create_time_ms"]),
             };
+            let mut payload = message.clone();
+            payload["blind"] = json!(blind);
             kept |= tx.execute(
                 "INSERT OR IGNORE INTO wechat_messages(bot,message_id,input_id,payload,created_at) VALUES (?,?,?,?,?)",
-                params![bot, id, input_id(bot, &id), message.to_string(), now()],
+                params![bot, id, input_id(bot, &id), payload.to_string(), now()],
             )? > 0;
             if let Some(context) = message["context_token"].as_str().filter(|c| !c.is_empty()) {
                 tx.execute(
@@ -1317,7 +1325,7 @@ impl WeChat {
                 );
                 return Ok("done");
             }
-            if self.answer_question(account, &typed(&message)).await? {
+            if message["blind"] != true && self.answer_question(account, &typed(&message)).await? {
                 return Ok("done");
             }
         }
@@ -1353,29 +1361,31 @@ impl WeChat {
             fresh => fresh?,
         }
         let mut attached = vec![];
-        for (file, name) in files {
-            match self.attach(account, live, file, &name).await {
-                Ok(id) => attached.push(id),
-                Err(error) => self.say(account, &format!("{name}: {}", error.message)),
+        let sent = async {
+            for (file, name) in files {
+                match self.attach(account, live, file, &name).await {
+                    Ok(id) => attached.push(id),
+                    // The chat closed meanwhile, or the daemon stops: all of
+                    // it is tried again.
+                    Err(error) if matches!(error.code, 4001 | 5201) => return Err(error),
+                    Err(error) => self.say(account, &format!("{name}: {}", error.message)),
+                }
             }
+            if text.is_empty() && attached.is_empty() {
+                return Ok(Value::Null);
+            }
+            // Several short messages in a row are how people write in WeChat:
+            // each waits its turn instead of cutting the reply off.
+            let p = json!({"session_id":live,"text":text,"attachments":attached,"input_id":input,"queued":true});
+            self.chat(account, "prompt.submit", p).await
         }
-        if text.is_empty() && attached.is_empty() {
-            return Ok("done");
-        }
-        // Several short messages in a row are how people write in WeChat: each
-        // waits its turn instead of cutting the reply off.
-        let sent = self
-            .chat(
-                account,
-                "prompt.submit",
-                json!({"session_id":live,"text":text,"attachments":attached,"input_id":input,"queued":true}),
-            )
-            .await;
+        .await;
         match sent {
             // The chat summarises without a run, so no reply is announced.
             Ok(sent) if sent["status"] == "completed" => {
                 self.say(account, "Older messages summarised.")
             }
+            Ok(Value::Null) => {}
             Ok(_) => return Ok("sent"),
             Err(error) => {
                 // Left there, they would go with the chat's next message.
@@ -1401,7 +1411,7 @@ impl WeChat {
             .unwrap_or_else(|| Err(Error::new(5201, "daemon is shutting down")))
     }
 
-    /// A message answers the first question WeChat was asked that still waits.
+    /// A message answers the question WeChat was asked, while it waits.
     async fn answer_question(&self, account: &Account, text: &str) -> Result<bool> {
         let asked = self.asked.lock().unwrap().get(&account.bot).cloned();
         let asked = asked.unwrap_or_default();
@@ -1417,10 +1427,10 @@ impl WeChat {
         else {
             return Ok(false);
         };
-        let mut cards = asked
-            .iter()
-            .filter_map(|id| waiting.iter().find(|q| q["request_id"] == *id));
-        let Some(mut card) = cards.next().cloned() else {
+        let Some(mut card) = waiting
+            .into_iter()
+            .find(|q| asked.iter().any(|id| q["request_id"] == *id))
+        else {
             return Ok(false);
         };
         let Some(question) = open_question(&card).cloned() else {
@@ -1448,10 +1458,6 @@ impl WeChat {
                 self.say(account, &next);
                 return Ok(true);
             }
-        }
-        // Asked before, it may be off the screen by now.
-        if let Some(next) = cards.next().and_then(question_text) {
-            self.say(account, &next);
         }
         Ok(true)
     }
@@ -1547,7 +1553,11 @@ impl WeChat {
         let kind = event["type"].as_str().unwrap_or("");
         if !matches!(
             kind,
-            "message.start" | "message.complete" | "approval.request" | "clarify.request"
+            "message.start"
+                | "message.complete"
+                | "approval.request"
+                | "clarify.request"
+                | "clarify.resolved"
         ) {
             return;
         }
@@ -1562,6 +1572,13 @@ impl WeChat {
             // At a start, another message joined the run: the one before has
             // its answer.
             "message.complete" | "message.start" => self.settle(bot, section, Some((kind, p))),
+            // The next question waited for this one.
+            "clarify.resolved" => match self.runtime.waiting_cards(section) {
+                Some((_, questions, _)) => questions
+                    .iter()
+                    .try_for_each(|q| self.ask_owner(bot, section, "clarify.request", q)),
+                None => Ok(()),
+            },
             _ => self.ask_owner(bot, section, kind, p),
         };
         if let Err(error) = result {
@@ -1588,7 +1605,7 @@ impl WeChat {
                 && crate::runtime_store::answer_to(&self.home, section, input)?
                     .is_some_and(|answer| answer.closed.is_none());
         }
-        let (Some(request), Some((_, _, open))) = (
+        let (Some(request), Some((_, questions, open))) = (
             card["request_id"].as_str(),
             self.runtime.waiting_cards(section),
         ) else {
@@ -1603,6 +1620,14 @@ impl WeChat {
             asked.retain(|id| open.contains(id));
             // A client that opens the chat has its cards sent again.
             if asked.iter().any(|id| id == request) {
+                return Ok(());
+            }
+            // One question at a time, so an answer has one to go to.
+            if kind == "clarify.request"
+                && questions
+                    .iter()
+                    .any(|q| asked.iter().any(|id| q["request_id"] == *id))
+            {
                 return Ok(());
             }
             asked.push(request.to_owned());
@@ -1658,14 +1683,13 @@ impl WeChat {
             };
             // Stopped, what waited behind it is still being handed back.
             let stopped = ended.is_some_and(|end| end["interrupted"] == true);
-            // The next run may have started by now.
-            let over = ended.is_some_and(|end| {
-                end["turn_id"].is_string()
-                    && end["turn_id"] == answer.turn
-                    && answer.closed.as_ref() != Some(&answer.turn)
-            });
+            // The next run may have started by now, or ended too.
+            let turn = ended
+                .map(|end| &end["turn_id"])
+                .filter(|turn| turn.is_string() && answer.turn.is_string());
+            let over = turn == Some(&answer.turn) && answer.closed.as_ref() != turn;
             let open = answer.closed.is_none() || over;
-            if working && open && !over && !stopped {
+            if open && !over && (turn.is_some() || working && !stopped) {
                 continue;
             }
             let mut text = answer.text;
@@ -1738,7 +1762,9 @@ impl WeChat {
     async fn deliver(&self, account: &Account, wake: &Wake) {
         let mut refused = Value::Null;
         loop {
-            match self.send_next(account, &mut refused).await {
+            let sent = self.send_next(account, &mut refused).await;
+            wake.stuck.store(sent.is_err(), Relaxed);
+            match sent {
                 Ok(true) => {}
                 Ok(false) => wake.outbox.notified().await,
                 Err(trouble) => {
