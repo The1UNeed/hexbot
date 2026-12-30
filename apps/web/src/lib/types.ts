@@ -885,6 +885,8 @@ export interface DaemonInfo {
   history_pages?: true
   /** True once `hexbot.bots.duplicate` copies a bot; absent on older daemons. */
   duplicate_bots?: true
+  /** True once `hexbot.search` looks through every chat and room; absent on older daemons. */
+  search?: true
   /** Input, run and assistant fragment correlation metadata; absent on older daemons. */
   transcript_identity?: boolean
   /** How the daemon can update itself when asked; absent on older daemons. */
@@ -892,6 +894,30 @@ export interface DaemonInfo {
   /** True once apps report to the daemon for Update everything; absent on older daemons. */
   app_updates?: true
   version: string
+}
+
+/** Where a `hexbot.search` result is: a message in a bot's chat or in a room. */
+export interface FoundPlace {
+  /** Unix seconds. */
+  at: null | number
+  /** Who said it: null for you in a chat, a bot's handle, or a person's id in a room. */
+  author: null | string
+  /** The name of someone who wrote from Discord. */
+  author_name?: null | string
+  bot?: string
+  /** The message there: its row in a chat, its seq in a room. */
+  id: string
+  room_id?: string
+  section_id?: string
+}
+
+/** `hexbot.search`: what matches in every chat and room, newest first within each kind. */
+export interface FoundEverywhere {
+  files: (FoundPlace & { name: string; path: string })[]
+  messages: (FoundPlace & { snippet: string })[]
+  /** True when a kind had more than the daemon sends. */
+  more: boolean
+  visuals: (FoundPlace & { snippet: string; title: string })[]
 }
 
 /** The last service update's result, by its id (DESIGN.md, "Channels"). */

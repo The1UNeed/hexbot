@@ -65,7 +65,7 @@ mod files;
 #[path = "runtime_folders.rs"]
 pub(crate) mod folders;
 #[path = "runtime_media.rs"]
-mod media;
+pub(crate) mod media;
 #[path = "runtime_panel_files.rs"]
 mod panel_files;
 pub(crate) use media::history_page;

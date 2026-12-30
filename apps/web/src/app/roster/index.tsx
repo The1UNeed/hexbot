@@ -28,15 +28,26 @@ import { cn } from '../../lib/cn'
 import { setShownSection, usePageFocused } from '../../lib/page-visible'
 import { previewLine } from '../../lib/preview'
 import { reasoningOptions, runningLevel } from '../../lib/reasoning'
+import { matchesQuery } from '../../lib/search'
 import { toMillis } from '../../lib/time'
-import type { Bot, ModelOption, ReasoningEffort, Room, RoomEvent, Section } from '../../lib/types'
+import type {
+  Bot,
+  FoundPlace,
+  ModelOption,
+  ReasoningEffort,
+  Room,
+  RoomEvent,
+  Section
+} from '../../lib/types'
 import { useChatSelection } from '../../lib/use-chat-selection'
+import { useEverywhere, useSearchesEverywhere } from '../../lib/use-everywhere'
 import { useBotList, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { useDrafts } from '../../stores/drafts'
 import { useEmotion } from '../../stores/emotions'
 import { useMe } from '../../stores/me'
 import { roomStatus, roomUnread, roomUnreadCount, useRoomList, useRooms } from '../../stores/rooms'
+import { searchActions } from '../../stores/search'
 import {
   introduceBot,
   knownChat,
@@ -57,6 +68,7 @@ import { type LiveMood, liveMoodsOf } from '../conversation/steps'
 import { UpdatePill } from '../update-pill'
 
 import { DuplicateDialog, useCanDuplicate } from './duplicate-dialog'
+import { FoundEverywhereList } from './everywhere'
 import { needsPrimary, PrimaryChoice } from './primary-choice'
 import { WaitingThreads } from './waiting-threads'
 
@@ -204,7 +216,7 @@ function RoomRow({
   const turns = useRooms(state => state.liveTurnsByRoom[room.id])
   const currentId = useMe(state => state.me?.id)
 
-  if (query && !room.name.toLowerCase().includes(query)) {
+  if (!matchesQuery(room.name, query)) {
     return null
   }
 
@@ -331,7 +343,7 @@ function BotRow({
   const emotion = useEmotion(bot.name)
   const canDuplicate = useCanDuplicate(bot)
 
-  if (query && !`${bot.display_name} ${bot.name}`.toLowerCase().includes(query)) {
+  if (!matchesQuery(`${bot.display_name} ${bot.name}`, query)) {
     return null
   }
 
@@ -478,6 +490,8 @@ export function RosterColumn() {
   const [roomDialog, setRoomDialog] = useState(false)
   const [renaming, setRenaming] = useState<null | Renaming>(null)
   const [duplicating, setDuplicating] = useState<Bot | null>(null)
+  const searchesEverywhere = useSearchesEverywhere()
+  const everywhere = useEverywhere(query)
 
   const [newBot, setNewBot] = useState<{
     fast?: boolean
@@ -662,16 +676,32 @@ export function RosterColumn() {
 
   const roster = useMemo(() => orderedRosterItems(bots, rooms), [bots, rooms])
 
-  const anyMatch =
-    !query ||
-    roster.some(entry =>
-      (entry.kind === 'room'
+  const anyMatch = roster.some(entry =>
+    matchesQuery(
+      entry.kind === 'room'
         ? (entry.item as Room).name
-        : `${(entry.item as Bot).display_name} ${(entry.item as Bot).name}`
-      )
-        .toLowerCase()
-        .includes(query)
+        : `${(entry.item as Bot).display_name} ${(entry.item as Bot).name}`,
+      query
     )
+  )
+
+  const { found } = everywhere
+
+  const results = found
+    ? found.messages.length + found.files.length + found.visuals.length
+    : 0
+
+  /** Where the search stands, when the results do not show it. */
+  const searchStatus =
+    results || everywhere.error
+      ? null
+      : everywhere.searching
+        ? 'Searching…'
+        : anyMatch
+          ? null
+          : searchesEverywhere
+            ? `Nothing matches “${query}”.`
+            : `No bots or rooms match “${query}”.`
 
   const open = (bot: string, section: string) => {
     useUi.getState().closeThread()
@@ -685,6 +715,17 @@ export function RosterColumn() {
     cancelChat()
     useUi.getState().closeThread()
     void navigate({ to: '/r/$room', params: { room } })
+  }
+
+  const openFound = ({ bot, id, room_id, section_id }: FoundPlace) => {
+    searchActions().jumpTo(String(id), room_id ?? section_id)
+
+    if (room_id) {
+      openRoom(room_id)
+    } else if (bot && section_id) {
+      cancelChat()
+      open(bot, section_id)
+    }
   }
 
   const openRoomSettings = (room: string) =>
@@ -729,23 +770,31 @@ export function RosterColumn() {
       return
     }
 
-    const ids = [...(root.current?.querySelectorAll<HTMLElement>('[data-roster-id]') ?? [])]
-      .map(node => node.dataset.rosterId!)
-      .filter(Boolean)
+    const row = target.closest<HTMLElement>('[data-roster-id]')
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>('[data-roster-id]') ?? [])]
 
-    if (!ids.length) {
+    // Enter on a row opens that row, as on any button.
+    if (!rows.length || (row && event.key === 'Enter')) {
       return
     }
 
     event.preventDefault()
 
     if (event.key === 'Enter') {
-      root.current?.querySelector<HTMLElement>(`[data-roster-id="${focused}"]`)?.click()
+      root.current
+        ?.querySelector<HTMLElement>(`[data-roster-id="${CSS.escape(focused ?? '')}"]`)
+        ?.click()
     } else {
-      const index = Math.max(0, ids.indexOf(focused ?? ''))
-      setFocused(
-        ids[(index + (event.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length] ?? null
-      )
+      const from = rows.findIndex(node => node === row || (!row && node.dataset.rosterId === focused))
+      const down = event.key === 'ArrowDown'
+      const next = from < 0 ? (down ? 0 : rows.length - 1) : from + (down ? 1 : -1)
+      const node = rows[(next + rows.length) % rows.length]!
+      setFocused(node.dataset.rosterId ?? null)
+      node.scrollIntoView?.({ block: 'nearest' })
+
+      if (row) {
+        node.focus()
+      }
     }
   }
 
@@ -867,7 +916,7 @@ export function RosterColumn() {
               <label className="hex-glass hex-glass-field relative block min-w-0 flex-1 rounded-full">
                 <Search className="absolute top-1/2 left-3 -translate-y-1/2 text-muted" size={14} />
                 <Input
-                  aria-label="Search bots and rooms"
+                  aria-label={searchesEverywhere ? 'Search everything' : 'Search bots and rooms'}
                   className="h-9 rounded-full border-transparent bg-transparent pl-9 hover:bg-transparent focus-visible:border-transparent focus-visible:bg-transparent"
                   onChange={event => {
                     cancelChat()
@@ -925,11 +974,6 @@ export function RosterColumn() {
             <span className="font-semibold">Create new</span>
           </button>
         ) : null}
-        {query && !anyMatch ? (
-          <p className="px-3 py-6 text-center text-[length:var(--text-secondary)] text-muted">
-            No bots or rooms match “{query}”.
-          </p>
-        ) : null}
         {query ? null : (
           <WaitingThreads
             bots={ordered}
@@ -951,6 +995,28 @@ export function RosterColumn() {
           </div>
         ) : null}
         {listRoster.map(entry => rosterEntry(entry, false))}
+        {query ? (
+          <FoundEverywhereList
+            everywhere={everywhere}
+            focused={focused}
+            onOpen={openFound}
+            query={query}
+            rowClass={rowClass}
+            rowFocus={rowFocus}
+          />
+        ) : null}
+        {query ? (
+          <p
+            className={
+              searchStatus
+                ? 'px-3 py-6 text-center text-[length:var(--text-secondary)] text-muted'
+                : 'sr-only'
+            }
+            role="status"
+          >
+            {searchStatus ?? (results ? `${results} found in chats and rooms` : '')}
+          </p>
+        ) : null}
       </ScrollArea>
       <Dialog
         description="A face and a name. It will ask you the rest in your chat."

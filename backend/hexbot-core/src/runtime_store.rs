@@ -130,6 +130,7 @@ pub fn open(home: &Path) -> Result<Connection> {
       CREATE TRIGGER IF NOT EXISTS rewrite_journal_update AFTER UPDATE OF active,projection_seq ON native_pi_journal WHEN OLD.active IS NOT NEW.active OR OLD.projection_seq IS NOT NEW.projection_seq BEGIN INSERT INTO native_history_rewrites VALUES(NEW.session_id,1) ON CONFLICT(session_id) DO UPDATE SET count=count+1; END;
       CREATE TRIGGER IF NOT EXISTS rewrite_journal_delete AFTER DELETE ON native_pi_journal WHEN OLD.projection_seq IS NOT NULL BEGIN INSERT INTO native_history_rewrites VALUES(OLD.session_id,1) ON CONFLICT(session_id) DO UPDATE SET count=count+1; END;",
     )?;
+    conn.execute_batch(crate::search::INDEX)?;
     crate::db::migrate_runtime(&conn)?;
     let prepared_cookie = cookie(&conn)?;
     prepared()
@@ -1921,6 +1922,14 @@ pub fn legacy_lineage(conn: &Connection, stored: &str) -> Result<Vec<String>> {
     Ok(lineage)
 }
 pub fn legacy_rows(conn: &Connection, stored: &str) -> Result<(Vec<Value>, String)> {
+    legacy_where(conn, stored, false)
+}
+/// Only what the user and the bot said, and what says whether a file or visual
+/// reached the chat: most of an old store is tool output.
+pub(crate) fn legacy_said(conn: &Connection, stored: &str) -> Result<Vec<Value>> {
+    Ok(legacy_where(conn, stored, true)?.0)
+}
+fn legacy_where(conn: &Connection, stored: &str, said: bool) -> Result<(Vec<Value>, String)> {
     let lineage = legacy_lineage(conn, stored)?;
     let columns = common::rows(conn, "PRAGMA table_info(messages)", &[])?;
     let has = |name: &str| columns.iter().any(|c| c["name"] == name);
@@ -1931,12 +1940,23 @@ pub fn legacy_rows(conn: &Connection, stored: &str) -> Result<(Vec<Value>, Strin
     } else {
         ""
     };
+    let only = match (said, has("tool_name")) {
+        (false, _) => "",
+        (true, false) => " AND role IN ('user','assistant')",
+        (true, true) => {
+            concat!(
+                " AND (role IN ('user','assistant') OR tool_name IN ",
+                crate::search::showing_tools!(),
+                ")"
+            )
+        }
+    };
     let mut result: Vec<Value> = vec![];
     let mut seen = HashMap::new();
     for id in &lineage {
         for row in common::rows(
             conn,
-            &format!("SELECT * FROM messages WHERE session_id=?{active} ORDER BY id"),
+            &format!("SELECT * FROM messages WHERE session_id=?{active}{only} ORDER BY id"),
             &[&id],
         )? {
             let key = json!([
@@ -1984,7 +2004,12 @@ pub fn dream_logs(home: &Path) -> Result<BTreeSet<String>> {
 /// The reports an earlier build posted, unmarked, to a section: none unless it
 /// is a dream log, since a reply elsewhere can read like one.
 pub fn legacy_reports(home: &Path, bot: &str, stored: &str) -> Result<HashSet<String>> {
-    if !crate::catalog::dream_logs(home, bot)?.contains(stored) {
+    crate::catalog::dream_logs(home, bot)?;
+    recorded_reports(home, bot, stored)
+}
+/// The same, by the logs recorded so far: it writes nothing.
+pub(crate) fn recorded_reports(home: &Path, bot: &str, stored: &str) -> Result<HashSet<String>> {
+    if !dream_logs(home)?.contains(stored) {
         return Ok(HashSet::new());
     }
     Ok(common::rows(

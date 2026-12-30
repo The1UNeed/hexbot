@@ -171,6 +171,10 @@ A bot can share several files together in one reply. Each file opens separately.
 
 In the web and desktop apps, choose the panel button at the top right of a bot's chat to open its files beside it. With none open yet, it shows **Recent**: the files you attached, the ones the bot shared or edited, and the ones you opened beside this chat before on this device, newest first. Choose one to open it in that tab. Choose **+** beside the tabs to see Recent again; a file already open says **Open**. Choose the bot's name above the chat to see its details instead; your open files stay open, and the panel button brings them back. A Markdown file with a table or picture reads formatted, as the chat shows it; choose **Markdown** to edit it. On the phone, the files button at the top of a bot's chat shows the same list, and a file opens on its own card.
 
+## Search everything
+
+The search box above your bots, or at the bottom of the phone app's list, finds bots and rooms by name, then messages, files and visuals in every chat and room, newest first. Every word you type must appear; capitals and accents don't matter. Choose a result to open its chat or room on that message, however far back it is. Conversations between bots, scheduled jobs, dreams and archived rooms aren't searched.
+
 ## Search a chat
 
 In the web and desktop apps, choose the search button at the top of a bot's side panel to search your whole chat with it: what you and the bot said, files you or the bot shared, the visuals it drew, and its soul and memory. Choose a message or file to scroll the chat to it; a visual opens beside the chat, and soul or memory opens in its editor. In a room, the search button next to Room settings searches the room's messages and files. On the phone, the search button is at the top of the chat. Search looks at what the app has loaded: all of a bot's chat, and a room's recent messages (scroll up in the room to search further back on the phone).

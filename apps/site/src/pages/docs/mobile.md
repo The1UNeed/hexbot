@@ -26,8 +26,9 @@ light and dark appearance and supports larger text.
 One list holds every bot and room. On a phone, the list fills the screen.
 Tap a chat or room to open it full screen, then tap Back to return to the
 list. Your initials open Settings, + makes a bot or a room, and Search stays
-above the keyboard as you type. On an open iPhone Duo or an iPad, the list
-sits beside the chat when there’s room.
+above the keyboard as you type. It searches every chat and room, not only their
+names. On an open iPhone Duo or an iPad, the list sits beside the chat when
+there’s room.
 
 ## Build from source
 

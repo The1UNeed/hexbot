@@ -40,6 +40,9 @@ import {
   useFloatHeight,
   useTheme
 } from '../ui'
+import { matchesQuery } from '../../../web/src/lib/search'
+import type { FoundEverywhere, FoundPlace } from '../../../web/src/lib/types'
+import { foundCount, FoundEverywhereList, useEverywhere } from './FoundEverywhere'
 import type { BotSummary, ConnectionState, ConversationSummary, DaemonOverview } from './types'
 
 export interface HomeScreenProps {
@@ -60,6 +63,10 @@ export interface HomeScreenProps {
   onRename?: (conversation: ConversationSummary, name: string) => Promise<unknown>
   /** Copies a bot; not the primary bot, there is only one. */
   onDuplicate?: (conversation: ConversationSummary) => void
+  /** Searches every chat and room; an older daemon can't, and only names are searched. */
+  onSearch?: (query: string) => Promise<FoundEverywhere>
+  /** Opens a found message where it was said. */
+  onOpenFound?: (place: FoundPlace) => void
   /** Bots waiting on you in a conversation between bots, which has no row of its own. */
   waiting?: BotSummary[]
   onOpenPulse?: (id: string) => void
@@ -76,7 +83,7 @@ export interface HomeScreenProps {
 
   daemon: DaemonOverview | null
   /** Signed-in person on this daemon; their initials open Settings. */
-  user?: { name: string } | null
+  user?: { id?: string; name: string } | null
   onOpenSettings?: () => void
   /** Every bot and scheduled job, behind the grid button. */
   onOpenLibrary?: () => void
@@ -110,11 +117,16 @@ const STATE: Record<ConnectionState, string> = {
 
 /**
  * The conversations a search keeps: pinned ones first, in the order they were
- * pinned, and then newest first.
+ * pinned, and then newest first. `names` leaves out what was said last, where
+ * the daemon finds what was said.
  */
-export const listConversations = (conversations: ConversationSummary[], query: string) =>
+export const listConversations = (
+  conversations: ConversationSummary[],
+  query: string,
+  names = false
+) =>
   conversations
-    .filter(c => matches(query, c))
+    .filter(c => matches(query, names ? { ...c, preview: null } : c))
     .sort(
       (a, b) =>
         Number(!!b.pinned) - Number(!!a.pinned) ||
@@ -143,16 +155,10 @@ export const conversationLine = (
   return { color: live?.color, text: text?.replace(/\s+/g, ' ') ?? null }
 }
 
-const matches = (query: string, c: ConversationSummary) => {
-  const needle = query.trim().toLowerCase()
-
-  return (
-    !needle ||
-    [c.name, c.preview, ...(c.members ?? []).map(m => m.name)].some(field =>
-      field?.toLowerCase().includes(needle)
-    )
+const matches = (query: string, c: ConversationSummary) =>
+  [c.name, c.preview, ...(c.members ?? []).map(m => m.name)].some(field =>
+    matchesQuery(field ?? '', query)
   )
-}
 
 /**
  * Your conversations, like a messaging app: every bot's chat, every room and
@@ -171,7 +177,12 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
   const [renaming, setRenaming] = useState<ConversationSummary | null>(null)
   // A name the daemon refused comes back to the sheet, with why.
   const [refused, setRefused] = useState<{ error: string; name: string } | null>(null)
-  const shown = useMemo(() => listConversations(conversations, query), [conversations, query])
+  const names = !!props.onSearch
+  const shown = useMemo(
+    () => listConversations(conversations, query, names),
+    [conversations, names, query]
+  )
+  const everywhere = useEverywhere(query, props.onSearch)
   // Pinned chats sit above the list as faces; a search lists everything as rows.
   const pinned = query ? [] : shown.filter(c => c.pinned)
   const rows = query ? shown : shown.filter(c => !c.pinned)
@@ -195,7 +206,11 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
       <ScrollSurface style={{ marginBottom: keyboardInset }}>
         <SoftEdges>
           <FlatList
-            ListEmptyComponent={<Empty {...props} query={query} />}
+            ListEmptyComponent={
+              foundCount(everywhere.found) || everywhere.error ? undefined : (
+                <Empty {...props} query={query} searching={everywhere.searching} />
+              )
+            }
             ListHeaderComponent={
               <>
                 {daemon && daemon.state !== 'connected' ? (
@@ -273,16 +288,27 @@ export const HomeScreen = memo(function HomeScreen(props: HomeScreenProps) {
             ListFooterComponent={
               // Bots, jobs and archived rooms are one tap from the end of the list, searching or
               // not. An empty home has none, so it only offers the first bot.
-              props.onOpenLibrary && conversations.length ? (
-                <View style={styles.banner}>
-                  <Button
-                    label="Bots, scheduled jobs and all rooms"
-                    onPress={props.onOpenLibrary}
-                    testID="home-library"
-                    variant="secondary"
+              <>
+                {query && props.onOpenFound ? (
+                  <FoundEverywhereList
+                    conversations={conversations}
+                    everywhere={everywhere}
+                    listed={rows.length > 0}
+                    me={props.user?.id}
+                    onOpen={props.onOpenFound}
                   />
-                </View>
-              ) : undefined
+                ) : null}
+                {props.onOpenLibrary && conversations.length ? (
+                  <View style={styles.banner}>
+                    <Button
+                      label="Bots, scheduled jobs and all rooms"
+                      onPress={props.onOpenLibrary}
+                      testID="home-library"
+                      variant="secondary"
+                    />
+                  </View>
+                ) : null}
+              </>
             }
             contentContainerStyle={[
               styles.list,
@@ -1015,19 +1041,23 @@ function Empty({
   daemon,
   loading,
   onNewBot,
+  onSearch,
   primaryChoice,
-  query
-}: HomeScreenProps & { query: string }) {
+  query,
+  searching
+}: HomeScreenProps & { query: string; searching: boolean }) {
   if (loading) {
     return null
   }
 
   if (query) {
-    return (
+    return searching ? (
+      <EmptyState testID="home-searching" title="Searching…" />
+    ) : (
       <EmptyState
-        message="Try a name or something that was said."
+        message={onSearch ? 'Try a name, a file or something that was said.' : undefined}
         testID="home-no-results"
-        title={`Nothing matches "${query}"`}
+        title={onSearch ? `Nothing matches "${query}"` : `No bots or rooms match "${query}"`}
       />
     )
   }
