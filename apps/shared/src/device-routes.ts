@@ -231,20 +231,31 @@ export class DeviceRoutes {
 
     // Prefer the paired address for refreshing hints. If its probe failed,
     // leave it last so a new key can still be learned after a daemon restart.
-    const verified = eligible()
-    const issuers = verified.map(p => p.origin).filter(origin => origin !== original)
+    const tried = new Set<string>()
 
-    if (verified.some(p => p.origin === original)) {
-      issuers.unshift(original)
-    } else {
-      issuers.push(original)
+    const verified = () => {
+      const left = eligible().map(p => p.origin).filter(origin => !tried.has(origin))
+
+      return left.includes(original) ? original : left[0]
     }
 
-    let issuer: string
+    const nextIssuer = async () => {
+      let next = verified()
+
+      if (!next) {
+        // A slower address may still turn out to work.
+        await this.checking
+        next = verified()
+      }
+
+      return next ?? (tried.has(original) ? undefined : original)
+    }
+
+    let issuer = (await nextIssuer())!
     let result: SocketTicket
 
     for (;;) {
-      issuer = issuers.shift()!
+      tried.add(issuer)
 
       try {
         result = await mint(issuer)
@@ -255,15 +266,19 @@ export class DeviceRoutes {
 
         break
       } catch (error) {
-        if (error instanceof DeviceAuthError || !issuers.length) {
-          throw error
-        }
-
-        const failed = verified.find(p => p.origin === issuer)
+        const failed = probes.find(p => p.origin === issuer)
 
         if (failed) {
           failed.row.state = 'unavailable'
         }
+
+        const next = error instanceof DeviceAuthError ? undefined : await nextIssuer()
+
+        if (!next) {
+          throw error
+        }
+
+        issuer = next
       }
     }
 

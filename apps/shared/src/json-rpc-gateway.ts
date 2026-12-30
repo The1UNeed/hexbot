@@ -181,10 +181,13 @@ const QUIET_MS = 1_000
 /** A socket this long without an answer is suspect: ask the daemon another way. */
 const SUSPECT_MS = 1_000
 /**
- * One lost packet holds up a live socket for about a second and some round
- * trips, so a far one gets longer before a fresh connection takes its place.
+ * How long a silent socket still has once the daemon answers elsewhere. After
+ * a stall a live one can answer later than a new request does, and a wrong
+ * guess fails what a bot is doing on this computer.
  */
-const SILENT_MAX_MS = 2_500
+const GRACE_MS = 1_500
+/** The same while an upload is on its way, which the ping waits behind. */
+const GRACE_UPLOADING_MS = 3_000
 /** An upload this large can hold a ping back on a slow link that works. */
 const UPLOAD_FRAME = 16 * 1024
 /** A timer this late means the app was busy or asleep, and answers may still wait to be read. */
@@ -330,9 +333,6 @@ export class JsonRpcGatewayClient {
    * ran none, and neither says anything about the socket.
    */
   private awaitingSince: null | number = null
-  /** The latest ping's round trip on this socket, and that ping while it is unanswered. */
-  private roundTrip: null | number = null
-  private lastPing: null | { at: number; id: string } = null
   /** Whether the check that is running still hears nothing, so a burst of calls checks once. */
   private checking: (() => boolean) | null = null
   /** Tells this client's requests apart from any other's, so one sent twice runs once. */
@@ -529,8 +529,6 @@ export class JsonRpcGatewayClient {
     this.received = 0
     this.receivedSinceAck = 0
     this.flow = false
-    this.roundTrip = null
-    this.lastPing = null
     this.clearAckTimer()
 
     socket.addEventListener('message', message => {
@@ -748,11 +746,10 @@ export class JsonRpcGatewayClient {
   /**
    * Find out now whether the link still works, instead of at the next
    * heartbeat: when the network changes, the computer wakes, or the app comes
-   * back to the front. A socket that does not answer in `deadlineMs` is
-   * replaced, and sooner when `check` finds that only the socket is dead; a
+   * back to the front. `check` replaces a socket that does not answer; a
    * resume waiting to try again tries at once.
    */
-  probe(deadlineMs = 4_000): void {
+  probe(): void {
     const resume = this.resume
 
     if (resume) {
@@ -782,34 +779,18 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    const silent = this.ask(socket)
-
-    if (!silent) {
-      this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
-
-      return
-    }
-
-    setTimeout(() => {
-      if (silent()) {
-        this.socketLost(socket, new Error('WebSocket did not answer'))
-      }
-    }, deadlineMs)
+    this.ask(socket)
   }
 
-  /** Pings and watches for any sign of life; null when the ping could not go out. */
-  private ask(socket: WebSocketLike): (() => boolean) | null {
+  /** Pings, and checks that the socket answers. */
+  private ask(socket: WebSocketLike): void {
     const silent = this.silence(socket)
 
-    if (!this.ping(socket)) {
-      return null
-    }
-
-    if (this.resumable && !this.uploading()) {
+    if (this.ping(socket)) {
       void this.check(socket, silent)
+    } else {
+      this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
     }
-
-    return silent
   }
 
   /** Whether, since this call, the socket is still ours and gave no sign of life. */
@@ -829,6 +810,8 @@ export class JsonRpcGatewayClient {
    * a slow link or a busy daemon, so the daemon is asked for a new address
    * over a fresh connection: when that is answered while the socket stays
    * silent, the socket is what is broken, and the address opens the next one.
+   * When it answers nowhere the network may be on its way back, and the
+   * heartbeat judges the socket.
    */
   private async check(socket: WebSocketLike, silent: () => boolean): Promise<void> {
     const { reopen } = this.options
@@ -852,13 +835,6 @@ export class JsonRpcGatewayClient {
     this.checking = silent
 
     try {
-      const asked = Date.now()
-
-      const patience = Math.min(
-        SILENT_MAX_MS,
-        this.roundTrip === null ? SILENT_MAX_MS : SUSPECT_MS + 5 * this.roundTrip
-      )
-
       await wait(SUSPECT_MS)
 
       // What killed the socket often killed the connections a request would
@@ -871,7 +847,7 @@ export class JsonRpcGatewayClient {
         }
 
         if (address) {
-          await wait(Math.max(0, patience - (Date.now() - asked)))
+          await wait(this.uploading() ? GRACE_UPLOADING_MS : GRACE_MS)
 
           if (silent()) {
             this.socketLost(socket, new Error('WebSocket did not answer'), undefined, false, address)
@@ -1242,11 +1218,6 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    if (this.lastPing && frame.id === this.lastPing.id) {
-      this.roundTrip = Date.now() - this.lastPing.at
-      this.lastPing = null
-    }
-
     if (frame.id !== undefined && frame.id !== null) {
       const call = this.pending.get(frame.id)
 
@@ -1547,8 +1518,6 @@ export class JsonRpcGatewayClient {
     this.lastInboundAt = Date.now()
     this.lastBuffered = 0
     this.awaitingSince = null
-    // The first one times this socket's round trip.
-    this.ping(socket)
 
     const interval =
       this.options.heartbeatIntervalMs ??
@@ -1590,7 +1559,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      if (!this.ask(socket)) {
+      if (!this.ping(socket)) {
         this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
 
         return
@@ -1601,11 +1570,15 @@ export class JsonRpcGatewayClient {
   }
 
   private ping(socket: WebSocketLike): boolean {
-    const id = `heartbeat-${++this.heartbeatSequence}`
-
     try {
-      socket.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'gateway.ping', params: {} }))
-      this.lastPing = { at: Date.now(), id }
+      socket.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `heartbeat-${++this.heartbeatSequence}`,
+          method: 'gateway.ping',
+          params: {}
+        })
+      )
 
       return true
     } catch {

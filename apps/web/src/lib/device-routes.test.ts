@@ -151,6 +151,25 @@ it('uses the next verified route for both ticket and socket after a ticket failu
     ticket: 'working'
   })
   expect(mint.mock.calls).toEqual([[lan], [other]])
+
+  // The same when the one that works is still being checked as the first fails.
+  vi.useFakeTimers()
+
+  try {
+    mint.mockClear()
+
+    const slower = async (origin: string) => {
+      await pairedOffline(origin)
+      await new Promise(resolve => setTimeout(resolve, origin === other ? 600 : 10))
+    }
+
+    const result = picker.dial(paired, mint, slower)
+    await vi.advanceTimersByTimeAsync(700)
+    await expect(result).resolves.toEqual({ origin: other, ticket: 'working' })
+    expect(mint.mock.calls).toEqual([[lan], [other]])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('stops trying ticket issuers on revocation or proof failure', async () => {
