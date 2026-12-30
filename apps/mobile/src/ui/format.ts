@@ -85,27 +85,3 @@ export function formatAgo(ms: null | number | undefined, now = Date.now()) {
 
   return formatListTime(ms, now)
 }
-
-/** When something runs next: "at 8:00 AM" today, "tomorrow at 8:00 AM", else "on Mar 3". */
-export function formatNextRun(ms: null | number | undefined, now = Date.now()) {
-  if (!ms) {
-    return ''
-  }
-
-  const time = new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  const days = Math.round((startOfDay(ms) - startOfDay(now)) / DAY)
-
-  if (days <= 0) {
-    return `at ${time}`
-  }
-
-  if (days === 1) {
-    return `tomorrow at ${time}`
-  }
-
-  if (days < 7) {
-    return `${new Date(ms).toLocaleDateString([], { weekday: 'long' })} at ${time}`
-  }
-
-  return `on ${new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' })}`
-}

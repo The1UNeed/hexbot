@@ -12,7 +12,7 @@ import {
   NAME_COLORS,
   NAME_SHAPES,
   NEUTRAL_COLORS
-} from './face-geometry'
+} from '../../../web/src/lib/face-geometry'
 
 export {
   AVATAR_COLORS as FACE_COLORS,
@@ -28,7 +28,7 @@ export {
   facePose,
   type FaceMood,
   CAPSULE_EYE
-} from './face-geometry'
+} from '../../../web/src/lib/face-geometry'
 
 function hueFromString(value: string): number {
   let hash = 0

@@ -109,33 +109,7 @@ export function TopBar({
   )
 }
 
-/** A large left-aligned title with actions on the right, for top-level screens. */
-export function LargeHeader({
-  actions,
-  testID,
-  title
-}: {
-  title: string
-  actions?: ReactNode
-  testID: string
-}) {
-  return (
-    <View style={styles.large} testID={testID}>
-      <Text
-        accessibilityRole="header"
-        numberOfLines={1}
-        style={styles.largeTitle}
-        variant="largeTitle"
-      >
-        {title}
-      </Text>
-      <View style={styles.actions}>{actions}</View>
-    </View>
-  )
-}
-
 const styles = StyleSheet.create({
-  actions: { flexDirection: 'row', gap: 8 },
   bar: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -145,15 +119,6 @@ const styles = StyleSheet.create({
   },
   center: { alignItems: 'center', flex: 1, justifyContent: 'center', minWidth: 0 },
   fill: { flex: 1 },
-  large: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 12,
-    minHeight: HIT + 12,
-    paddingHorizontal: 20,
-    paddingTop: 4
-  },
-  largeTitle: { flex: 1 },
   side: { flexDirection: 'row', gap: 8, minWidth: HIT },
   trailing: { justifyContent: 'flex-end' }
 })

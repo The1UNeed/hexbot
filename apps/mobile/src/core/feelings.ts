@@ -8,7 +8,7 @@ import {
   interrupted,
   type Moment
 } from '../../../web/src/lib/emotions'
-import type { FaceEmotion } from '../ui/face-geometry'
+import type { FaceEmotion } from '../../../web/src/lib/face-geometry'
 import type { ChatState } from './types'
 
 /**

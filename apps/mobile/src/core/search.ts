@@ -4,7 +4,6 @@ import type { ChatMessage } from './types'
 
 export {
   MESSAGE_LIMIT,
-  queryTerms,
   search,
   type SearchDocument,
   type SearchHit,

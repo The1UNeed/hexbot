@@ -2158,22 +2158,9 @@ pub fn delete(home: &Path, owner: &str, id: &str) -> Result<()> {
     delete_inner(home, owner, id, None, None)
 }
 
-/// Async variant of [delete] that prepares the encrypted temp file on a
-/// blocking thread outside `dispatch_gate` and serializes only the final
-/// atomic rename and epoch update with `dispatch_gate`.
-pub async fn delete_async(home: &Path, owner: &str, id: &str) -> Result<()> {
-    let home = home.to_owned();
-    let owner = owner.to_owned();
-    let id = id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let gate = crate::computers::dispatch_gate(&home);
-        delete_inner(&home, &owner, &id, Some(&gate), None)
-    })
-    .await
-    .map_err(|e| Error::new(5200, format!("vault delete failed: {e}")))?
-}
-
-/// Cancellation-aware [delete_async] for bot tool mutations.
+/// Cancellation-aware [delete] for bot tool mutations. It prepares the
+/// encrypted temp file on a blocking thread outside `dispatch_gate` and
+/// serializes only the final atomic rename and epoch update with it.
 pub async fn delete_async_checked(
     home: &Path,
     owner: &str,
