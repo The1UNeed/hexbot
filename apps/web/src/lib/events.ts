@@ -54,7 +54,7 @@ import { refreshVoiceIfLoaded } from '../stores/voice'
 import { handleAppUpdateRequest } from './app-reporter'
 import { getBridge } from './bridge'
 import { handleComputerRequest } from './computer-endpoint'
-import { forgetUnsentDraft } from './draft-card'
+import { draftOutcome, forgetUnsentDraft } from './draft-card'
 import { pageFocused, sectionShown } from './page-visible'
 import { roomNotification } from './room-notification'
 import type { HexbotRpcClient } from './rpc'
@@ -63,7 +63,6 @@ import type {
   ClarifyRequestPayload,
   ComputerStatus,
   ContextUsage,
-  EmailDraft,
   ReactionsChanged,
   RoomEvent,
   RoomTurn,
@@ -645,11 +644,7 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
           sessionId,
           payload.request_id,
           payload.choice as ApprovalChoice,
-          (payload.mail_action === 'send' || payload.mail_action === 'save') &&
-            payload.draft &&
-            typeof payload.draft === 'object'
-            ? { draft: payload.draft as EmailDraft, mail_action: payload.mail_action }
-            : undefined
+          draftOutcome(payload)
         )
       }
 

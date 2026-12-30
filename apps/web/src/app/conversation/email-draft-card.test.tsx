@@ -3,7 +3,7 @@ import { beforeEach, vi } from 'vitest'
 
 import { splitAddresses } from '../../lib/addresses'
 import { approvalRespond } from '../../lib/api'
-import { messageTitle } from '../../lib/draft-card'
+import { forgetUnsentDraft, messageTitle } from '../../lib/draft-card'
 import type { ApprovalRequest, EmailDraftForm } from '../../lib/types'
 import { useTranscripts } from '../../stores/transcripts'
 
@@ -45,6 +45,7 @@ it('names who a message goes to, or nobody when that is lost', () => {
 describe('email draft card', () => {
   beforeEach(() => {
     vi.mocked(approvalRespond).mockClear()
+    forgetUnsentDraft('ap-1')
     useTranscripts.getState().dropAll()
     useTranscripts.getState().approvalRequest('s-1', {
       choices: ['once', 'deny'],
@@ -89,6 +90,61 @@ describe('email draft card', () => {
     rerender(<ApprovalCard approval={settled} />)
     expect(screen.getByText('Sent')).toBeVisible()
     expect(screen.queryByLabelText('Message')).toBeNull()
+  })
+
+  describe('with several mailboxes', () => {
+    const several: ApprovalRequest = {
+      ...card,
+      form: {
+        ...form,
+        senders: [
+          { from: 'alice@example.com', service: 'google', service_name: 'Gmail' },
+          { from: 'alice@work.example', service: 'microsoft', service_name: 'Outlook' }
+        ]
+      }
+    }
+
+    const choose = async (from: string, to: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `Send from ${from}` }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(to) }))
+      await screen.findByRole('button', { name: `Send from ${to}` })
+    }
+
+    it('sends from the one the user chose, and says a reply leaves its thread', async () => {
+      const first = render(<ApprovalCard approval={several} />)
+      expect(screen.queryByRole('status')).toBeNull()
+      await choose('alice@example.com', 'alice@work.example')
+      expect(screen.getByRole('status')).toHaveTextContent('new email')
+
+      // The choice is kept while the user looks away, like their edits.
+      first.unmount()
+      render(<ApprovalCard approval={several} />)
+      expect(screen.getByRole('button', { name: 'Send from alice@work.example' })).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() =>
+        expect(approvalRespond).toHaveBeenCalledWith(
+          's-1',
+          'ap-1',
+          'once',
+          expect.objectContaining({ mail_account: 'microsoft', mail_action: 'send' })
+        )
+      )
+    })
+
+    it('goes back to the card’s own mailbox', async () => {
+      render(<ApprovalCard approval={several} />)
+      await choose('alice@example.com', 'alice@work.example')
+      await choose('alice@work.example', 'alice@example.com')
+      expect(screen.queryByRole('status')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(approvalRespond).toHaveBeenCalled())
+      expect(vi.mocked(approvalRespond).mock.calls[0]![3]).not.toHaveProperty('mail_account')
+    })
+  })
+
+  it('shows no choice with one mailbox', () => {
+    render(<ApprovalCard approval={card} />)
+    expect(screen.queryByRole('button', { name: /^Send from/ })).toBeNull()
   })
 
   it('saves to Drafts without someone to send it to, but never sends without one', async () => {

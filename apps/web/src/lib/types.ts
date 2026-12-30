@@ -96,12 +96,17 @@ export interface EmailDraftForm {
   kind: 'email_draft'
   /** The message it answers, by its id. */
   reply_to?: null | string
+  /** The mailboxes the user can send it from instead, this one included, when there are several. */
+  senders?: MailSender[]
   service: MailService
   /** Gmail, Outlook, or the IMAP mailbox's service, such as iCloud Mail. */
   service_name: string
   subject: string
   to: string[]
 }
+
+/** A mailbox a draft card can go out from. */
+export type MailSender = Pick<EmailDraftForm, 'from' | 'service' | 'service_name'>
 
 /** The draft as the user left it on the card. */
 export interface EmailDraft {
@@ -116,6 +121,8 @@ export interface EmailDraft {
 /** What the draft card answers with. */
 export interface EmailDraftAnswer {
   draft: EmailDraft
+  /** The mailbox it goes from, when the user chose another than the card's own. */
+  mail_account?: MailService
   mail_action: 'save' | 'send'
 }
 

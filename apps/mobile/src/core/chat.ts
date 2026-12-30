@@ -9,8 +9,9 @@ import {
 import { ONEPASSWORD_TYPES } from '../../../web/src/lib/vault'
 import { type ImageDimensions, splitAttached } from '../../../web/src/lib/media'
 import { sharedPaths } from '../../../web/src/lib/recent-files'
+import { draftOutcome } from '../../../web/src/lib/draft-card'
 import { agreedThenFailed } from '../../../web/src/lib/settled-cards'
-import type { EmailDraft, EmailDraftAnswer, PluginForm } from '../../../web/src/lib/types'
+import type { PluginForm } from '../../../web/src/lib/types'
 
 import type {
   ChatMessage,
@@ -135,7 +136,7 @@ const isEmailDraft = (value: unknown): value is EmailDraftForm =>
 /** A card with its answer: the choice and, for a draft card, the email as it went. */
 export function answeredApproval(
   approval: PendingApproval,
-  answer: { choice?: unknown; draft?: unknown; mail_action?: unknown }
+  answer: { choice?: unknown; draft?: unknown; mail_account?: unknown; mail_action?: unknown }
 ): PendingApproval {
   const decision =
     answer.choice === 'always' ||
@@ -144,11 +145,7 @@ export function answeredApproval(
     answer.choice === 'session'
       ? answer.choice
       : 'once'
-  const action = answer.mail_action
-  const mail: EmailDraftAnswer | undefined =
-    (action === 'send' || action === 'save') && answer.draft && typeof answer.draft === 'object'
-      ? { draft: answer.draft as EmailDraft, mail_action: action }
-      : undefined
+  const mail = draftOutcome(answer)
   return { ...approval, decision, ...(mail && { outcome: mail }) }
 }
 

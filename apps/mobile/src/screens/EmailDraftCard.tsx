@@ -1,10 +1,19 @@
+import { Ionicons } from '@expo/vector-icons'
 import { useState } from 'react'
 import { Pressable, StyleSheet, TextInput, View } from 'react-native'
 
 import { splitAddresses } from '../../../web/src/lib/addresses'
-import { draftIcon, forgetUnsentDraft, messageTitle, unsentDrafts as unsent } from '../../../web/src/lib/draft-card'
-import type { EmailDraft, EmailDraftForm } from '../../../web/src/lib/types'
-import { Button, radius, Text, useTheme } from '../ui'
+import {
+  draftIcon,
+  draftSender,
+  forgetUnsentDraft,
+  messageTitle,
+  NEW_THREAD,
+  senderLabel,
+  unsentDrafts as unsent
+} from '../../../web/src/lib/draft-card'
+import type { EmailDraft, EmailDraftForm, MailService } from '../../../web/src/lib/types'
+import { Button, Group, ModalSheet, radius, Row, Text, useTheme } from '../ui'
 import { PluginIcon } from '../ui/PluginIcon'
 
 import { CardStatus, ConnectCard, cardStyles } from './ConnectCard'
@@ -14,7 +23,8 @@ import type { ApprovalChoice, ApprovalRequestView, CardAnswer } from './types'
  * The draft card a bot shows with `hexbot_mail`, as on the desktop: the
  * user changes anything, then sends it or saves it to Drafts with their own
  * tap. The bot can't send without it. Discard tells the bot nothing went
- * out, and the user can ask it for another draft in the chat.
+ * out, and the user can ask it for another draft in the chat. With several
+ * mailboxes on, the sender's address opens a sheet to send from another one.
  */
 export function EmailDraftCard({
   form,
@@ -45,6 +55,8 @@ export function EmailDraftCard({
   const [copies, setCopies] = useState(Boolean(cc || bcc))
   const [subject, setSubject] = useState(kept.subject ?? form.subject)
   const [body, setBody] = useState(kept.body ?? form.body)
+  const [account, setAccount] = useState(kept.account ?? form.service)
+  const [choosing, setChoosing] = useState(false)
   const [sent, setSent] = useState<'deny' | 'save' | 'send' | null>(null)
   const [busy, setBusy] = useState<'deny' | 'save' | 'send' | null>(null)
   const id = request.requestId
@@ -61,6 +73,13 @@ export function EmailDraftCard({
   // Messages on a Mac: one conversation the card can't change, no subject,
   // copies or saving.
   const message = form.service === 'messages'
+  const sender = draftSender(form, account)
+  const moved = sender.service !== form.service
+  const chooseSender = (service: MailService) => {
+    unsent.set(id, { ...unsent.get(id), account: service })
+    setAccount(service)
+    setChoosing(false)
+  }
   const nobody = message
     ? !body.trim()
     : draft.to.length + draft.cc.length + draft.bcc.length === 0
@@ -80,7 +99,11 @@ export function EmailDraftCard({
     try {
       await (action === 'deny'
         ? onAnswer(id, 'deny')
-        : onAnswer(id, 'once', { draft, mail_action: action }))
+        : onAnswer(id, 'once', {
+            draft,
+            mail_action: action,
+            ...(moved && { mail_account: sender.service })
+          }))
       setSent(action)
       forgetUnsentDraft(id)
     } catch {
@@ -90,7 +113,12 @@ export function EmailDraftCard({
     }
   }
 
-  const icon = <PluginIcon icon={draftIcon(form.service)} size={22} />
+  const icon = (
+    <PluginIcon
+      icon={draftIcon((decided && request.outcome?.mail_account) || sender.service)}
+      size={22}
+    />
+  )
 
   // Answered: what happened, then the email as it went.
   if (decided) {
@@ -215,12 +243,62 @@ export function EmailDraftCard({
         textAlignVertical="top"
         value={body}
       />
-      <View style={styles.footer}>
-        {icon}
-        <Text numberOfLines={1} style={styles.from} tone="muted" variant="footnote">
-          {form.from || form.service_name}
+      {moved && form.reply_to ? (
+        <Text style={styles.note} tone="muted" variant="footnote">
+          {NEW_THREAD}
         </Text>
-      </View>
+      ) : null}
+      {form.senders && form.senders.length > 1 ? (
+        <>
+          <Pressable
+            accessibilityLabel={`Send from ${senderLabel(sender)}`}
+            accessibilityRole="button"
+            disabled={busy !== null}
+            hitSlop={8}
+            onPress={() => setChoosing(true)}
+            style={styles.footer}
+            testID={`email-draft-${id}-from`}
+          >
+            {icon}
+            <Text numberOfLines={1} style={styles.chosen} tone="muted" variant="footnote">
+              {senderLabel(sender)}
+            </Text>
+            <Ionicons color={theme.faint} name="chevron-down" size={14} />
+          </Pressable>
+          <ModalSheet
+            onClose={() => setChoosing(false)}
+            testID="email-senders"
+            title="Send from"
+            visible={choosing}
+          >
+            <Group>
+              {form.senders.map(option => (
+                <Row
+                  key={option.service}
+                  leading={<PluginIcon icon={draftIcon(option.service)} size={24} />}
+                  onPress={() => chooseSender(option.service)}
+                  selected={option.service === sender.service}
+                  subtitle={option.from ? option.service_name : null}
+                  testID={`email-senders-${option.service}`}
+                  title={senderLabel(option)}
+                  trailing={
+                    option.service === sender.service ? (
+                      <Ionicons color={theme.accent} name="checkmark" size={20} />
+                    ) : null
+                  }
+                />
+              ))}
+            </Group>
+          </ModalSheet>
+        </>
+      ) : (
+        <View style={styles.footer}>
+          {icon}
+          <Text numberOfLines={1} style={styles.from} tone="muted" variant="footnote">
+            {senderLabel(form)}
+          </Text>
+        </View>
+      )}
       <View style={styles.actions}>
         <Button
           busy={busy === 'deny'}
@@ -273,6 +351,7 @@ const styles = StyleSheet.create({
     maxWidth: '88%',
     overflow: 'hidden'
   },
+  chosen: { flexShrink: 1 },
   footer: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -285,6 +364,7 @@ const styles = StyleSheet.create({
   joined: { marginTop: 4 },
   label: { paddingLeft: 14, width: 48 },
   lineInput: { paddingLeft: 0 },
+  note: { paddingBottom: 8, paddingHorizontal: 14 },
   row: { alignItems: 'center', flexDirection: 'row', paddingRight: 14 },
   subject: { flex: 0, fontWeight: '600' }
 })

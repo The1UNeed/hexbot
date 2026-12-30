@@ -31,6 +31,7 @@ To give one bot a different mailbox, set up IMAP mail from that bot's settings a
 
 - **Search** your mail with the service's own search words, such as `from:ana is:unread` in Gmail, and **read** a message as plain text. Reading needs no approval and never marks a message read. IMAP mail takes `from:`, `to:`, `cc:`, `subject:`, `is:unread`, `is:read`, `is:starred`, `after:` and `before:` with a date such as `2026-03-01`, `in:` with a folder such as `sent`, `drafts` or `archive`, and plain words. A `-` in front leaves out what it matches.
 - **Draft** an email or a reply. The draft appears in the bot's chat as a card with To, Cc, Bcc, Subject and the message. Change anything you like, then choose **Send**, or **Save draft** to finish it in your mail app later. **Discard** sends nothing. To have the bot rewrite it, discard it and ask in the chat.
+- **Send from another mailbox**: when the bot has more than one on, such as Gmail and Outlook, select the address at the bottom of the card and choose where the email goes from. A reply sent from another mailbox goes out as a new email, outside its thread.
 
 A draft card asks in every approval mode, Bypass included: only you can send. The card says **Sent** once your mail service has the email. IMAP mail sends with SMTP and puts a copy in your Sent folder; **Save draft** puts it in your Drafts folder. If it refuses, the card says why and keeps your changes, so you can try again. A reply stays in its thread. The bot is told what you sent, after your changes.
 

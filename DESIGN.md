@@ -364,7 +364,10 @@ the same on both apps.
   not the owner, so a Discord room stays Manual with no main bot, and its
   bots get notes, the web and their server only.
 - **Mail and messages** are drafted as cards in the bot's chat; only the
-  user sends. No approval mode lets a bot send email on its own.
+  user sends. No approval mode lets a bot send email on its own. The user
+  can send a draft from any mailbox the bot has on; the daemon offers them
+  on the card and takes no other. A reply sent from another mailbox is a
+  new email, and the card says so.
 - **Reactions, tags, visuals, shared files:** a chat shows what bots say,
   not how they got there. Files a bot touches while working stay out of
   the chat; it shares the ones the user asked for. Chats and rooms show the

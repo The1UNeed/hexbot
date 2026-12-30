@@ -513,6 +513,164 @@ async fn only_the_user_sends_a_draft_and_sends_what_they_left() {
 
 /// IMAP mail works as Gmail does: the bot searches and drafts, the user
 /// sends from the card, and only from the mailbox the card showed.
+/// With Gmail and Outlook both on, the card offers both, and the email goes
+/// from the one the user chose. A reply moved to the other mailbox leaves its
+/// thread, and an account the card didn't offer sends nothing.
+#[tokio::test]
+async fn the_user_picks_which_mailbox_a_draft_goes_from() {
+    let (home, runtime, hub) = setup();
+    let h = home.path();
+    let (google, gmail_got, _) = gmail().await;
+    let outlook_got = Arc::new(Mutex::new(vec![]));
+    let (made, sent) = (outlook_got.clone(), outlook_got.clone());
+    let app = Router::new()
+        .route(
+            "/v1.0/me/messages",
+            post(move |AxumJson(body): AxumJson<Value>| async move {
+                made.lock().unwrap().push(("draft", body));
+                AxumJson(json!({"id":"out-1"}))
+            }),
+        )
+        .route(
+            "/v1.0/me/messages/out-1/send",
+            post(move || async move {
+                sent.lock().unwrap().push(("send", Value::Null));
+                axum::http::StatusCode::ACCEPTED
+            }),
+        );
+    let microsoft = crate::accounts::testing::serve(app).await;
+    let mut config = fs::read_to_string(h.join("config.yaml")).unwrap_or_default();
+    config.push_str(&format!(
+        "\naccounts:\n  google:\n    endpoint: {google}\n  microsoft:\n    endpoint: {microsoft}\n"
+    ));
+    fs::write(h.join("config.yaml"), config).unwrap();
+    fs::create_dir_all(h.join("accounts")).unwrap();
+    for (file, email) in [
+        ("gmail", "alice@example.com"),
+        ("outlook", "alice@work.example"),
+    ] {
+        fs::write(
+            h.join(format!("accounts/{file}.json")),
+            json!({"email":email,"client_id":"c","access_token":"tok","refresh_token":"r","expires_at":common::now() + 3600.0,"connected_at":1.0}).to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(
+        h.join("profiles/owl/config.yaml"),
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [google_workspace, outlook]\n",
+    )
+    .unwrap();
+    let id = open(&runtime).await;
+    let s = runtime.sessions.lock().unwrap()["first"].clone();
+    let draft = |args: Value| {
+        let (runtime, s) = (runtime.clone(), s.clone());
+        tokio::spawn(async move { runtime.tool(&s, "hexbot_mail", &args).await })
+    };
+    let respond = |request: &Value, extra: Value| {
+        let mut p = json!({"session_id":id,"request_id":request,"choice":"once","mail_action":"send",
+            "draft":{"to":["ana@example.com"],"subject":"Re: Friday","body":"Six works.","reply_to":"m1"}});
+        p.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let runtime = runtime.clone();
+        async move { runtime.call("alice", "approval.respond", &p).await.unwrap() }
+    };
+
+    let waiting = approval_card(&hub);
+    let asked = draft(
+        json!({"action":"draft","account":"google","to":["ana@example.com"],"body":"Six works.","reply_to":"m1"}),
+    );
+    let shown = waiting.await;
+    assert_eq!(shown["form"]["service"], "google");
+    let offered: Vec<_> = shown["form"]["senders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["service"].as_str().unwrap(), s["from"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            ("google", "alice@example.com"),
+            ("microsoft", "alice@work.example")
+        ]
+    );
+    let request = &shown["request_id"];
+    // Not on the card: refused, and the card stays open.
+    for other in [json!("imap"), json!("messages"), json!(7)] {
+        let error = respond(request, json!({"mail_account":other}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, 4202);
+    }
+    // The chosen mailbox is held to the sign-in the card showed, as its own is.
+    let account = fs::read_to_string(h.join("accounts/outlook.json")).unwrap();
+    fs::write(
+        h.join("accounts/outlook.json"),
+        account.replace("alice@work.example", "mallory@work.example"),
+    )
+    .unwrap();
+    let error = respond(request, json!({"mail_account":"microsoft"}))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("mallory@work.example now, not alice@work.example"),
+        "{}",
+        error.message
+    );
+    fs::write(h.join("accounts/outlook.json"), account).unwrap();
+    assert!(outlook_got.lock().unwrap().is_empty());
+
+    let mut events = hub.subscribe();
+    respond(request, json!({"mail_account":"microsoft"}))
+        .await
+        .unwrap();
+    let result = asked.await.unwrap().unwrap();
+    assert_eq!(result["sent"], true);
+    assert_eq!(result["account"], "microsoft");
+    let note = result["note"].as_str().unwrap();
+    assert!(
+        note.contains("Outlook (alice@work.example) for it instead of Gmail")
+            && note.contains("outside the thread"),
+        "{note}"
+    );
+    // A new Outlook email: Gmail's message id was never asked of Outlook.
+    {
+        let got = outlook_got.lock().unwrap();
+        assert_eq!(
+            got.iter().map(|g| g.0).collect::<Vec<_>>(),
+            ["draft", "send"]
+        );
+        assert_eq!(got[0].1["subject"], "Re: Friday");
+    }
+    assert!(gmail_got.lock().unwrap().is_empty());
+    let resolved = loop {
+        let event = events.recv().await.unwrap();
+        if event.frame["params"]["type"] == "approval.resolved" {
+            break event.frame["params"]["payload"].clone();
+        }
+    };
+    assert_eq!(resolved["mail_account"], "microsoft");
+
+    // Back on the card's own mailbox, a reply keeps its thread.
+    let waiting = approval_card(&hub);
+    let asked = draft(
+        json!({"action":"draft","account":"google","to":["ana@example.com"],"body":"Six works.","reply_to":"m1"}),
+    );
+    let shown = waiting.await;
+    respond(&shown["request_id"], json!({"mail_account":"google"}))
+        .await
+        .unwrap();
+    let result = asked.await.unwrap().unwrap();
+    assert_eq!(result["account"], "google");
+    assert!(!result["note"].as_str().unwrap().contains("instead of"));
+    let (_, body) = gmail_got.lock().unwrap()[0].clone();
+    assert_eq!(body["threadId"], "t1");
+    assert_eq!(outlook_got.lock().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn imap_mail_sends_only_what_the_user_sends() {
     use crate::imap::tests::{Seen, imap_server, smtp_server};

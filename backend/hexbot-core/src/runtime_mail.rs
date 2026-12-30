@@ -85,17 +85,6 @@ enum Mailbox {
     Mac(String, String),
 }
 
-impl Mailbox {
-    /// What `account` names it.
-    fn account(&self) -> &'static str {
-        match self {
-            Mailbox::Account(svc) => svc.provider.id,
-            Mailbox::Imap(_) => imap::ID,
-            Mailbox::Mac(..) => apple::ACCOUNT,
-        }
-    }
-}
-
 /// The mail connectors `bot` has on and connected, as their account, name
 /// and Google or Microsoft service: Gmail, Outlook, then IMAP mail.
 fn connected(
@@ -178,6 +167,79 @@ fn pick(home: &Path, owner: &str, bot: &str, args: &Value) -> Result<Mailbox> {
     })
 }
 
+/// Who an email from `mailbox` goes from, as its card shows it: the account,
+/// its name, its address, and the grant it goes from; a sign-in or new
+/// settings since then won't send it.
+fn sender(home: &Path, mailbox: &Mailbox) -> Result<Value> {
+    Ok(match mailbox {
+        Mailbox::Account(svc) => {
+            let account = accounts::summary(home, svc.id)?;
+            json!({
+                "service": svc.provider.id,
+                "service_name": svc.name,
+                "from": account.as_ref().and_then(|a| a["email"].as_str()).unwrap_or(""),
+                "grant": account.as_ref().map(|a| &a["connected_at"]),
+            })
+        }
+        Mailbox::Imap(cfg) => json!({
+            "service": imap::ID,
+            "service_name": cfg.name,
+            "from": cfg.address,
+            "grant": cfg.grant(),
+        }),
+        // Mail sends from the Mac's own default account; the grant is
+        // the Mac, so it goes from that Mac or not at all.
+        Mailbox::Mac(device, name) => json!({
+            "service": apple::ACCOUNT,
+            "service_name": format!("Mail on {name}"),
+            "from": "",
+            "grant": device,
+        }),
+    })
+}
+
+/// Everyone the user can send a draft from: `current`, and the bot's other
+/// mailboxes. One that can't be reached now is left out.
+fn senders(home: &Path, owner: &str, bot: &str, current: &Value) -> Result<Vec<Value>> {
+    Ok(connected(home, bot)?
+        .into_iter()
+        .filter_map(|(account, ..)| {
+            if current["service"] == account {
+                return Some(current.clone());
+            }
+            pick(home, owner, bot, &json!({"account": account}))
+                .and_then(|mailbox| sender(home, &mailbox))
+                .ok()
+        })
+        .collect())
+}
+
+/// The card and answer as they go out: from the account the user chose on
+/// the card (`mail_account`), or the card's own. Only an account the card
+/// offered can be chosen. A message's id means nothing in another mailbox,
+/// so a reply sent from one goes as a new email.
+fn sent_from(form: &Value, p: &Value) -> Result<(Value, Value)> {
+    let (mut form, mut p) = (form.clone(), p.clone());
+    let want = p["mail_account"].clone();
+    if want.is_null() || want == form["service"] {
+        return Ok((form, p));
+    }
+    let chosen = form["senders"]
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["service"] == want))
+        .cloned()
+        .ok_or_else(|| Error::new(4202, "This draft can't be sent from that account."))?;
+    for key in ["service", "service_name", "from", "grant"] {
+        form[key] = chosen[key].clone();
+    }
+    form["reply_to"] = Value::Null;
+    form["thread"] = Value::Null;
+    if p["draft"].is_object() {
+        p["draft"]["reply_to"] = Value::Null;
+    }
+    Ok((form, p))
+}
+
 /// Once the bot has Messages on.
 pub(super) fn messages_offered(home: &Path, bot: &str) -> Result<bool> {
     crate::connectors::enabled(home, bot, messages_app().connector)
@@ -194,9 +256,15 @@ pub(super) fn offered(home: &Path, bot: &str) -> Result<bool> {
 }
 
 /// What every client of the owner is told when a draft card settles: sent
-/// or saved, and the email as it went, so another app shows the user's edits.
+/// or saved, the account it went from, and the email as it went, so another
+/// app shows the user's edits.
 pub(super) fn settled(answer: &Value) -> Value {
-    json!({"choice": "once", "mail_action": answer["action"], "draft": answer["draft"]})
+    json!({
+        "choice": "once",
+        "mail_action": answer["action"],
+        "mail_account": answer["account"],
+        "draft": answer["draft"],
+    })
 }
 
 /// Draft cards whose email is going out now, so a second click or a second
@@ -297,9 +365,10 @@ fn message_answer(form: &Value, p: &Value) -> Result<Value> {
 
 impl Runtime {
     /// Sends or saves the email on a draft card the user answered, before the
-    /// card settles. It goes from the grant the card showed, and only while
-    /// the bot still has the connector; a refusal reaches the user on the
-    /// card, which stays open with their edits. Nothing for any other answer.
+    /// card settles. It goes from the grant the card showed for the account
+    /// the user sends from, and only while the bot still has the connector; a
+    /// refusal reaches the user on the card, which stays open with their
+    /// edits. Nothing for any other answer.
     /// The returned guard keeps a second answer out until this one is claimed.
     pub(super) async fn mail_deliver(
         &self,
@@ -362,16 +431,26 @@ impl Runtime {
     }
 
     async fn mail_send(&self, s: &Live, request: &Value, p: &Value) -> Result<Value> {
-        let form = &request["approval_payload"]["form"];
-        if form["service"] == imap::ID {
-            return self.imap_send(s, form, p).await;
+        let (form, p) = sent_from(&request["approval_payload"]["form"], p)?;
+        let (form, p) = (&form, &p);
+        let mut answer = match form["service"].as_str() {
+            Some(imap::ID) => self.imap_send(s, form, p).await?,
+            Some(apple::ACCOUNT) => self.mac_mail_send(s, form, p).await?,
+            Some(MESSAGES_SERVICE) => return self.messages_send(s, form, p).await,
+            _ => self.account_send(s, form, p).await?,
+        };
+        for (key, from) in [
+            ("account", "service"),
+            ("service_name", "service_name"),
+            ("from", "from"),
+        ] {
+            answer[key] = form[from].clone();
         }
-        if form["service"] == apple::ACCOUNT {
-            return self.mac_mail_send(s, form, p).await;
-        }
-        if form["service"] == MESSAGES_SERVICE {
-            return self.messages_send(s, form, p).await;
-        }
+        Ok(answer)
+    }
+
+    /// From Gmail or Outlook, while it is signed in as the card showed.
+    async fn account_send(&self, s: &Live, form: &Value, p: &Value) -> Result<Value> {
         let mut answer = answer(p)?;
         let svc = accounts::service(form["service"].as_str().unwrap_or(""))?;
         if !crate::connectors::enabled(&self.home, &s.bot, svc.id)? {
@@ -824,37 +903,9 @@ impl Runtime {
                 format!("Re: {was}")
             };
         }
-        // Who it goes from: the account, its name, its address, and the
-        // grant it goes from; a sign-in or new settings since then won't send it.
-        let (service, service_name, from, grant) = match &mailbox {
-            Mailbox::Account(svc) => {
-                let account = accounts::summary(&self.home, svc.id)?;
-                (
-                    svc.provider.id,
-                    svc.name.to_owned(),
-                    account
-                        .as_ref()
-                        .and_then(|a| a["email"].as_str())
-                        .unwrap_or("")
-                        .to_owned(),
-                    account.as_ref().map(|a| a["connected_at"].clone()),
-                )
-            }
-            Mailbox::Imap(cfg) => (
-                imap::ID,
-                cfg.name.clone(),
-                cfg.address.clone(),
-                Some(json!(cfg.grant())),
-            ),
-            // Mail sends from the Mac's own default account; the grant is
-            // the Mac, so it goes from that Mac or not at all.
-            Mailbox::Mac(device, name) => (
-                apple::ACCOUNT,
-                format!("Mail on {name}"),
-                String::new(),
-                Some(json!(device)),
-            ),
-        };
+        let from = sender(&self.home, &mailbox)?;
+        let service_name = from["service_name"].as_str().unwrap_or("");
+        let senders = senders(&self.home, &s.owner, &s.bot, &from)?;
         let to = proposed.to.join(", ");
         let mut request = json!({
             "tool": NAME,
@@ -863,10 +914,10 @@ impl Runtime {
             "form": {
                 "kind": "email_draft",
                 // The account, as apps from before the connectors split read it.
-                "service": service,
+                "service": from["service"],
                 "service_name": service_name,
-                "from": from,
-                "grant": grant,
+                "from": from["from"],
+                "grant": from["grant"],
                 "to": proposed.to,
                 "cc": proposed.cc,
                 "bcc": proposed.bcc,
@@ -877,6 +928,10 @@ impl Runtime {
         });
         if !thread.is_null() {
             request["form"]["thread"] = thread;
+        }
+        // The card lets the user send from any of these instead.
+        if senders.len() > 1 {
+            request["form"]["senders"] = json!(senders);
         }
         // The apps show the closed card again from these first words (settled-cards.ts in apps/web).
         let Some(answer) = self.ask_native(s, request, true).await? else {
@@ -891,7 +946,7 @@ impl Runtime {
         let send = answer["action"] == "send";
         let draft = &answer["draft"];
         let mut out = json!({
-            "account": mailbox.account(),
+            "account": answer["account"],
             "id": answer["id"],
             "to": draft["to"],
             "cc": draft["cc"],
@@ -908,6 +963,25 @@ impl Runtime {
             out["note"] = json!(
                 "The user sent this, as shown, after any changes they made. It couldn't be filed in their Sent folder."
             );
+        }
+        // Sent from another account than the bot drafted for: it hears which.
+        if answer["account"] != from["service"] {
+            let name = answer["service_name"].as_str().unwrap_or("");
+            let address = answer["from"].as_str().unwrap_or("");
+            out["note"] = json!(format!(
+                "{} The user chose {name}{} for it instead of {service_name}{}.",
+                out["note"].as_str().unwrap_or(""),
+                if address.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({address})")
+                },
+                if proposed.reply_to.is_some() {
+                    ", so it is a new email outside the thread"
+                } else {
+                    ""
+                },
+            ));
         }
         Ok(out)
     }

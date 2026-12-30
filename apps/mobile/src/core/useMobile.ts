@@ -93,7 +93,7 @@ import type {
   Rpc
 } from './types'
 import { ClearedWaits } from '../../../web/src/lib/cleared-waits'
-import { draftAnswerError, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
+import { draftAnswerError, draftSender, forgetUnsentDraft } from '../../../web/src/lib/draft-card'
 import type { EmailDraftAnswer, PluginAnswer } from '../../../web/src/lib/types'
 import { voiceInstalled, voiceOn, type VoiceStatus } from '../../../web/src/lib/voice'
 export type { ChatRoute }
@@ -2365,7 +2365,8 @@ export function useMobile() {
     }).catch((e: unknown) => {
       // A draft card's send or save the app gave up on may still have gone.
       if (!answer || !('mail_action' in answer) || pending.form?.kind !== 'email_draft') throw e
-      throw new Error(draftAnswerError(errorText(e), answer.mail_action, pending.form.service_name))
+      const { service_name } = draftSender(pending.form, answer.mail_account)
+      throw new Error(draftAnswerError(errorText(e), answer.mail_action, service_name))
     })
     // The card stays with its answer, as the daemon's approval.resolved says too.
     finishCard(pending.sessionId, requestId)
