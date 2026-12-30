@@ -13,7 +13,7 @@ fn legacy_home(version: i64) -> TempDir {
     let home = TempDir::new().unwrap();
     let connection = Connection::open(home.path().join("hexbot.db")).unwrap();
     let schema: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/python_db_schema.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/python_db_schema.json")).unwrap();
     connection
         .execute_batch(schema["_DDL"].as_str().unwrap())
         .unwrap();

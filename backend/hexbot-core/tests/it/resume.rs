@@ -2,11 +2,11 @@
 //! at its next start (resume.rs): a bot's reply in its chat, a scheduled job,
 //! a dream and a heartbeat. Each test stops a daemon mid-run and starts a
 //! second one on the same home.
+use crate::support;
 use hexbot_core::{db, events::Event, resume, runtime_store, server::App};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 use tokio::sync::broadcast::Receiver;
-mod support;
 
 /// Each run starts a Pi process; parallel test runs can make that slow.
 const WAIT: Duration = Duration::from_secs(60);

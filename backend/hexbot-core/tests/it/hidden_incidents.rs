@@ -2,7 +2,7 @@ use hexbot_core::{db, server::App};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc, time::Duration};
 
-mod support;
+use crate::support;
 
 async fn fixture() -> (support::TestHome, Arc<App>) {
     let home = support::TestHome::new();

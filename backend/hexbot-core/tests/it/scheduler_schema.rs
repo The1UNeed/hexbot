@@ -44,7 +44,11 @@ fn scheduler_migration_keeps_existing_jobs_in_the_native_database() {
 #[test]
 fn cron_retains_existing_dst_rules() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "cron_dst_fixture", "--nocapture"])
+        .args([
+            "--exact",
+            "scheduler_schema::cron_dst_fixture",
+            "--nocapture",
+        ])
         .env("TZ", "America/New_York")
         .env("HEXBOT_TEST_CRON_DST", "1")
         .output()

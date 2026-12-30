@@ -1,9 +1,8 @@
+use crate::connect_mock;
+use connect_mock::{Mock, jwks};
 use hexbot_core::{auth, common, db, services};
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
-#[path = "fixtures/connect_mock.rs"]
-mod connect_mock;
-use connect_mock::{Mock, jwks};
 
 const TEST_KEY:&[u8]=b"-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/h5RZbRebJ4W8wDj\n0zi0DKNjL3NKu4LSLTr3GDLW1AuhRANCAATxLUB7ibYZJBU9qYp7mPjCc/fQfWet\nd1HBTxun6HHLoMilyIfHMI8E9KdpMIfgyZ8cQ6tCl8+s34X5gbiue9D9\n-----END PRIVATE KEY-----\n";
 fn home() -> tempfile::TempDir {
@@ -218,7 +217,10 @@ async fn disconnect_forgets_credentials_when_connect_is_offline() {
 #[cfg(unix)]
 #[test]
 fn native_update_executes_verified_binary_and_reports_download_failure() {
-    for test in ["native_update_child", "native_archive_child"] {
+    for test in [
+        "services::native_update_child",
+        "services::native_archive_child",
+    ] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--ignored", "--nocapture"])
             .env("HEXBOT_SUPERVISOR", "service")
@@ -384,7 +386,7 @@ fn desktop_update_preserves_stdout_marker_and_ignores_stale_status() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "desktop_update_child",
+            "services::desktop_update_child",
             "--ignored",
             "--nocapture",
         ])

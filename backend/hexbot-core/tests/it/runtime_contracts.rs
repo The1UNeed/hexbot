@@ -1,3 +1,4 @@
+use crate::support;
 use hexbot_core::{
     db,
     events::{Event, EventHub},
@@ -5,7 +6,6 @@ use hexbot_core::{
 };
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
-mod support;
 
 async fn next(events: &mut tokio::sync::broadcast::Receiver<Event>, kind: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {

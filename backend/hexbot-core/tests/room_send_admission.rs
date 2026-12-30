@@ -86,7 +86,7 @@ async fn complete_turn(
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn admitted_room_post_succeeds_when_member_removal_queues() {
     let home = support::TestHome::new();
     let h = home.path();
@@ -188,14 +188,21 @@ async fn admitted_room_post_succeeds_when_member_removal_queues() {
     loop {
         probes += 1;
         assert!(probes < 100_000, "removal never queued");
-        let probe = app
-            .call("local", "hexbot.rooms.send", &json!({"id":room}))
-            .await
-            .unwrap_err();
-        if probe.code == 4211 {
+        // A probe admitted before the removal queues waits for the held INSERT
+        // inside SQLite, so none is waited for longer than a moment.
+        let probe = {
+            let (app, room) = (app.clone(), room.clone());
+            tokio::spawn(async move {
+                app.call("local", "hexbot.rooms.send", &json!({"id":room}))
+                    .await
+                    .unwrap_err()
+            })
+        };
+        if let Ok(refused) = tokio::time::timeout(Duration::from_millis(100), probe).await
+            && refused.unwrap().code == 4211
+        {
             break;
         }
-        tokio::task::yield_now().await;
     }
     println!("removal writer queued after {probes} admission probes");
     let refused = app

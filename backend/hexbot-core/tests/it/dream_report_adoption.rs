@@ -123,7 +123,7 @@ fn inspect_pi(source: Option<&Path>, target: &Path) {
         command
             .arg("--input-type=module")
             .arg("-e")
-            .arg(include_str!("fixtures/dream-report-context.mjs"))
+            .arg(include_str!("../fixtures/dream-report-context.mjs"))
             .env("PI_MODULES", modules)
             .env("CHAT_FILE", target);
         if let Some(source) = source {
@@ -430,6 +430,7 @@ fn recalled(messages: &Value) -> Vec<(Value, Value, Value, Value)> {
 
 #[tokio::test]
 async fn legacy_search_before_import_keeps_structural_replies_beside_the_current_chat() {
+    let _serial = crate::native_product_tools::SEARCH.lock().await;
     let home = setup();
     let h = home.path();
     db::open(h).unwrap().execute_batch("UPDATE sections SET updated_at=10 WHERE id='log'; INSERT INTO sections(id,bot,title,owner_id,created_at,updated_at) VALUES('current','owl','General','alice',20,20);").unwrap();

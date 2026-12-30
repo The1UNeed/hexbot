@@ -4,7 +4,7 @@ use hexbot_core::{
 use serde_json::{Value, json};
 use std::{fs, future::Future, path::PathBuf, sync::Arc};
 
-mod support;
+use crate::support;
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()

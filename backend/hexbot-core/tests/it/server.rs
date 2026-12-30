@@ -1,5 +1,5 @@
 //! Exercise the actual HTTP/WebSocket router with the unchanged browser protocol.
-mod support;
+use crate::support;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use hexbot_core::{
@@ -1998,7 +1998,7 @@ async fn remote_index_and_secure_cookies_do_not_expose_local_token() {
     let mut socket = fixture.socket(&fixture.token).await;
     assert_eq!(
         request(&mut socket, "info-version", "hexbot.info", json!({})).await["result"]["hermes_version"],
-        serde_json::from_str::<Value>(include_str!("../src/pi_catalog.json")).unwrap()["version"]
+        serde_json::from_str::<Value>(include_str!("../../src/pi_catalog.json")).unwrap()["version"]
     );
     fixture.shutdown().await;
 }
@@ -2253,7 +2253,7 @@ fn configured_dev_origin_is_allowed() {
         .args([
             "--ignored",
             "--exact",
-            "configured_dev_origin_child",
+            "server::configured_dev_origin_child",
             "--nocapture",
         ])
         .env("HEXBOT_WEB_DEV_URL", "http://localhost:45678")
@@ -2545,8 +2545,7 @@ rl.on('line',line=>{{const c=JSON.parse(line);emit({{type:'response',id:c.id,com
     app.shutdown().await;
 }
 
-#[path = "fixtures/dpop.rs"]
-mod dpop_fixture;
+use crate::dpop_fixture;
 
 #[tokio::test]
 async fn bound_devices_require_proofs_on_every_token_entry_point() {
@@ -2691,9 +2690,7 @@ async fn bound_devices_require_proofs_on_every_token_entry_point() {
     }
 }
 
-#[path = "fixtures/connect_mock.rs"]
-#[allow(dead_code)]
-mod connect_mock;
+use crate::connect_mock;
 use hexbot_core::common;
 
 #[tokio::test]

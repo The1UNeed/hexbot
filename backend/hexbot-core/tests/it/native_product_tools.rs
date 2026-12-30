@@ -783,7 +783,7 @@ async fn session_search_stops_answering_from_a_legacy_store_it_can_no_longer_rea
 }
 
 /// Search tests share one process-wide index and read counter.
-static SEARCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SEARCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Seeds `count` messages over fifty sections of the bot, in one transaction.
 fn seed_history(home: &Path, count: usize) {
     let words = [
@@ -824,7 +824,7 @@ fn seed_history(home: &Path, count: usize) {
     tx.commit().unwrap();
 }
 /// One-off measurement, not a CI check. Run with
-/// `cargo test --release --locked --manifest-path backend/hexbot-core/Cargo.toml --test native_product_tools search_index_timing -- --ignored --nocapture`.
+/// `cargo test --release --locked --manifest-path backend/hexbot-core/Cargo.toml --test it native_product_tools::search_index_timing -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore]
 async fn search_index_timing() {

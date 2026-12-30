@@ -1,9 +1,9 @@
 //! Heartbeat: every 30 minutes each bot works through its HEARTBEAT.md on its
 //! own and posts in its chat only when something needs the user.
+use crate::support;
 use hexbot_core::{common, db, runtime_store, server::App};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc, time::Duration};
-mod support;
 
 /// How long a test waits for an event before it fails. Each heartbeat starts a
 /// Pi process, and test runs side by side can make that take many seconds.

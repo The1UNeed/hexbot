@@ -1,9 +1,9 @@
 //! The primary bot: created once, never deleted, and the only bot whose own
 //! sections can manage the others. Destructive changes always ask.
+use crate::support;
 use hexbot_core::{db, server::App};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc, time::Duration};
-mod support;
 
 /// A prompt that is a JSON `{tool, args}` calls that daemon tool; the reply is its result.
 const FAKE_PI: &str = r#"#!/usr/bin/env node

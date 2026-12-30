@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::{fs, future::Future, path::Path, sync::Arc};
 
-mod support;
+use crate::support;
 
 fn run<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -574,7 +574,8 @@ fn old_build_bot_journal_reopens_every_unrecorded_target() {
     // each with Runtime.retire_stored, then stopped before the catalog COMMIT.
     // Captured from actual 67e895d preparation, with only its generated chat
     // UUID normalized. Do not manufacture an old journal with today's writer.
-    let old = include_str!("fixtures/deletion/67e895d-bot-journal.json").replace("@chat@", &f.root);
+    let old =
+        include_str!("../fixtures/deletion/67e895d-bot-journal.json").replace("@chat@", &f.root);
     let decision: Value = serde_json::from_str(&old).unwrap();
     db::open(&h)
         .unwrap()

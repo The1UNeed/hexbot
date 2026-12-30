@@ -1,5 +1,4 @@
-#[path = "fixtures/dpop.rs"]
-mod fixture;
+use crate::dpop_fixture as fixture;
 use fixture::{claims, proof};
 use hexbot_core::dpop::{self, ProofRequest, Proofs, token_hash};
 use serde_json::json;
