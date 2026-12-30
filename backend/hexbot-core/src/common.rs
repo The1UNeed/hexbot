@@ -162,6 +162,29 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
+/// Write `bytes` atomically only when `path` is missing, not a regular file
+/// with the expected mode, or differs in content.
+pub fn atomic_write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_file()
+        && meta.len() == bytes.len() as u64
+        && {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o777 == 0o600
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        }
+        && fs::read(path).is_ok_and(|existing| existing == bytes)
+    {
+        return Ok(());
+    }
+    atomic_write(path, bytes)
+}
 pub fn read_config(home: &Path) -> Result<Value> {
     let path = home.join("config.yaml");
     match fs::read_to_string(path) {
@@ -242,6 +265,32 @@ mod config_cache_tests {
             read_config_cached(h).unwrap()["computers"]["vm"]["desktop"][0],
             "fox"
         );
+    }
+    #[test]
+    fn atomic_write_if_changed_skips_matching_file_and_replaces_symlinks_and_modes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asset.json");
+        atomic_write_if_changed(&path, b"same").unwrap();
+        let first_ino = fs::symlink_metadata(&path).unwrap().ino();
+        atomic_write_if_changed(&path, b"same").unwrap();
+        assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), first_ino);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write_if_changed(&path, b"same").unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_ne!(fs::symlink_metadata(&path).unwrap().ino(), first_ino);
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"same").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        atomic_write_if_changed(&path, b"same").unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+        atomic_write_if_changed(&path, b"next").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        assert_eq!(fs::read(&outside).unwrap(), b"same");
     }
 }
 // All daemon config mutations hold this lock from read through write. Never

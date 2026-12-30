@@ -37,13 +37,25 @@ test('packaged Pi replaces stale managed downloads with shipped tools before loa
     })
     assert.equal(result.stdout.trim(), 'pinned rg\npinned fd')
     assert.equal(await readFile(outside, 'utf8'), 'keep me')
+    // Steady-state launches skip spawning search-tools.mjs once both tools match.
+    const helper = join(root, 'pi/search-tools.mjs')
+    await writeFile(helper, 'throw new Error("search-tools must not run when binaries match")\n')
+    const steady = await promisify(execFile)('sh', [launcher, '--mode', 'rpc'], {
+      env: { ...process.env, PI_CODING_AGENT_DIR: agent }
+    })
+    assert.equal(steady.stdout.trim(), 'pinned rg\npinned fd')
     // Matching copies stay in place: the same inode, untouched.
     const before = await Promise.all(['rg', 'fd'].map(tool => stat(join(agent, 'bin', tool))))
     await prepareSearchTools(join(root, 'bin'), agent)
     const after = await Promise.all(['rg', 'fd'].map(tool => stat(join(agent, 'bin', tool))))
     assert.deepEqual(after.map(item => [item.ino, item.mtimeMs]), before.map(item => [item.ino, item.mtimeMs]))
+    // Tampering still falls back to search-tools.mjs through the launcher.
+    await cp(new URL('search-tools.mjs', import.meta.url), helper)
     await writeFile(join(agent, 'bin/rg'), 'tampered again')
-    await prepareSearchTools(join(root, 'bin'), agent)
+    const repaired = await promisify(execFile)('sh', [launcher, '--mode', 'rpc'], {
+      env: { ...process.env, PI_CODING_AGENT_DIR: agent }
+    })
+    assert.equal(repaired.stdout.trim(), 'pinned rg\npinned fd')
     assert.equal(await readFile(join(agent, 'bin/rg'), 'utf8'), 'pinned rg')
     assert.equal((await stat(join(agent, 'bin/rg'))).mode & 0o111, 0o111)
   } finally { await rm(root, { recursive: true, force: true }) }

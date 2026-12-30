@@ -19,6 +19,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { downloadTool, installTool } from '../../apps/desktop/src/main/backend/tools.ts'
+import { searchToolsShellGuard } from '../desktop/native-runtime.mjs'
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
@@ -60,7 +61,10 @@ export async function prepareDevRuntime(home, hexbot, pi, overrides = {}) {
   const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
   const launcher = resolve(home, 'runtime/hexbot-pi')
   await writeFile(launcher, '#!/bin/sh\nset -eu\n' +
-    `${quote(process.execPath)} ${quote(resolve(repositoryRoot, 'scripts/desktop/search-tools.mjs'))} ${quote(binDirectory)}\n` +
+    searchToolsShellGuard(
+      quote(binDirectory),
+      `${quote(process.execPath)} ${quote(resolve(repositoryRoot, 'scripts/desktop/search-tools.mjs'))} ${quote(binDirectory)}`
+    ) +
     `exec ${quote(pi)} "$@"\n`)
   await chmod(launcher, 0o755)
   // Saved passwords keep their key in the checkout, not one login keychain item per worktree.
