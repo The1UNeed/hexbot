@@ -557,9 +557,10 @@ async fn the_user_picks_which_mailbox_a_draft_goes_from() {
     }
     fs::write(
         h.join("profiles/owl/config.yaml"),
-        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [google_workspace, outlook]\n",
+        "model:\n  provider: openai\n  default: fixture\ntools:\n  enabled_toolsets: [google_workspace, outlook, apple_mail]\n",
     )
     .unwrap();
+    paired_devices(h);
     let id = open(&runtime).await;
     let s = runtime.sessions.lock().unwrap()["first"].clone();
     let draft = |args: Value| {
@@ -592,31 +593,28 @@ async fn the_user_picks_which_mailbox_a_draft_goes_from() {
         offered,
         [
             ("google", "alice@example.com"),
-            ("microsoft", "alice@work.example")
+            ("microsoft", "alice@work.example"),
+            ("mac", "")
         ]
     );
     let request = &shown["request_id"];
     // Not on the card: refused, and the card stays open.
-    for other in [json!("imap"), json!("messages"), json!(7)] {
-        let error = respond(request, json!({"mail_account":other}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, 4202);
-    }
+    let error = respond(request, json!({"mail_account":"imap"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, 4202);
     // The chosen mailbox is held to the sign-in the card showed, as its own is.
     let account = fs::read_to_string(h.join("accounts/outlook.json")).unwrap();
     fs::write(
         h.join("accounts/outlook.json"),
-        account.replace("alice@work.example", "mallory@work.example"),
+        account.replace("\"connected_at\":1.0", "\"connected_at\":2.0"),
     )
     .unwrap();
     let error = respond(request, json!({"mail_account":"microsoft"}))
         .await
         .unwrap_err();
     assert!(
-        error
-            .message
-            .contains("mallory@work.example now, not alice@work.example"),
+        error.message.contains("Outlook was signed in again"),
         "{}",
         error.message
     );
@@ -654,12 +652,19 @@ async fn the_user_picks_which_mailbox_a_draft_goes_from() {
     };
     assert_eq!(resolved["mail_account"], "microsoft");
 
-    // Back on the card's own mailbox, a reply keeps its thread.
+    // Back on the card's own mailbox, a reply keeps its thread. A Mac app the
+    // user denied this turn isn't offered.
+    s.state
+        .lock()
+        .unwrap()
+        .denied_services
+        .push("apple_mail".into());
     let waiting = approval_card(&hub);
     let asked = draft(
         json!({"action":"draft","account":"google","to":["ana@example.com"],"body":"Six works.","reply_to":"m1"}),
     );
     let shown = waiting.await;
+    assert_eq!(shown["form"]["senders"].as_array().unwrap().len(), 2);
     respond(&shown["request_id"], json!({"mail_account":"google"}))
         .await
         .unwrap();

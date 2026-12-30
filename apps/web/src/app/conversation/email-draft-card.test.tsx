@@ -64,6 +64,7 @@ describe('email draft card', () => {
 
     expect(screen.getByRole('group', { name: 'Email draft to ana@example.com' })).toBeVisible()
     expect(screen.getByText('alice@example.com')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Send from/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cc' }))
     fireEvent.change(screen.getByLabelText('Cc'), {
       target: { value: 'bo@example.org, Cy <cy@example.org>' }
@@ -140,11 +141,6 @@ describe('email draft card', () => {
       await waitFor(() => expect(approvalRespond).toHaveBeenCalled())
       expect(vi.mocked(approvalRespond).mock.calls[0]![3]).not.toHaveProperty('mail_account')
     })
-  })
-
-  it('shows no choice with one mailbox', () => {
-    render(<ApprovalCard approval={card} />)
-    expect(screen.queryByRole('button', { name: /^Send from/ })).toBeNull()
   })
 
   it('saves to Drafts without someone to send it to, but never sends without one', async () => {

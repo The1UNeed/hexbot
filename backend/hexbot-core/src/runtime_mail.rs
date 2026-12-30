@@ -199,17 +199,22 @@ fn sender(home: &Path, mailbox: &Mailbox) -> Result<Value> {
 }
 
 /// Everyone the user can send a draft from: `current`, and the bot's other
-/// mailboxes. One that can't be reached now is left out.
-fn senders(home: &Path, owner: &str, bot: &str, current: &Value) -> Result<Vec<Value>> {
-    Ok(connected(home, bot)?
+/// mailboxes. One that can't be reached now, that the user denied this turn,
+/// or whose sign-in can't be told apart from a later one is left out.
+fn senders(home: &Path, s: &Live, current: &Value) -> Result<Vec<Value>> {
+    Ok(connected(home, &s.bot)?
         .into_iter()
         .filter_map(|(account, ..)| {
             if current["service"] == account {
                 return Some(current.clone());
             }
-            pick(home, owner, bot, &json!({"account": account}))
+            if account == apple::ACCOUNT {
+                device_tool::check_service(s, mail_app().connector).ok()?;
+            }
+            pick(home, &s.owner, &s.bot, &json!({"account": account}))
                 .and_then(|mailbox| sender(home, &mailbox))
                 .ok()
+                .filter(|sender| !sender["grant"].is_null())
         })
         .collect())
 }
@@ -905,7 +910,7 @@ impl Runtime {
         }
         let from = sender(&self.home, &mailbox)?;
         let service_name = from["service_name"].as_str().unwrap_or("");
-        let senders = senders(&self.home, &s.owner, &s.bot, &from)?;
+        let senders = senders(&self.home, s, &from)?;
         let to = proposed.to.join(", ");
         let mut request = json!({
             "tool": NAME,
