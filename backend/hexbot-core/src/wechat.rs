@@ -1322,9 +1322,11 @@ impl WeChat {
             .await?;
         let live = required(&opened["section"], "live_session_id")?;
         let input = required(row, "input_id")?;
-        if crate::runtime_store::check_input_id(&self.home, input).is_err() {
+        let reserved = |error: &Error| error.message == "input_id is already reserved";
+        match crate::runtime_store::check_input_id(&self.home, input) {
             // Taken before the daemon stopped.
-            return Ok("sent");
+            Err(error) if reserved(&error) => return Ok("sent"),
+            fresh => fresh?,
         }
         let mut attached = vec![];
         for (file, name) in files {
@@ -1357,7 +1359,12 @@ impl WeChat {
                     let p = json!({"session_id":live,"id":id});
                     let _ = self.chat(account, "attachments.remove", p).await;
                 }
-                return Err(error);
+                // A link before this one was still sending it.
+                return if reserved(&error) {
+                    Ok("sent")
+                } else {
+                    Err(error)
+                };
             }
         }
         Ok("done")
@@ -1531,7 +1538,7 @@ impl WeChat {
     fn waiting(&self, bot: &str) -> Result<Vec<Value>> {
         rows(
             &db::open(&self.home)?,
-            "SELECT id,input_id,section_id,created_at FROM wechat_messages WHERE bot=? AND section_id IS NOT NULL AND status<>'done' ORDER BY id",
+            "SELECT id,input_id,section_id,status,payload,created_at FROM wechat_messages WHERE bot=? AND section_id IS NOT NULL AND status<>'done' ORDER BY id",
             &[&bot],
         )
     }
@@ -1583,10 +1590,29 @@ impl WeChat {
             let Some(answer) = crate::runtime_store::answer_to(&self.home, section, input)? else {
                 if row["created_at"].as_f64().unwrap_or(0.) < now() - TOO_OLD {
                     self.done(key)?;
+                } else if !working
+                    && row["status"] == "sent"
+                    && crate::runtime_store::check_input_id(&self.home, input).is_ok()
+                {
+                    // It waited for the bot when Pi went away.
+                    let words = typed(&json_field(&row["payload"]));
+                    let words: String = words.chars().take(60).collect();
+                    let which = if words.is_empty() {
+                        "A file".into()
+                    } else {
+                        format!("“{words}”")
+                    };
+                    self.enqueue(
+                        bot,
+                        &format!("{which} wasn't answered. Send it again."),
+                        Some(key),
+                    )?;
                 }
                 continue;
             };
-            if working && !answer.closed {
+            // Stopped, what waited behind it is still being handed back.
+            let stopped = ended.is_some_and(|end| end["interrupted"] == true);
+            if working && !answer.closed && !stopped {
                 continue;
             }
             let mut text = answer.text;

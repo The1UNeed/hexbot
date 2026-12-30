@@ -389,7 +389,7 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
     // Its row: the one Pi saved for it, or until then the one its sender saw.
     let sent: Option<i64> = conn.query_row(
         "SELECT COALESCE(
-           (SELECT p.projection_seq FROM native_prompt_intents i JOIN native_pi_journal p ON p.journal_id=i.consumed_by WHERE i.id=?2 AND i.session_id=?1),
+           (SELECT p.projection_seq FROM native_prompt_intents i JOIN native_pi_journal p ON p.journal_id=i.consumed_by WHERE i.id=?2 AND i.session_id=?1 AND p.active=1),
            (SELECT MAX(seq) FROM native_messages WHERE session_id=?1 AND json_extract(message_json,'$.input_id')=?2))",
         params![stored, input],
         |r| r.get(0),
