@@ -35,6 +35,7 @@ beforeEach(resetNoticesForTests)
 describe('what pops up while the app is open', () => {
   it('a reply in a bot chat that is not on screen, with its name and words as one plain line', () => {
     expect(noticeFor(reply({}), context)).toEqual({
+      bot: 'owl',
       title: 'Owl',
       kind: 'message',
       body: 'All done. More',
@@ -65,6 +66,7 @@ describe('what pops up while the app is open', () => {
       payload: { bot: 'owl', section_id: 's1', text: 'Your flight moved.' }
     }
     expect(noticeFor(heartbeat, context)).toEqual({
+      bot: 'owl',
       title: 'Owl',
       kind: 'message',
       body: 'Your flight moved.',
@@ -78,6 +80,7 @@ describe('what pops up while the app is open', () => {
       }
     })
     expect(noticeFor(said('message.bot'), context)).toEqual({
+      bot: 'owl',
       title: 'Owl in Plans',
       kind: 'message',
       id: 'room-3',
@@ -137,6 +140,7 @@ describe('what pops up while the app is open', () => {
     expect(noticeFor(second, at)).toBeNull()
     expect(noticeFor(waited(2), at)).toBeNull()
     expect(noticeFor(waited(3), at)).toEqual({
+      bot: 'owl',
       title: 'Owl in Plans',
       kind: 'ask',
       id: 'room-3',

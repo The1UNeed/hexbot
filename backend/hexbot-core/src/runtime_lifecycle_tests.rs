@@ -2003,14 +2003,14 @@ async fn tool_completion_and_the_next_plain_reply_each_keep_their_own_sound() {
             .unwrap();
         let payload = &reply.frame["params"]["payload"];
         assert_eq!(payload["notification"], expected);
-        let queued: String = conn
+        let queued: (String, String) = conn
             .query_row(
-                "SELECT notification FROM chat_pushes WHERE section_id='first' AND message_id=?",
+                "SELECT notification,text FROM chat_pushes WHERE section_id='first' AND message_id=?",
                 [payload["notice_id"].as_str().unwrap()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(queued, expected);
+        assert_eq!(queued, (expected.to_owned(), "Ready".to_owned()));
     }
     runtime.shutdown().await;
 }

@@ -13,6 +13,7 @@ import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
 import { gunzipSync } from 'fflate'
 import { Linking, Platform } from 'react-native'
+import { alerts } from './alerts'
 import {
   alreadyDelivered,
   forgetNotice,
@@ -28,8 +29,8 @@ import type { Rpc } from './types'
 /**
  * Lets the daemon wake this phone when a bot's heartbeat posts in its chat, or
  * a reply in a bot's chat is still unread a while after it finished.
- * The push goes through Hex Connect and carries no message text, only the
- * chat to open. Skipped without an EAS project, where Expo cannot issue a
+ * The push goes through Hex Connect, which reads only the chat to open. An
+ * iPhone also gets the bot's name and message, sealed for its key. Skipped without an EAS project, where Expo cannot issue a
  * token, and when the user says no.
  */
 /** The Android channel bot messages use; Connect names it in each push. Kept from check-ins. */
@@ -113,7 +114,7 @@ async function syncOtherDaemons(attempt = 0): Promise<void> {
 // Android fixes a channel's sound at creation. Create only selected channels.
 async function delivery(kind: SoundKind, id: number) {
   const channelId = soundId(kind, id)
-  const sound = id ? channelId + '.wav' : false
+  const sound = id ? channelId + '.wav' : (false as const)
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync(channelId, {
       name: `${soundGroups[kind]} · ${soundNames(kind)[id]}`,
@@ -167,8 +168,10 @@ export async function registerPush(rpc: Rpc, device = ''): Promise<void> {
     return
   if (Platform.OS === 'android')
     await Promise.all(soundKinds.map(kind => delivery(kind, sounds[kind])))
+  // Without a key, alerts say only that a bot wrote.
+  const key = await alerts?.publicKey().catch(() => undefined)
   try {
-    await rpc('hexbot.devices.set_push', { token, platform: Platform.OS, sounds })
+    await rpc('hexbot.devices.set_push', { token, platform: Platform.OS, sounds, ...(key && { key }) })
     registered = { device, token, at: Date.now(), sounds }
     synced.set(device, sounds)
   } catch (error) {
@@ -244,21 +247,19 @@ export async function presentNotice(notice: Notice, device: string | null): Prom
   if (key && alreadyDelivered(key)) return
   // Reserve the id before yielding to Expo. A replay can arrive while it schedules.
   if (key) rememberNotice(key)
+  const { bot, title, body } = notice
+  const conversation = notice.section ?? notice.room
+  const data = {
+    ...(notice.section && { section: notice.section }),
+    ...(notice.room && { room: notice.room }),
+    ...(device && { device }),
+    local: true
+  }
   try {
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        sound,
-        title: notice.title,
-        body: notice.body,
-        data: {
-          ...(notice.section && { section: notice.section }),
-          ...(notice.room && { room: notice.room }),
-          ...(device && { device }),
-          local: true
-        }
-      },
-      trigger
-    })
+    if (alerts && bot && device && conversation)
+      await alerts.present({ bot, title, body, sound: sound || null, conversation, device, data })
+    else
+      await Notifications.scheduleNotificationAsync({ content: { sound, title, body, data }, trigger })
   } catch (error) {
     // If scheduling failed, the daemon's delayed push can still show.
     if (key) forgetNotice(key)

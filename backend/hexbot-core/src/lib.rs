@@ -43,6 +43,7 @@ pub mod pi;
 pub mod plugins;
 pub mod provider_acp;
 pub mod providers;
+mod push_seal;
 pub mod reactions;
 pub mod resume;
 pub mod rooms;

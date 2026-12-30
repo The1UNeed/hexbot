@@ -212,6 +212,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("bot_incidents", "category", "TEXT"),
     ("bot_incidents", "model", "TEXT"),
     ("sections", "unread_count", "INTEGER NOT NULL DEFAULT 0"),
+    // The phone's public key its alerts are sealed for (push_seal.rs), and the
+    // words of the message an alert is about, until it is sent.
+    ("devices", "push_key", "TEXT"),
+    ("chat_pushes", "text", "TEXT"),
 ];
 
 /// Open the explicitly selected database without running schema migrations.

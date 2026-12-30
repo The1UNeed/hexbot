@@ -435,8 +435,14 @@ the same on both apps.
   The default sounds are Velvet for messages, Daybreak for completed tasks,
   Look up for questions and approvals, and Dusk for errors. Previewing a
   sound leaves the saved choice alone until Save.
-- **Phone notifications.** An open phone shows live alerts. Hex Connect
-  carries an opaque id and the phone's sound choice, never message text.
+- **Phone notifications.** An open phone shows live alerts. On iPhone each
+  bot's alerts look like a person's in a messaging app: its name, its face,
+  its words, and one stack for each chat or room, open or closed. Hex
+  Connect carries an opaque id, the phone's sound choice and the bot's name
+  and message sealed for that phone (`push_seal.rs`), never text it can
+  read. The key stays on the phone, and every sealed alert is one size. A
+  phone that cannot open one, and Android while the app is closed, says only
+  that a bot has a message.
   The daemon gives unread replies, heartbeat messages, job results and
   room messages four seconds to be read, and questions and approvals
   30 seconds to be answered. Each chat and room reply has its own pending
