@@ -1,18 +1,24 @@
+import { ChevronDown } from 'lucide-react'
 import { type KeyboardEvent, useId, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
 import { ConnectorIcon } from '../../components/ui/connector-icon'
+import { Menu, MenuCheckIcon } from '../../components/ui/menu'
 import { splitAddresses } from '../../lib/addresses'
 import { approvalRespond } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import {
   draftAnswerError,
   draftIcon,
+  draftSender,
   forgetUnsentDraft,
   messageTitle,
+  NEW_THREAD,
+  senderLabel,
+  senderName,
   unsentDrafts as unsent
 } from '../../lib/draft-card'
-import type { ApprovalRequest, EmailDraft, EmailDraftForm } from '../../lib/types'
+import type { ApprovalRequest, EmailDraft, EmailDraftForm, MailService } from '../../lib/types'
 import { transcriptActions } from '../../stores/transcripts'
 
 import { CardStatus } from './connect-card'
@@ -24,6 +30,9 @@ import { CardStatus } from './connect-card'
  * refusal shows here and keeps the edits. Enter never sends: only Send, or
  * Cmd or Ctrl+Enter. Discard tells the bot nothing went out, and the user
  * can ask it for another draft in the chat.
+ *
+ * With several mailboxes on, the sender's address opens a menu to send from
+ * another one.
  *
  * Messages on a Mac uses the same card for a message: who it goes to is the
  * conversation the bot chose, which the card shows but can't change, with
@@ -51,6 +60,7 @@ export function EmailDraftCard({
   const [copies, setCopies] = useState(Boolean(cc || bcc))
   const [subject, setSubject] = useState(kept.subject ?? form.subject)
   const [body, setBody] = useState(kept.body ?? form.body)
+  const [account, setAccount] = useState(kept.account ?? form.service)
   const [busy, setBusy] = useState<'deny' | 'save' | 'send' | null>(null)
   const [error, setError] = useState<null | string>(null)
   const id = useId()
@@ -66,6 +76,14 @@ export function EmailDraftCard({
   }
 
   const message = form.service === 'messages'
+  const sender = draftSender(form, account)
+  const moved = sender.service !== form.service
+
+  const chooseSender = (service: MailService) => {
+    unsent.set(approval.requestId, { ...unsent.get(approval.requestId), account: service })
+    setAccount(service)
+    setError(null)
+  }
 
   const nobody = message
     ? !body.trim()
@@ -80,7 +98,12 @@ export function EmailDraftCard({
         await approvalRespond(approval.sessionId, approval.requestId, 'deny')
         transcriptActions().resolveApproval(approval.sessionId, approval.requestId, 'deny')
       } else {
-        const answer = { draft, mail_action: action }
+        const answer = {
+          draft,
+          mail_action: action,
+          ...(moved && { mail_account: sender.service })
+        }
+
         // Answers once Gmail or Outlook took it, or with why they wouldn't.
         await approvalRespond(approval.sessionId, approval.requestId, 'once', answer)
         transcriptActions().resolveApproval(approval.sessionId, approval.requestId, 'once', answer)
@@ -89,13 +112,19 @@ export function EmailDraftCard({
       forgetUnsentDraft(approval.requestId)
     } catch (failure) {
       const text = failure instanceof Error ? failure.message : ''
-      setError(draftAnswerError(text, action, form.service_name))
+      setError(draftAnswerError(text, action, sender.service_name))
     } finally {
       setBusy(null)
     }
   }
 
   const shortcut = (event: KeyboardEvent) => {
+    // React also passes on keys from the sender menu, which is drawn outside
+    // the card: one there picks a mailbox and must not send from the old one.
+    if (!event.currentTarget.contains(event.target as Node)) {
+      return
+    }
+
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault()
 
@@ -110,7 +139,10 @@ export function EmailDraftCard({
   const went = approval.outcome?.draft ?? draft
 
   const icon = (
-    <ConnectorIcon className="size-5" icon={draftIcon(form.service)} />
+    <ConnectorIcon
+      className="size-5"
+      icon={draftIcon((decided && approval.outcome?.mail_account) || sender.service)}
+    />
   )
 
   // Answered: one line for what happened, then the email as it went.
@@ -204,11 +236,50 @@ export function EmailDraftCard({
           {error}
         </p>
       ) : null}
+      {moved && form.reply_to ? (
+        <p className="px-3.5 pb-1 text-[length:var(--text-secondary)] text-muted" role="status">
+          {NEW_THREAD}
+        </p>
+      ) : null}
       <div className="flex items-center gap-2 px-3.5 pt-1 pb-3">
-        {icon}
-        <span className="min-w-0 flex-1 truncate text-[length:var(--text-secondary)] text-muted">
-          {form.from || form.service_name}
-        </span>
+        {form.senders && form.senders.length > 1 ? (
+          <div className="flex min-w-0 flex-1">
+            <Menu
+              items={form.senders.map(option => ({
+                label: (
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <ConnectorIcon className="size-5" icon={draftIcon(option.service)} />
+                    <span className="min-w-0 flex-1 truncate">{senderLabel(option)}</span>
+                    {option.from ? <span className="text-muted">{option.service_name}</span> : null}
+                    {option.service === sender.service ? (
+                      <MenuCheckIcon aria-label="Chosen" size={14} />
+                    ) : null}
+                  </span>
+                ),
+                onSelect: () => chooseSender(option.service)
+              }))}
+              trigger={
+                <button
+                  aria-label={`Send from ${senderName(sender)}`}
+                  className="hex-focus flex min-w-0 items-center gap-2 rounded text-[length:var(--text-secondary)] text-muted hover:text-foreground disabled:opacity-50"
+                  disabled={busy !== null}
+                  type="button"
+                >
+                  {icon}
+                  <span className="min-w-0 truncate">{senderLabel(sender)}</span>
+                  <ChevronDown aria-hidden className="shrink-0" size={14} />
+                </button>
+              }
+            />
+          </div>
+        ) : (
+          <>
+            {icon}
+            <span className="min-w-0 flex-1 truncate text-[length:var(--text-secondary)] text-muted">
+              {senderLabel(form)}
+            </span>
+          </>
+        )}
         <Button
           busy={busy === 'deny'}
           disabled={busy !== null}
