@@ -27,10 +27,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::Notify, task::AbortHandle};
@@ -108,8 +105,6 @@ struct Wake {
     inbox: Notify,
     outbox: Notify,
     typing: Notify,
-    /// WeChat isn't taking what the bot says.
-    stuck: AtomicBool,
 }
 
 /// A QR code being scanned.
@@ -144,6 +139,8 @@ pub struct WeChat {
     logins: Mutex<HashMap<String, Login>>,
     /// The cards each bot's WeChat was told of, while they wait.
     asked: Mutex<HashMap<String, Vec<String>>>,
+    /// The question last delivered to each bot's WeChat (`question_key`).
+    shown: Mutex<HashMap<String, String>>,
     events_task: Mutex<Option<AbortHandle>>,
     /// Held while a connection is saved and started, and while one is dropped.
     lifecycle: Mutex<()>,
@@ -393,6 +390,11 @@ fn question_text(card: &Value) -> Option<String> {
     }
     Some(text)
 }
+/// Which question a card asks now.
+fn question_key(card: &Value) -> Option<String> {
+    let question = open_question(card)?;
+    Some(json!([card["request_id"], question["qid"]]).to_string())
+}
 /// The first question on a card with no answer yet.
 fn open_question(card: &Value) -> Option<&Value> {
     match card["questions"].as_array() {
@@ -512,6 +514,7 @@ impl WeChat {
             links: Mutex::default(),
             logins: Mutex::default(),
             asked: Mutex::default(),
+            shown: Mutex::default(),
             events_task: Mutex::default(),
             lifecycle: Mutex::default(),
         })
@@ -1087,6 +1090,7 @@ impl WeChat {
             link.task.abort();
         }
         self.asked.lock().unwrap().remove(bot);
+        self.shown.lock().unwrap().remove(bot);
         drop_saved(&self.home, bot)
     }
 
@@ -1161,7 +1165,7 @@ impl WeChat {
                 )
                 .await;
             let trouble = match updates {
-                Ok(updates) => match self.keep(account, &updates, wake.stuck.load(Relaxed)) {
+                Ok(updates) => match self.keep(account, &updates) {
                     Ok(kept) => {
                         failures = 0;
                         self.set_status(bot, "online", None);
@@ -1196,10 +1200,11 @@ impl WeChat {
     }
 
     /// Save what arrived together with where WeChat was read to, so nothing is
-    /// lost or taken twice. Whether anything new came for the bot. `blind`: it
-    /// was written without seeing the bot's last words.
-    fn keep(&self, account: &Account, updates: &Value, blind: bool) -> Result<bool> {
+    /// lost or taken twice. Whether anything new came for the bot.
+    fn keep(&self, account: &Account, updates: &Value) -> Result<bool> {
         let bot = &account.bot;
+        // It can answer only a question that had arrived when it was written.
+        let shown = self.shown.lock().unwrap().get(bot).cloned();
         let mut kept = false;
         let mut conn = db::open(&self.home)?;
         let tx = conn.transaction()?;
@@ -1217,7 +1222,7 @@ impl WeChat {
                 _ => format!("{}:{}", message["seq"], message["create_time_ms"]),
             };
             let mut payload = message.clone();
-            payload["blind"] = json!(blind);
+            payload["question"] = json!(shown);
             kept |= tx.execute(
                 "INSERT OR IGNORE INTO wechat_messages(bot,message_id,input_id,payload,created_at) VALUES (?,?,?,?,?)",
                 params![bot, id, input_id(bot, &id), payload.to_string(), now()],
@@ -1325,7 +1330,11 @@ impl WeChat {
                 );
                 return Ok("done");
             }
-            if message["blind"] != true && self.answer_question(account, &typed(&message)).await? {
+            if let Some(question) = message["question"].as_str()
+                && self
+                    .answer_question(account, question, &typed(&message))
+                    .await?
+            {
                 return Ok("done");
             }
         }
@@ -1411,10 +1420,9 @@ impl WeChat {
             .unwrap_or_else(|| Err(Error::new(5201, "daemon is shutting down")))
     }
 
-    /// A message answers the question WeChat was asked, while it waits.
-    async fn answer_question(&self, account: &Account, text: &str) -> Result<bool> {
-        let asked = self.asked.lock().unwrap().get(&account.bot).cloned();
-        let asked = asked.unwrap_or_default();
+    /// A message answers the question (`question_key`) it was written after,
+    /// while that waits.
+    async fn answer_question(&self, account: &Account, key: &str, text: &str) -> Result<bool> {
         let section: Option<String> = db::open(&self.home)?
             .query_row(
                 "SELECT section_id FROM wechat_messages WHERE bot=? AND section_id IS NOT NULL ORDER BY id DESC LIMIT 1",
@@ -1429,7 +1437,7 @@ impl WeChat {
         };
         let Some(mut card) = waiting
             .into_iter()
-            .find(|q| asked.iter().any(|id| q["request_id"] == *id))
+            .find(|card| question_key(card).as_deref() == Some(key))
         else {
             return Ok(false);
         };
@@ -1454,10 +1462,7 @@ impl WeChat {
                 card["answers"] = json!({});
             }
             card["answers"][qid] = json!(answer);
-            if let Some(next) = question_text(&card) {
-                self.say(account, &next);
-                return Ok(true);
-            }
+            self.ask_next(&account.bot, &card)?;
         }
         Ok(true)
     }
@@ -1632,14 +1637,17 @@ impl WeChat {
             }
             asked.push(request.to_owned());
         }
-        let text = if kind == "approval.request" {
+        if kind == "approval.request" {
             let title = crate::dreaming::heartbeat::card_words(kind, card);
-            Some(format!("{title}\n\nApprove or deny it in Hexbot."))
-        } else {
-            question_text(card)
-        };
-        match text {
-            Some(text) => self.enqueue(bot, &text, None),
+            let text = format!("{title}\n\nApprove or deny it in Hexbot.");
+            return self.enqueue(bot, &text, None, None);
+        }
+        self.ask_next(bot, card)
+    }
+    /// Ask a card's first question that has no answer yet.
+    fn ask_next(&self, bot: &str, card: &Value) -> Result<()> {
+        match question_text(card) {
+            Some(text) => self.enqueue(bot, &text, None, question_key(card)),
             None => Ok(()),
         }
     }
@@ -1677,19 +1685,21 @@ impl WeChat {
                         format!("“{words}”")
                     };
                     let text = format!("{which} wasn't answered. Send it again.");
-                    self.enqueue(bot, &text, Some(key))?;
+                    self.enqueue(bot, &text, Some(key), None)?;
                 }
                 continue;
             };
             // Stopped, what waited behind it is still being handed back.
             let stopped = ended.is_some_and(|end| end["interrupted"] == true);
-            // The next run may have started by now, or ended too.
+            // The next run may have started by now, or ended too. A run that
+            // tries again has another turn than its message.
             let turn = ended
                 .map(|end| &end["turn_id"])
-                .filter(|turn| turn.is_string() && answer.turn.is_string());
+                .filter(|turn| turn.is_string());
             let over = turn == Some(&answer.turn) && answer.closed.as_ref() != turn;
             let open = answer.closed.is_none() || over;
-            if open && !over && (turn.is_some() || working && !stopped) {
+            let earlier = turn.is_some_and(|turn| turn.as_str() == answer.before.as_deref());
+            if open && !over && (earlier || working && !stopped) {
                 continue;
             }
             let mut text = answer.text;
@@ -1713,7 +1723,7 @@ impl WeChat {
             if text.trim().is_empty() {
                 self.done(key)?;
             } else {
-                self.enqueue(bot, &text, Some(key))?;
+                self.enqueue(bot, &text, Some(key), None)?;
             }
         }
         Ok(())
@@ -1727,13 +1737,20 @@ impl WeChat {
     }
 
     fn say(&self, account: &Account, text: &str) {
-        if let Err(error) = self.enqueue(&account.bot, text, None) {
+        if let Err(error) = self.enqueue(&account.bot, text, None, None) {
             eprintln!("WeChat: {} can't answer: {}", account.bot, error.message);
         }
     }
 
     /// Queue a message for WeChat. `answers`: the message it settles, once.
-    fn enqueue(&self, bot: &str, text: &str, answers: Option<i64>) -> Result<()> {
+    /// `question`: the one it asks.
+    fn enqueue(
+        &self,
+        bot: &str,
+        text: &str,
+        answers: Option<i64>,
+        question: Option<String>,
+    ) -> Result<()> {
         let mut conn = db::open(&self.home)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(key) = answers
@@ -1746,8 +1763,8 @@ impl WeChat {
         }
         for part in outbound(text) {
             tx.execute(
-                "INSERT INTO wechat_outbox(bot,client_id,text,created_at) SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM wechat_bots WHERE bot=?1)",
-                params![bot, format!("hexbot-{}", id()), part, now()],
+                "INSERT INTO wechat_outbox(bot,client_id,text,created_at,question) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM wechat_bots WHERE bot=?1)",
+                params![bot, format!("hexbot-{}", id()), part, now(), question],
             )?;
         }
         tx.commit()?;
@@ -1762,9 +1779,7 @@ impl WeChat {
     async fn deliver(&self, account: &Account, wake: &Wake) {
         let mut refused = Value::Null;
         loop {
-            let sent = self.send_next(account, &mut refused).await;
-            wake.stuck.store(sent.is_err(), Relaxed);
-            match sent {
+            match self.send_next(account, &mut refused).await {
                 Ok(true) => {}
                 Ok(false) => wake.outbox.notified().await,
                 Err(trouble) => {
@@ -1799,7 +1814,7 @@ impl WeChat {
                 )?;
                 rows(
                     &conn,
-                    "SELECT o.id,o.client_id,o.text,b.context_token FROM wechat_outbox o JOIN wechat_bots b ON b.bot=o.bot WHERE o.bot=? ORDER BY o.id LIMIT 1",
+                    "SELECT o.id,o.client_id,o.text,o.question,b.context_token FROM wechat_outbox o JOIN wechat_bots b ON b.bot=o.bot WHERE o.bot=? ORDER BY o.id LIMIT 1",
                     &[&account.bot],
                 )
             })
@@ -1825,7 +1840,12 @@ impl WeChat {
             )
             .await;
         match sent {
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some(question) = row["question"].as_str() {
+                    let mut shown = self.shown.lock().unwrap();
+                    shown.insert(account.bot.clone(), question.to_owned());
+                }
+            }
             Err(Trouble::Refused(_))
                 if refused[0] == row["id"] && refused[1] != row["context_token"] => {}
             Err(trouble) => {

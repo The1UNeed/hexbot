@@ -382,6 +382,8 @@ pub(crate) struct Answer {
     pub extras: bool,
     /// The run that said it, or that the message came in.
     pub turn: Value,
+    /// The run before that one, or the same when the message joined it.
+    pub before: Option<String>,
     /// The run of the message that followed, if one did: nothing more is said
     /// to this one.
     pub closed: Option<Value>,
@@ -401,6 +403,13 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
     let Some(sent) = sent else {
         return Ok(None);
     };
+    let before = conn
+        .query_row(
+            "SELECT json_extract(message_json,'$.turn_id') AS turn FROM native_messages WHERE session_id=?1 AND seq<?2 AND turn IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            params![stored, sent],
+            |r| r.get(0),
+        )
+        .optional()?;
     let mut stmt = conn.prepare(
         "SELECT m.message_json FROM native_messages m LEFT JOIN native_pi_journal p ON p.session_id=m.session_id AND p.projection_seq=m.seq
          WHERE m.session_id=?1 AND (p.active IS NULL OR p.active=1) AND m.seq>=?2 ORDER BY m.seq",
@@ -413,6 +422,7 @@ pub(crate) fn answer_to(home: &Path, stored: &str, input: &str) -> Result<Option
         let Some(answer) = answer.as_mut() else {
             answer = Some(Answer {
                 turn: row["turn_id"].clone(),
+                before: before.clone(),
                 ..Default::default()
             });
             continue;

@@ -378,6 +378,7 @@ fn team_shape(connection: &Connection) -> Vec<(String, Vec<Column>)> {
             text("bot", true),
             text("client_id", true),
             text("text", true),
+            text("question", false),
             real("created_at", true),
         ],
     ));

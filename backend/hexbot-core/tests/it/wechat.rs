@@ -177,7 +177,7 @@ emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content
 if(c.message.endsWith('ask'))card('CLARIFY','q1','input',{questions:[{qid:'color',question:'Color?',choices:['red','blue']},{qid:'shape',question:'Shape?'}]});
 else if(c.message.endsWith('both')){card('CLARIFY','q2','input',{question:'Size?'});card('APPROVAL','a2','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);card('CLARIFY','q3','input',{question:'Name?'});}
 else if(c.message.endsWith('approval'))card('APPROVAL','a1','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);
-else if(c.message.endsWith('fail')){said('Let me check.');failed();end();}
+else if(c.message.endsWith('fail')){said('Let me check.');failed();emit({type:'agent_end',willRetry:true});emit({type:'agent_start'});failed();end();}
 else if(c.message.endsWith('wait')){}
 else complete('Reply: '+c.message+(c.images?.length?' with '+c.images.length+' picture':''));
 });
@@ -333,6 +333,22 @@ impl World {
             )]),
             &format!("c{id}"),
         );
+    }
+    /// A question arrives once WeChat's answer to it is in.
+    async fn hears_question(&mut self) -> String {
+        let question = self.hears().await;
+        within("its delivery", async {
+            loop {
+                let conn = db::open(self.home.path()).unwrap();
+                let sql = "SELECT COUNT(*) FROM wechat_outbox WHERE question IS NOT NULL";
+                if conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap() == 0 {
+                    return Some(());
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        question
     }
     async fn hears(&mut self) -> String {
         let sent = within("a message in WeChat", self.sent.recv()).await;
@@ -546,10 +562,10 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
     let mut w = World::new().await;
     w.connect("owl", "wx-1").await;
     w.say(1, "ask");
-    assert_eq!(w.hears().await, "Color?\n1. red\n2. blue");
+    assert_eq!(w.hears_question().await, "Color?\n1. red\n2. blue");
     assert_eq!(within("typing", w.typing.recv()).await, 1);
     w.say(2, "2");
-    assert_eq!(w.hears().await, "Shape?");
+    assert_eq!(w.hears_question().await, "Shape?");
     w.say(3, "round");
     let answers = w.hears().await;
     assert!(answers.starts_with("Heard: "), "{answers}");
@@ -589,9 +605,17 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
     w.say(7, "both");
     assert_eq!(w.hears().await, "Size?");
     assert!(w.hears().await.ends_with("deny it in Hexbot."));
-    w.say(8, "large");
-    assert_eq!(w.hears().await, "Name?");
-    w.say(9, "Bo");
+    // What follows an answer at once was written before the next question.
+    let text = |t: &str| json!([{"type":1,"text_item":{"text":t}}]);
+    w.deliver(
+        json!([
+            message(8, "me", text("large")),
+            message(9, "me", text("a queue"))
+        ]),
+        "c9",
+    );
+    assert_eq!(w.hears_question().await, "Name?");
+    w.say(10, "Bo");
     assert_eq!(w.hears().await, "Heard: Bo");
 }
 

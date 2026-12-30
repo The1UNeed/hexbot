@@ -164,7 +164,7 @@ CREATE TABLE IF NOT EXISTS wechat_messages(
 -- What waits to go to WeChat, in order.
 CREATE TABLE IF NOT EXISTS wechat_outbox(
  id INTEGER PRIMARY KEY, bot TEXT NOT NULL, client_id TEXT NOT NULL, text TEXT NOT NULL,
- created_at REAL NOT NULL);
+ question TEXT, created_at REAL NOT NULL);
 -- Persistent Auto-mode approval rules (approval_rules.rs): rules the user
 -- saves via Always allow on a card or manages in Settings, Approvals.
 CREATE TABLE IF NOT EXISTS approval_rules(
