@@ -9,8 +9,10 @@ import UserNotifications
 /// the notification extension for the daemon's pushes while it is closed, so
 /// both compile this file (`plugins/notification-extension.cjs`).
 enum BotAlert {
-  /// Shared by the app and its extension: the faces, and the keychain item.
-  static let group = "group.app.hexbot.mobile"
+  /// The extension's own keychain group, which the app writes to as well: the
+  /// key and the faces. The team's prefix comes from Info.plist.
+  private static let group = (Bundle.main.infoDictionary?["AppIdentifierPrefix"] as? String ?? "")
+    + "app.hexbot.mobile.alerts"
 
   // MARK: Words
 
@@ -43,58 +45,76 @@ enum BotAlert {
     return try JSONDecoder().decode(Words.self, from: ChaChaPoly.open(box, using: secret))
   }
 
+  // MARK: Keychain
+
+  private static func item(_ service: String, _ account: String? = nil) -> [CFString: Any] {
+    var item: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccessGroup: group
+    ]
+    item[kSecAttrAccount] = account
+    return item
+  }
+
+  private static func read(_ item: [CFString: Any]) throws -> Data? {
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = found as? Data else { throw Failure.keychain(status) }
+    return data
+  }
+
+  /// Never leaves this phone. Readable while the phone is locked, when most
+  /// alerts arrive, but not before its first unlock.
+  private static func add(_ data: Data, as item: [CFString: Any]) throws {
+    let status = SecItemAdd(item.merging([
+      kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    ]) { $1 } as CFDictionary, nil)
+    guard status == errSecSuccess else { throw Failure.keychain(status) }
+  }
+
+  private static func delete(_ item: [CFString: Any]) throws {
+    let status = SecItemDelete(item as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain(status) }
+  }
+
   // MARK: Key
 
-  private static let item: [CFString: Any] = [
-    kSecClass: kSecClassGenericPassword,
-    kSecAttrService: "app.hexbot.alerts",
-    kSecAttrAccount: "key",
-    kSecAttrAccessGroup: group
-  ]
+  private static let keyItem = item("app.hexbot.alerts", "key")
 
   /// This phone's key, or nil before the app made one.
   static func savedKey() throws -> Curve25519.KeyAgreement.PrivateKey? {
-    var query = item
-    query[kSecReturnData] = true
-    var found: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &found)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = found as? Data else { throw Failure.keychain(status) }
-    return try .init(rawRepresentation: data)
+    try read(keyItem).map { try .init(rawRepresentation: $0) }
   }
 
-  /// Made once, never leaves this phone. Readable while the phone is locked,
-  /// when most alerts arrive, but not before its first unlock.
   static func key() throws -> Curve25519.KeyAgreement.PrivateKey {
     if let saved = try savedKey() { return saved }
     let made = Curve25519.KeyAgreement.PrivateKey()
-    var query = item
-    query[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    query[kSecValueData] = made.rawRepresentation
-    let status = SecItemAdd(query as CFDictionary, nil)
-    guard status == errSecSuccess else { throw Failure.keychain(status) }
+    try add(made.rawRepresentation, as: keyItem)
     return made
   }
 
   // MARK: Faces
 
-  /// Where a daemon's faces are. Two daemons can each have a bot of the same
-  /// name; `device` is this phone's id on the daemon.
-  static func faces(_ device: String) -> URL? {
-    guard plain(device) else { return nil }
-    return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
-      .appendingPathComponent("faces/\(device)", isDirectory: true)
+  /// Two daemons can each have a bot of the same name; `device` is this
+  /// phone's id on the daemon.
+  private static func faceItem(_ device: String, _ bot: String? = nil) -> [CFString: Any] {
+    item("app.hexbot.alerts.faces.\(device)", bot)
   }
 
-  static func face(_ bot: String, _ device: String) -> URL? {
-    guard plain(bot) else { return nil }
-    return faces(device)?.appendingPathComponent("\(bot).png")
+  static func saveFace(_ image: Data, of bot: String, on device: String) throws {
+    try delete(faceItem(device, bot))
+    try add(image, as: faceItem(device, bot))
   }
 
-  /// A handle or an id, never a path.
-  private static func plain(_ name: String) -> Bool {
-    !name.isEmpty && name.unicodeScalars.allSatisfy {
-      ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_"
+  /// Drops the faces of a daemon's bots that are not in `bots`.
+  static func keepFaces(of bots: [String], on device: String) throws {
+    var found: CFTypeRef?
+    let all = faceItem(device).merging([kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]) { $1 }
+    let status = SecItemCopyMatching(all as CFDictionary, &found)
+    if status == errSecItemNotFound { return }
+    guard status == errSecSuccess, let faces = found as? [[CFString: Any]] else { throw Failure.keychain(status) }
+    for case let bot as String in faces.map({ $0[kSecAttrAccount] }) where !bots.contains(bot) {
+      try delete(faceItem(device, bot))
     }
   }
 
@@ -110,7 +130,7 @@ enum BotAlert {
     content.body = words.body
     content.threadIdentifier = thread
 
-    let image = face(words.bot, device).flatMap { try? Data(contentsOf: $0) }.map(INImage.init(imageData:))
+    let image = (try? read(faceItem(device, words.bot))).map(INImage.init(imageData:))
     let sender = INPerson(
       personHandle: INPersonHandle(value: "\(device):\(words.bot)", type: .unknown),
       nameComponents: nil, displayName: words.title, image: image,

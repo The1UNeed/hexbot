@@ -26,8 +26,7 @@ public final class HexbotAlertsModule: Module {
 
     /// Keeps `image` (base64) as the bot's face, small enough for the extension's memory.
     AsyncFunction("saveFace") { (device: String, bot: String, image: String) throws in
-      guard let folder = BotAlert.faces(device), let file = BotAlert.face(bot, device),
-        let data = Data(base64Encoded: image),
+      guard let data = Data(base64Encoded: image),
         let source = CGImageSourceCreateWithData(data as CFData, nil),
         let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
           kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -40,23 +39,12 @@ public final class HexbotAlertsModule: Module {
       else { throw FaceException() }
       CGImageDestinationAddImage(target, small, nil)
       guard CGImageDestinationFinalize(target) else { throw FaceException() }
-      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      // The extension reads it while the phone is locked.
-      try (png as Data).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      try BotAlert.saveFace(png as Data, of: bot, on: device)
     }
 
     /// Drops the faces of a daemon's bots that are not in `bots`.
     AsyncFunction("keepFaces") { (device: String, bots: [String]) throws in
-      guard let folder = BotAlert.faces(device) else { return }
-      if bots.isEmpty {
-        try? FileManager.default.removeItem(at: folder)
-        return
-      }
-      let kept = Set(bots)
-      for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-      where !kept.contains(file.deletingPathExtension().lastPathComponent) {
-        try FileManager.default.removeItem(at: file)
-      }
+      try BotAlert.keepFaces(of: bots, on: device)
     }
 
     /// Shows an alert now, while the app is open.
