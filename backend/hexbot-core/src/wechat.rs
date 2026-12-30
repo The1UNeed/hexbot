@@ -506,11 +506,14 @@ impl WeChat {
         {
             old.abort();
         }
-        for row in rows(
-            &db::open(&self.home)?,
-            "SELECT bot FROM wechat_bots ORDER BY bot",
-            &[],
-        )? {
+        let conn = db::open(&self.home)?;
+        // The chat forgets what still waited for the bot when the daemon
+        // stopped, so it is handed over again. `take` knows what was not.
+        conn.execute(
+            "UPDATE wechat_messages SET status='new' WHERE status='sent'",
+            [],
+        )?;
+        for row in rows(&conn, "SELECT bot FROM wechat_bots ORDER BY bot", &[])? {
             let bot = required(&row, "bot")?;
             match self.account(bot)? {
                 Some(account) => self.link(account),
@@ -916,15 +919,16 @@ impl WeChat {
                 "binded_redirect" => {
                     // WeChat knows a token saved here: another bot's, or this
                     // bot's own still works.
-                    let others = self.others(bot).map_err(|e| e.message)?;
+                    let others = self.others(owner, bot).map_err(|e| e.message)?;
                     return match self.account(bot).map_err(|e| e.message)? {
-                        Some(account) if others.is_empty() => {
+                        Some(_) if !others.is_empty() => Err("This WeChat may be connected to another bot. Disconnect this one, then scan again.".into()),
+                        Some(account) => {
                             self.set_status(bot, "connecting", None);
                             self.link(account);
                             self.logged_in(bot, id);
                             Ok(())
                         }
-                        _ => Err(taken(&others)),
+                        None => Err(taken(&others)),
                     };
                 }
                 "confirmed" => {
@@ -950,12 +954,12 @@ impl WeChat {
         self.changed(bot);
     }
 
-    /// The names of the other bots in WeChat.
-    fn others(&self, bot: &str) -> Result<Vec<Value>> {
+    /// The other bots in WeChat, with the names of the owner's own.
+    fn others(&self, owner: &str, bot: &str) -> Result<Vec<Value>> {
         rows(
             &db::open(&self.home)?,
-            "SELECT COALESCE(NULLIF(b.display_name,''),b.name) AS name FROM wechat_bots w JOIN bots b ON b.name=w.bot WHERE w.bot<>?",
-            &[&bot],
+            "SELECT CASE b.owner_id WHEN ? THEN COALESCE(NULLIF(b.display_name,''),b.name) END AS name FROM wechat_bots w JOIN bots b ON b.name=w.bot WHERE w.bot<>?",
+            &[&owner, &bot],
         )
     }
 
@@ -1259,7 +1263,7 @@ impl WeChat {
             // A quick reply may have finished it already.
             let marked = db::open(&self.home).and_then(|conn| {
                 Ok(conn.execute(
-                    "UPDATE wechat_messages SET status=?,payload=NULL WHERE id=? AND status='new'",
+                    "UPDATE wechat_messages SET status=?1,payload=CASE ?1 WHEN 'sent' THEN payload END WHERE id=?2 AND status='new'",
                     params![status, key],
                 )?)
             });
@@ -1317,6 +1321,11 @@ impl WeChat {
             )
             .await?;
         let live = required(&opened["section"], "live_session_id")?;
+        let input = required(row, "input_id")?;
+        if crate::runtime_store::check_input_id(&self.home, input).is_err() {
+            // Taken before the daemon stopped.
+            return Ok("sent");
+        }
         let mut attached = vec![];
         for (file, name) in files {
             match self.attach(account, live, file, &name).await {
@@ -1333,7 +1342,7 @@ impl WeChat {
             .chat(
                 account,
                 "prompt.submit",
-                json!({"session_id":live,"text":text,"attachments":attached,"input_id":row["input_id"],"queued":true}),
+                json!({"session_id":live,"text":text,"attachments":attached,"input_id":input,"queued":true}),
             )
             .await;
         match sent {
@@ -1342,8 +1351,6 @@ impl WeChat {
                 self.say(account, "Older messages summarised.")
             }
             Ok(_) => return Ok("sent"),
-            // Sent before the daemon stopped.
-            Err(error) if error.message == "input_id is already reserved" => return Ok("sent"),
             Err(error) => {
                 // Left there, they would go with the chat's next message.
                 for id in attached {

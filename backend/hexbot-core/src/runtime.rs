@@ -7715,6 +7715,10 @@ impl Runtime {
                             && let Ok(Some(message)) = store::sent_message(&self.home, &input)
                         {
                             let mut started = observed.fields.clone();
+                            if let Some(fields) = started.as_object_mut() {
+                                // It names the reply before.
+                                fields.remove("message_id");
+                            }
                             started["input_id"] = json!(input);
                             started["message"] = message;
                             self.emit(s, "message.start", started);

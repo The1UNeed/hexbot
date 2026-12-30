@@ -154,6 +154,7 @@ async fn download(Query(query): Query<HashMap<String, String>>) -> impl IntoResp
 
 /// Answers `Reply: <text>`, except to the words it has something else for.
 const PI: &str = r##"#!/usr/bin/env node
+const fs=require('node:fs');
 const rl=require('node:readline').createInterface({input:process.stdin});
 const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 const usage={input:1,output:1,cacheRead:0,cacheWrite:0,cost:{total:0}};
@@ -161,6 +162,7 @@ function end(){emit({type:'agent_end'});emit({type:'agent_settled'});}
 function complete(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});end();}
 rl.on('line',line=>{const c=JSON.parse(line);
 if(c.type==='extension_ui_response'){complete('Heard: '+c.value);return;}
+if(c.type==='prompt'&&c.message.endsWith('queue')&&!fs.existsSync(__filename+'.once')){fs.writeFileSync(__filename+'.once','');emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});return;}
 if(c.type==='prompt'&&c.message.endsWith('refuse')){emit({type:'response',id:c.id,command:c.type,success:false,error:'No API key found'});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_available_models'?{models:[{id:'test-model',provider:'test'}]}:{}});
 if(c.type==='abort'){emit({type:'agent_settled'});return;}
@@ -661,6 +663,17 @@ async fn replies_outlive_trouble_and_restarts() {
     w.say(4, "kept");
     w.say(9, "again");
     assert_eq!(w.hears().await, "Reply: again");
+    // One that waits behind a reply when the daemon stops still gets its own.
+    w.say(10, "wait");
+    w.say(11, "queue");
+    w.deliver(
+        json!([message(12, "me", json!([{"type":3,"voice_item":{}}]))]),
+        "c12",
+    );
+    assert!(w.hears().await.contains("Type it instead"));
+    w.restart().await;
+    // Stopped as it was sent, the last one may go again under its client_id.
+    while w.hears().await != "Reply: queue" {}
 }
 
 #[tokio::test]
