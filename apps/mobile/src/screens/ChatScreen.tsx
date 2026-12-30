@@ -499,11 +499,19 @@ function ChatBody(props: ChatScreenProps) {
   // Scroll to what search found once per request, not on every new message.
   useEffect(() => {
     if (!focus || shown.current === focus) return
-    const index = entries.findIndex(item => item.id === focus.id)
+    let index = entries.findIndex(item => item.id === focus.id)
     if (index < 0) return
+    const said = entries[index]!.entry
+    // A message that only drew a visual shows nothing itself: the visual, just above it, does.
+    if (
+      said.kind === 'message' &&
+      !(said.text || said.attachments?.length || said.error) &&
+      entries[index + 1]?.entry.kind === 'visual'
+    )
+      index += 1
     shown.current = focus
     list.current?.scrollToIndex({ animated: true, index, viewPosition: 0.5 })
-    setFlash(focus)
+    setFlash({ ...focus, id: entries[index]!.id })
   }, [entries, focus])
   // Its own timer, so new messages arriving meanwhile cannot leave the mark on.
   useEffect(() => {

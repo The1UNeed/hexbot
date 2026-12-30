@@ -507,6 +507,63 @@ fn list_section_rows(conn: &Connection, caller: &str, p: &Value) -> Result<Vec<V
     }
     Ok(sections)
 }
+/// What an earlier build kept of a chat nobody opened since, oldest first.
+/// Opening the chat moves it to the runtime's store. One that can't be read,
+/// such as a bot's being deleted, must not end the search.
+pub(crate) fn unopened_chat(home: &Path, bot: &str, id: &str) -> Vec<Value> {
+    let read = || -> Result<Vec<Value>> {
+        let path = profile(home, bot)?.join("state.db");
+        safe(home, &path)?;
+        let opened = home.join("runtime/sessions").join(id);
+        if !path.exists()
+            || opened.join("conversation.jsonl").exists()
+            || runtime_store::fresh(home, id)?
+        {
+            return Ok(vec![]);
+        }
+        let reports = runtime_store::recorded_reports(home, bot, id)?;
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut rows = runtime_store::legacy_said(&conn, id)?;
+        rows.retain(|row| {
+            !runtime_store::dream_report_text(row).is_some_and(|text| reports.contains(&text))
+        });
+        Ok(rows)
+    };
+    read().unwrap_or_else(|error| {
+        unreadable_store(bot, &error);
+        vec![]
+    })
+}
+/// The chats search looks through, with the bot's name: for each bot the one
+/// that opens, not one an earlier build or a failed recovery left behind.
+pub(crate) fn searchable_chats(
+    home: &Path,
+    conn: &Connection,
+    store: &Connection,
+    caller: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut chats = vec![];
+    for bot in rows(conn, "SELECT name FROM bots WHERE owner_id=?", &[&caller])? {
+        let bot = required(&bot, "name")?;
+        let mut healthy = healthy_chats(conn, store, caller, bot)?;
+        let id = if healthy.len() > 1 {
+            // As recorded at the start and each time a chat opens: finding them
+            // again would write to the catalog on every search.
+            let logs = runtime_store::dream_logs(home)?;
+            best_chat(home, conn, store, healthy, &logs).unwrap_or_else(|error| {
+                eprintln!("Search skipped {bot}'s chat: {error}");
+                None
+            })
+        } else {
+            // One with nothing to show has nothing to find either.
+            healthy
+                .pop()
+                .and_then(|row| row["id"].as_str().map(str::to_owned))
+        };
+        chats.extend(id.map(|id| (id, bot.to_owned())));
+    }
+    Ok(chats)
+}
 /// A bot's one chat with its owner, made on first use. Threads in which other
 /// bots ask it for help are not chats. A chat an older client archived comes back.
 /// A derived conversation is disposable until its catalog row commits.
@@ -640,6 +697,67 @@ fn superseded_by(conn: &Connection, adoptions: &Value, source: &str) -> Result<O
     Ok(present.then_some(target))
 }
 
+/// A bot's chats that would open: not a log its chat replaced, nor one that
+/// could not be recovered.
+fn healthy_chats(
+    conn: &Connection,
+    store: &Connection,
+    caller: &str,
+    name: &str,
+) -> Result<Vec<Value>> {
+    let candidates = rows(
+        conn,
+        "SELECT * FROM sections WHERE bot=? AND owner_id=? AND peer_bot IS NULL AND purpose IS NULL ORDER BY updated_at DESC,id",
+        &[&name, &caller],
+    )?;
+    // Failed recovery includes transient I/O, not only damaged data. Both
+    // stay for repair; neither would open. Recovery runs before serving RPCs,
+    // never here under the catalog write lock.
+    let unavailable = store
+        .prepare("SELECT session_id FROM native_quarantine UNION SELECT session_id FROM native_unrecovered")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    let adopted = setting(conn, "dream_chat_adoptions")?;
+    let present = candidates
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .filter(|id| !unavailable.contains(*id))
+        .collect::<BTreeSet<_>>();
+    let superseded = candidates
+        .iter()
+        .filter_map(|row| {
+            let source = row["id"].as_str()?;
+            let replacement = adopted[source]["target"].as_str()?;
+            present.contains(replacement).then(|| source.to_owned())
+        })
+        .collect::<BTreeSet<_>>();
+    Ok(candidates
+        .into_iter()
+        .filter(|row| !superseded.contains(row["id"].as_str().unwrap_or("")))
+        .filter(|row| !unavailable.contains(row["id"].as_str().unwrap_or("")))
+        .collect())
+}
+/// The one of a bot's healthy chats that is its chat.
+fn best_chat(
+    home: &Path,
+    conn: &Connection,
+    store: &Connection,
+    healthy: Vec<Value>,
+    logs: &BTreeSet<String>,
+) -> Result<Option<String>> {
+    // Ranked as the upgrade ranks them: sections it could not remove never
+    // put a dream log ahead of a conversation.
+    let mut ranked = chat_candidates(home, conn, store, healthy, logs)?;
+    rank_chats(&mut ranked, logs);
+    // A dream log with nothing to mark is never the chat, nor one whose
+    // history cannot be read yet: it would not open. Both stay.
+    Ok(ranked
+        .into_iter()
+        .next()
+        .filter(|candidate| candidate.count >= 0)
+        .and_then(|candidate| candidate.row["id"].as_str().map(str::to_owned)))
+}
+
 pub fn chat_section(home: &Path, caller: &str, name: &str) -> Result<Value> {
     bot_owner(home, caller, name)?;
     // Before the transaction: finding the bot's dream logs may write.
@@ -670,49 +788,9 @@ pub fn chat_section(home: &Path, caller: &str, name: &str) -> Result<Value> {
             "Deletion is in progress. Try again after it finishes.",
         ));
     }
-    let candidates = rows(
-        &tx,
-        "SELECT * FROM sections WHERE bot=? AND owner_id=? AND peer_bot IS NULL AND purpose IS NULL ORDER BY updated_at DESC,id",
-        &[&name, &caller],
-    )?;
-    // Failed recovery includes transient I/O, not only damaged data. Both
-    // stay for repair; neither would open. Recovery runs before serving RPCs,
-    // never here under the catalog write lock.
     let store = runtime_store::open(home)?;
-    let unavailable = store
-        .prepare("SELECT session_id FROM native_quarantine UNION SELECT session_id FROM native_unrecovered")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    let adopted = setting(&tx, "dream_chat_adoptions")?;
-    let present = candidates
-        .iter()
-        .filter_map(|r| r["id"].as_str())
-        .filter(|id| !unavailable.contains(*id))
-        .collect::<BTreeSet<_>>();
-    let superseded = candidates
-        .iter()
-        .filter_map(|row| {
-            let source = row["id"].as_str()?;
-            let replacement = adopted[source]["target"].as_str()?;
-            present.contains(replacement).then(|| source.to_owned())
-        })
-        .collect::<BTreeSet<_>>();
-    let healthy = candidates
-        .into_iter()
-        .filter(|row| !superseded.contains(row["id"].as_str().unwrap_or("")))
-        .filter(|row| !unavailable.contains(row["id"].as_str().unwrap_or("")))
-        .collect();
-    // Ranked as the upgrade ranks them: sections it could not remove never
-    // put a dream log ahead of a conversation.
-    let mut ranked = chat_candidates(home, &tx, &store, healthy, &logs)?;
-    rank_chats(&mut ranked, &logs);
-    // A dream log with nothing to mark is never the chat, nor one whose
-    // history cannot be read yet: it would not open. Both stay.
-    let existing = ranked
-        .into_iter()
-        .next()
-        .filter(|candidate| candidate.count >= 0)
-        .and_then(|candidate| candidate.row["id"].as_str().map(str::to_owned));
+    let healthy = healthy_chats(&tx, &store, caller, name)?;
+    let existing = best_chat(home, &tx, &store, healthy, &logs)?;
     let id = if let Some(mut id) = existing {
         if logs.contains(&id) && {
             let lease = runtime_store::conversation_lock(home, &id)?;

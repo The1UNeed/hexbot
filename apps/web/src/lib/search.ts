@@ -89,6 +89,13 @@ export function queryTerms(query: string): string[] {
   return fold(query).split(/\s+/).filter(Boolean)
 }
 
+/** Every word of the query is in `text`. */
+export function matchesQuery(text: string, query: string): boolean {
+  const folded = fold(text)
+
+  return queryTerms(query).every(term => folded.includes(term))
+}
+
 /** The text around the first match, or null when a word is missing. */
 export function snippetOf(text: string, terms: string[], width = 120): null | string {
   const flat = text.replace(/\s+/g, ' ').trim()
