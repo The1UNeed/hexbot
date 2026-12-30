@@ -591,10 +591,6 @@ pub(crate) fn find_unlocked(home: &Path, bot: Option<&str>, name: &str) -> Resul
         .find(|s| s.name == name)
         .ok_or_else(|| Error::new(4205, format!("skill not found: {name}")))
 }
-pub fn find_enabled(home: &Path, bot: &str, name: &str) -> Result<Skill> {
-    let _guard = read_lock()?;
-    find_enabled_unlocked(home, bot, name)
-}
 pub(crate) fn find_enabled_unlocked(home: &Path, bot: &str, name: &str) -> Result<Skill> {
     let skill = find_unlocked(home, Some(bot), name)?;
     if !skill.enabled {

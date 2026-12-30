@@ -43,7 +43,7 @@ import {
   UnconfirmedSend,
   WholeFilesOnly
 } from './src/core/chat-send'
-import { daemonBehind } from './src/core/version-skew'
+import { daemonBehind } from '../web/src/lib/version-skew'
 import { version as appVersion } from '../desktop/package.json'
 import { type AttachSource, type PickedFile, pickAttachments } from './src/core/pickFile'
 import AsyncStorage from '@react-native-async-storage/async-storage'

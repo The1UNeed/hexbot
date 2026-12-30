@@ -5,7 +5,6 @@
  */
 
 import { create } from 'zustand'
-import { useShallow } from 'zustand/react/shallow'
 
 import {
   botsIntroduce,
@@ -1502,10 +1501,6 @@ export function selectSectionsForBot(bot: null | string) {
           .map(id => state.byId[id])
           .filter((item): item is Section => Boolean(item))
       : []
-}
-
-export function useSectionsForBot(bot: null | string): Section[] {
-  return useSections(useShallow(selectSectionsForBot(bot)))
 }
 
 export function useSection(id: null | string): Section | undefined {

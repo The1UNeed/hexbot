@@ -817,6 +817,12 @@
      "source": "https://www.npmjs.com/package/expo-modules-macros/v/0.20.0"
     },
     {
+     "name": "expo-network",
+     "version": "58.0.6",
+     "license": "MIT",
+     "source": "https://www.npmjs.com/package/expo-network/v/58.0.6"
+    },
+    {
      "name": "expo-notifications",
      "version": "58.1.5",
      "license": "MIT",

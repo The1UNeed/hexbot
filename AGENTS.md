@@ -98,6 +98,7 @@ cargo clippy --locked --manifest-path backend/hexbot-installer/Cargo.toml --all-
 node --test backend/pi-runtime/*.test.mjs
 uv sync --project backend/python-handoff --extra dev --locked && backend/python-handoff/.venv/bin/pytest backend/python-handoff/tests -q
 pnpm mobile:check
+pnpm --filter ./apps/shared run check
 pnpm --filter ./apps/web run typecheck && pnpm --filter ./apps/web run test --run && pnpm --filter ./apps/web run lint
 pnpm --filter ./apps/desktop run typecheck && pnpm --filter ./apps/desktop run test --run
 pnpm --filter ./apps/installer run typecheck && pnpm --filter ./apps/installer run test --run && pnpm --filter ./apps/installer run lint

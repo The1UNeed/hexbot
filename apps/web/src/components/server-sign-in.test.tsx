@@ -10,6 +10,7 @@ import {
   connectorsTest
 } from '../lib/api'
 import type { AccountSignIn, Connector } from '../lib/types'
+import { servePageFrom, servePageHere } from '../test/page-host'
 
 import { ServerSignIn } from './server-sign-in'
 import { confirm } from './ui/confirm'
@@ -60,7 +61,7 @@ describe('MCP server sign-in', () => {
   })
 
   afterEach(() => {
-    vi.unstubAllGlobals()
+    servePageHere()
     vi.restoreAllMocks()
   })
 
@@ -71,7 +72,7 @@ describe('MCP server sign-in', () => {
 
   it('signs in with the address a browser elsewhere ended on, then tests the server', async () => {
     // Never through Hex Connect, which only Google uses.
-    vi.stubGlobal('location', { ...window.location, hostname: 'amber-otter-1234.hexbot.app' })
+    servePageFrom('amber-otter-1234.hexbot.app')
     vi.mocked(accountsSignInFinish).mockResolvedValue({ ...login, status: 'done' })
     vi.mocked(connectorsTest).mockResolvedValue({ message: 'No answer.', ok: false } as never)
     const onChange = vi.fn().mockResolvedValue(undefined)
@@ -95,7 +96,7 @@ describe('MCP server sign-in', () => {
   })
 
   it("does not open a page only the daemon's computer can load", async () => {
-    vi.stubGlobal('location', { ...window.location, hostname: '192.168.1.20' })
+    servePageFrom('192.168.1.20')
     vi.mocked(accountsSignInStart).mockResolvedValue({
       ...login,
       url: 'http://localhost:3773/oauth/authorize?x=1'

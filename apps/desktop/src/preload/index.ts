@@ -156,6 +156,7 @@ const hexbot = Object.freeze({
     status: () => ipcRenderer.invoke('hexbot:service:status')
   }),
   onNavigate: (callback: (value: string) => void) => listen('hexbot:navigate', callback),
+  onWake: (callback: () => void) => listen('hexbot:woke', callback),
   onWindowShown: (callback: (shown: boolean) => void) =>
     listen<unknown>('hexbot:window-shown', value => {
       if (typeof value === 'boolean') callback(value)

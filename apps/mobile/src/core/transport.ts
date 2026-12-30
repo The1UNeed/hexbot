@@ -1,5 +1,5 @@
 import type { DeviceRoutes, SocketTicket } from '@hermes/shared'
-import { DeviceAuthError, JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
+import { DeviceAuthError, firstAnswer, JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
 import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
 import { createProof, thumbprint, base64url, verifyIdentity } from './proof'
@@ -168,11 +168,13 @@ export async function gatewayAddress(
 ): Promise<string> {
   const mint = async (address: string) => {
     const url = address + '/api/auth/ws-ticket'
-    return request<SocketTicket>(
-      url,
-      { method: 'POST', headers: await proofHeaders('POST', url, token) },
-      timeoutMs
-    )
+    const ask = async (limitMs = timeoutMs) =>
+      request<SocketTicket>(
+        url,
+        { method: 'POST', headers: await proofHeaders('POST', url, token) },
+        limitMs
+      )
+    return retry || timeoutMs !== undefined ? firstAnswer(ask) : ask()
   }
   const { origin, ticket } = routes
     ? await routes.dial(

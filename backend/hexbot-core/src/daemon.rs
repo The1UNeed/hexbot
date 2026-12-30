@@ -486,6 +486,7 @@ async fn serve(
         let mut update = None;
         let mut terminated = false;
         let mut rebind = false;
+        let mut settings_seen = None;
         loop {
             tokio::select! {
                 _ = &mut signal => {
@@ -505,14 +506,17 @@ async fn serve(
                         update = Some(path);
                         break;
                     }
-                    if hexbot_core::settings::get(&home)?["lan_enabled"]
-                        .as_bool()
-                        .unwrap_or(false)
-                        != enabled
+                    let changes = Some(hexbot_core::settings::changes());
+                    if settings_seen != changes
+                        && hexbot_core::settings::get(&home)?["lan_enabled"]
+                            .as_bool()
+                            .unwrap_or(false)
+                            != enabled
                     {
                         rebind = true;
                         break;
                     }
+                    settings_seen = changes;
                 }
             }
         }

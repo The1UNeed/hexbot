@@ -1738,6 +1738,10 @@ async fn bundle_is_compressed_and_hashed_assets_stay_cached() {
     std::io::Write::write_all(&mut gzip, script.as_bytes()).unwrap();
     let gzipped = gzip.finish().unwrap();
     fs::write(dist.join("assets/index-abc123.js.gz"), &gzipped).unwrap();
+    // Newer builds write Brotli too; a file without it is served as gzip.
+    fs::write(dist.join("assets/both-abc123.js"), &script).unwrap();
+    fs::write(dist.join("assets/both-abc123.js.gz"), &gzipped).unwrap();
+    fs::write(dist.join("assets/both-abc123.js.br"), "brotli").unwrap();
     let client = reqwest::Client::new();
     let asset = format!("{}/assets/index-abc123.js", fixture.base);
     // A module script sends Origin; the encoding must still vary the cache.
@@ -1758,6 +1762,22 @@ async fn bundle_is_compressed_and_hashed_assets_stay_cached() {
         "public, max-age=31536000, immutable"
     );
     assert_eq!(response.bytes().await.unwrap(), gzipped);
+    for (accepts, encoding) in [
+        ("gzip, deflate, br", Some("br")),
+        ("gzip", Some("gzip")),
+        ("identity", None),
+    ] {
+        let response = client
+            .get(format!("{}/assets/both-abc123.js", fixture.base))
+            .header("accept-encoding", accepts)
+            .send()
+            .await
+            .unwrap();
+        let sent = response.headers().get("content-encoding");
+        assert_eq!(sent.map(|v| v.to_str().unwrap()), encoding);
+        assert_eq!(response.headers()["vary"], "Accept-Encoding");
+        assert_eq!(response.headers()["content-type"], "text/javascript");
+    }
     let part = client
         .get(&asset)
         .header("accept-encoding", "gzip")

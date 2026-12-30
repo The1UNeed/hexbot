@@ -102,6 +102,8 @@ type PendingCall = {
 }
 
 interface Resume {
+  /** An address already in hand for the first attempt. */
+  address?: string
   attempt: number
   deadline: number
   /** Why the socket went, for callers if it never comes back. */
@@ -174,6 +176,22 @@ const DEFAULT_HEARTBEAT_DEADLINE_MS = 10_000
 const LEGACY_HEARTBEAT_INTERVAL_MS = 15_000
 const LEGACY_HEARTBEAT_DEADLINE_MS = 45_000
 const DEFAULT_RESUME_WINDOW_MS = 30_000
+/** A call on a socket that heard nothing for this long also asks whether it still works. */
+const QUIET_MS = 1_000
+/** A socket this long without an answer is suspect: ask the daemon another way. */
+const SUSPECT_MS = 1_000
+/**
+ * How long a silent socket still has once the daemon answers elsewhere. After
+ * a stall a live one can answer later than a new request does, and a wrong
+ * guess fails what a bot is doing on this computer.
+ */
+const GRACE_MS = 1_500
+/** The same while an upload is on its way, which the ping waits behind. */
+const GRACE_UPLOADING_MS = 3_000
+/** An upload this large can hold a ping back on a slow link that works. */
+const UPLOAD_FRAME = 16 * 1024
+/** A timer this late means the app was busy or asleep, and answers may still wait to be read. */
+const LATE_MS = 200
 /** One try at a new socket: its address, the handshake, and `gateway.ready`. */
 const RESUME_ATTEMPT_MS = 10_000
 /** The wait before each further try. Short: a try that fails costs one small request. */
@@ -315,6 +333,8 @@ export class JsonRpcGatewayClient {
    * ran none, and neither says anything about the socket.
    */
   private awaitingSince: null | number = null
+  /** Whether the check that is running still hears nothing, so a burst of calls checks once. */
+  private checking: (() => boolean) | null = null
   /** Tells this client's requests apart from any other's, so one sent twice runs once. */
   private readonly nonce = randomKey()
   /** The daemon said it resumes: keys, pieces, and events from a position. */
@@ -726,10 +746,10 @@ export class JsonRpcGatewayClient {
   /**
    * Find out now whether the link still works, instead of at the next
    * heartbeat: when the network changes, the computer wakes, or the app comes
-   * back to the front. A socket that does not answer in `deadlineMs` is
-   * replaced; a resume waiting to try again tries at once.
+   * back to the front. `check` replaces a socket that does not answer; a
+   * resume waiting to try again tries at once.
    */
-  probe(deadlineMs = 4_000): void {
+  probe(): void {
     const resume = this.resume
 
     if (resume) {
@@ -759,30 +779,100 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    const received = this.received
-    const buffered = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
+    this.ask(socket)
+  }
 
-    if (!this.ping(socket)) {
+  /** Pings, and checks that the socket answers. */
+  private ask(socket: WebSocketLike): void {
+    const silent = this.silence(socket)
+
+    if (this.ping(socket)) {
+      void this.check(socket, silent)
+    } else {
       this.socketLost(socket, new Error('WebSocket heartbeat could not be sent'))
+    }
+  }
 
+  /** Whether, since this call, the socket is still ours and gave no sign of life. */
+  private silence(socket: WebSocketLike): () => boolean {
+    const received = this.received
+    const waiting = () => (typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0)
+    const buffered = waiting()
+
+    // A ping can wait behind an upload that is still leaving: the link
+    // works, and the heartbeat goes on judging it.
+    return () => this.socket === socket && this.received === received && waiting() >= buffered
+  }
+
+  /**
+   * Replaces a socket that died without a word, soon after its ping instead
+   * of at the heartbeat's deadline. Time alone cannot tell a dead socket from
+   * a slow link or a busy daemon, so the daemon is asked for a new address
+   * over a fresh connection: when that is answered while the socket stays
+   * silent, the socket is what is broken, and the address opens the next one.
+   * When it answers nowhere the network may be on its way back, and the
+   * heartbeat judges the socket.
+   */
+  private async check(socket: WebSocketLike, silent: () => boolean): Promise<void> {
+    const { reopen } = this.options
+
+    // A check that heard its answer says nothing about the socket since.
+    if (!reopen || this.checking?.()) {
       return
     }
 
-    setTimeout(() => {
-      if (this.socket !== socket || this.received !== received) {
-        return
+    const wait = async (ms: number) => {
+      let late: boolean
+
+      do {
+        const due = Date.now() + ms
+
+        await new Promise(resolve => setTimeout(resolve, ms))
+        late = Date.now() - due > LATE_MS
+      } while (late && silent())
+    }
+
+    this.checking = silent
+
+    try {
+      await wait(SUSPECT_MS)
+
+      // What killed the socket often killed the connections a request would
+      // reuse, so this asks as a second attempt does.
+      for (let attempt = 2; silent(); attempt++) {
+        const address = await reopen(attempt).catch(() => undefined)
+
+        if (address === null) {
+          return
+        }
+
+        if (address) {
+          await wait(this.uploading() ? GRACE_UPLOADING_MS : GRACE_MS)
+
+          if (silent()) {
+            this.socketLost(socket, new Error('WebSocket did not answer'), undefined, false, address)
+          }
+
+          return
+        }
+
+        await wait(SUSPECT_MS)
       }
-
-      // The ping waits behind an upload that is still leaving: the link
-      // works, and the heartbeat goes on judging it.
-      const left = typeof socket.bufferedAmount === 'number' ? socket.bufferedAmount : 0
-
-      if (left < buffered) {
-        return
+    } finally {
+      if (this.checking === silent) {
+        this.checking = null
       }
+    }
+  }
 
-      this.socketLost(socket, new Error('WebSocket did not answer'))
-    }, deadlineMs)
+  private uploading(): boolean {
+    for (const call of this.pending.values()) {
+      if (call.frame.length >= UPLOAD_FRAME) {
+        return true
+      }
+    }
+
+    return false
   }
 
   /**
@@ -946,6 +1036,18 @@ export class JsonRpcGatewayClient {
         }
 
         signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      // Before the call itself, which may be large or take long to answer.
+      if (
+        !waiting &&
+        socket &&
+        this.resumable &&
+        !this.checking?.() &&
+        Date.now() - this.lastInboundAt >= QUIET_MS &&
+        !this.uploading()
+      ) {
+        this.ask(socket)
       }
 
       this.pending.set(id, pending)
@@ -1532,7 +1634,13 @@ export class JsonRpcGatewayClient {
    * gave a way to reopen, the connection stays open and gets a new socket;
    * otherwise it closes and every waiting call fails, as it always did.
    */
-  private socketLost(socket: WebSocketLike, error: Error, code?: number, paused = false): void {
+  private socketLost(
+    socket: WebSocketLike,
+    error: Error,
+    code?: number,
+    paused = false,
+    address?: string
+  ): void {
     if (this.socket !== socket) {
       return
     }
@@ -1568,7 +1676,7 @@ export class JsonRpcGatewayClient {
       this.options.resumeWindowMs > 0 &&
       !(code !== undefined && NO_RESUME.has(code))
     ) {
-      this.startResume(error, Date.now() + this.options.resumeWindowMs, paused)
+      this.startResume(error, Date.now() + this.options.resumeWindowMs, paused, false, address)
 
       return
     }
@@ -1577,8 +1685,8 @@ export class JsonRpcGatewayClient {
     this.rejectAllPending(error)
   }
 
-  private startResume(error: Error, deadline: number, paused: boolean, extendedForSend = false): void {
-    const resume: Resume = { attempt: 0, deadline, error, extendedForSend, fatal: false, paused, run: ++this.resumeRuns }
+  private startResume(error: Error, deadline: number, paused: boolean, extendedForSend = false, address?: string): void {
+    const resume: Resume = { address, attempt: 0, deadline, error, extendedForSend, fatal: false, paused, run: ++this.resumeRuns }
     this.resume = resume
 
     for (const call of this.pending.values()) {
@@ -1612,7 +1720,11 @@ export class JsonRpcGatewayClient {
         throw new ResumeRefused('Resume window expired')
       }
 
-      const address = await new Promise<null | string>((resolve, reject) => {
+      const held = resume.address
+
+      resume.address = undefined
+
+      const address = held ?? await new Promise<null | string>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('reopen timed out')), this.resumeAttemptMs())
 
         this.options.reopen!(resume.attempt).then(

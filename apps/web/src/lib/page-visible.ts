@@ -50,10 +50,6 @@ export function pageFocused(): boolean {
   return pageVisible() && document.hasFocus() && !covered()
 }
 
-export function usePageVisible(): boolean {
-  return useSyncExternalStore(subscribe, pageVisible)
-}
-
 export function usePageFocused(): boolean {
   return useSyncExternalStore(subscribe, pageFocused)
 }

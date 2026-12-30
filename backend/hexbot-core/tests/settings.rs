@@ -850,3 +850,11 @@ fn usage_report_gives_usage_from_before_the_native_runtime_apart() {
     assert_eq!(report["earlier"]["tokens"], 110 + 220 + 33);
     assert!((report["earlier"]["cost"].as_f64().unwrap() - 0.33).abs() < 1e-9);
 }
+
+#[test]
+fn saving_settings_counts_as_a_change() {
+    let home = setup();
+    let before = settings::changes();
+    settings::update(home.path(), "alice", &json!({"lan_enabled":true})).unwrap();
+    assert!(settings::changes() > before);
+}

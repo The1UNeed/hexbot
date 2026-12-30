@@ -96,32 +96,43 @@ fn write_yaml(home: &Path, path: &Path, value: &Value) -> Result<()> {
     crate::common::write_yaml(path, value)
 }
 
+fn not_owner() -> Error {
+    Error::new(4302, "not the owner")
+}
+/// `common::user` on a connection the caller already holds.
+fn check_user(conn: &Connection, caller: &str) -> Result<()> {
+    identifier(caller)?;
+    let known: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND disabled_at IS NULL)",
+        [caller],
+        |r| r.get(0),
+    )?;
+    known.then_some(()).ok_or_else(not_owner)
+}
 fn bot_row(home: &Path, caller: &str, name: &str) -> Result<Value> {
+    bot_row_on(&db::open(home)?, caller, name)
+}
+fn bot_row_on(conn: &Connection, caller: &str, name: &str) -> Result<Value> {
     identifier(name)?;
-    user(home, caller)?;
-    let row = rows(
-        &db::open(home)?,
-        "SELECT * FROM bots WHERE name=?",
-        &[&name],
-    )?
-    .into_iter()
-    .next()
-    .ok_or_else(|| Error::new(4205, format!("bot not found: {name}")))?;
-    owner(home, caller, row["owner_id"].as_str().unwrap_or(""))?;
-    Ok(row)
+    check_user(conn, caller)?;
+    let row = rows(conn, "SELECT * FROM bots WHERE name=?", &[&name])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(4205, format!("bot not found: {name}")))?;
+    (row["owner_id"] == caller)
+        .then_some(row)
+        .ok_or_else(not_owner)
 }
 fn section_row(home: &Path, caller: &str, id: &str) -> Result<Value> {
-    user(home, caller)?;
-    let row = rows(
-        &db::open(home)?,
-        "SELECT * FROM sections WHERE id=?",
-        &[&id],
-    )?
-    .into_iter()
-    .next()
-    .ok_or_else(|| Error::new(4204, format!("section not found: {id}")))?;
-    owner(home, caller, row["owner_id"].as_str().unwrap_or(""))?;
-    Ok(row)
+    let conn = db::open(home)?;
+    check_user(&conn, caller)?;
+    let row = rows(&conn, "SELECT * FROM sections WHERE id=?", &[&id])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(4204, format!("section not found: {id}")))?;
+    (row["owner_id"] == caller)
+        .then_some(row)
+        .ok_or_else(not_owner)
 }
 /// A section's stored history, without starting its bot. Apps read it ahead
 /// of time so a chat shows at once; `hexbot.sections.open` still makes it live.
@@ -329,11 +340,10 @@ pub(crate) fn purge_legacy_delete(
     tx.commit()?;
     Ok(())
 }
-fn history_summary(home: &Path, row: &Value) -> Result<(String, i64)> {
+/// `store` is the runtime store, opened once for every row a caller reads.
+fn history_summary(home: &Path, store: &Connection, row: &Value) -> Result<(String, i64)> {
     let id = row["id"].as_str().unwrap_or("");
-    // One connection for the summary and the check, not one each.
-    let mut store = runtime_store::open(home)?;
-    let summary = runtime_store::summary_on(&mut store, id)?;
+    let summary = runtime_store::summary_on(store, id)?;
     let native: bool = store.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_sessions WHERE stored_id=?1) OR EXISTS(SELECT 1 FROM native_pi_journal WHERE session_id=?1)",
         [id],
@@ -346,7 +356,7 @@ fn history_summary(home: &Path, row: &Value) -> Result<(String, i64)> {
         ));
     }
     // An older store that cannot be read counts as empty until it can.
-    let Some((preview, count, _)) = legacy_history(home, row, &BTreeSet::new())? else {
+    let Some((preview, count, _)) = legacy_history(home, store, row, &BTreeSet::new())? else {
         return Ok((String::new(), 0));
     };
     store.execute(
@@ -359,6 +369,7 @@ fn history_summary(home: &Path, row: &Value) -> Result<(String, i64)> {
 /// from before the native daemon, or none when that store cannot be read.
 fn legacy_history(
     home: &Path,
+    store: &Connection,
     row: &Value,
     reports: &BTreeSet<String>,
 ) -> Result<Option<(String, i64, ChatActivity)>> {
@@ -366,7 +377,7 @@ fn legacy_history(
     let name = row["bot"].as_str().unwrap_or("");
     let path = profile(home, name)?.join("state.db");
     safe(home, &path)?;
-    if runtime_store::fresh(home, id)? {
+    if runtime_store::fresh_on(store, id)? {
         return Ok(Some((String::new(), 0, ChatActivity::default())));
     }
     let exists = match path.try_exists() {
@@ -430,8 +441,8 @@ pub(crate) fn unreadable_store(bot: &str, error: &Error) {
         eprintln!("Could not read {bot}'s conversations from before the native daemon: {error}");
     }
 }
-fn shape_section(home: &Path, row: Value) -> Result<Value> {
-    let (preview, count) = history_summary(home, &row)?;
+fn shape_section(home: &Path, store: &Connection, row: Value) -> Result<Value> {
+    let (preview, count) = history_summary(home, store, &row)?;
     Ok(json!({
         "id": row["id"],
         "bot": row["bot"],
@@ -451,7 +462,8 @@ fn shape_section(home: &Path, row: Value) -> Result<Value> {
     }))
 }
 pub fn section(home: &Path, caller: &str, id: &str) -> Result<Value> {
-    shape_section(home, section_row(home, caller, id)?)
+    let row = section_row(home, caller, id)?;
+    shape_section(home, &runtime_store::open(home)?, row)
 }
 /// Public deletion is only for peer threads and sections with their own
 /// purpose, such as an earlier Check-ins. Keep owner chats, including archived or
@@ -467,27 +479,29 @@ pub(crate) fn check_section_delete(home: &Path, caller: &str, id: &str) -> Resul
     Ok(())
 }
 fn list_sections(home: &Path, caller: &str, p: &Value) -> Result<Vec<Value>> {
-    list_section_rows(home, caller, p)?
-        .into_iter()
-        .map(|row| shape_section(home, row))
+    let conn = db::open(home)?;
+    check_user(&conn, caller)?;
+    let rows = list_section_rows(&conn, caller, p)?;
+    let store = runtime_store::open(home)?;
+    rows.into_iter()
+        .map(|row| shape_section(home, &store, row))
         .collect()
 }
 /// The rows `list_sections` shows, before each is read for its preview and count.
-fn list_section_rows(home: &Path, caller: &str, p: &Value) -> Result<Vec<Value>> {
-    user(home, caller)?;
+/// The caller is a user already checked.
+fn list_section_rows(conn: &Connection, caller: &str, p: &Value) -> Result<Vec<Value>> {
     let bot = p["bot"].as_str();
     let archived = p["include_archived"].as_bool().unwrap_or(false);
     let threads = p["include_threads"] == true;
-    let conn = db::open(home)?;
-    let adoptions = setting(&conn, "dream_chat_adoptions")?;
+    let adoptions = setting(conn, "dream_chat_adoptions")?;
     let mut sections = vec![];
     for row in rows(
-        &conn,
+        conn,
         "SELECT * FROM sections WHERE owner_id=? AND (? IS NULL OR bot=?) AND (? OR archived_at IS NULL) AND (? OR peer_bot IS NULL) ORDER BY updated_at DESC,id ASC",
         &[&caller, &bot, &bot, &archived, &threads],
     )? {
         // A Dreams log its chat replaced opens only as that chat (4002).
-        if superseded_by(&conn, &adoptions, row["id"].as_str().unwrap_or(""))?.is_none() {
+        if superseded_by(conn, &adoptions, row["id"].as_str().unwrap_or(""))?.is_none() {
             sections.push(row);
         }
     }
@@ -664,7 +678,8 @@ pub fn chat_section(home: &Path, caller: &str, name: &str) -> Result<Value> {
     // Failed recovery includes transient I/O, not only damaged data. Both
     // stay for repair; neither would open. Recovery runs before serving RPCs,
     // never here under the catalog write lock.
-    let unavailable = runtime_store::open(home)?
+    let store = runtime_store::open(home)?;
+    let unavailable = store
         .prepare("SELECT session_id FROM native_quarantine UNION SELECT session_id FROM native_unrecovered")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<std::result::Result<BTreeSet<_>, _>>()?;
@@ -689,7 +704,7 @@ pub fn chat_section(home: &Path, caller: &str, name: &str) -> Result<Value> {
         .collect();
     // Ranked as the upgrade ranks them: sections it could not remove never
     // put a dream log ahead of a conversation.
-    let mut ranked = chat_candidates(home, healthy, &logs)?;
+    let mut ranked = chat_candidates(home, &tx, &store, healthy, &logs)?;
     rank_chats(&mut ranked, &logs);
     // A dream log with nothing to mark is never the chat, nor one whose
     // history cannot be read yet: it would not open. Both stay.
@@ -719,7 +734,7 @@ pub fn chat_section(home: &Path, caller: &str, name: &str) -> Result<Value> {
             .into_iter()
             .filter_map(|r| r["summary"].as_str().map(str::to_owned))
             .collect();
-            let version: i64 = runtime_store::open(home)?.query_row("SELECT COALESCE((SELECT version FROM native_history_versions WHERE session_id=?),0)", [&id], |r| r.get(0))?;
+            let version: i64 = store.query_row("SELECT COALESCE((SELECT version FROM native_history_versions WHERE session_id=?),0)", [&id], |r| r.get(0))?;
             let next = common::id();
             let listed: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sections WHERE id=?1) OR EXISTS(SELECT 1 FROM room_sessions WHERE stored_session_id=?1)",
@@ -845,21 +860,23 @@ struct ChatCandidate {
 /// A bot's chats with non-report activity, preserving an ambiguous old choice.
 fn chat_candidates(
     home: &Path,
+    conn: &Connection,
+    store: &Connection,
     sections: Vec<Value>,
     logs: &BTreeSet<String>,
 ) -> Result<Vec<ChatCandidate>> {
     let mut result = vec![];
     for row in sections {
-        let (_, mut count) = history_summary(home, &row)?;
+        let (_, mut count) = history_summary(home, store, &row)?;
         // A crash before the imported JSONL commit leaves history in both stores.
         let id = row["id"].as_str().unwrap_or("");
-        let native = native_history(home, &row)?;
+        let native = native_history(store, &row)?;
         let log = logs.contains(id);
         let mut activity = ChatActivity::default();
         let reports = if log {
             count = 0;
             for message in rows(
-                &runtime_store::open(home)?,
+                store,
                 "SELECT message_json FROM native_messages WHERE session_id=?",
                 &[&id],
             )? {
@@ -876,7 +893,7 @@ fn chat_candidates(
                 }
             }
             rows(
-                &db::open(home)?,
+                conn,
                 "SELECT summary FROM dreams WHERE bot=? AND summary<>''",
                 &[&row["bot"].as_str()],
             )?
@@ -893,7 +910,7 @@ fn chat_candidates(
             .join("conversation.jsonl")
             .try_exists()?
         {
-            match legacy_history(home, &row, &reports)? {
+            match legacy_history(home, store, &row, &reports)? {
                 Some((_, legacy_count, legacy_activity)) => {
                     count = count.max(legacy_count);
                     activity.merge(legacy_activity);
@@ -913,7 +930,7 @@ fn chat_candidates(
                 activity.dialogue.max(updated)
             }
         } else {
-            let said: Option<f64> = runtime_store::open(home)?.query_row(
+            let said: Option<f64> = store.query_row(
                 "SELECT MAX(json_extract(message_json,'$.timestamp')) FROM native_messages WHERE session_id=?",
                 [id], |r| r.get(0),
             )?;
@@ -1155,7 +1172,8 @@ fn plan_one_chat_per_bot(
     }
     // A bot with a conversation recovery set aside or could not read keeps
     // all its sections: what it holds is unknown, so none is deleted.
-    let quarantined = runtime_store::open(home)?
+    let store = runtime_store::open(home)?;
+    let quarantined = store
         .prepare("SELECT session_id FROM native_quarantine")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<std::result::Result<BTreeSet<_>, _>>()?;
@@ -1170,7 +1188,7 @@ fn plan_one_chat_per_bot(
         {
             continue;
         }
-        let mut sections = chat_candidates(home, sections, &logs)?;
+        let mut sections = chat_candidates(home, conn, &store, sections, &logs)?;
         // Unreadable history or a report-overwritten old choice is unknown.
         // Preserve the whole bot rather than guess which history to delete.
         if sections
@@ -1278,8 +1296,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn native_history(home: &Path, row: &Value) -> Result<bool> {
-    Ok(runtime_store::open(home)?.query_row(
+fn native_history(store: &Connection, row: &Value) -> Result<bool> {
+    Ok(store.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_messages WHERE session_id=?1) OR EXISTS(SELECT 1 FROM native_pi_journal WHERE session_id=?1)",
         [row["id"].as_str().unwrap_or("")],
         |r| r.get(0),
@@ -1568,22 +1586,28 @@ const OPEN_INCIDENT: &str = "SELECT i.* FROM bot_incidents i JOIN bots b ON b.na
  ) ORDER BY i.created_at DESC LIMIT 1";
 /// Without the runtime store, status shows the newest open failure.
 const ANY_OPEN_INCIDENT: &str = "SELECT * FROM bot_incidents WHERE bot=? AND resolved_at IS NULL ORDER BY created_at DESC LIMIT 1";
-/// The catalog connection and failure query for bot reads. A list opens it once.
+/// What bot reads share: the catalog connection and failure query, the
+/// runtime store, the bots' names and the limits a bot without its own
+/// follows. A list opens them once.
 struct StatusReader {
     conn: Connection,
     query: &'static str,
+    store: Option<Connection>,
+    soul_cap: i64,
+    memory_cap: i64,
+    _names: crate::connectors::Listed,
 }
 fn status_reader(home: &Path) -> Result<StatusReader> {
     let conn = db::open(home)?;
-    let attached = runtime_store::open(home).and_then(|_| {
+    let attached = runtime_store::open(home).and_then(|store| {
         conn.execute(
             "ATTACH DATABASE ? AS runtime",
             [home.join("hexbot-runtime.db").to_string_lossy().as_ref()],
         )?;
-        Ok(())
+        Ok(store)
     });
-    let query = match attached {
-        Ok(()) => OPEN_INCIDENT,
+    let (query, store) = match attached {
+        Ok(store) => (OPEN_INCIDENT, Some(store)),
         Err(error) => {
             static WARN: std::sync::Once = std::sync::Once::new();
             WARN.call_once(|| {
@@ -1591,10 +1615,18 @@ fn status_reader(home: &Path) -> Result<StatusReader> {
                     "Bot status shows every open failure; the runtime store is unavailable: {error}"
                 )
             });
-            ANY_OPEN_INCIDENT
+            (ANY_OPEN_INCIDENT, None)
         }
     };
-    Ok(StatusReader { conn, query })
+    let limits = crate::memory::MemoryStore::new(home.to_path_buf());
+    Ok(StatusReader {
+        conn,
+        query,
+        store,
+        soul_cap: limits.cap_in(&Value::Null, crate::memory::SOUL_LIMIT)?,
+        memory_cap: limits.cap_in(&Value::Null, crate::memory::MEMORY_LIMIT)?,
+        _names: crate::connectors::Listed::hold(home)?,
+    })
 }
 fn shape_bot(
     home: &Path,
@@ -1605,7 +1637,14 @@ fn shape_bot(
 ) -> Result<Value> {
     let name = row["name"].as_str().unwrap_or("");
     let cfg = config(home, name)?;
-    let limits = crate::memory::MemoryStore::new(home.to_path_buf());
+    let cap = |key, shared| {
+        if cfg["memory"][key].is_null() {
+            return Ok(shared);
+        }
+        crate::memory::MemoryStore::new(home.to_path_buf()).cap_in(&cfg, key)
+    };
+    let soul_cap = cap(crate::memory::SOUL_LIMIT, status.soul_cap)?;
+    let memory_cap = cap(crate::memory::MEMORY_LIMIT, status.memory_cap)?;
     // Apps ask for a new provider and model while this is false, before the
     // user types; a bot without a provider of its own has nothing to lose.
     let provider_connected = match cfg["model"]["provider"].as_str().filter(|p| !p.is_empty()) {
@@ -1617,14 +1656,17 @@ fn shape_bot(
         None => Value::Null,
     };
     // Only the two it shows are read for their preview and count.
-    let sections = list_section_rows(home, caller, &json!({"bot":name,"include_archived":true}))?;
+    let conn = &status.conn;
+    let sections = list_section_rows(conn, caller, &json!({"bot":name,"include_archived":true}))?;
     let recent = sections
         .iter()
         .filter(|s| s["archived_at"].is_null())
         .take(2)
-        .map(|row| shape_section(home, row.clone()))
+        .map(|row| match &status.store {
+            Some(store) => shape_section(home, store, row.clone()),
+            None => shape_section(home, &runtime_store::open(home)?, row.clone()),
+        })
         .collect::<Result<Vec<_>>>()?;
-    let conn = &status.conn;
     let incident = rows(conn, status.query, &[&name])?.into_iter().next();
     let (mut status, mut detail) = ("idle", Value::Null);
     if let Some(mut i) = incident {
@@ -1727,8 +1769,8 @@ fn shape_bot(
         "workdir": row["workdir"],
         "soul_char_limit": cfg["memory"][crate::memory::SOUL_LIMIT].as_i64(),
         "memory_char_limit": cfg["memory"][crate::memory::MEMORY_LIMIT].as_i64(),
-        "soul_cap": limits.cap_in(&cfg, crate::memory::SOUL_LIMIT)?,
-        "memory_cap": limits.cap_in(&cfg, crate::memory::MEMORY_LIMIT)?,
+        "soul_cap": soul_cap,
+        "memory_cap": memory_cap,
         "status": status,
         "status_detail": detail,
         "provider": cfg["model"]["provider"],
@@ -1751,11 +1793,12 @@ fn shape_bot(
     }))
 }
 pub fn bot(home: &Path, caller: &str, name: &str) -> Result<Value> {
-    let row = bot_row(home, caller, name)?;
+    let status = status_reader(home)?;
+    let row = bot_row_on(&status.conn, caller, name)?;
     shape_bot(
         home,
         caller,
-        &status_reader(home)?,
+        &status,
         row,
         crate::skills::resolve(home, Some(name))?,
     )
@@ -3033,8 +3076,8 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
         }
         "hexbot.bots.get" => Ok(json!({"bot":bot(home,caller,required(p,"name")?)?})),
         "hexbot.bots.list" => {
-            user(home, caller)?;
             let status = status_reader(home)?;
+            check_user(&status.conn, caller)?;
             let bot_rows = rows(
                 &status.conn,
                 "SELECT * FROM bots WHERE owner_id=? ORDER BY is_primary DESC,last_activity_at DESC,name ASC",
@@ -3066,7 +3109,9 @@ pub fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<Result
             let peer = required(p, "peer")?;
             bot_owner(home, caller, bot)?;
             let row = rows(&db::open(home)?, "SELECT * FROM sections WHERE bot=? AND owner_id=? AND peer_bot=? AND archived_at IS NULL ORDER BY created_at LIMIT 1", &[&bot, &caller, &peer])?.into_iter().next();
-            Ok(json!({"section":row.map(|r| shape_section(home,r)).transpose()?}))
+            Ok(
+                json!({"section":row.map(|r| shape_section(home,&runtime_store::open(home)?,r)).transpose()?}),
+            )
         }
         "hexbot.sections.list" => Ok(json!({"sections":list_sections(home,caller,p)?})),
         // Opens the bot's chat; there is only ever one, so a title is ignored.

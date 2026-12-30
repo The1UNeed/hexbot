@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { brotliCompress, constants, gzipSync } from 'node:zlib'
 
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
@@ -14,25 +15,58 @@ import { webNotices } from '../../scripts/desktop/third-party-notices.mjs'
 // daemon's cookie flow exactly as it does on a daemon-served page.
 const daemon = process.env.VITE_HEXBOT_ORIGIN?.replace(/\/+$/, '')
 
-// The daemon sends browsers the `.gz` beside each hashed script and style
-// (`ServeDir::precompressed_gzip`); the app reads the plain files.
-const gzipAssets = (): Plugin => ({
+const brotli = promisify(brotliCompress)
+
+// The daemon sends browsers the `.br` or `.gz` beside each hashed script and
+// style (`ServeDir::precompressed_br`, `precompressed_gzip`); the app reads
+// the plain files. Browsers take Brotli over HTTPS and from localhost only.
+const precompressAssets = (): Plugin => ({
   apply: 'build',
   // After Vite's own post hooks, which still edit the CSS.
   generateBundle: {
-    handler(_, bundle) {
-      for (const file of Object.values(bundle)) {
-        if (!/^assets\/.+\.(css|js)$/.test(file.fileName)) {
-          continue
-        }
+    async handler(_, bundle) {
+      await Promise.all(
+        Object.values(bundle)
+          .filter(file => /^assets\/.+\.(css|js)$/.test(file.fileName))
+          .map(async file => {
+            const source = Buffer.from(file.type === 'chunk' ? file.code : file.source)
 
-        const source = file.type === 'chunk' ? file.code : file.source
-        this.emitFile({ fileName: `${file.fileName}.gz`, source: gzipSync(source, { level: 9 }), type: 'asset' })
-      }
+            const params = {
+              [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+              [constants.BROTLI_PARAM_SIZE_HINT]: source.length
+            }
+
+            const emit = (suffix: string, bytes: Buffer) =>
+              this.emitFile({ fileName: file.fileName + suffix, source: bytes, type: 'asset' })
+
+            emit('.gz', gzipSync(source, { level: 9 }))
+            emit('.br', await brotli(source, { params }))
+          })
+      )
     },
     order: 'post'
   },
-  name: 'hexbot-gzip-assets'
+  name: 'hexbot-precompress-assets'
+})
+
+// KaTeX lists each font as woff2, woff and ttf. Every browser that runs this
+// bundle takes the first, so the others would only fill the packages.
+const woff2Only = (): Plugin => ({
+  enforce: 'pre',
+  name: 'hexbot-katex-woff2',
+  transform(code, id) {
+    if (!/katex\.min\.css(\?|$)/.test(id)) {
+      return
+    }
+
+    const css = code.replace(/,\s*url\([^)]+\)\s*format\("(?:woff|truetype)"\)/g, '')
+
+    if (css === code || /\.(woff|ttf)\b/.test(css)) {
+      this.error('KaTeX lists its fonts another way now: update hexbot-katex-woff2.')
+    }
+
+    return { code: css, map: null }
+  }
 })
 
 // The licenses of the npm packages bundled into the scripts, served beside
@@ -47,7 +81,14 @@ const thirdPartyNotices = (): Plugin => ({
 
 export default defineConfig({
   base: '/',
-  plugins: [tanstackRouter({ target: 'react' }), react(), tailwindcss(), gzipAssets(), thirdPartyNotices()],
+  plugins: [
+    tanstackRouter({ target: 'react' }),
+    react(),
+    tailwindcss(),
+    woff2Only(),
+    precompressAssets(),
+    thirdPartyNotices()
+  ],
   server: {
     // As the daemon does: frames load only from this origin, so a bot's
     // visual cannot navigate its frame to another site. The app in dev also
@@ -66,6 +107,10 @@ export default defineConfig({
     css: { include: [/tokens\.css/] },
     environment: 'jsdom',
     globals: true,
-    setupFiles: './src/test/setup.ts'
+    // A context per file in shared processes: a new process and a new jsdom
+    // for every file took longer than the tests themselves.
+    pool: 'vmForks',
+    setupFiles: './src/test/setup.ts',
+    vmMemoryLimit: '1GB'
   }
 })

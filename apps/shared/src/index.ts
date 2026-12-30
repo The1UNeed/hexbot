@@ -6,7 +6,7 @@ export {
   type PairingReply,
   readDeviceProofError
 } from './device-proof-error'
-export { DeviceRoutes, type RouteHints, type SocketTicket } from './device-routes'
+export { DeviceRoutes, firstAnswer, type RouteHints, type SocketTicket } from './device-routes'
 export {
   type ConnectionState,
   type GatewayClientOptions,

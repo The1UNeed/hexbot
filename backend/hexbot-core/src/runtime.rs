@@ -4481,11 +4481,10 @@ impl Runtime {
             } else {
                 store::history_page(&self.home, stored, &json!({"history_limit":1}))?
             };
-            let summary = store::summary(&self.home, stored)?;
+            let listed = crate::catalog::section(&self.home, caller, stored)?;
             section["live_session_id"] = json!(s.id);
-            section["preview"] =
-                crate::catalog::section(&self.home, caller, stored)?["preview"].clone();
-            section["message_count"] = summary["message_count"].clone();
+            section["preview"] = listed["preview"].clone();
+            section["message_count"] = listed["message_count"].clone();
             if method == "hexbot.bots.introduce" {
                 if read["messages"].as_array().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::new(
@@ -5071,6 +5070,9 @@ impl Runtime {
                 })
             })
             .collect::<Vec<_>>();
+        if active.is_empty() {
+            return None;
+        }
         let conn = db::open(&self.home).ok();
         let (session, waiting, on_computer, context) = active
             .into_iter()

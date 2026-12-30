@@ -631,6 +631,11 @@ else {
   void app.whenReady().then(async () => {
     // Register before the first window can intercept close.
     powerMonitor.on('shutdown', () => lifecycle.beginQuit())
+    // The window can stay visible across sleep, so the page hears of it from
+    // here: its connection may have died without a word.
+    powerMonitor.on('resume', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hexbot:woke')
+    })
     if (devIcon && process.platform === 'darwin') app.dock?.setIcon(devIcon)
     installAppProtocol(rendererDirectory, existsSync)
     daemon = new DaemonManager(undefined, async () => (await serviceStatus()).installed)

@@ -11,7 +11,7 @@
 //   TOKENS=300 TOKEN_MS=25 the streamed reply: words, and the gap between them
 //   TOKEN_MS=0             no pacing, to isolate delivery from model generation
 //   SENDS=1                ordinary sends per profile, including the first
-//   SCENARIOS=…            a subset of start,send,stall,cut,silent,offline,long
+//   SCENARIOS=…            a subset of start,send,stall,cut,silent,dead,wake,offline,long
 //   HEXBOT_BIN=…           another daemon build
 //   WEB_DIST=…             another web build, such as main's
 //   BENCH_OUT=file.json    the full report
@@ -43,7 +43,7 @@ const TOKENS = number('TOKENS', 300)
 const TOKEN_MS = number('TOKEN_MS', 25)
 const SENDS = number('SENDS', 1)
 const WEB_DIST = process.env.WEB_DIST ?? path.join(root, 'apps/web/dist')
-const SCENARIOS = (process.env.SCENARIOS ?? 'start,send,stall,cut,silent,offline,long').split(',')
+const SCENARIOS = (process.env.SCENARIOS ?? 'start,send,stall,cut,silent,dead,wake,offline,long').split(',')
 
 // One-way delay and jitter in ms, and bits a second each way. `hiccup` stalls
 // the link for `ms` every `every` ms, as a burst of lost packets does.
@@ -644,6 +644,36 @@ try {
       proxy.silence()
       await replyShown(TOKENS * TOKEN_MS + 150_000)
       say('silent', await outcome(tagOf('silent')))
+    }
+
+    if (SCENARIOS.includes('dead')) {
+      // The connection dies without a word while nothing happens, and then
+      // the person sends a message.
+      useProfile()
+      await idle()
+      await sleep(3000)
+      const before = sockets
+      proxy.silence()
+      await sleep(1500)
+      await ask(tagOf('dead'))
+      await replyShown(TOKENS * TOKEN_MS + 120_000)
+      say('dead', { ...(await outcome(tagOf('dead'))), newSockets: sockets - before })
+    }
+
+    if (SCENARIOS.includes('wake')) {
+      // The same, but the computer says its network came back, as it does
+      // on waking: how long until the app has a socket that works.
+      useProfile()
+      await idle()
+      await sleep(3000)
+      const before = sockets
+      proxy.silence()
+      const woke = Date.now()
+      const replaced = page.waitForEvent('websocket', { timeout: 30_000 })
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      const ws = await replaced
+      await ws.waitForEvent('framereceived', { timeout: 30_000 })
+      say('wake', { workingSocketMs: Date.now() - woke, newSockets: sockets - before })
     }
 
     if (SCENARIOS.includes('offline')) {

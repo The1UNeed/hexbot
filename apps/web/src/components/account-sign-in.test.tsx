@@ -8,6 +8,7 @@ import {
   accountsSignInStart
 } from '../lib/api'
 import type { AccountSignIn } from '../lib/types'
+import { servePageFrom, servePageHere } from '../test/page-host'
 
 import { AccountSignInPanel } from './account-sign-in'
 
@@ -43,7 +44,10 @@ describe('account sign-in', () => {
     vi.mocked(accountsSignInPoll).mockResolvedValue(google)
   })
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    servePageHere()
+    vi.restoreAllMocks()
+  })
 
   it('opens Google and finishes with the address a browser elsewhere ended on', async () => {
     vi.mocked(accountsSignInStart).mockResolvedValue(google)
@@ -85,7 +89,7 @@ describe('account sign-in', () => {
   })
 
   it('has Google return through Hex Connect for a browser on another computer', async () => {
-    vi.stubGlobal('location', { ...window.location, hostname: 'amber-otter-1234.hexbot.app' })
+    servePageFrom('amber-otter-1234.hexbot.app')
     vi.mocked(accountsSignInStart).mockResolvedValue({
       ...google,
       redirect_uri: 'https://connect.hexbot.app/oauth/google'
@@ -96,7 +100,6 @@ describe('account sign-in', () => {
     await screen.findByText(/Finish signing in on the Google page/)
     // It comes back by itself, so there is no address to paste.
     expect(screen.queryByLabelText('The address the browser ended on')).toBeNull()
-    vi.unstubAllGlobals()
   })
 
   describe('in the desktop app', () => {

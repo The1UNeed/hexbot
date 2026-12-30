@@ -486,10 +486,10 @@ pub fn preview(text: &str) -> String {
     result
 }
 pub fn summary(home: &Path, stored: &str) -> Result<Value> {
-    summary_on(&mut open(home)?, stored)
+    summary_on(&open(home)?, stored)
 }
 /// `summary` on a connection the caller already holds.
-pub(crate) fn summary_on(conn: &mut Connection, stored: &str) -> Result<Value> {
+pub(crate) fn summary_on(conn: &Connection, stored: &str) -> Result<Value> {
     let cached = |conn: &Connection| -> Result<Option<(i64, String)>> {
         Ok(conn
             .query_row(
@@ -504,7 +504,7 @@ pub(crate) fn summary_on(conn: &mut Connection, stored: &str) -> Result<Value> {
     if let Some((count, preview)) = cached(conn)? {
         return Ok(json!({"preview":preview,"message_count":count}));
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let (count, preview) = if let Some(cached) = cached(&tx)? {
         cached
     } else {
@@ -1410,7 +1410,10 @@ pub fn mark_fresh(home: &Path, stored: &str) -> Result<()> {
     Ok(())
 }
 pub fn fresh(home: &Path, stored: &str) -> Result<bool> {
-    Ok(open(home)?.query_row(
+    fresh_on(&open(home)?, stored)
+}
+pub(crate) fn fresh_on(conn: &Connection, stored: &str) -> Result<bool> {
+    Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_fresh WHERE session_id=?)",
         [stored],
         |r| r.get(0),

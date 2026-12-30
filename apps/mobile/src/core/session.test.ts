@@ -159,10 +159,13 @@ describe('a phone that changes network', () => {
     await vi.waitFor(() => expect(states.at(-1)).toBe('revoked'), { timeout: 3000 })
     expect(sockets).toHaveLength(1)
   })
-  it('stops replacing the socket once the app goes to the background', async () => {
+  it('checks the socket when the phone changes network, but leaves it alone in the background', async () => {
     const { links, session } = start()
     await connect(session)
+    session.networkChanged()
+    expect(sockets[0]!.sent.filter(data => data.includes('gateway.ping'))).toHaveLength(1)
     session.suspend()
+    session.networkChanged()
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(sockets).toHaveLength(1)
     expect(links).toEqual([])
