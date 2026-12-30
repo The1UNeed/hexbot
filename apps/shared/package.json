@@ -12,7 +12,8 @@
     "lint:fix": "eslint src/ --fix",
     "fix": "pnpm run lint:fix",
     "typecheck": "tsc -p . --noEmit",
-    "check": "pnpm run typecheck && pnpm run lint"
+    "test": "vitest run",
+    "check": "pnpm run typecheck && pnpm run test && pnpm run lint"
   },
   "devDependencies": {
     "fflate": "0.8.2",

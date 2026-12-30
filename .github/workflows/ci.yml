@@ -64,23 +64,30 @@ jobs:
           npm ci --prefix ../pi-runtime --ignore-scripts --no-audit --no-fund
           node --test ../pi-runtime/*.test.mjs
           HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --test pi_live -- --ignored
-          HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --test runtime -- --ignored
           HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --test runtime_recovery -- --ignored
           HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --lib actual_pi_ -- --ignored
           HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --test room_incidents -- --ignored
+      # On a pull request the Web job runs these through the staged Pi. That job
+      # has no sandbox, so main and releases also run them here.
+      - name: Verify Pi runtime sessions in the sandbox
+        if: github.event_name != 'pull_request'
+        run: HEXBOT_TEST_PI="$GITHUB_WORKSPACE/backend/pi-runtime/node_modules/.bin/pi" cargo test --locked --test runtime -- --ignored
 
   rust-installer:
     name: Rust installer (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Both crates build into one folder, so what they share compiles once.
+    # rust-cache names only the windowed installer: it keeps just that crate's
+    # dependencies, which include nearly all of the engine's.
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/installer/src-tauri/target
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          workspaces: |
-            backend/hexbot-installer
-            apps/installer/src-tauri
+          workspaces: apps/installer/src-tauri
       - run: cargo test --locked --manifest-path backend/hexbot-installer/Cargo.toml
       - run: cargo clippy --locked --manifest-path backend/hexbot-installer/Cargo.toml --all-targets -- -D warnings
       # The windowed installer (apps/installer) drives the same engine through Tauri.
@@ -189,7 +196,6 @@ jobs:
         with:
           workspaces: |
             backend/hexbot-core
-            backend/hexbot-installer
             apps/installer/src-tauri
       - name: Rust installer and the windowed installer
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -198,6 +204,9 @@ jobs:
           cargo clippy --locked --manifest-path backend/hexbot-installer/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path apps/installer/src-tauri/Cargo.toml
           cargo clippy --locked --manifest-path apps/installer/src-tauri/Cargo.toml --all-targets -- -D warnings
+        # One folder for both crates, as in the rust-installer job.
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/installer/src-tauri/target
       - name: Electron Full and Client lifecycle
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
@@ -260,6 +269,7 @@ jobs:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ./apps/shared run check
       - run: pnpm --filter ./apps/web run typecheck
       - run: pnpm --filter ./apps/web run test --run
       - run: pnpm --filter ./apps/web run lint
@@ -275,6 +285,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: backend/hexbot-core
+      # The staged daemon is only tested here, never shipped, and optimizing
+      # Hexbot's own crate is most of its build. Main and releases do optimize it.
+      - name: Compile the daemon without optimizing it
+        if: github.event_name == 'pull_request'
+        run: printf '%s\n' '[profile.release.package.hexbot-core]' 'opt-level = 0' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - run: pnpm --filter ./apps/desktop run build
       - name: Verify sessions through the staged Pi runtime
         run: HEXBOT_TEST_PI="$GITHUB_WORKSPACE/apps/desktop/resources/hexbot-native/pi/hexbot-pi" cargo test --locked --manifest-path backend/hexbot-core/Cargo.toml --test runtime -- --ignored
