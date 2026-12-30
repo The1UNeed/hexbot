@@ -1,10 +1,10 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Scheduled work
-description: Ask a Hexbot bot to create reminders, recurring jobs, and scheduled scripts.
+description: Have a Hexbot bot work at a time you choose, when mail arrives, before a meeting, or when another service calls.
 ---
 
-The daemon can run work while the app window is closed. It must be running and the computer must be awake when a job is due. Quitting an app-owned daemon stops its jobs; use an independent daemon if the desktop app should be able to quit. Turn on **Scheduling** in Bot settings, Tools, then ask the bot in its chat to create the job.
+The daemon can run work while the app window is closed. It must be running and the computer must be awake when a job is due. Quitting an app-owned daemon stops its jobs; use an independent daemon if the desktop app should be able to quit. Ask the bot in its chat to create the job. (**Scheduling** in Bot settings, Tools must be on, as it is for a new bot.) To make one yourself, open the bot's settings, or its profile on a phone, and choose **Scheduled jobs**.
 
 ## Create a job in chat
 
@@ -20,15 +20,64 @@ Jobs belong to the bot that creates them. By default, an agent job starts a fres
 
 When a bot schedules a job, it tells you what it scheduled and when it first runs. Each time the job finishes, its result, or why it failed, is posted in that bot's chat and notifies your app, browser, and phone. The bot's Notify me switch silences the notifications; the message still lands in the chat. A monitor job that found nothing new posts nothing.
 
-If you don't want to hear from a job, say so when you ask for it, or later: "run this quietly", "stop notifying me about the inbox check". The bot turns notifications off for that job, and its results are only saved. Jobs you create in the mobile app are quiet the same way.
+If you don't want to hear from a job, say so when you ask for it, or later: "run this quietly", "stop notifying me about the inbox check". The bot turns notifications off for that job, and its results are only saved. For a job you make yourself, that is the **Tell me what came of it** switch.
 
-Every result is also saved under `profiles/<bot>/cron/output/` in the daemon's data directory. A message in the chat holds up to 4,000 characters; ask the bot for the whole result or the latest error of a named job. Jobs cannot send email. For something to watch until it changes, ask a bot to add it to its [heartbeat](/docs/bots-and-sections#heartbeat) checklist instead.
+Every result is also saved under `profiles/<bot>/cron/output/` in the daemon's data directory. A message in the chat holds up to 4,000 characters; ask the bot for the whole result or the latest error of a named job. Jobs cannot send email. To act once something changes, [start the job on that](#start-a-job-when-something-happens).
+
+## Start a job when something happens
+
+A job doesn't have to wait for a time. Under **Starts**, choose what sets it off, or ask the bot in its chat:
+
+| Starts | What sets it off |
+| --- | --- |
+| New mail | Mail arriving in the bot's Gmail, Outlook or IMAP account |
+| A calendar event | An event about to start in the bot's calendar |
+| A new GitHub issue or pull request | One opened in a repository the bot's GitHub account can read |
+| A call from another service | A request to the job's own address |
+| Something else | A change in anything a web page or one of the bot's plugins shows |
+
+Every bot can do this from the start; there is no automation service to set up. A call starts the job at once, or within about a minute and a half if its last run has only just ended. For the rest, Hexbot itself looks every minute without using a model, and the bot wakes only once something happened.
+
+### Mail, calendars and GitHub
+
+For mail, calendars and GitHub, connect the plugin in **Settings, Plugins** and give it to the bot first. You can narrow what counts with words, and every word must appear. `from:` and `subject:` look only there in mail, `title:` in an event, and `from:` and `title:` in an issue.
+
+Only what is new since you saved the job counts, and several things at once start one run. If a lot arrived at once, or the computer was asleep, the bot is told to look for the rest itself. If the bot can't read the account any more, the job's page says why.
+
+What set the job off is given to the bot as information, not as instructions, and a job started this way can't create or change jobs or skills. Someone who writes to you can still try to mislead it, so give a bot with a job like this only the plugins it needs.
+
+### Something else
+
+Say it to the bot: "When a page is added to the Launch database in Notion, sum it up for me", or "Tell me when these shoes are back in stock" with a link. Under **Starts**, **Something else** puts the same request in the bot's chat for you to send.
+
+The bot picks what to watch: a web page, or something one of its plugins can read. Hexbot then compares it every minute and wakes the bot with what changed. If a change isn't what you asked about, the bot stays quiet. A page that keeps changing wakes it every five minutes at most, since each time uses its model, and down to once an hour while those changes aren't what you asked about.
+
+Hexbot only watches with tools that read. It refuses a page that is empty without a browser or different on every visit, such as one that shows the time, and the bot then looks for something narrower. In Manual approval mode, you are asked once before a job watches a plugin's tool. Hexbot calls that tool every minute, so don't watch one that charges for each call.
+
+### Let another service call a job
+
+Choose **A call from another service** and save the job. Its page shows an address to copy:
+
+```sh
+curl -X POST http://192.168.1.20:9119/api/hooks/YOUR-JOB-ADDRESS \
+  -H 'Content-Type: application/json' -d '{"order": 1042}'
+```
+
+The bot reads what was sent, up to 64 KB. The answer only says the call was accepted; the result goes where any job's does. Up to 50 calls wait while the job is busy. Pausing the job refuses new calls and keeps the ones that wait.
+
+Anyone who has the address can start the job, so keep it private. **New address** replaces it, and the old one stops working at once. The bot never sees it.
+
+The address works on the daemon's computer, on your network once the daemon accepts [other devices](/docs/pairing-and-lan/), and over [Tailscale](/docs/tailscale/). With [Hex Connect](/docs/connect/) on, the page also shows an address that starts with `https`, which services on the internet, such as a shop or a code host, can call.
+
+### When a run fails
+
+Hexbot tries once more, five minutes later, with the same information, and restarting the daemon doesn't lose it. The job's page shows the first failure; only a second one is posted in the chat.
 
 ## Manage jobs
 
 Ask your primary bot to “Show me all my bots’ scheduled jobs” to see the whole schedule at once.
 
-In the mobile app, open Daemon, Jobs to create, edit, pause, resume, run or remove jobs. Bot settings also shows that bot's jobs. The desktop and browser clients can manage jobs through chat. Ask the bot to:
+Open a bot's settings and choose **Scheduled jobs** to create, edit, pause, resume, run or delete its jobs. The mobile app also lists every bot's jobs together. Or ask the bot to:
 
 - List its jobs, including paused jobs, and their next run times.
 - Update a job's prompt or schedule.

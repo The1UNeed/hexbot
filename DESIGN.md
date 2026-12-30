@@ -346,6 +346,32 @@ the same on both apps.
   An empty checklist runs nothing.
 - **Scheduled jobs** run unattended: they cannot write memory, notes or the
   soul; what they want remembered is a proposal the next dream reviews.
+  Each bot's settings list its jobs on every client.
+- **Automations are built in.** Scheduled jobs are Hexbot's own, on by default
+  for every bot and in every bot's settings, with no outside automation
+  service to set up. They work through the connectors and MCP servers the bot
+  already has.
+- **What starts a job:** a time, new mail, a calendar event about to start, a
+  new GitHub issue or pull request, a change in anything else a web page or
+  plugin shows, or a call to the job's own address. A call starts it at once,
+  or at the next minute's look when the last run has only just ended.
+  For the rest the daemon looks every minute, reading only and without a
+  model; the bot wakes once something happened, told what. Only what is new
+  since the job was saved counts, and one run covers everything waiting. If a
+  source cannot be read, the job says why where it is listed.
+- **Anything else is the bot's to find.** **Something else** puts your words
+  to the bot in its chat. It picks one read to watch, a page, a connector
+  request or a plugin's tool, and the daemon refuses tools that may change
+  something, by the rules Auto uses, and answers that are empty or differ
+  every time. In Manual, saving a job that watches a plugin's tool asks first.
+  The bot stays silent when a change is not what the job is for. It wakes at
+  most every five minutes for a source that keeps changing, and less often,
+  down to hourly, while those changes are not for the job.
+- **What happened is not lost.** A run that something set off and that fails is
+  tried once more with the same information, and one the daemon's stop cut off runs again.
+  Changes in a watched source wait as one, told against what the last run
+  knew. When more arrived than one look reads, after a sleep or a burst, the
+  bot is told to look for the rest.
 - **Primary bot:** HexBot, created by onboarding, cannot be deleted. In its
   own chat only it can manage bots, rooms, jobs and settings; deleting
   anything and changing settings, approval modes or working folders always
@@ -475,7 +501,8 @@ the same on both apps.
   cached prefix stays; cut jobs, dreams and heartbeats run again, except a
   heartbeat that already messaged the user. A reply the user stopped stays
   stopped. A crash writes nothing, so work that crashed the daemon never
-  starts again by itself.
+  starts again by itself, except that what set off a job waits for its one
+  more try.
 - **Packaging:** one installer offers Full (app and daemon), Client (app
   only) and Headless (daemon as a user service plus the `hexbot` CLI). The
   daemon runs as a launchd or systemd user service and keeps running when
@@ -528,6 +555,16 @@ the same on both apps.
   Auto also recognizes search and fetch on Notion's official MCP server
   when it omits read hints. Group related edits in one API request where
   possible. Auto reviews each write request, including the full batch.
+- **Job addresses.** A job other services call has a random address
+  (`POST /api/hooks/<token>`). Whoever has it can start the job, so the bot
+  never sees it, the user can replace it at any time, and it opens nothing
+  else. Calls are limited to 64 KB, wait in a short queue and get no output
+  back. It works where the daemon listens: this computer, the LAN, Tailscale
+  and, with Hex Connect on, the internet through its tunnel.
+- **What starts a job is not an instruction.** Mail, events, issues, pages and
+  calls go to the job as information, marked as from outside Hexbot, under the
+  same limits as any unattended work. Such a run cannot make or change jobs or
+  skills, so a stranger's words never become the bot's own.
 - **Environments:** on the bots' computer commands run without prompts in
   Auto and Bypass. On a user's computer Auto checks every command. Desktop
   actions on this computer and the user's computers ask once per app.

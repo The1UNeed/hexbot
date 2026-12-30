@@ -10,6 +10,7 @@ import { ConnectorsTab } from './connectors'
 import { DiscordTab } from './discord'
 import { FaceTab } from './face'
 import { HeartbeatTab } from './heartbeat'
+import { JobsTab } from './jobs'
 import { MemoryTab } from './memory'
 import { ModelTab } from './model'
 import { PersonaTab } from './persona'
@@ -57,6 +58,7 @@ export function BotSettingsPanel({
       {tab === 'discord' && <DiscordTab bot={bot} />}
       {tab === 'approvals' && <ApprovalsTab bot={bot} onSave={save} />}
       {tab === 'heartbeat' && <HeartbeatTab bot={bot} />}
+      {tab === 'jobs' && <JobsTab bot={bot} />}
       {tab === 'advanced' && <AdvancedTab bot={bot} onDelete={onDelete} />}
       {error ? (
         <p className="mt-6 text-[length:var(--text-secondary)] text-danger" role="alert">

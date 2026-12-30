@@ -857,6 +857,21 @@ pub async fn url_addresses(
     }
     Ok(addresses)
 }
+/// A page `bot` watches, under the same network policy as its web tools.
+pub(crate) async fn page(home: &Path, bot: &str, url: &str) -> Result<String> {
+    let response = safe_get(url, allow_private_urls(home, bot)?)
+        .await?
+        .error_for_status()
+        .map_err(|e| Error::new(5240, e.to_string()))?;
+    let body = crate::http::bytes(
+        response,
+        24 * 1024 * 1024,
+        |e| Error::new(5240, e.to_string()),
+        Error::new(5240, "monitor response exceeds 24 MiB"),
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
 /// Redirects are checked independently and DNS answers are pinned on every hop.
 pub async fn safe_get(value: &str, allow_private: bool) -> Result<reqwest::Response> {
     let mut url = url::Url::parse(value).map_err(|_| Error::new(4202, "invalid URL"))?;

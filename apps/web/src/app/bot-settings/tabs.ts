@@ -10,6 +10,7 @@ export const BOT_SETTINGS_TABS = [
   'discord',
   'approvals',
   'heartbeat',
+  'jobs',
   'advanced'
 ] as const
 
@@ -22,6 +23,7 @@ export const TAB_LABELS: Record<BotSettingsTab, string> = {
   discord: 'Discord',
   face: 'Face',
   heartbeat: 'Heartbeat',
+  jobs: 'Scheduled jobs',
   memory: 'Memory',
   model: 'Model',
   persona: 'Soul',

@@ -35,6 +35,7 @@ import { botsActions } from '../stores/bots'
 import { prefetchChats } from '../stores/chat-prefetch'
 import { connectionActions, invalidateConnectionReads } from '../stores/connection'
 import { useHeartbeat } from '../stores/heartbeat'
+import { useJobs } from '../stores/jobs'
 import { useMe } from '../stores/me'
 import { useRooms } from '../stores/rooms'
 import { sectionsActions } from '../stores/sections'
@@ -838,7 +839,8 @@ export class ConnectionSupervisor {
         info,
         roster,
         settingsActions().refresh(),
-        useHeartbeat.getState().refreshLoaded()
+        useHeartbeat.getState().refreshLoaded(),
+        useJobs.getState().refreshLoaded()
       ])
     } catch (error) {
       if (current()) {

@@ -142,6 +142,9 @@ fn gmail_row(m: &Value) -> Value {
         "to": header(m, "To"),
         "subject": header(m, "Subject"),
         "date": header(m, "Date"),
+        // When it arrived: the date above is the sender's to write.
+        "received_at": m["internalDate"].as_str().and_then(|ms| ms.parse().ok())
+            .and_then(chrono::DateTime::from_timestamp_millis).map(|at| at.to_rfc3339()),
         "snippet": html_entities(m["snippet"].as_str().unwrap_or("")),
         "unread": labels.iter().any(|l| l == "UNREAD"),
     })

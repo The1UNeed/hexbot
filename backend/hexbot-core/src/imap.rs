@@ -857,6 +857,13 @@ fn parse_id(id: &str) -> Result<(String, u32, u32)> {
     Ok((folder, validity, uid))
 }
 
+/// The mailbox a message's id is from and its number there; a mailbox gives
+/// each new message a higher one.
+pub(crate) fn number(id: &str) -> Option<(String, u32)> {
+    let (folder, validity, uid) = parse_id(id).ok()?;
+    Some((format!("{validity}.{folder}"), uid))
+}
+
 fn person(a: &mail_parser::Addr<'_>) -> String {
     let address = a.address().unwrap_or("");
     match a.name().filter(|n| !n.is_empty() && *n != address) {
@@ -938,7 +945,10 @@ pub(crate) async fn search(cfg: &Config, text: &str, max: usize) -> Result<Vec<V
             .collect::<Vec<_>>()
             .join(",");
         let fetches = session
-            .uid_fetch(&set, format!("(UID FLAGS BODY.PEEK[]<0.{PREVIEW_BYTES}>)"))
+            .uid_fetch(
+                &set,
+                format!("(UID FLAGS INTERNALDATE BODY.PEEK[]<0.{PREVIEW_BYTES}>)"),
+            )
             .await
             .map_err(|e| imap_error(cfg, e))?
             .try_collect::<Vec<_>>()
@@ -951,6 +961,8 @@ pub(crate) async fn search(cfg: &Config, text: &str, max: usize) -> Result<Vec<V
                 let bytes = f.body().unwrap_or_default();
                 let message = MessageParser::default().parse(bytes).unwrap_or_default();
                 let mut r = row(&folder, validity, f, &message);
+                // The sender's clock sets the other date.
+                r["received_at"] = json!(f.internal_date().map(|d| d.to_rfc3339()));
                 r["snippet"] = json!(
                     message
                         .body_preview(200)

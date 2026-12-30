@@ -835,6 +835,16 @@ test('mcpReadOnly trusts explicit annotations and recognizes clearly read-only u
     assert.equal(mcpReadOnly(name), false, name);
 });
 
+test('watching a connected tool for a job asks once in Manual, like calling it', async t => {
+  const input = {action:'create', watch:{what:'a page is added', server:'notes', tool:'list_pages', args:{}}};
+  const manual = fixture(t, 'manual');
+  manual.ctx.choice = 'deny';
+  assert.match((await manual.gate('cronjob_manage', input)).reason, /denied/);
+  assert.match(manual.choices[0].command, /notes\/list_pages/);
+  assert.equal(await manual.gate('cronjob_manage', {action:'create', schedule:'on mail'}), undefined);
+  assert.equal(await fixture(t, 'smart').gate('cronjob_manage', input), undefined);
+});
+
 test('commands on the bots computer run unasked in Auto and Bypass, and ask in Manual', async t => {
   const computers = [{id:'vm', name:"The bots' computer", terminal:true, desktop:true}];
   const auto = fixture(t, 'smart', ['terminal'], {computers});

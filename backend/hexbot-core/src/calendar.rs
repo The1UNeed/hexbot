@@ -409,6 +409,25 @@ pub(crate) async fn list(
     calendar: Option<&str>,
     max: usize,
 ) -> Result<Value> {
+    let zone = match svc.google() {
+        true => None,
+        false => Some(outlook_zone(home, svc).await?),
+    };
+    list_in(home, svc, from, to, query, calendar, max, zone).await
+}
+
+/// `list` with the times Outlook gives in `zone`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn list_in(
+    home: &Path,
+    svc: &Service,
+    from: Option<&str>,
+    to: Option<&str>,
+    query: &str,
+    calendar: Option<&str>,
+    max: usize,
+    zone: Option<String>,
+) -> Result<Value> {
     let span = Span::new(from, to)?;
     let max = max.clamp(1, MAX_EVENTS);
     let all = calendars(home, svc).await?;
@@ -444,7 +463,7 @@ pub(crate) async fn list(
             .unwrap_or("UTC")
             .to_owned()
     } else {
-        outlook_zone(home, svc).await?
+        zone.unwrap_or_else(|| "UTC".to_owned())
     };
     let prefer = format!("outlook.timezone=\"{zone}\"");
     let paths = chosen

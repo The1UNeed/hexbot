@@ -156,6 +156,16 @@ fn body(method: &str, args: &Value) -> Option<Value> {
 /// Sends one request for `bot`. `write` is the change tool, which the
 /// extension's gate approved; it refuses reads so they never wait on a review.
 pub(super) async fn request(home: &Path, bot: &str, args: &Value, write: bool) -> Result<Value> {
+    request_up_to(home, bot, args, write, CAP).await
+}
+/// `request`, for an answer the daemon reads itself: up to `cap` bytes.
+pub(super) async fn request_up_to(
+    home: &Path,
+    bot: &str,
+    args: &Value,
+    write: bool,
+    cap: usize,
+) -> Result<Value> {
     let id = common::required(args, "connector")?;
     let api = APIS.iter().find(|api| api.id == id).ok_or_else(|| {
         Error::new(
@@ -236,7 +246,7 @@ pub(super) async fn request(home: &Path, bot: &str, args: &Value, write: bool) -
     let status = response.status().as_u16();
     let body = crate::http::bytes(
         response,
-        CAP,
+        cap,
         |e| Error::new(5240, e.to_string()),
         Error::new(5240, "The answer is too long; ask for fewer results."),
     )

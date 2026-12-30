@@ -27,6 +27,12 @@ fn the_extension_and_the_daemon_agree_on_what_only_reads() {
         seen.push(name);
     }
     assert_eq!(seen.len(), workspace_tool::TOOLS.len());
+    for words in [
+        crate::connectors::MCP_READ_PREFIX,
+        crate::connectors::MCP_WRITE_TOKEN,
+    ] {
+        assert!(source.contains(&format!("= /{words}/;")), "{words}");
+    }
 }
 
 /// Each tool's connectors are the catalog's, and every action its schema

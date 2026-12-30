@@ -1338,7 +1338,7 @@ try {
   const job = (await rpc('hexbot.jobs.list', { bot: 'owl' })).jobs[0]
   // Editing a job keeps its schedule unless the schedule itself changed.
   await page.getByTestId(`job-${job.id}`).click()
-  await page.getByTestId('field-schedule').fill('in 30m')
+  await page.getByTestId('field-time').fill('in 30m')
   await page.getByTestId('management-sheet-action').click()
   await expect
     .poll(async () => (await rpc('hexbot.jobs.list', { bot: 'owl' })).jobs[0].schedule.display)

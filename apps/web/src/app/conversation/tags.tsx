@@ -35,7 +35,7 @@ import {
   tagHint,
   tagOf
 } from '../../lib/tags'
-import { useBot } from '../../stores/bots'
+import { useBot, useBots } from '../../stores/bots'
 import { useConnection } from '../../stores/connection'
 import { usePlugins } from '../../stores/plugins'
 import { useRooms } from '../../stores/rooms'
@@ -359,9 +359,9 @@ function AppTag({
  * A link in a message. One that names something Hexbot knows is a tag: an
  * icon and underlined words that open it. A web page shows its site's icon
  * and opens in the browser; a file opens beside the chat; a bot, a room, a
- * Settings page, a plugin or a skill opens where it lives. Scheduled jobs
- * have no page in this app, so their tag is only marked. A tag for something
- * that is not there (a bot or a room since deleted) reads as its plain words.
+ * Settings page, a plugin, a skill or a bot's scheduled jobs open where they
+ * live. A tag for something that is not there (a bot or a room since deleted)
+ * reads as its plain words.
  */
 export function MessageLink({
   children,
@@ -382,6 +382,19 @@ export function MessageLink({
         ))
       : undefined
   )
+
+  // The bot the tag names, else the one speaking, else the primary bot, which sees to them all.
+  const jobsBot = useBots(state => {
+    if (tag?.kind !== 'jobs') {
+      return undefined
+    }
+
+    const named = tag.bot ?? scope.speaker
+
+    return named
+      ? state.byName[named]?.name
+      : Object.values(state.byName).find(item => item.primary)?.name
+  })
 
   if (!tag) {
     return (
@@ -434,8 +447,12 @@ export function MessageLink({
       : tag.kind === 'room'
         ? room && (() => void router?.navigate({ params: { room: room.id }, to: '/r/$room' }))
         : tag.kind === 'jobs'
-          ? // This app has no page for scheduled jobs; the phone app opens its own.
-            undefined
+          ? jobsBot &&
+            (() =>
+              void router?.navigate({
+                params: { bot: jobsBot, tab: 'jobs' },
+                to: '/b/$bot/settings/$tab'
+              }))
           : tag.kind === 'settings'
             ? () => void router?.navigate({ params: { tab: tag.page }, to: '/settings/$tab' })
             : () => {

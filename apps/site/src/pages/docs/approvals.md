@@ -87,7 +87,7 @@ In **Auto**, the reviewer checks each change against your request and can let it
 
 A shared Notion key can give access to every bot with the Notion skill turned on. Check access in **Settings**, **Plugins**.
 
-**Manual** asks before each change. Choose **Allow for now** to let the bot make further changes through that connector while the conversation's agent process runs. Jobs and delegates that cannot ask for approval cannot make these changes. Only you can send a draft from the mail or messaging tools.
+**Manual** asks before each change. Choose **Allow for now** to let the bot make further changes through that connector while the conversation's agent process runs. Jobs and delegates that cannot ask for approval cannot make these changes. A job that [watches a plugin's tool](/docs/scheduling/#something-else) asks once, when it is saved. Only you can send a draft from the mail or messaging tools.
 
 ## Connected tools
 

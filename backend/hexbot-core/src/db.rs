@@ -15,7 +15,14 @@ const ONE_PERSON_VERSION: i64 = 13;
 pub(crate) fn migrate_runtime(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS native_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,bot TEXT NOT NULL,job_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS native_job_imports(bot TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS native_resumes(kind TEXT NOT NULL,owner TEXT NOT NULL,bot TEXT NOT NULL,target TEXT NOT NULL,extra TEXT,created_at REAL NOT NULL,PRIMARY KEY(kind,bot,target));")?;
+        CREATE TABLE IF NOT EXISTS native_resumes(kind TEXT NOT NULL,owner TEXT NOT NULL,bot TEXT NOT NULL,target TEXT NOT NULL,extra TEXT,created_at REAL NOT NULL,PRIMARY KEY(kind,bot,target));
+        -- Jobs that start on an event (job_triggers.rs): the address of a webhook, what a
+        -- watched source showed last, and what waits for the job's next run.
+        CREATE TABLE IF NOT EXISTS native_job_hooks(job_id TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS native_job_watches(job_id TEXT PRIMARY KEY,state_json TEXT NOT NULL,checked_at REAL NOT NULL DEFAULT 0,error TEXT);
+        CREATE TABLE IF NOT EXISTS native_job_events(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT NOT NULL,text TEXT NOT NULL,created_at REAL NOT NULL,tries INTEGER NOT NULL DEFAULT 0,running INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS idx_native_job_events_job ON native_job_events(job_id,id);
+        CREATE TRIGGER IF NOT EXISTS job_trigger_delete AFTER DELETE ON native_jobs BEGIN DELETE FROM native_job_hooks WHERE job_id=OLD.id; DELETE FROM native_job_watches WHERE job_id=OLD.id; DELETE FROM native_job_events WHERE job_id=OLD.id; END;")?;
     Ok(())
 }
 

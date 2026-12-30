@@ -38,6 +38,10 @@ Hex Connect reuses your current browser session when you are already signed in. 
 
 Starting browser sign-in from a LAN, Tailscale, or localhost address first redirects to the daemon's tunnel hostname. Sign-in finishes on that hostname.
 
+## Let services on the internet start a job
+
+While the tunnel runs, a [job's own address](/docs/scheduling/#let-another-service-call-a-job) works from the internet too. Whoever has the address can start that job and nothing else.
+
 ## Sign in from the app
 
 On a computer without a daemon, or in the client-only package, open Hexbot, choose **Sign in with Hex Connect**, and finish signing in in your system browser. Check that the code on the page matches the one Hexbot shows, choose **Authorize**, then return to Hexbot, which lists your daemons; pick one and you are connected over TLS. The app appears under **Apps signed in with your account** on connect.hexbot.app, where you can sign it out.

@@ -1925,3 +1925,62 @@ async fn connectors_on_your_devices_are_ready_to_give_to_a_bot() {
     assert_eq!(set["test"]["ok"], false);
     assert!(connectors::enabled(h, "owl", "apple_calendar").unwrap());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_daemon_itself_only_calls_tools_that_read() {
+    let home = setup();
+    let script = home.path().join("tools.cjs");
+    fs::write(&script, r#"const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',line=>{const m=JSON.parse(line);if(!m.id)return;const result=m.method==='initialize'?{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'t',version:'1'}}:m.method==='tools/list'?(m.params.cursor?{tools:[{name:'notes-fetch',annotations:{readOnlyHint:true}},{name:'get_all',annotations:{readOnlyHint:false}}]}:{nextCursor:'2',tools:[{name:'list_pages'},{name:'create_page'},{name:'getAndDelete'}]}):{content:[{type:'text',text:m.params.name}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});"#).unwrap();
+    common::write_config(
+        &home.path().join("profiles/owl"),
+        &json!({"mcp_servers":{"my-notes":{"command":"node","args":[script]}}}),
+    )
+    .unwrap();
+    let read =
+        |tool: &'static str| connectors::mcp_read(home.path(), "owl", "my-notes", tool, json!({}));
+    assert_eq!(
+        read("list_pages").await.unwrap()["content"][0]["text"],
+        "list_pages"
+    );
+    // Pi's name for it, called by its own.
+    assert_eq!(
+        read("notes_fetch").await.unwrap()["content"][0]["text"],
+        "notes-fetch"
+    );
+    for tool in ["create_page", "getAndDelete", "get_all"] {
+        assert_eq!(read(tool).await.unwrap_err().code, 4302, "{tool}");
+    }
+    // Pi's name for a server finds it, but never one of two like it.
+    let named = |name: &str| connectors::mcp_name(home.path(), "owl", name);
+    assert_eq!(named("my_notes").unwrap(), "my-notes");
+    assert_eq!(named("notes").unwrap_err().code, 4213);
+    assert!(
+        read("missing")
+            .await
+            .unwrap_err()
+            .message
+            .contains("missing")
+    );
+}
+
+/// Names as Pi has them: what the gate would ask about is never watched.
+#[test]
+fn only_a_tool_the_gate_lets_run_is_watched() {
+    for (tool, reads) in [
+        (json!({"name":"list-pages"}), true),
+        (json!({"name":"get_page.delete"}), false),
+        (json!({"name":"getPage"}), true),
+        (json!({"name":"query"}), false),
+        (
+            json!({"name":"query","annotations":{"readOnlyHint":true}}),
+            true,
+        ),
+        (
+            json!({"name":"list_pages","annotations":{"destructiveHint":true}}),
+            false,
+        ),
+    ] {
+        assert_eq!(connectors::only_reads(&tool, false), reads, "{tool}");
+    }
+}

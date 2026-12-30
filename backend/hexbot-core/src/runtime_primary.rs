@@ -49,6 +49,7 @@ const JOB_FIELDS: &[&str] = &[
     "job_id",
     "prompt",
     "schedule",
+    "watch",
     "name",
     "repeat",
     "include_disabled",
@@ -141,7 +142,8 @@ pub(super) fn descriptors() -> Vec<Value> {
                     "action": { "type": "string", "enum": ["create", "list", "update", "pause", "resume", "remove", "run"] },
                     "job_id": { "type": "string" },
                     "prompt": { "type": "string" },
-                    "schedule": { "type": "string" },
+                    "schedule": { "type": "string", "description": crate::dreaming::SCHEDULE_FORMS },
+                    "watch": crate::dreaming::watch_schema(),
                     "name": { "type": "string" },
                     "repeat": { "type": "integer", "minimum": 0, "description": "How many times it runs; 0 removes the limit" },
                     "include_disabled": { "type": "boolean" },
@@ -301,6 +303,26 @@ impl Runtime {
             let app = app.ok_or_else(|| Error::new(5201, "daemon is stopping"))?;
             app.call(owner, method, &params).await
         })
+    }
+
+    /// A watched plugin tool is called from then on, outside this chat or room,
+    /// so the mode of the job's bot counts too; the gate asks for the chat's.
+    pub(super) async fn confirm_watch(
+        &self,
+        s: &Live,
+        name: &str,
+        bot: &str,
+        args: &Value,
+    ) -> Result<()> {
+        if let Some(server) = args["watch"]["server"].as_str()
+            && bot_approval(&self.home, bot)? == "manual"
+            && approval_mode_at(&self.home, &s.owner, &s.stored)? != "manual"
+        {
+            let tool = args["watch"]["tool"].as_str().unwrap_or("");
+            let title = format!("Call {server}/{tool} every minute for {bot}'s scheduled job");
+            self.confirm(s, name, title, args).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn confirm(
@@ -654,6 +676,7 @@ impl Runtime {
                     )
                     .await?;
                 }
+                self.confirm_watch(s, name, bot, args).await?;
                 if job["repeat"] == 0 {
                     job["repeat"] = Value::Null;
                 }
@@ -663,7 +686,12 @@ impl Runtime {
                 }
                 job["bot"] = json!(bot);
                 let method = format!("hexbot.jobs.{action}");
-                self.dispatch(owner, &method, job).await
+                let mut done = self.dispatch(owner, &method, job).await?;
+                // It may come from an account only that bot was given.
+                if bot != s.bot && done["watching_now"].is_string() {
+                    done["watching_now"] = json!(format!("Only {bot} can see it."));
+                }
+                Ok(done)
             }
             ("hexbot_settings", "get") => {
                 self.dispatch(owner, "hexbot.settings.get", json!({})).await

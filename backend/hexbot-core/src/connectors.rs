@@ -3049,6 +3049,117 @@ async fn call_on(
     }
     result
 }
+/// A name as Pi has it, with `_` for other signs.
+fn plain(name: &str) -> String {
+    name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+}
+/// The own name of the server a bot calls `server`, as it is or as Pi has it.
+pub(crate) fn mcp_name(home: &Path, bot: &str, server: &str) -> Result<String> {
+    let servers = mcp_servers(home, bot)?;
+    let names = || servers.as_object().into_iter().flat_map(|all| all.keys());
+    if names().any(|name| name == server) {
+        return Ok(server.to_owned());
+    }
+    match names()
+        .filter(|name| plain(name) == plain(server))
+        .collect::<Vec<_>>()[..]
+    {
+        [] => Err(Error::new(
+            4213,
+            format!("MCP server is not enabled: {server}"),
+        )),
+        [name] => Ok(name.clone()),
+        ref several => Err(Error::new(
+            4202,
+            format!("Several servers have that name. Use one of: {several:?}"),
+        )),
+    }
+}
+/// Calls a tool that only reads, for the daemon's own looks: no gate asks the
+/// user about them, so it must be one the gate lets run in Auto.
+/// `tool` may be the name Pi gives it, with `_` for other signs.
+pub(crate) async fn mcp_read(
+    home: &Path,
+    bot: &str,
+    server: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value> {
+    let servers = mcp_servers(home, bot)?;
+    if let Some(entry) = servers.get(server) {
+        crate::mcp_oauth::renew_one(home, server, entry, 0.0).await;
+    }
+    let session = session(home, bot, server).await?;
+    let mut cursor = Value::Null;
+    let mut found = None;
+    // A server that never ends its list stops here.
+    for _ in 0..100 {
+        let params = if cursor.is_null() {
+            json!({})
+        } else {
+            json!({"cursor":cursor})
+        };
+        let listed = session.lock().await.request("tools/list", params).await;
+        if listed.is_err() {
+            close_config(home, bot, server).await;
+        }
+        let listed = listed?;
+        found = listed["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["name"].as_str().is_some_and(|n| plain(n) == plain(tool)))
+            .cloned();
+        cursor = listed["nextCursor"].clone();
+        if found.is_some() || cursor.as_str().is_none_or(str::is_empty) {
+            break;
+        }
+    }
+    let found =
+        found.ok_or_else(|| Error::new(4202, format!("{server} has no tool named {tool}.")))?;
+    let notion = servers[server]["url"] == "https://mcp.notion.com/mcp";
+    if !only_reads(&found, notion) {
+        return Err(Error::new(
+            4302,
+            format!(
+                "{tool} may change something, so Hexbot can't watch it. Use a tool that only reads."
+            ),
+        ));
+    }
+    let name = common::required(&found, "name")?.to_owned();
+    call_on(home, bot, server, session, &name, args).await
+}
+/// `mcpReadOnly` of the gate in extension.ts, with its words: a test holds the
+/// two together.
+pub(crate) const MCP_READ_PREFIX: &str = r"^(get|list|search|read|find|fetch|describe|show|view|lookup|count|inspect|whoami|status|info)($|[_-]|[A-Z])";
+pub(crate) const MCP_WRITE_TOKEN: &str = r"(?:^|[_-])(and|or|create|add|new|insert|write|edit|update|patch|put|post|set|delete|remove|rm|drop|destroy|clear|purge|send|reply|publish|deploy|merge|rebase|commit|push|force|reset|revert|checkout|fork|close|reopen|resolve|archive|unarchive|trash|move|rename|copy|share|invite|grant|revoke|run|exec|execute|eval|call|trigger|start|stop|restart|kill|terminate|pay|buy|purchase|transfer|charge|approve|reject|sign|login|logout|sync|import|export|upload|submit|mutate|modify|change|toggle|enable|disable|install|uninstall|mark|label|unlabel|tag|untag|assign|unassign|ack|acknowledge|star|unstar|pin|unpin|comment|react|mute|unmute|flag|unflag|subscribe|unsubscribe|follow|unfollow|bookmark|lock|unlock|replace|upsert|save|store|append|prepend|apply|cancel|abort|schedule|complete|dismiss|notify|notification|generate|restore|undo|redo)(?:$|[_-])";
+pub(crate) fn only_reads(tool: &Value, notion: bool) -> bool {
+    static WORDS: std::sync::LazyLock<[regex::Regex; 3]> = std::sync::LazyLock::new(|| {
+        [MCP_READ_PREFIX, MCP_WRITE_TOKEN, "([a-z0-9])([A-Z])"]
+            .map(|words| regex::Regex::new(words).unwrap())
+    });
+    let hints = &tool["annotations"];
+    if hints["destructiveHint"] == true || hints["readOnlyHint"] == false {
+        return false;
+    }
+    if hints["readOnlyHint"] == true {
+        return true;
+    }
+    // As Pi names it, which is what the gate reads.
+    let name = tool["name"].as_str().unwrap_or("");
+    let name = plain(name);
+    if notion
+        && matches!(
+            name.as_str(),
+            "notion_search" | "notion_fetch" | "notion_connector_search"
+        )
+    {
+        return true;
+    }
+    let [reads, writes, camel] = &*WORDS;
+    let plain = camel.replace_all(&name, "${1}_$2").to_lowercase();
+    reads.is_match(&name) && !writes.is_match(&plain)
+}
 /// Release a built-in MCP transport without stopping the bot's other servers.
 pub async fn close_config(home: &Path, bot: &str, server: &str) {
     sessions()

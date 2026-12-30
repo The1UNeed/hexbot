@@ -34,6 +34,7 @@ import { useConnection } from '../stores/connection'
 import { useConnectors } from '../stores/connectors'
 import { useDiscord } from '../stores/discord'
 import { useHeartbeat } from '../stores/heartbeat'
+import { useJobs } from '../stores/jobs'
 import { useMe } from '../stores/me'
 import { refreshPluginsIfLoaded } from '../stores/plugins'
 import { useReactions } from '../stores/reactions'
@@ -357,6 +358,16 @@ export function routeEvent(event: GatewayEvent, deps: EventRouterDeps = {}): voi
     // Work for this app's own computer, sent on this connection only.
     case 'hexbot.computers.request':
       void handleComputerRequest(payload)
+
+      return
+
+    // A job was added, changed or removed, or a run ended.
+    case 'hexbot.jobs.changed':
+
+    case 'hexbot.scheduled.changed':
+      void useJobs
+        .getState()
+        .refreshLoaded(typeof payload.bot === 'string' ? payload.bot : undefined)
 
       return
 

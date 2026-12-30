@@ -38,6 +38,8 @@ const PROPOSAL_RETENTION: f64 = 30.0 * 86_400.0;
 const NOTES_CAP: usize = 16_000;
 #[path = "heartbeat.rs"]
 pub(crate) mod heartbeat;
+#[path = "job_triggers.rs"]
+pub(crate) mod job_triggers;
 pub struct Dreaming {
     home: PathBuf,
     runtime: Arc<Runtime>,
@@ -91,7 +93,14 @@ pub async fn tool_call(home: &Path, owner: &str, bot: &str, p: &Value) -> Result
         .get(home)
         .and_then(Weak::upgrade)
         .ok_or_else(|| Error::new(5240, "scheduler is unavailable"))?;
-    scheduler.tool_call(owner, bot, p).await
+    let done = scheduler.tool_call(owner, bot, p).await?;
+    if p["action"] != "list" {
+        // An open jobs page shows what the bot changed.
+        scheduler
+            .events
+            .emit(owner, None, "hexbot.jobs.changed", json!({"bot": bot}));
+    }
+    Ok(done)
 }
 
 fn now_iso(now: f64) -> String {
@@ -1162,6 +1171,9 @@ fn cron_fields(expr: &str) -> Result<Vec<BTreeSet<u32>>> {
 
 pub fn parse_schedule(text: &str, now: f64) -> Result<Value> {
     let raw = text.trim();
+    if let Some(trigger) = job_triggers::parse(raw)? {
+        return Ok(trigger);
+    }
     let lower = raw.to_lowercase();
     let every = lower.strip_prefix("every ").unwrap_or(&lower);
     if let Some(expr) = natural_cron(every) {
@@ -1244,6 +1256,8 @@ pub fn next_run(schedule: &Value, after: f64) -> Result<Option<f64>> {
                 "cron schedule has no occurrence within eight years",
             ))
         }
+        // It starts when something happens, not at a time.
+        "event" | "webhook" => Ok(None),
         _ => Err(Error::new(4202, "invalid schedule kind")),
     }
 }
@@ -1326,8 +1340,8 @@ impl Dreaming {
     fn job(&self, owner: &str, bot: &str, id: &str) -> Result<Value> {
         let row: Option<String> = runtime_store::open(&self.home)?
             .query_row(
-                "SELECT job_json FROM native_jobs WHERE owner=? AND bot=? AND (id=? OR json_extract(job_json,'$.name')=?)",
-                params![owner, bot, id, id],
+                "SELECT job_json FROM native_jobs WHERE owner=? AND bot=? AND (id=?3 OR json_extract(job_json,'$.name')=?3) ORDER BY id=?3 DESC LIMIT 1",
+                params![owner, bot, id],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1335,11 +1349,7 @@ impl Dreaming {
             .unwrap_or_else(|| Err(Error::new(4240, "scheduled job not found")))
     }
     fn save_job(&self, owner: &str, bot: &str, job: &Value) -> Result<()> {
-        runtime_store::open(&self.home)?.execute(
-            "INSERT INTO native_jobs(id,owner,bot,job_json) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET job_json=excluded.job_json",
-            params![common::required(job, "id")?, owner, bot, job.to_string()],
-        )?;
-        Ok(())
+        write_job(&runtime_store::open(&self.home)?, owner, bot, job)
     }
     /// Only the owner API and the primary bot can omit bot. A bot's own
     /// cronjob_manage always supplies its handle, regardless of the arguments.
@@ -1347,7 +1357,7 @@ impl Dreaming {
         let mut jobs = vec![];
         for row in common::rows(
             &runtime_store::open(&self.home)?,
-            "SELECT bot,job_json FROM native_jobs WHERE owner=?1 AND (?2 IS NULL OR bot=?2) ORDER BY bot,id",
+            "SELECT j.bot,j.job_json,w.error AS trigger_error FROM native_jobs j LEFT JOIN native_job_watches w ON w.job_id=j.id WHERE j.owner=?1 AND (?2 IS NULL OR j.bot=?2) ORDER BY j.bot,j.id",
             &[&owner, &bot],
         )? {
             let mut job: Value = serde_json::from_str(common::required(&row, "job_json")?)
@@ -1355,6 +1365,10 @@ impl Dreaming {
             if include_disabled || job["enabled"] != false {
                 if bot.is_none() {
                     job["bot"] = row["bot"].clone();
+                }
+                // Why its mail, calendar or repository could not be looked at.
+                if row["trigger_error"].is_string() {
+                    job["trigger_error"] = row["trigger_error"].clone();
                 }
                 jobs.push(job);
             }
@@ -1671,14 +1685,29 @@ impl Dreaming {
         )? {
             let job: Value = serde_json::from_str(row["job_json"].as_str().unwrap_or(""))
                 .map_err(|e| Error::new(5200, e.to_string()))?;
-            if job["enabled"] != false && timestamp(&job["next_run_at"]).is_some_and(|at| at <= now)
-            {
-                let _ = self.launch_job(
+            if job["enabled"] != false && job_triggers::triggered(&job["schedule"]) {
+                self.tick_trigger(
                     row["owner"].as_str().unwrap_or(""),
                     row["bot"].as_str().unwrap_or(""),
                     job,
-                    None,
+                    now,
                 );
+                continue;
+            }
+            if job["enabled"] != false && timestamp(&job["next_run_at"]).is_some_and(|at| at <= now)
+            {
+                let owner = row["owner"].as_str().unwrap_or("");
+                let bot = row["bot"].as_str().unwrap_or("");
+                // Removed, paused or changed since the list was read: not now.
+                let _changing = job_triggers::changing();
+                let id = job["id"].as_str().unwrap_or("");
+                if self.job(owner, bot, id).is_ok_and(|latest| {
+                    ["enabled", "schedule", "next_run_at"]
+                        .iter()
+                        .all(|key| latest[*key] == job[*key])
+                }) {
+                    let _ = self.launch_job(owner, bot, job, None);
+                }
             }
         }
         Ok(())
@@ -1702,6 +1731,7 @@ impl Dreaming {
                 | "hexbot.jobs.resume"
                 | "hexbot.jobs.remove"
                 | "hexbot.jobs.run"
+                | "hexbot.jobs.hook"
                 | "hexbot.heartbeat.status"
                 | "hexbot.heartbeat.set"
                 | "hexbot.heartbeat.run_now"
@@ -1720,6 +1750,10 @@ impl Dreaming {
                 return self.jobs(owner, None, p["include_disabled"] == true);
             }
             let bot = common::required(p, "bot")?;
+            if action == "hook" {
+                self.bot(owner, bot)?;
+                return self.hook_path(owner, bot, p);
+            }
             let mut params = p.clone();
             params["action"] = json!(action);
             let result = self.tool_call(owner, bot, &params).await?;
@@ -2051,19 +2085,7 @@ impl Dreaming {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let monitor = if let Some(url) = job["monitor_url"].as_str().filter(|s| !s.is_empty()) {
-            // Same network policy as the web tools: every redirect hop is checked and pinned.
-            let response = common::safe_get(url, common::allow_private_urls(&self.home, bot)?)
-                .await?
-                .error_for_status()
-                .map_err(|e| Error::new(5240, e.to_string()))?;
-            let body = crate::http::bytes(
-                response,
-                24 * 1024 * 1024,
-                |e| Error::new(5240, e.to_string()),
-                Error::new(5240, "monitor response exceeds 24 MiB"),
-            )
-            .await?;
-            Some(String::from_utf8_lossy(&body).into_owned())
+            Some(common::page(&self.home, bot, url).await?)
         } else if let Some(script) = job["monitor_script"].as_str().filter(|s| !s.is_empty()) {
             Some(self.script(bot, script, cwd.as_deref()).await?)
         } else {
@@ -2120,7 +2142,16 @@ impl Dreaming {
                 ));
             }
         }
-        if let Some(extra) = extra {
+        let happened = extra
+            .as_deref()
+            .filter(|e| e.starts_with(job_triggers::INTRO));
+        let outside = happened.is_some();
+        if let Some(happened) = happened {
+            if job_triggers::watching(&job["schedule"]) {
+                prompt.push_str(&job_triggers::only_if(&job["schedule"]));
+            }
+            prompt.push_str(&format!("\n\n{happened}"));
+        } else if let Some(extra) = extra {
             prompt.push_str(&format!("\n\nFor this run only:\n{extra}"));
         }
         prompt.push_str(if job["notify"] == true {
@@ -2130,7 +2161,8 @@ impl Dreaming {
         });
         // The memory tool reads here, every write becomes a proposal, and the
         // soul tool refuses writes (runtime.rs).
-        let mut options = json!({"job": job["id"]});
+        // Words from outside cannot change jobs either.
+        let mut options = json!({"job": job["id"], "outside": outside});
         for key in ["model", "provider", "workdir", "reasoning_effort"] {
             if let Some(value) = job.get(key) {
                 options[key] = value.clone();
@@ -2171,10 +2203,14 @@ impl Dreaming {
                 " If the soul tool is available, it only reads here; soul changes need the user, in a section.",
             );
         }
-        self.runtime
+        let output = self
+            .runtime
             .run_hidden_job(owner, bot, stored, &prompt, &options)
-            .await
-            .map(Some)
+            .await?;
+        if job_triggers::watching(&job["schedule"]) && job_triggers::found_nothing(&output) {
+            return Ok(None);
+        }
+        Ok(Some(output))
     }
     async fn execute_job(&self, owner: &str, bot: &str, mut job: Value, extra: Option<String>) {
         let id = job["id"].as_str().unwrap_or("").to_owned();
@@ -2192,7 +2228,12 @@ impl Dreaming {
             }
         };
         let _ = self.runtime.close_stored(owner, &stored).await;
+        let again = job_triggers::settle(&self.home, &id, result.is_err()).unwrap_or_else(|e| {
+            eprintln!("Scheduled job {id} cannot try again: {}", e.message);
+            false
+        });
         // Merge completion fields into the newest job so pause/update during a run survives.
+        let _changing = job_triggers::changing();
         if let Ok(mut latest) = self.job(owner, bot, &id) {
             let now = common::now();
             latest["last_run_at"] = json!(now_iso(now));
@@ -2227,7 +2268,16 @@ impl Dreaming {
                     latest["last_error"] = json!(error.message);
                 }
             }
-            let completed = latest["repeat"]["completed"].as_u64().unwrap_or(0) + 1;
+            // A change that was not for the job is not one of the runs asked
+            // for, nor is a failed one that is tried again.
+            let quiet =
+                latest["last_status"] == "skipped" && job_triggers::watching(&latest["schedule"]);
+            if job_triggers::watching(&latest["schedule"]) {
+                let before = latest["quiet_runs"].as_u64().unwrap_or(0);
+                latest["quiet_runs"] = json!(if quiet { before + 1 } else { 0 });
+            }
+            let completed =
+                latest["repeat"]["completed"].as_u64().unwrap_or(0) + u64::from(!quiet && !again);
             if !latest["repeat"].is_object() {
                 latest["repeat"] = json!({"times":null});
             }
@@ -2257,6 +2307,7 @@ impl Dreaming {
             }
             // The newest setting: a user who asked for quiet mid-run gets it.
             if latest["notify"] == true
+                && !again
                 && let Some(message) = job_report(&latest)
                 && let Err(error) = heartbeat::notice(
                     &self.home,
@@ -2288,11 +2339,16 @@ impl Dreaming {
     /// runs again at the next start (`resume.rs`), with what was asked for it,
     /// unless the job was paused while it ran. `enabled`: as the run started.
     fn cut_off_job(&self, owner: &str, bot: &str, id: &str, enabled: bool, extra: Option<&str>) {
+        let _changing = job_triggers::changing();
         if let Ok(mut latest) = self.job(owner, bot, id) {
             let paused = latest["enabled"] == false;
-            if !(enabled && paused)
-                && let Err(error) = resume::record(&self.home, resume::JOB, owner, bot, id, extra)
-            {
+            let kept = job_triggers::put_back(&self.home, id).and_then(|waits| {
+                if waits || (enabled && paused) {
+                    return Ok(());
+                }
+                resume::record(&self.home, resume::JOB, owner, bot, id, extra)
+            });
+            if let Err(error) = kept {
                 eprintln!("Scheduled job {id} cannot run again: {}", error.message);
             }
             latest["state"] = json!(if paused { "paused" } else { "scheduled" });
@@ -2311,6 +2367,7 @@ impl Dreaming {
     /// Runs again what the daemon cut off when it last stopped: scheduled jobs
     /// (unless removed), dreams and heartbeats.
     fn resume(self: &Arc<Self>) -> Result<()> {
+        job_triggers::recover(&self.home)?;
         for job in resume::take(&self.home, resume::JOB)? {
             let launched = self
                 .job(&job.owner, &job.bot, &job.target)
@@ -2341,9 +2398,9 @@ impl Dreaming {
         match common::required(p, "action")? {
             "list" => self.jobs(owner, Some(bot), p["include_disabled"] == true),
             "create" => {
-                let schedule = parse_schedule(common::required(p, "schedule")?, common::now())?;
-                let next = next_run(&schedule, common::now())?
-                    .ok_or_else(|| Error::new(4202, "one-shot schedule is in the past"))?;
+                let schedule = job_triggers::requested(&self.home, bot, p)?
+                    .ok_or_else(|| Error::new(4200, "missing parameter: schedule"))?;
+                let next = first_run(&schedule)?;
                 let mut job = json!({
                     "id": common::id(),
                     "name": p["name"].as_str().unwrap_or("Scheduled job"),
@@ -2352,7 +2409,7 @@ impl Dreaming {
                     "enabled": true,
                     "state": "scheduled",
                     "created_at": now_iso(common::now()),
-                    "next_run_at": now_iso(next),
+                    "next_run_at": next,
                     "last_run_at": null,
                     "last_status": null,
                     "last_error": null,
@@ -2362,20 +2419,45 @@ impl Dreaming {
                 copy_job_options(&mut job, p)?;
                 validate_job(&self.home, &job)?;
                 script_terminal(&self.home, bot, &job)?;
-                self.save_job(owner, bot, &job)?;
-                let delivery = if job["notify"] == true {
-                    "Tell the user what you scheduled and when it first runs. Each run's result is posted in your chat with them and notifies their devices."
+                let shown = job_triggers::validate(&self.home, bot, &job).await?;
+                let watching =
+                    job_triggers::watching(&job["schedule"]).then(|| job_triggers::excerpt(&shown));
+                job_triggers::arm(&self.home, owner, bot, &job, shown)?;
+                let trigger = match job["schedule"]["kind"].as_str() {
+                    Some("webhook") => {
+                        " The job has its own address, which you never see: tell the user to open this job in your settings, under Scheduled jobs, and copy it from there."
+                    }
+                    Some("event") if watching.is_some() => {
+                        " Hexbot compares it every minute from now on, without a model, and wakes you once it changes. `watching_now` is how the answer starts: if what the user waits for would not show in it, update the job to watch something else."
+                    }
+                    Some("event") => {
+                        " It runs when that happens, from now on. Hexbot itself looks every minute, without a model; you only wake once something happened."
+                    }
+                    _ => "",
+                };
+                let first = if job_triggers::triggered(&job["schedule"]) {
+                    "what starts it"
                 } else {
-                    "Output is saved locally; it is not delivered into this conversation. Unless they asked for no notifications, tell the user what you scheduled and when it first runs."
+                    "when it first runs"
+                };
+                let delivery = if job["notify"] == true {
+                    format!(
+                        "Tell the user what you scheduled and {first}. Each run's result is posted in your chat with them and notifies their devices."
+                    )
+                } else {
+                    format!(
+                        "Output is saved locally; it is not delivered into this conversation. Unless they asked for no notifications, tell the user what you scheduled and {first}."
+                    )
                 };
                 Ok(
-                    json!({"success":true,"job":job,"note":format!("{delivery} The job can read memory, notes and the soul but not write them: memory changes and notes it asks for wait as proposals for your next dream, and soul changes need the user.")}),
+                    json!({"success":true,"job":job,"watching_now":watching,"note":format!("{delivery}{trigger} The job can read memory, notes and the soul but not write them: memory changes and notes it asks for wait as proposals for your next dream, and soul changes need the user.")}),
                 )
             }
             action @ ("update" | "pause" | "resume" | "remove" | "run") => {
                 let id = common::required(p, "job_id")?;
-                let mut job = self.job(owner, bot, id)?;
                 if action == "run" {
+                    let _changing = job_triggers::changing();
+                    let job = self.job(owner, bot, id)?;
                     return self.launch_job(
                         owner,
                         bot,
@@ -2384,6 +2466,8 @@ impl Dreaming {
                     );
                 }
                 if action == "remove" {
+                    let _changing = job_triggers::changing();
+                    let job = self.job(owner, bot, id)?;
                     runtime_store::open(&self.home)?.execute(
                         "DELETE FROM native_jobs WHERE id=? AND owner=?",
                         params![job["id"].as_str(), owner],
@@ -2393,42 +2477,93 @@ impl Dreaming {
                 // Pausing only persists metadata. Legacy script paths or a
                 // missing/untrusted workdir must not prevent disabling a job.
                 if action == "pause" {
+                    let _changing = job_triggers::changing();
+                    let mut job = self.job(owner, bot, id)?;
                     job["enabled"] = json!(false);
                     job["state"] = json!("paused");
                     job["paused_at"] = json!(now_iso(common::now()));
                     self.save_job(owner, bot, &job)?;
                     return Ok(json!({"success":true,"job":job}));
                 }
-                if action == "update" {
-                    if let Some(schedule) = p["schedule"].as_str() {
-                        job["schedule"] = parse_schedule(schedule, common::now())?;
-                        job["next_run_at"] =
-                            json!(next_run(&job["schedule"], common::now())?.map(now_iso));
-                    }
-                    for key in ["name", "prompt"] {
-                        if let Some(value) = p.get(key) {
-                            job[key] = value.clone();
+                let schedule = job_triggers::requested(&self.home, bot, p)?;
+                let edit = |mut job: Value| -> Result<Value> {
+                    if action == "update" {
+                        if let Some(schedule) = &schedule {
+                            job["schedule"] = schedule.clone();
+                            job["next_run_at"] =
+                                json!(next_run(schedule, common::now())?.map(now_iso));
                         }
+                        for key in ["name", "prompt"] {
+                            if let Some(value) = p.get(key) {
+                                job[key] = value.clone();
+                            }
+                        }
+                        if let Some(repeat) = p.get("repeat") {
+                            job["repeat"]["times"] = repeat.clone();
+                        }
+                        copy_job_options(&mut job, p)?;
+                    } else {
+                        job["enabled"] = json!(true);
+                        job["state"] = json!("scheduled");
+                        job["next_run_at"] = first_run(&job["schedule"])?;
                     }
-                    if let Some(repeat) = p.get("repeat") {
-                        job["repeat"]["times"] = repeat.clone();
-                    }
-                    copy_job_options(&mut job, p)?;
+                    validate_job(&self.home, &job)?;
+                    script_terminal(&self.home, bot, &job)?;
+                    Ok(job)
+                };
+                let job = self.job(owner, bot, id)?;
+                let before = job["schedule"].clone();
+                let mut job = edit(job)?;
+                // A connector turned off since doesn't stop a new name or prompt.
+                let armed = action == "resume" || job["schedule"] != before;
+                let mut watching = None;
+                let shown = if armed {
+                    job_triggers::validate(&self.home, bot, &job).await?
                 } else {
-                    job["enabled"] = json!(true);
-                    job["state"] = json!("scheduled");
-                    let next = next_run(&job["schedule"], common::now())?
-                        .ok_or_else(|| Error::new(4202, "one-shot schedule is in the past"))?;
-                    job["next_run_at"] = json!(now_iso(next));
+                    Value::Null
+                };
+                // That look took a moment: a run may have ended meanwhile, or
+                // the job be gone.
+                let _changing = job_triggers::changing();
+                let latest = self.job(owner, bot, id)?;
+                if latest["schedule"] != before {
+                    return Err(Error::new(
+                        4202,
+                        "What starts this job changed meanwhile. Open it again and retry.",
+                    ));
                 }
-                validate_job(&self.home, &job)?;
-                script_terminal(&self.home, bot, &job)?;
-                self.save_job(owner, bot, &job)?;
-                Ok(json!({"success":true,"job":job}))
+                job = edit(latest)?;
+                if armed {
+                    if let Some(job) = job.as_object_mut() {
+                        job.remove("quiet_runs");
+                    }
+                    watching = job_triggers::watching(&job["schedule"])
+                        .then(|| job_triggers::excerpt(&shown));
+                    job_triggers::arm(&self.home, owner, bot, &job, shown)?;
+                } else {
+                    self.save_job(owner, bot, &job)?;
+                }
+                Ok(json!({"success":true,"job":job,"watching_now":watching}))
             }
             _ => Err(Error::new(4202, "unknown cron action")),
         }
     }
+}
+fn write_job(conn: &rusqlite::Connection, owner: &str, bot: &str, job: &Value) -> Result<()> {
+    conn.execute(
+        "INSERT INTO native_jobs(id,owner,bot,job_json) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET job_json=excluded.job_json",
+        params![common::required(job, "id")?, owner, bot, job.to_string()],
+    )?;
+    Ok(())
+}
+/// When a job first runs, or null when it waits for something to happen.
+fn first_run(schedule: &Value) -> Result<Value> {
+    if job_triggers::triggered(schedule) {
+        return Ok(Value::Null);
+    }
+    let next = next_run(schedule, common::now())?
+        .ok_or_else(|| Error::new(4202, "one-shot schedule is in the past"))?;
+    Ok(json!(now_iso(next)))
 }
 /// Longest job result posted in the bot's chat; the whole output stays in the
 /// job's output file.
@@ -2563,6 +2698,14 @@ fn validate_job(home: &Path, job: &Value) -> Result<()> {
             "repeat must be a positive integer or null",
         ));
     }
+    if job_triggers::triggered(&job["schedule"])
+        && (!job["monitor_url"].is_null() || !job["monitor_script"].is_null())
+    {
+        return Err(Error::new(
+            4202,
+            "monitor needs a schedule; a job that starts on an event has nothing to compare",
+        ));
+    }
     if job["no_agent"] == true
         && (!job["monitor_url"].is_null() || !job["monitor_script"].is_null())
     {
@@ -2598,6 +2741,29 @@ fn validate_job(home: &Path, job: &Value) -> Result<()> {
     Ok(())
 }
 
+/// What `schedule` takes, for the bots' job tools.
+pub(crate) const SCHEDULE_FORMS: &str = "A time: 'in 20m', 'every 2h', 'daily 09:00', 'monday 9am', five cron fields, or a timestamp. Or what starts it: 'on mail [words]' for new mail in the bot's Gmail, Outlook or IMAP mail (from: and subject: narrow a word), 'on calendar 15m [words]' for an event that starts within that time, 'on github owner/repo [issues|pulls|all] [words]' for a new issue or pull request, 'webhook' for a call to the job's own address, which the user copies from the job's page, or 'on change' with `watch` for anything else a page or a plugin shows. Hexbot looks every minute without a model, and the job runs only once that happens, with what happened in its prompt. When the user wants something done once something happens, use these and not a job that checks on a schedule.";
+
+/// `watch`, for the bots' job tools.
+pub(crate) fn watch_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "What an 'on change' job looks at: one read whose answer changes when the thing happens. Try the read yourself first and pick the narrowest one, newest first, whose answer stays the same until then. Hexbot repeats it every minute, so not one that costs money each time. Give what, and either url, or connector and path, or server and tool.",
+        "properties": {
+            "what": { "type": "string", "description": "What the job waits for, in the user's words: 'a page is added to the Launch database'." },
+            "url": { "type": "string", "description": "A web page or feed." },
+            "connector": { "type": "string", "description": "As in hexbot_connector_read, with its method, path and body." },
+            "method": { "type": "string", "enum": ["GET", "POST"] },
+            "path": { "type": "string" },
+            "body": { "type": "object" },
+            "server": { "type": "string", "description": "A plugin's MCP server, as in tools.mcp__<server>__<tool>. The tool must only read." },
+            "tool": { "type": "string" },
+            "args": { "type": "object" }
+        },
+        "required": ["what"]
+    })
+}
+
 pub fn tool_descriptor() -> Value {
     json!({
         "name": "cronjob_manage",
@@ -2609,7 +2775,8 @@ pub fn tool_descriptor() -> Value {
                 "action": { "type": "string", "enum": ["create", "list", "update", "pause", "resume", "remove", "run"] },
                 "job_id": { "type": "string" },
                 "prompt": { "type": "string" },
-                "schedule": { "type": "string" },
+                "schedule": { "type": "string", "description": SCHEDULE_FORMS },
+                "watch": watch_schema(),
                 "name": { "type": "string" },
                 "repeat": { "type": "integer" },
                 "deliver": { "type": "string" },
