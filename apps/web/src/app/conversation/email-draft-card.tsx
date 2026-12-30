@@ -119,6 +119,12 @@ export function EmailDraftCard({
   }
 
   const shortcut = (event: KeyboardEvent) => {
+    // React also passes on keys from the sender menu, which is drawn outside
+    // the card: one there picks a mailbox and must not send from the old one.
+    if (!event.currentTarget.contains(event.target as Node)) {
+      return
+    }
+
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault()
 

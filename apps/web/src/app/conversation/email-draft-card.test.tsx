@@ -132,6 +132,14 @@ describe('email draft card', () => {
       )
     })
 
+    it('never sends from a key pressed in the open list', async () => {
+      render(<ApprovalCard approval={several} />)
+      fireEvent.click(screen.getByRole('button', { name: /^Send from alice@example.com/ }))
+      const option = await screen.findByRole('menuitem', { name: /alice@work.example/ })
+      fireEvent.keyDown(option, { ctrlKey: true, key: 'Enter' })
+      expect(approvalRespond).not.toHaveBeenCalled()
+    })
+
     it('goes back to the card’s own mailbox', async () => {
       render(<ApprovalCard approval={several} />)
       await choose('alice@example.com', 'alice@work.example')
