@@ -1515,7 +1515,7 @@ impl WeChat {
         let kind = event["type"].as_str().unwrap_or("");
         if !matches!(
             kind,
-            "message.complete" | "approval.request" | "clarify.request"
+            "message.start" | "message.complete" | "approval.request" | "clarify.request"
         ) {
             return;
         }
@@ -1528,6 +1528,8 @@ impl WeChat {
         }
         let result = match kind {
             "message.complete" => self.settle(bot, section, Some(p)),
+            // Another message joined the run: the one before has its answer.
+            "message.start" => self.settle(bot, section, None),
             _ => self.ask_owner(bot, section, kind, p),
         };
         if let Err(error) = result {
@@ -1580,8 +1582,10 @@ impl WeChat {
     /// Send the replies that are ready to messages from WeChat. `ended` is the
     /// run that just ended, when that is why this looks.
     fn settle(&self, bot: &str, section: &str, ended: Option<&Value>) -> Result<()> {
+        // Read first: a message handed over since would look forgotten.
+        let waiting = self.waiting(bot)?;
         let working = self.runtime.working(section);
-        for row in self.waiting(bot)? {
+        for row in waiting {
             if row["section_id"] != section {
                 continue;
             }

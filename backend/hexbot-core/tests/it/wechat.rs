@@ -159,10 +159,12 @@ const rl=require('node:readline').createInterface({input:process.stdin});
 const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 const usage={input:1,output:1,cacheRead:0,cacheWrite:0,cost:{total:0}};
 function end(){emit({type:'agent_end'});emit({type:'agent_settled'});}
-function complete(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});end();}
+function said(text){emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],model:'m',provider:'test',usage,stopReason:'stop'}});}
+function complete(text){said(text);end();}
 rl.on('line',line=>{const c=JSON.parse(line);
 if(c.type==='extension_ui_response'){complete('Heard: '+c.value);return;}
 if(c.type==='prompt'&&c.message.endsWith('queue')&&!fs.existsSync(__filename+'.once')){fs.writeFileSync(__filename+'.once','');emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});return;}
+if(c.type==='prompt'&&c.message.endsWith('join')){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});said('First answer');emit({type:'message_end',message:{role:'user',content:c.message}});return;}
 if(c.type==='prompt'&&c.message.endsWith('refuse')){emit({type:'response',id:c.id,command:c.type,success:false,error:'No API key found'});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_available_models'?{models:[{id:'test-model',provider:'test'}]}:{}});
 if(c.type==='abort'){emit({type:'agent_settled'});return;}
@@ -568,6 +570,16 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
         .unwrap();
     assert_eq!(w.hears().await, "Heard: deny");
     assert_eq!(w.hears().await, "Reply: yes, approve");
+}
+
+#[tokio::test]
+async fn an_answer_does_not_wait_for_the_message_that_joined_its_run() {
+    let mut w = World::new().await;
+    w.connect("owl", "wx-1").await;
+    w.say(1, "wait");
+    // Pi goes on with this one in the same run, which doesn't end here.
+    w.say(2, "join");
+    assert_eq!(w.hears().await, "First answer");
 }
 
 #[tokio::test]

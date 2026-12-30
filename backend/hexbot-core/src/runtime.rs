@@ -1385,7 +1385,7 @@ impl Runtime {
     pub(crate) fn working(&self, stored: &str) -> bool {
         self.open_live(stored).is_some_and(|s| {
             let state = s.state.lock().unwrap();
-            state.busy || state.recovering || !state.inputs.is_empty()
+            !state.closed && (state.busy || state.recovering || !state.inputs.is_empty())
         })
     }
     fn open_live(&self, stored: &str) -> Option<Arc<Live>> {
@@ -7721,6 +7721,8 @@ impl Runtime {
                             }
                             started["input_id"] = json!(input);
                             started["message"] = message;
+                            started["bot"] = json!(s.bot);
+                            started["section_id"] = json!(s.stored);
                             self.emit(s, "message.start", started);
                         }
                     }
@@ -9324,7 +9326,7 @@ fn pump(
                         &s,
                         "message.complete",
                         with_fields(
-                            json!({"text":"","error":error.message,"status":"error","done_at":now}),
+                            json!({"text":"","error":error.message,"status":"error","done_at":now,"bot":s.bot,"section_id":s.stored}),
                             &fields,
                         ),
                     );
