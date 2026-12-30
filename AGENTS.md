@@ -108,6 +108,9 @@ pnpm --filter ./apps/connect run typecheck && pnpm --filter ./apps/connect run t
 node --test scripts/desktop/*.test.mjs scripts/dev/*.test.mjs && node scripts/desktop/release-smoke.mjs
 ```
 
+- Integration tests live in `tests/it/`, one binary, since each binary links
+  the whole crate: `cargo test --test it rooms::`. `tests/it/main.rs` says
+  which stay files of their own.
 - Backend tests wait on events and replies, never on `sleep`.
 - A test shows a file lock was released with `osutil::lock_once_released`,
   never one nonblocking attempt; `osutil::lock_held` asserts a lock is held.

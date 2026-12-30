@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Arc};
 
-mod support;
+use crate::support;
 
 fn fixture(h: &Path, root_native: bool, foreign_bot: &str, foreign_owner: &str) -> Arc<App> {
     let app_home = h.to_path_buf();

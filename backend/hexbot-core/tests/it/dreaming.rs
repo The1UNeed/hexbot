@@ -1,3 +1,4 @@
+use crate::support;
 use chrono::{Local, TimeZone, Timelike};
 use hexbot_core::{
     common, db,
@@ -12,7 +13,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-mod support;
 
 fn setup() -> support::TestHome {
     let home = support::TestHome::new();

@@ -1,8 +1,8 @@
 //! Native RPC regression tests for the unchanged room and section client contracts.
+use crate::support;
 use hexbot_core::{db, server::App};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc, time::Duration};
-mod support;
 const FAKE_PI: &str = r#"#!/usr/bin/env node
 const rl=require('node:readline').createInterface({input:process.stdin});const emit=x=>process.stdout.write(JSON.stringify(x)+'\n');
 rl.on('line',l=>{const c=JSON.parse(l);emit({type:'response',id:c.id,command:c.type,success:true,data:{}});if(c.type==='prompt'){emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content:c.message}});emit({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'Working.'}});}if(c.type==='abort')emit({type:'agent_settled'});});

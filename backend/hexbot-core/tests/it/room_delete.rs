@@ -1,9 +1,9 @@
 //! Catalog decisions must precede irreversible room transcript cleanup.
+use crate::support;
 use hexbot_core::{catalog, common, db, rooms, runtime_store as store, server::App, settings};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::{fs, future::Future, path::Path, sync::Arc};
-mod support;
 fn run<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

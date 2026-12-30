@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Arc};
 
-mod support;
+use crate::support;
 
 fn setup() -> support::TestHome {
     let home = support::TestHome::new();

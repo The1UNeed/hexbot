@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-mod support;
+use crate::support;
 
 async fn start_mock_server(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

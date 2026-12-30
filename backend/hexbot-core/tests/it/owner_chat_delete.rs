@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-mod support;
+use crate::support;
 
 const REJECTION: &str = "A bot chat cannot be deleted; delete the bot to remove it";
 

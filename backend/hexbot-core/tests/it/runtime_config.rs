@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 use tokio::io::AsyncWriteExt;
 
-mod support;
+use crate::support;
 
 #[derive(Clone, Copy, PartialEq)]
 enum AfterResponse {

@@ -62,3 +62,15 @@ path = "src/daemon.rs"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"
+
+# Panics keep file and line. CARGO_PROFILE_DEV_DEBUG=2 brings a debugger's
+# variables back.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Tests and `pnpm dev` spend much of their time in SQLite.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1

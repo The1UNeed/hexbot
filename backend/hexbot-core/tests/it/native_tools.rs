@@ -1,3 +1,4 @@
+use crate::support;
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use hexbot_core::{common, db, native_tools};
 use serde_json::{Value, json};
@@ -5,7 +6,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-mod support;
 fn home(mut config: Value) -> support::TestHome {
     let home = support::TestHome::new();
     db::migrate(home.path()).unwrap();

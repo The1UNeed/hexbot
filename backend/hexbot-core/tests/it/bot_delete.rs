@@ -2,7 +2,7 @@ use hexbot_core::{catalog, db, runtime_store, server::App};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Arc};
 
-mod support;
+use crate::support;
 
 const JOURNAL: &str = "pending_bot_delete:owl";
 
