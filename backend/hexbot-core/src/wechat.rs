@@ -1619,14 +1619,17 @@ impl WeChat {
                 continue;
             }
             let mut text = answer.text;
-            if text.trim().is_empty() && !answer.closed {
+            let failed = ended.filter(|_| !stopped && !answer.closed);
+            if let Some(error) = failed.and_then(|end| end["error"].as_str()) {
+                // Words before a tool are not the answer.
+                text = format!("{text}\n\nI couldn't finish: {error}")
+                    .trim()
+                    .to_owned();
+            } else if text.trim().is_empty() && !answer.closed {
                 text = match ended {
                     // Stopped by the user, who knows.
-                    Some(end) if end["interrupted"] == true => String::new(),
-                    Some(end) => match end["error"].as_str() {
-                        Some(error) => format!("I couldn't finish: {error}"),
-                        None => "Done.".into(),
-                    },
+                    Some(_) if stopped => String::new(),
+                    Some(_) => "Done.".into(),
                     None => "Open Hexbot to see how this ended.".into(),
                 };
             }

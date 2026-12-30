@@ -173,7 +173,7 @@ emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content
 const card=(kind,id,method,body,options)=>emit({type:'extension_ui_request',id,method,title:'__HEXBOT_'+kind+'__'+JSON.stringify(body),options});
 if(c.message.endsWith('ask'))card('CLARIFY','q1','input',{questions:[{qid:'color',question:'Color?',choices:['red','blue']},{qid:'shape',question:'Shape?'}]});
 else if(c.message.endsWith('approval'))card('APPROVAL','a1','select',{tool:'bash',command:'pwd',reason:'Run command'},['once','deny']);
-else if(c.message.endsWith('fail')){emit({type:'message_end',message:{role:'assistant',content:[],model:'m',provider:'test',stopReason:'error',errorMessage:'Provider down'}});end();}
+else if(c.message.endsWith('fail')){said('Let me check.');emit({type:'message_end',message:{role:'assistant',content:[],model:'m',provider:'test',stopReason:'error',errorMessage:'Provider down'}});end();}
 else if(c.message.endsWith('wait')){}
 else complete('Reply: '+c.message+(c.images?.length?' with '+c.images.length+' picture':''));
 });
@@ -544,7 +544,10 @@ async fn questions_are_answered_in_wechat_and_approvals_only_in_hexbot() {
     assert!(answers.contains("blue") && answers.contains("round"));
     // The next message is a message again.
     w.say(4, "fail");
-    assert!(w.hears().await.contains("Provider down"));
+    assert_eq!(
+        w.hears().await,
+        "Let me check.\n\nI couldn't finish: Provider down"
+    );
     w.say(5, "approval");
     let note = w.hears().await;
     assert!(note.ends_with("Approve or deny it in Hexbot."), "{note}");
