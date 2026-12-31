@@ -76,3 +76,30 @@ it.each(['x86', 'arm'])('uses Windows CPU hints before starting a download: %s',
     expect(sub.textContent).toContain('Windows (x64)')
   }
 })
+
+it.each([true, false])('offers Android the APK only when one is published: %s', async published => {
+  vi.useFakeTimers()
+  const url = 'https://updates.hexbot.app/android/Hexbot-0.1.6-nightly.20270102.150-android.apk'
+  const primary = { href: '', hidden: false, dataset: { builds: '[]' }, click: vi.fn() }
+  const line = { hidden: false }
+  const steps = { hidden: false }
+  const title = { textContent: '' }
+  const elements: Record<string, unknown> = {
+    '#dl-primary': primary, '#dl-title': title, '#dl-sub': {}, '#dl-primary-label': {}, '#dl-steps': steps,
+    ...(published && { '#dl-android a': { href: url, parentElement: line } }),
+  }
+  vi.stubGlobal('document', {
+    querySelector: (selector: string) => elements[selector] ?? null,
+    querySelectorAll: () => [],
+    createElement: () => ({ getContext: () => null }),
+  })
+  vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 10) Chrome/140.0 Mobile', maxTouchPoints: 5 })
+  await import('./downloadPage')
+  await vi.advanceTimersByTimeAsync(600)
+  expect(primary.click).not.toHaveBeenCalled()
+  expect(steps.hidden).toBe(true)
+  expect(primary.hidden).toBe(!published)
+  expect(line.hidden).toBe(published)
+  if (published) expect(primary.href).toBe(url)
+  else expect(title.textContent).toBe('Install Hexbot on another computer.')
+})

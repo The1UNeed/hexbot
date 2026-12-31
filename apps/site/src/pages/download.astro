@@ -5,13 +5,15 @@ import DownloadList from '../components/DownloadList.astro'
 import { loadDownloads, releasesUrl, testflightUrl } from '../lib/downloads'
 import { loadInstallers } from '../lib/installers'
 import { downloadChoices } from '../lib/downloadChoices'
-import { loadNightlies, nightlyRows } from '../lib/nightlies'
+import { androidApk, loadNightlies, nightlyRows } from '../lib/nightlies'
 
 import manifest from '../../public/downloads/manifest.json'
 const paused = 'paused' in manifest && manifest.paused === true
 const downloads = await loadDownloads()
 const installers = await loadInstallers()
-const nightlies = downloads?.channel === 'nightly' ? nightlyRows(await loadNightlies(), downloads) : []
+const index = await loadNightlies()
+const nightlies = downloads?.channel === 'nightly' ? nightlyRows(index, downloads) : []
+const apk = androidApk(index)
 // The page offers the Hexbot Installer when the install manifest names one,
 // and the full package otherwise. downloadPage.ts swaps in the visitor's build.
 const choices = downloadChoices(downloads, installers)
@@ -102,6 +104,7 @@ const steps = [
     )}
     {downloads?.channel === 'stable' && <p class="mt-5 text-[15px] text-mute">Want to test changes early? <a class="text-ink underline" href={`${releasesUrl}?q=nightly`}>Get Nightly on GitHub</a>.</p>}
     <p id="dl-iphone" class="mt-6 text-[15px] text-mute">On iPhone? <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={testflightUrl}>Get it on TestFlight</a>, open to everyone, and pair it with Hexbot on your computer.</p>
+    {apk && <p id="dl-android" class="mt-3 text-[15px] text-mute">On Android? <a class="text-ink underline decoration-line underline-offset-4 hover:text-accent" href={apk.url} download>Download the APK</a>, a nightly build from {apk.day}, and pair it the same way.</p>}
   </section>
 
   {first && (

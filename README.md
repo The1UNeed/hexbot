@@ -48,7 +48,8 @@ deb).
 **Hexbot for iPhone** is open to everyone on
 [TestFlight](https://testflight.apple.com/join/byKAKWMW). Like Client, it
 runs no bots itself: pair it with a daemon (Full or Headless) over LAN,
-Tailscale, or Hex Connect.
+Tailscale, or Hex Connect. **Hexbot for Android** works the same way; its
+nightly APK is on the [download page](https://hexbot.app/download/).
 
 Stable and Nightly share `~/.hexbot`. Back it up before opening a nightly.
 The app follows the track it was installed from; switch in Settings, Updates.

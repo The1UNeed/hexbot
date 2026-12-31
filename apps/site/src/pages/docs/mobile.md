@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Mobile app
-description: Get Hexbot for iPhone on TestFlight, build it for Android, and connect to your daemons.
+description: Get Hexbot for iPhone on TestFlight or for Android as an APK, and connect to your daemons.
 ---
 
 The Expo app in `apps/mobile` runs on iOS and Android. Its controls cover bots,
@@ -30,10 +30,23 @@ above the keyboard as you type. It searches every chat and room, not only their
 names. On an open iPhone Duo or an iPad, the list sits beside the chat when
 there’s room.
 
+## Get Hexbot for Android
+
+1. On your phone, open the [download page](/download/) and download the APK.
+2. Open the file. If Android asks, allow your browser to install apps.
+3. Open Hexbot and pair it with your daemon as described in
+   [Connect locally](#connect-locally).
+
+The APK is a nightly build and does not update itself. To update, install a
+newer APK over the one you have; your pairings and settings stay. There is no
+Play Store release yet.
+
+A copy you built from source is signed with a different key. Uninstall it
+before installing the APK, then pair again.
+
 ## Build from source
 
-There is no App Store or Play Store release yet, so Android is built from
-source. From the repository root:
+From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -43,7 +56,7 @@ pnpm mobile:android
 
 The iOS command needs Xcode and a simulator or signed device. Android needs
 Android Studio, its SDK and a device or emulator. `apps/mobile/eas.json` also
-provides development, internal preview and production build profiles.
+provides development, internal preview, production and APK build profiles.
 
 ## TestFlight builds
 
@@ -64,6 +77,14 @@ the upload without rebuilding. Both workflows show their stages and logs in
 Expo. Apple decides when a reviewed build reaches public testers. Maintainer
 setup is in
 `AGENTS.md`, Releases.
+
+## Android builds
+
+After checks pass, the nightly GitHub Release action builds the APK on a Linux
+runner with `eas build --local`, checks its signing certificate and publishes
+it with the desktop packages. Expo keeps the signing key. Stable releases
+currently skip Android. A build from source has no notifications while the app
+is closed unless `apps/mobile/google-services.json` is present.
 
 ## Connect locally
 

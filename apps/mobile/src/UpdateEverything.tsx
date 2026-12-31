@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, AppState } from 'react-native'
+import { Alert, AppState, Platform } from 'react-native'
 
 import type { DaemonInfo } from '../../web/src/lib/types'
 import {
@@ -22,7 +22,7 @@ import { ChoiceRow, confirm, Group, Row } from './ui'
  * Settings, Updates on the phone: Update everything, the daemon and every
  * Hexbot app connected to it, with the same planner and steps as the web app
  * (apps/web/src/lib/update-everything.ts). The phone itself updates from
- * TestFlight or the App Store, so it is never a row.
+ * TestFlight, the App Store or an APK, so it is never a row.
  */
 
 const SAVED = 'hexbot:update-run'
@@ -207,11 +207,20 @@ export function UpdateEverything({
           />
         ))}
       </Group>
-      <Group title="This phone" footer="Update the app from TestFlight or the App Store.">
+      <Group
+        title="This phone"
+        footer={
+          Platform.OS === 'android'
+            ? 'Download the newest app from hexbot.app/download and open it to update.'
+            : 'Update the app from TestFlight or the App Store.'
+        }
+      >
         <Row
           title="Hexbot on this phone"
           testID="update-this-phone"
-          subtitle="Updates through the App Store"
+          subtitle={
+            Platform.OS === 'android' ? 'Updates from hexbot.app' : 'Updates through the App Store'
+          }
         />
       </Group>
     </>

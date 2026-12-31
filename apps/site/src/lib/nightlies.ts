@@ -8,7 +8,7 @@ export type NightlyEntry = {
   version: string
   date: string
   commit: string
-  files: { full: Record<string, string>; client: Record<string, string> }
+  files: { full: Record<string, string>; client: Record<string, string>; android?: string }
 }
 export type NightlyRow = { version: string; day: string; latest: boolean; files: { key: string; label: string; url: string }[] }
 
@@ -35,6 +35,13 @@ export function nightlyRows(entries: NightlyEntry[], current?: Pick<Downloads, '
       .filter(([key]) => entry.files.full[key])
       .map(([key, label, dir]) => ({ key, label, url: `${updates}/full/${dir}/${entry.files.full[key]}` })),
   }))
+}
+
+// The newest APK. A nightly whose Android build failed lists none, so this can
+// be older than the newest nightly.
+export function androidApk(entries: NightlyEntry[]): { url: string; day: string } | null {
+  const entry = entries.find(e => e.files?.android)
+  return entry ? { url: `${updates}/android/${entry.files.android}`, day: nightlyDate(entry.version) ?? entry.version } : null
 }
 
 export async function loadNightlies(load = fetchJson): Promise<NightlyEntry[]> {

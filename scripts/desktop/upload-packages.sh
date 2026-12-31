@@ -8,6 +8,7 @@ find . -type f -print0 | while IFS= read -r -d '' file; do
   case "$key" in
     *.yml|install/stable.json|install/stable.txt|install/nightly.json|install/nightly.txt) continue ;;
     *.json) type=application/json ;;
+    *.apk) type=application/vnd.android.package-archive ;;
     *) type=application/octet-stream ;;
   esac
   [[ "$key" == *"$VERSION"* ]] || { echo "Missing version in $key"; exit 1; }
