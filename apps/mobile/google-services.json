@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "738857943373",
+    "project_id": "hexbot-87cc8",
+    "storage_bucket": "hexbot-87cc8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:738857943373:android:e4569b1e73f51424853704",
+        "android_client_info": {
+          "package_name": "app.hexbot.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBP1Cj827mIm1CnCbDciwjB85Vik1ptqOM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

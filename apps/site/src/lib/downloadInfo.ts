@@ -3,12 +3,13 @@
 // The file arch is the packager's word (x86_64, amd64); the directory's is ours.
 // Stable and nightly builds share the layout. The Hexbot Installer lives at
 // /install/<version>/HexbotInstaller-<version>-<os>-<file arch>.<format> and
-// reports artifact 'installer', with no edition. Null for any other link.
+// reports artifact 'installer', with no edition. The Android app is
+// /android/Hexbot-<version>-android.apk, one file for every arch. Null for any other link.
 export type DownloadInfo = {
   artifact: 'installer' | 'package'
   edition?: 'full' | 'client'
-  os: 'mac' | 'linux' | 'win'
-  arch: 'arm64' | 'x64'
+  os: 'mac' | 'linux' | 'win' | 'android'
+  arch?: 'arm64' | 'x64'
   format: string
   version: string
   channel: 'stable' | 'nightly'
@@ -33,6 +34,8 @@ export function describeDownload(href: string): DownloadInfo | null {
       channel: version.includes('nightly') ? 'nightly' : 'stable',
     }
   }
+  const android = pathname.match(/^\/android\/Hexbot-(.+)-android\.apk$/)?.[1]
+  if (android) return { artifact: 'package', os: 'android', format: 'apk', version: android, channel: android.includes('nightly') ? 'nightly' : 'stable' }
   const match = pathname.match(/^\/(full|client)\/(mac|linux|win)\/(arm64|x64)\/Hexbot(?:Client)?-(.+)-(?:mac|linux|win)-\w+\.(\w+)$/)
   if (!match) return null
   const [, edition, os, arch, version, format] = match

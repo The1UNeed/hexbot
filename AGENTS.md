@@ -183,6 +183,15 @@ A change is done when it works everywhere the feature appears:
   `apps/mobile/.eas/workflows/`, upload with a `submit` job and give a
   `testflight` job `asc_build_id`, never `build_id`. Read a failed Expo run
   with `pnpm exec eas workflow:view RUN_ID --json` in `apps/mobile`.
+- **Android nightlies** are an APK built on the release run's Linux runner with
+  `eas build --local --profile apk`. The job is off until the repository
+  variable `ANDROID_CERT_SHA256` holds the signing certificate's SHA-256
+  fingerprint, and fails when the APK's certificate differs. Expo keeps the
+  keystore (`pnpm exec eas credentials --platform android` in `apps/mobile`);
+  never delete or regenerate it, since installed copies could not update. When
+  Hexbot joins Google Play, give Play App Signing this same key. Notifications
+  need `apps/mobile/google-services.json` (committed; it holds no secret) and
+  the Firebase service account key uploaded to Expo, never committed.
 - **Secrets** (GitHub Actions): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
   `R2_SECRET_ACCESS_KEY`; `HEXBOT_UPDATE_SIGNING_KEY` (Ed25519, made and
   rotated with `node scripts/desktop/update-signing.mjs`); `CSC_LINK`,

@@ -10,6 +10,7 @@ const sub = document.querySelector<HTMLElement>('#dl-sub')
 const primary = document.querySelector<HTMLAnchorElement>('#dl-primary')
 const label = document.querySelector<HTMLElement>('#dl-primary-label')
 const iphone = document.querySelector<HTMLElement>('#dl-iphone')
+const android = document.querySelector<HTMLAnchorElement>('#dl-android a')
 const steps = document.querySelector<HTMLElement>('#dl-steps')
 
 async function architecture(): Promise<{ architecture?: string; bitness?: string } | undefined> {
@@ -40,6 +41,15 @@ function show(target: Target) {
     primary.removeAttribute('download')
     label.textContent = 'Get it on TestFlight'
     if (iphone) iphone.hidden = true
+    return
+  }
+  if (target === 'android' && android) {
+    title.textContent = 'Hexbot for Android'
+    sub.textContent = 'Download the app, open the file to install it, then pair it with Hexbot on your Mac, Linux computer or server.'
+    primary.href = android.href
+    label.textContent = 'Download the APK'
+    android.parentElement!.hidden = true
+    if (steps) steps.hidden = true
     return
   }
   const builds: DownloadChoice[] = JSON.parse(primary.dataset.builds ?? '[]')

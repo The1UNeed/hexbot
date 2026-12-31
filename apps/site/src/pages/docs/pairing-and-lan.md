@@ -47,6 +47,10 @@ Chat links in the app open in your default browser.
 
 Hexbot for iPhone is open to everyone on TestFlight. Install it from [the public link](https://testflight.apple.com/join/byKAKWMW), open it, and enter the daemon's address and the code from the daemon computer. The iPhone app is a client: your bots keep running on the daemon computer. See [Mobile app](/docs/mobile/#connect-locally).
 
+## On Android
+
+Hexbot for Android is an APK on the [download page](/download/). Install it, then pair it the same way as an iPhone. See [Mobile app](/docs/mobile/#get-hexbot-for-android).
+
 ## Revoke a device
 
 The daemon owner can view paired devices in settings and revoke any device. Revocation invalidates its token, closes its connection, and returns the app to the connect screen. Pair that device again if you want to restore access.

@@ -11,6 +11,12 @@ done
 cp -l artifacts/daemon-src/*.tar.gz release/daemon/
 cp -l artifacts/installer-*/* release/install/
 cp -l release/install/* "dist/updates/install/$VERSION/"
+# Only nightlies carry the Android app, and only when its build succeeded.
+if [[ -d artifacts/android ]]; then
+  mkdir -p release/android dist/updates/android
+  cp -l artifacts/android/*.apk release/android/
+  cp -l release/android/*.apk dist/updates/android/
+fi
 node scripts/desktop/make-update-feed.mjs --channel "$CHANNEL" --version "$VERSION" release/full
 node scripts/desktop/make-update-feed.mjs --channel "$CHANNEL" --version "$VERSION" --client release/client
 cp -l "release/daemon/hexbot-src-$VERSION.tar.gz" dist/updates/daemon/

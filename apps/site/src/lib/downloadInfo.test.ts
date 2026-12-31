@@ -29,6 +29,12 @@ describe('describeDownload', () => {
     })
   })
 
+  it('reads the Android app', () => {
+    expect(describeDownload(`${updates}/android/Hexbot-0.1.6-nightly.20270102.150-android.apk`)).toEqual({
+      artifact: 'package', os: 'android', format: 'apk', version: '0.1.6-nightly.20270102.150', channel: 'nightly',
+    })
+  })
+
   it('ignores other links', () => {
     expect(describeDownload(`${updates}/install/0.1.6/hexbot-install-0.1.6-macos-aarch64`)).toBeNull()
     expect(describeDownload('https://github.com/The1UNeed/hexbot/releases')).toBeNull()

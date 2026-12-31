@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nightlyRows, type NightlyEntry } from './nightlies'
+import { androidApk, nightlyRows, type NightlyEntry } from './nightlies'
 
 const entry = (version: string): NightlyEntry => ({
   version,
@@ -37,4 +37,14 @@ describe('nightlyRows', () => {
     expect(nightlyRows([], { version: '0.1.5-nightly.20260913.2' })).toHaveLength(1)
     expect(nightlyRows([], null)).toEqual([])
   })
+})
+
+it('offers the newest APK, skipping nightlies without one', () => {
+  const built = entry('0.1.5-nightly.20260912.1')
+  built.files.android = 'Hexbot-0.1.5-nightly.20260912.1-android.apk'
+  expect(androidApk([entry('0.1.5-nightly.20260913.2'), built])).toEqual({
+    url: 'https://updates.hexbot.app/android/Hexbot-0.1.5-nightly.20260912.1-android.apk',
+    day: '12 September 2026'
+  })
+  expect(androidApk([entry('0.1.5-nightly.20260913.2')])).toBeNull()
 })

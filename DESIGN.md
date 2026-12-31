@@ -588,7 +588,9 @@ the same on both apps.
 - **Nightly** builds daily from `main` when shipped code changes. The patch
   number is one above the latest published Stable. For example, Stable
   `0.1.5` leads to `0.1.6-nightly.<YYYYMMDD>.<run>`. Keep the last 14.
-  iOS nightlies go to the public TestFlight link.
+  iOS nightlies go to the public TestFlight link. Android nightlies are an
+  APK on the download page, always signed with the same key; the app does not
+  update itself.
 - **Dev** runs from the checkout with `pnpm dev`.
 - **Update results** go away by themselves. A successful one counts down
   five seconds beside the message; a failed one stays until the user

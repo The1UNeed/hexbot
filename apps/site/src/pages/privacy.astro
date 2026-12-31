@@ -82,7 +82,7 @@ const sections: [string, string][] = [
       <dt>Phone notifications</dt>
       <dd>If you allow notifications on a phone, the app gives the daemon you pair with a push token from Expo. When a bot has a message for you, the daemon asks Connect to send a notification; Connect passes the token, the chat's ID, and the fixed text "One of your bots has a message for you" to Expo, which delivers it through Apple or Google. For an iPhone, the daemon adds the bot's name and the start of its message, encrypted with a key only that phone can open, so the phone can show them; Connect, Expo, and Apple cannot read them. Connect does not store the token or the encrypted text. Turn notifications off in your phone's settings, or remove the device from the daemon, to stop them.</dd>
       <dt>Updates and app stores</dt>
-      <dd>Update checks fetch a small manifest from updates.hexbot.app and send nothing about you. If you install the phone app from the App Store, TestFlight, or Google Play, Apple or Google handle the download and any crash reports or feedback you choose to share with us there, under their own privacy policies.</dd>
+      <dd>Update checks fetch a small manifest from updates.hexbot.app and send nothing about you. If you install the phone app from the App Store, TestFlight, or Google Play, Apple or Google handle the download and any crash reports or feedback you choose to share with us there, under their own privacy policies. The Android APK downloads from updates.hexbot.app and does not check for updates.</dd>
     </dl>
   </section>
   <section id="providers">

@@ -21,6 +21,12 @@
       "env": {
         "EXPO_PUBLIC_POSTHOG_KEY": "phc_zZMZ3BVrNsYZmAQCzVQ5CS4yUNDqSFwiPXCohepPcZVa"
       }
+    },
+    "apk": {
+      "extends": "production",
+      "android": {
+        "buildType": "apk"
+      }
     }
   },
   "cli": {

@@ -43,6 +43,7 @@ const config: ExpoConfig = {
     'expo-secure-store',
     'expo-font',
     'expo-web-browser',
+    './plugins/firebase.cjs',
     './plugins/notification-sounds.cjs',
     './plugins/notification-extension.cjs',
     [
