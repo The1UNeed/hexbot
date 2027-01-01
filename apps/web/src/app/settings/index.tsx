@@ -21,6 +21,7 @@ import {
   modelsList,
   pairingCode,
   providersServerTest,
+  updateStatus,
   userMemoryGet,
   userMemorySet
 } from '../../lib/api'
@@ -36,6 +37,8 @@ import { cn } from '../../lib/cn'
 import { connectStatusMessage } from '../../lib/connect-status'
 import { connectBaseUrl } from '../../lib/connect-url'
 import { pairWithDaemon, targetOrigin } from '../../lib/connection'
+import { type HexbotOSRow, watchHexbotOS } from '../../lib/hexbotos'
+import { rpcCall } from '../../lib/rpc'
 import {
   PROVIDERS_SAVED_TITLE,
   SERVER_DESCRIPTION,
@@ -1768,10 +1771,75 @@ function DaemonUpdates({ appVersion }: { appVersion: null | string }): React.JSX
   )
 }
 
+function HexbotOSUpdates() {
+  const [row, setRow] = useState<HexbotOSRow>()
+  useEffect(
+    () => watchHexbotOS((method, params, timeout) => rpcCall(method, params, 0, timeout), setRow),
+    []
+  )
+
+  if (!row) {
+    return null
+  }
+
+  return (
+    <Group
+      footer="HexbotOS checks daily. Updates keep your bots and chats and never restart the PC automatically."
+      title="Operating system"
+    >
+      <Row
+        control={
+          row.install ? (
+            <Button
+              busy={row.busy}
+              disabled={row.busy}
+              onClick={row.install}
+              size="sm"
+              variant="primary"
+            >
+              Update
+            </Button>
+          ) : null
+        }
+        description={row.message}
+        title={row.title}
+      />
+    </Group>
+  )
+}
+
 export function UpdatesSettings(): React.JSX.Element {
   const bridge = getBridge()
   // A daemon with Update everything updates every machine from here.
   const supported = useConnection(state => Boolean(state.daemon?.app_updates))
+
+  const connection = useConnection(state =>
+    state.daemon?.platform === 'linux' && state.status === 'connected' ? state.connects : null
+  )
+
+  const [osConnection, setOsConnection] = useState<null | number>(null)
+  const os = osConnection === connection ? connection : null
+
+  useEffect(() => {
+    if (connection === null) {
+      return
+    }
+
+    let active = true
+
+    void updateStatus()
+      .then(status => {
+        if (active) {
+          setOsConnection(status.hexbotos ? connection : null)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [connection])
+
   const app = useUpdates(state => state.app)
   const [pending, setPending] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -1787,7 +1855,15 @@ export function UpdatesSettings(): React.JSX.Element {
 
   return (
     <>
-      <Heading description="Version and release status for Hexbot.">Updates</Heading>
+      <Heading
+        description={
+          os !== null
+            ? 'Version and release status for Hexbot and HexbotOS.'
+            : 'Version and release status for Hexbot.'
+        }
+      >
+        Updates
+      </Heading>
       <div className="space-y-8">
         {bridge ? (
           <Group
@@ -1864,8 +1940,9 @@ export function UpdatesSettings(): React.JSX.Element {
             version={confirming ? installTarget(app) : null}
           />
         ) : null}
+        {os !== null ? <HexbotOSUpdates key={os} /> : null}
         {supported ? (
-          <UpdateEverythingGroup />
+          <UpdateEverythingGroup hasOS={os !== null} />
         ) : (
           <DaemonUpdates appVersion={bridge?.version ?? null} />
         )}

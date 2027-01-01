@@ -601,6 +601,10 @@ the same on both apps.
   APK on the download page, always signed with the same key; the app does not
   update itself.
 - **Dev** runs from the checkout with `pnpm dev`.
+- **HexbotOS** has its own row in Settings, Updates on clients paired to a
+  PC with the OS updater. It shows the daily check. Update installs just
+  that system release and leaves the restart to the owner. Updating Hexbot
+  or changing tracks never installs a system release.
 - **Update results** go away by themselves. A successful one counts down
   five seconds beside the message; a failed one stays until the user
   dismisses it.

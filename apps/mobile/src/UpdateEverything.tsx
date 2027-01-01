@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AppState, Platform } from 'react-native'
 
+import { type HexbotOSRow, watchHexbotOS } from '../../web/src/lib/hexbotos'
 import type { DaemonInfo } from '../../web/src/lib/types'
 import {
   type AppsList,
@@ -16,7 +17,7 @@ import {
 } from '../../web/src/lib/update-everything'
 import { daemonSteps, newId } from '../../web/src/lib/update-run-steps'
 import type { Rpc } from './core/types'
-import { ChoiceRow, confirm, Group, Row } from './ui'
+import { Button, ChoiceRow, confirm, Group, Row } from './ui'
 
 /**
  * Settings, Updates on the phone: Update everything, the daemon and every
@@ -34,12 +35,44 @@ function detail(row: PlanRow | RunRow): string {
   return `${row.from} → ${to}${row.track ? ` on ${row.track === 'nightly' ? 'Nightly' : 'Stable'}` : ''}`
 }
 
+export function HexbotOSUpdates({ rpc }: { rpc: Rpc }) {
+  const [row, setRow] = useState<HexbotOSRow>()
+  useEffect(() => watchHexbotOS(rpc, setRow), [rpc])
+  if (!row) return null
+  return (
+    <Group
+      title="Operating system"
+      footer="HexbotOS checks daily. Updates keep your bots and chats and never restart the PC automatically."
+    >
+      <Row
+        testID="hexbotos-status"
+        title={row.title}
+        subtitle={row.message}
+        subtitleLines={4}
+        trailing={
+          row.install ? (
+            <Button
+              busy={row.busy}
+              label="Update"
+              onPress={row.install}
+              size="small"
+              testID="hexbotos-update"
+            />
+          ) : undefined
+        }
+      />
+    </Group>
+  )
+}
+
 export function UpdateEverything({
   connected,
+  hasOS,
   info,
   rpc
 }: {
   connected: boolean
+  hasOS: boolean
   info: DaemonInfo
   rpc: Rpc
 }) {
@@ -132,7 +165,7 @@ export function UpdateEverything({
   return (
     <>
       <Group
-        title="Everything"
+        title={hasOS ? 'Hexbot apps and daemon' : 'Everything'}
         footer={
           run?.result?.message ??
           plan?.blocked ??
@@ -157,7 +190,13 @@ export function UpdateEverything({
           />
         ) : (
           <Row
-            title={run ? 'Updating…' : (plan?.summary ?? 'Checking for updates…')}
+            title={
+              run
+                ? 'Updating…'
+                : hasOS && plan && !plan.actionable && !plan.blocked
+                  ? 'No Hexbot updates available.'
+                  : (plan?.summary ?? 'Checking for updates…')
+            }
             testID="update-everything"
             disabled={!connected || !!run || !plan?.actionable}
             onPress={() =>

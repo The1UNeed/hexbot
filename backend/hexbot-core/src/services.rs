@@ -1519,6 +1519,71 @@ fn require_newer_native_build(requested: &Value, current: &Value) -> Result<()> 
     }
     Ok(())
 }
+const HEXBOTOS: &str = "/usr/local/lib/hexbotos/updates.py";
+
+fn hexbotos_available() -> bool {
+    cfg!(target_os = "linux")
+        && Path::new(HEXBOTOS).is_file()
+        && Path::new("/etc/hexbotos/release").is_file()
+        && Path::new("/var/lib/hexbotos/done").is_file()
+}
+
+// The OS helper owns the release source and rechecks the exact offer before
+// installing it. A client cannot supply a command, file name or download URL.
+fn hexbotos_offer(p: &Value) -> Result<(&str, &str)> {
+    let version = common::required(p, "version")?;
+    let digest = common::required(p, "digest")?;
+    if !valid_version(version)
+        || version.contains('-')
+        || !digest
+            .strip_prefix("sha256:")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(Error::new(4200, "Invalid HexbotOS update."));
+    }
+    Ok((version, digest))
+}
+
+async fn hexbotos(install: Option<&Value>) -> Result<Value> {
+    if !hexbotos_available() {
+        return Err(Error::new(4212, "This computer cannot update HexbotOS."));
+    }
+    let mut command = if let Some(params) = install {
+        let (version, digest) = hexbotos_offer(params)?;
+        let mut command = Command::new("/usr/bin/sudo");
+        command.args([
+            "-n",
+            "/usr/bin/python3",
+            "-I",
+            HEXBOTOS,
+            "install",
+            version,
+            digest,
+        ]);
+        command
+    } else {
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-I", HEXBOTOS, "status", "--json"]);
+        command
+    };
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|_| Error::new(4212, "Could not start the HexbotOS updater."))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            4212,
+            "HexbotOS could not verify or apply the update. Check the PC and try again.",
+        ));
+    }
+    if install.is_some() {
+        return Ok(json!({"installed":true}));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| Error::new(4212, "Could not read the HexbotOS update status."))
+}
+
 async fn update_status(home: &Path) -> Result<Value> {
     let service = service(home).await?;
     let data = service.data.lock().await;
@@ -1546,6 +1611,8 @@ async fn update_status(home: &Path) -> Result<Value> {
         }
     }
     current["capability"] = json!(capability);
+    // The owner can install or remove the OS helper while a client stays paired.
+    current["hexbotos"] = json!(hexbotos_available());
     current["track"] = json!(daemon_track(home));
     current["staged"] = json!(data.staged.as_ref().map(|staged| &staged.version));
     current["outcome"] = crate::update_trial::outcome(home).unwrap_or(Value::Null);
@@ -3045,6 +3112,8 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
             | "hexbot.update.status"
             | "hexbot.update.check"
             | "hexbot.update.set_track"
+            | "hexbot.hexbotos.status"
+            | "hexbot.hexbotos.install"
     ) {
         return None;
     }
@@ -3085,6 +3154,8 @@ pub async fn call(home: &Path, caller: &str, method: &str, p: &Value) -> Option<
                     connect_status(home).await
                 }
                 "hexbot.update.status" => update_status(home).await,
+                "hexbot.hexbotos.status" => hexbotos(None).await,
+                "hexbot.hexbotos.install" => hexbotos(Some(p)).await,
                 // The fleet's track: the daemon moves when the new track has a
                 // newer build, and every app moves with it (DESIGN.md, "Channels").
                 "hexbot.update.set_track" => {
@@ -3293,6 +3364,23 @@ mod native_version_tests {
                 .is_err()
         );
         assert!(!valid_version("0.1.6-alpha.01"));
+    }
+
+    #[test]
+    fn hexbotos_requires_a_stable_release_and_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        assert!(hexbotos_offer(&json!({"version":"0.1.4","digest":digest})).is_ok());
+        for version in [
+            "",
+            "--help",
+            "0.1.4-nightly",
+            "0.1.4; id",
+            "/tmp/update.pyz",
+        ] {
+            assert!(hexbotos_offer(&json!({"version":version,"digest":digest})).is_err());
+        }
+        assert!(hexbotos_offer(&json!({"version":"0.1.4"})).is_err());
+        assert!(hexbotos_offer(&json!({"version":"0.1.4","digest":"abc"})).is_err());
     }
 
     #[test]
