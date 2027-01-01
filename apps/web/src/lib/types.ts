@@ -933,6 +933,8 @@ export interface DaemonUpdateOutcome {
 /** `hexbot.update.status` (DESIGN.md, "Architecture"). */
 export interface DaemonUpdateStatus {
   at: null | string
+  /** The connected PC currently has the HexbotOS system updater. */
+  hexbotos?: boolean
   capability: 'desktop' | 'service' | null
   message: null | string
   percent: null | number

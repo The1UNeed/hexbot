@@ -52,7 +52,7 @@ import {
 import { HexConnectSetup } from './screens/HexConnectSetup'
 import { SharedFolders } from './screens/ResourceSheet'
 import { Licenses } from './Licenses'
-import { UpdateEverything } from './UpdateEverything'
+import { HexbotOSUpdates, UpdateEverything } from './UpdateEverything'
 import { NotificationSounds } from './screens/NotificationSounds'
 import { Usage } from './Usage'
 import { ModelPill, useCurrentModel } from './screens/ModelMenu'
@@ -1026,7 +1026,7 @@ export function Management({
     }
   }
   /** Reads the page's data; `keep` leaves what was typed but not saved. */
-  const load = async (keep = false) => {
+  const load = async (keep = false, stale?: () => boolean) => {
     const current = epoch.current
     let data: RowData[] = []
     let fields: Values = {}
@@ -1330,6 +1330,7 @@ export function Management({
         break
       case 'updates':
         detail = await rpc('hexbot.update.status')
+        if (stale?.()) return
         fields = { version: '' }
         break
       case 'jobs': {
@@ -1400,22 +1401,32 @@ export function Management({
     setNotice(null)
     setBusy(false)
     setLoading(true)
-    const current = epoch.current
-    void load()
+    return () => {
+      epoch.current++
+    }
+  }, [requested])
+  // The updater may have been installed while the phone was away. Invalidate
+  // only the status read on reconnect, keeping edits and any pending action.
+  const updatesConnection = requested?.kind === 'updates' ? mobile.connects : null
+  useEffect(() => {
+    if (!requested) return
+    const refresh = updatesConnection !== null && loadedPanel === requested
+    if (refresh && !extra.status) setError(null)
+    let stale = false
+    void load(refresh, () => stale)
       .catch(e => {
-        if (current === epoch.current) setError(e instanceof Error ? e.message : String(e))
+        if (!stale && !(refresh && busy)) setError(e instanceof Error ? e.message : String(e))
       })
       .finally(() => {
-        if (current === epoch.current) {
+        if (!stale) {
           setLoading(false)
           setLoadedPanel(requested)
         }
       })
     return () => {
-      epoch.current++
+      stale = true
     }
-    // A panel is a snapshot; changing it loads a fresh form.
-  }, [requested])
+  }, [requested, updatesConnection])
   useEffect(() => {
     if (kind === 'apple-health' && mobile.connection === 'connected')
       void mobile.loadComputers().catch(() => {})
@@ -5216,9 +5227,13 @@ export function Management({
               />
             ) : null}
           </Group>
+          {extra.hexbotos === true && mobile.connection === 'connected' ? (
+            <HexbotOSUpdates key={mobile.active?.id} rpc={rpc} />
+          ) : null}
           {mobile.info?.app_updates ? (
             <UpdateEverything
               connected={mobile.connection === 'connected'}
+              hasOS={extra.hexbotos === true}
               info={mobile.info}
               rpc={rpc}
             />
@@ -5419,7 +5434,7 @@ export function Management({
     discord: panel?.data?.server ? str(panel.data.name) : 'Discord',
     wechat: 'WeChat',
     connect: 'Hex Connect',
-    updates: 'Daemon updates',
+    updates: extra.hexbotos === true ? 'Updates' : 'Daemon updates',
     jobs: 'Scheduled jobs',
     'bot-duplicate': 'Duplicate bot',
     job: 'Scheduled job',
@@ -5451,7 +5466,9 @@ export function Management({
     server: `${SERVER_DESCRIPTION}. Saving asks it for its models first.`,
     settings:
       'Choose when Hexbot asks before a bot acts, and set the defaults, budgets and daily work of every bot.',
-    updates: 'Version and release status for this daemon.',
+    updates: extra.hexbotos === true
+      ? 'Version and release status for Hexbot and HexbotOS.'
+      : 'Version and release status for this daemon.',
     usage: 'Tokens and estimated cost reported by this daemon, by bot, model, and kind of work.'
   }
   const empty: Record<string, string> = {

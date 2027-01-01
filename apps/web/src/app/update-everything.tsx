@@ -129,7 +129,7 @@ export function DismissTimer() {
 }
 
 /** Settings, Updates: every machine, its version and state, and the one button. */
-export function UpdateEverythingGroup() {
+export function UpdateEverythingGroup({ hasOS = false }: { hasOS?: boolean }) {
   const plan = useUpdateRun(state => state.plan)
   const run = useUpdateRun(state => state.run)
   const countdown = useUpdateRun(state => state.countdown)
@@ -163,14 +163,17 @@ export function UpdateEverythingGroup() {
               size="sm"
               variant="primary"
             >
-              Update everything
+              {hasOS ? 'Update Hexbot' : 'Update everything'}
             </Button>
           )
         }
         description={
-          run?.result?.message ?? describeCapsule(run, countdown) ?? plan?.blocked ?? plan?.summary
+          run?.result?.message ??
+          describeCapsule(run, countdown) ??
+          plan?.blocked ??
+          (hasOS && plan && !plan.actionable ? 'No Hexbot updates available.' : plan?.summary)
         }
-        title="Everything"
+        title={hasOS ? 'Hexbot apps and daemon' : 'Everything'}
       >
         <UpdateRows rows={run?.rows ?? plan?.rows ?? []} />
       </Group>
