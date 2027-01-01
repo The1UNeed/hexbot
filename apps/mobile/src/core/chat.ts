@@ -1011,6 +1011,14 @@ export function reduceChat(state: ChatState, event: GatewayEvent): ChatState {
   const row = typeof p.message_id === 'string' ? p.message_id : undefined
   const turnId = typeof p.turn_id === 'string' ? p.turn_id : undefined
   switch (event.type) {
+    case 'session.usage': {
+      const context = p.context as ChatState['context']
+      if (typeof context?.compacting !== 'boolean') return state
+      // A report requested before the chat opened can arrive after the snapshot.
+      if (context.seq != null && state.context?.seq != null && context.seq < state.context.seq)
+        return state
+      return { ...state, context }
+    }
     case 'message.start': {
       // A fallback continuation emits another `message.start` before `message.complete`
       // while the run is still busy; preserve settled asks and any streamed interim parts.

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager} from '@earendil-works/pi-coding-agent';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
-import hexbot, {cacheExpired, COLD_CHAT_TOKENS} from './extension.ts';
+import hexbot, {cacheExpired, COLD_CHAT_SUMMARY_MS, COLD_CHAT_TOKENS} from './extension.ts';
 
 const MINUTE = 60_000;
 const text = message => typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('');
@@ -44,11 +44,12 @@ async function fixture(t, {knownCache = true} = {}) {
             (async () => {
               await options.onPayload?.({}, model);
               state.log.push(summary ? 'summary' : 'reply');
+              if (summary) state.summaryPrompt = messages.at(-1);
               if (!summary) state.requests.push(messages);
               let stopReason = 'stop';
               if (summary && state.summary === 'hold') {
                 const aborted = new Promise(resolve => options.signal.addEventListener('abort', resolve, {once:true}));
-                state.summarising.resolve();
+                state.summarising.resolve(options.signal);
                 await aborted;
               }
               if (options.signal?.aborted) stopReason = 'aborted';
@@ -124,6 +125,7 @@ for (const restart of [false, true]) {
     await f.session.prompt('Back again');
     assert.deepEqual(f.state.log, ['summary', 'reply']);
     assert.equal(compactions(f.session), 1);
+    if (!restart) assert.match(f.state.summaryPrompt, /under 400 words/);
     const request = f.state.requests.at(-1);
     // The run that follows is new, so it starts on the current prompt.
     assert.equal(request[0], 'system:Changed prompt');
@@ -212,6 +214,22 @@ test('a failed summary does not stop the reply', {timeout:30000}, async t => {
   assert.equal(f.state.requests.at(-1).at(-1), 'user:Back again');
 });
 
+test('a slow optional summary yields to the reply with the original context intact', {timeout:30000}, async t => {
+  const f = await fixture(t);
+  await chat(f);
+  f.state.summary = 'hold';
+  f.state.summarising = Promise.withResolvers();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const run = f.session.prompt('Back again');
+  await f.state.summarising.promise;
+  t.mock.timers.tick(COLD_CHAT_SUMMARY_MS);
+  await run;
+  assert.deepEqual(f.state.log, ['summary', 'reply']);
+  assert.equal(compactions(f.session), 0);
+  assert.ok(f.state.requests.at(-1).includes('user:First'));
+  assert.equal(f.state.requests.at(-1).at(-1), 'user:Back again');
+});
+
 test('Stop during the summary keeps the message and the whole chat, and asks for no reply', {timeout:30000}, async t => {
   const f = await fixture(t);
   await chat(f);
@@ -240,8 +258,11 @@ test('Stop during the summary does not start another for a full context', {timeo
   await chat(f);
   f.state.summary = 'hold';
   f.state.summarising = Promise.withResolvers();
+  t.mock.timers.enable({apis:['setTimeout']});
   const run = f.session.prompt('Back again');
-  await f.state.summarising.promise;
+  const signal = await f.state.summarising.promise;
+  t.mock.timers.tick(COLD_CHAT_SUMMARY_MS);
+  assert.equal(signal.aborted, false, 'a required summary can take longer');
   f.state.summary = 'ok';
   await f.session.abort();
   await run;

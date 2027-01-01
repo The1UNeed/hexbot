@@ -453,6 +453,26 @@ it('shows an empty chat once its history is read', async () => {
   expect(await screen.findByRole('button', { name: /What can you help me/i })).toBeInTheDocument()
   expect(screen.queryByRole('status', { name: "Opening Owl's chat" })).toBeNull()
 })
+it('shows the summary on reopen and during a live turn, then goes back to the reply', async () => {
+  const context = { compact_at: 255616, compacting: true, seq: 2, tokens: 147964, window: 272000 }
+  call.mockImplementation((method: string, input: { id?: string }) =>
+    method === 'hexbot.sections.open'
+      ? Promise.resolve({ section: section('old', 'live-old'), busy: true, context, messages: [] })
+      : reply(method, input)
+  )
+  render(<ConversationColumn />)
+  const summary = 'Owl is summarising older messages'
+  expect(await screen.findByRole('status', { name: summary })).toBeVisible()
+  const actions = useTranscripts.getState()
+  act(() => actions.messageStart('live-old'))
+  expect(screen.getByTestId('thinking')).toHaveTextContent('Summarising older messages…')
+  act(() => actions.sessionContext('live-old', { ...context, compacting: false, seq: 3 }))
+  expect(screen.getByTestId('thinking')).toHaveTextContent('Thinking…')
+  act(() => actions.sessionContext('live-old', { ...context, seq: 4 }))
+  expect(screen.getByRole('status', { name: summary })).toBeVisible()
+  act(() => actions.messageComplete('live-old', { text: 'Done' }))
+  expect(screen.queryByTestId('thinking')).toBeNull()
+})
 it('shows a busy chat before its first bubble and clears it before the sidebar refreshes', async () => {
   call.mockImplementation((method: string, input: { id?: string }) =>
     method === 'hexbot.sections.open'

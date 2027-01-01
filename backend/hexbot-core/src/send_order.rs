@@ -24,7 +24,11 @@ impl SendOrder {
     /// other. Call it as the request arrives, before anything can wait.
     pub(crate) fn join(&self, owner: &str, request: &Value) -> Option<Place> {
         let to = match request["method"].as_str()? {
-            "prompt.submit" | "session.steer" => &request["params"]["session_id"],
+            // Recall checks which message is latest before it interrupts.
+            // An earlier send must have reached that check's history first.
+            "prompt.submit" | "session.steer" | "session.recall" => {
+                &request["params"]["session_id"]
+            }
             "hexbot.rooms.send" => &request["params"]["id"],
             _ => return None,
         };

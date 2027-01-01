@@ -954,7 +954,9 @@ export function RoomConversation() {
                         </TagScope>
                       ) : null}
                       {/* The live status sits at the foot of the turn until it is done. */}
-                      {!turn ? null : message ? (
+                      {!turn ? null : (transcript?.context?.compacting ?? turn.compacting) ? (
+                        <StatusLine label={phaseLabel('summarising')} name={name} />
+                      ) : message ? (
                         <WorkStatus checking={transcript?.checking} message={message} name={name} />
                       ) : (
                         <StatusLine label={phaseLabel('thinking')} name={name} />

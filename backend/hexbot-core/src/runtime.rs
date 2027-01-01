@@ -124,7 +124,10 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
 struct State {
     identity: identity::Identity,
     busy: bool,
+    /// A standalone /compact owns the input slot until it completes.
     compacting: bool,
+    /// Pi can also summarise as part of a normal turn, before or between replies.
+    summarising: bool,
     closed: bool,
     interrupted: bool,
     /// The owner's next message stopped this run. It ends without an error:
@@ -361,6 +364,7 @@ impl State {
     /// added outside it meanwhile.
     fn end_turn(&mut self) -> bool {
         self.busy = false;
+        self.summarising = false;
         self.deferred_settlement = None;
         self.owner_run = false;
         self.announced = false;
@@ -1405,6 +1409,16 @@ impl Runtime {
             .cloned()?;
         Some(Self::pending_cards(&s).2)
     }
+    pub(crate) fn summarising(&self, owner: &str, live: &str) -> bool {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| s.id == live && s.owner == owner)
+            .cloned();
+        session.is_some_and(|s| s.state.lock().unwrap().summarising)
+    }
     /// The active turn identifier of an owner's live session, when one is running.
     pub fn active_turn_id(&self, owner: &str, live: &str) -> Option<String> {
         let s = self
@@ -2044,6 +2058,7 @@ impl Runtime {
                 identity: identity::Identity::default(),
                 busy: false,
                 compacting: false,
+                summarising: false,
                 closed: false,
                 interrupted: false,
                 superseded: false,
@@ -3026,6 +3041,20 @@ impl Runtime {
                         input_id,
                         &photos,
                     )?;
+                    // Pi rejects a new prompt during manual compaction. Its
+                    // follow_up command queues directly, even before the first
+                    // prompt starts streaming. Keep the prompt for Stop replay.
+                    let before_run = !fresh
+                        && state.inputs.iter().any(|input| {
+                            !input.preflight
+                                && input
+                                    .answered
+                                    .as_ref()
+                                    .is_some_and(|a| a.load(Ordering::Acquire))
+                        });
+                    if before_run {
+                        command["type"] = json!("follow_up");
+                    }
                     match s.try_input_tagged(
                         &self.home,
                         &command,
@@ -3080,6 +3109,9 @@ impl Runtime {
                                 });
                             let reply = match outcome {
                                 Ok((reply, room_generation)) => {
+                                    if before_run {
+                                        command["type"] = json!("prompt");
+                                    }
                                     let pending = PendingInput {
                                         intent: intent.clone(),
                                         in_pi: true,
@@ -3130,9 +3162,10 @@ impl Runtime {
             .ok_or_else(|| Error::new(5201, "daemon is stopping"))?;
         let s = s.clone();
         let echo = input_id.is_some();
-        // Serial admission lasts until Pi acknowledges this input, even when
-        // the caller is cancelled first.
-        let admitted = (_input, _reservation);
+        // Keep admission past a disconnected caller. Once a summary has
+        // secured this message, later sends can enter Pi's follow-up queue.
+        let admitted = Arc::new(Mutex::new(Some((_input, _reservation))));
+        let admission = admitted.clone();
         // A summary before the run can outlast an app's wait for this answer,
         // and the app would offer to send the message again.
         let waiting = answered.clone();
@@ -3146,7 +3179,7 @@ impl Runtime {
         let early = accepted.clone();
         let mut changed = s.run_ended.subscribe();
         let mut submitted = tokio::spawn(async move {
-            let _admitted = admitted;
+            let _admitted = admission;
             let committed = reply.is_ok();
             let response = match reply {
                 Ok(reply) => Self::input_preflight(&s, &intent, reply)
@@ -3200,6 +3233,17 @@ impl Runtime {
                     }
                     if fresh {
                         let reread = s.end_turn(&mut state);
+                        // A failed preflight has no agent_settled to recover
+                        // the follow-ups that Pi accepted during its summary.
+                        if answered
+                            && !state.closed
+                            && !state.inputs.is_empty()
+                            && !state.recovering
+                        {
+                            state.display.clear();
+                            state.recovering = true;
+                            tokio::spawn(runtime.clone().resume_stopped_inputs(s.clone()));
+                        }
                         state.error = Some(error.message.clone());
                         if reread {
                             runtime.reload(&s);
@@ -3266,6 +3310,7 @@ impl Runtime {
                 }
             }
             if answered.load(Ordering::Acquire) {
+                admitted.lock().unwrap().take();
                 return Ok(early);
             }
         }
@@ -4681,7 +4726,7 @@ impl Runtime {
                 // A message the owner sends while the bot works cuts its reply
                 // off, as Stop would, and starts the next turn with it. Input
                 // arriving during that Stop waits for it as queued input does;
-                // a `/compact` in progress finishes first.
+                // input during a summary queues without cancelling it.
                 // A message that would be refused anyway leaves the reply
                 // alone, and so does `/compact`, which waits for an idle bot.
                 // Files sent without words go with the prompt the apps send
@@ -4705,7 +4750,12 @@ impl Runtime {
                             ids.iter()
                                 .all(|id| state.staged.iter().any(|u| &u.id == id))
                         });
-                        sendable && staged && state.busy && !state.compacting && !state.interrupted
+                        sendable
+                            && staged
+                            && state.busy
+                            && !state.compacting
+                            && !state.summarising
+                            && !state.interrupted
                     };
                     if working {
                         s.state.lock().unwrap().superseded = true;
@@ -9168,7 +9218,8 @@ impl Runtime {
             "compaction_start" | "auto_compaction_start" => {
                 // The owner's message in a bot's chat waits for this summary.
                 let waiting = {
-                    let state = s.state.lock().unwrap();
+                    let mut state = s.state.lock().unwrap();
+                    state.summarising = state.busy;
                     let input = state.inputs.iter().find(|input| {
                         !input.preflight && state.input_run.as_deref() == Some(&input.intent)
                     });
@@ -9204,7 +9255,13 @@ impl Runtime {
                         Ok(false) => {}
                         Ok(true) => {
                             answered.store(true, Ordering::Release);
-                            self.emit(s, "message.start", json!({}));
+                            // Other open clients should see what the bot is
+                            // preparing to answer, just as on agent_start.
+                            let mut started = json!({"input_id":intent});
+                            if let Ok(Some(message)) = store::sent_message(&self.home, &intent) {
+                                started["message"] = message;
+                            }
+                            self.emit(s, "message.start", started);
                             s.run_ended.send_modify(|v| *v += 1);
                         }
                         Err(error) => eprintln!(
@@ -9224,7 +9281,10 @@ impl Runtime {
                 self.emit_usage(s, true);
             }
             // The meter recounts until the next reply measures the compacted context.
-            "compaction_end" | "auto_compaction_end" => self.emit_usage(s, false),
+            "compaction_end" | "auto_compaction_end" => {
+                s.state.lock().unwrap().summarising = false;
+                self.emit_usage(s, false);
+            }
             _ => {}
         }
         Ok(())

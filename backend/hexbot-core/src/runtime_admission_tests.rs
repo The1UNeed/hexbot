@@ -476,7 +476,9 @@ async fn a_message_answered_as_its_summary_starts_is_kept_and_its_turn_ends_once
                 .request(json!({"type":"end"}), Duration::from_millis(1))
                 .await;
         }
-        stop_tests::stop_event(&mut events, |e| e["type"] == "message.start").await;
+        let started = stop_tests::stop_event(&mut events, |e| e["type"] == "message.start").await;
+        assert_eq!(started["payload"]["input_id"], INPUT);
+        assert_eq!(started["payload"]["message"]["input_id"], INPUT);
         let failed = stop_tests::stop_event(&mut events, |e| e["type"] == "message.complete").await;
         assert_eq!(failed["payload"]["status"], "error");
         // Marked unread first, as every other turn's end is, and counted.
@@ -868,7 +870,7 @@ async fn actual_pi_only_the_owners_message_summarises_a_cold_chat_before_the_rep
 
 #[tokio::test]
 #[ignore = "requires HEXBOT_TEST_PI to the pinned Pi executable; uses a local provider"]
-async fn actual_pi_recall_and_a_new_message_stop_a_cold_chats_summary() {
+async fn actual_pi_recall_stops_a_summary_but_a_follow_up_keeps_it() {
     const INPUT: &str = "00000000-0000-4000-8000-000000000001";
     for recall in [true, false] {
         let (home, runtime, hub, mut rx, server, release) = actual_fixture().await;
@@ -903,6 +905,7 @@ async fn actual_pi_recall_and_a_new_message_stop_a_cold_chats_summary() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(reopened["context"]["compacting"], true);
         let shown = reopened["messages"]
             .as_array()
             .unwrap()
@@ -927,39 +930,50 @@ async fn actual_pi_recall_and_a_new_message_stop_a_cold_chats_summary() {
             // Stopped or recalled, the message asked the model for no reply.
             assert!(rx.try_recv().is_err());
         }
-        // The stopped summary changed nothing, so the next message makes one.
-        let next = {
-            let (runtime, id) = (runtime.clone(), id.clone());
-            tokio::spawn(async move {
-                runtime
-                    .call_inner(
-                        "alice",
-                        "prompt.submit",
-                        &json!({"session_id":id,"text":"next","interrupt":true}),
-                    )
-                    .await
-            })
+        let send = async |text: &str| {
+            let params = json!({"session_id":id,"text":text,"interrupt":true});
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                runtime.call_inner("alice", "prompt.submit", &params),
+            )
+            .await
+            .expect("a send must be accepted during the summary")
+            .unwrap();
         };
-        assert!(is_summary(&provider_request(&mut rx).await));
-        // Only now, so the first summary can end only by being stopped. Its
-        // request may still be waiting for a permit.
-        release.add_permits(2);
-        next.await.unwrap().unwrap();
-        let reply = provider_request(&mut rx).await;
-        assert!(!is_summary(&reply));
-        let messages = reply["messages"].as_array().unwrap();
-        assert_eq!(store::text(&messages.last().unwrap()["content"]), "next");
-        assert_eq!(reply["messages"].to_string().contains("stopped"), !recall);
+        send("next").await;
+        let expected: &[&str] = if recall {
+            // Recall stopped the summary. The new message needs another.
+            assert!(is_summary(&provider_request(&mut rx).await));
+            &["next"]
+        } else {
+            // An older client's Recall must not stop the summary after a follow-up.
+            let params = json!({"session_id":id,"input_id":INPUT});
+            let stale = runtime
+                .call_inner("alice", "session.recall", &params)
+                .await
+                .unwrap_err();
+            assert_eq!(stale.code, 4202);
+            send("third").await;
+            assert!(runtime.summarising("alice", &id));
+            &["stopped", "next", "third"]
+        };
+        release.add_permits(if recall { 2 } else { 1 });
+        for text in expected {
+            let reply = provider_request(&mut rx).await;
+            let last = reply["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(store::text(&last["content"]), *text);
+            assert_eq!(reply["messages"].to_string().contains("stopped"), !recall);
+        }
         stop_tests::stop_event(&mut events, |e| {
             e["type"] == "message.complete" && e["payload"]["text"] == "finished"
         })
         .await;
         let said = said(home.path());
-        assert_eq!(said[said.len() - 2..], ["next", "finished"]);
-        assert_eq!(
-            said.iter().filter(|text| *text == "stopped").count(),
-            usize::from(!recall)
-        );
+        let pairs = expected
+            .iter()
+            .flat_map(|text| [*text, "finished"])
+            .collect::<Vec<_>>();
+        assert_eq!(said[said.len() - pairs.len()..], pairs);
         assert!(rx.try_recv().is_err());
         runtime.shutdown().await;
         server.abort();

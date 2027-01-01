@@ -829,6 +829,7 @@ export function useMobile() {
   type SectionOpenResult = HistoryRead & {
     section: Section
     busy?: boolean
+    context?: ChatState['context']
     asks?: import('./types').RoomTurnAsk[]
     pending_clarify?: Record<string, unknown>
     pending_requests?: string[]
@@ -943,6 +944,7 @@ export function useMobile() {
           let snapshot: ChatState = {
             ...emptyChat(),
             busy,
+            context: result.context,
             messages,
             ...(pendingTools.length && { tools: pendingTools }),
             ...(snapshotTurnId && { turnId: snapshotTurnId }),

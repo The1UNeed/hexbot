@@ -923,6 +923,9 @@ impl App {
                         if let Some(turn_id) = self.runtime.active_turn_id(owner, &live) {
                             turn["turn_id"] = json!(turn_id);
                         }
+                        if self.runtime.summarising(owner, &live) {
+                            turn["compacting"] = json!(true);
+                        }
                         if let Some(asks) = self.runtime.turn_asks(owner, &live)
                             && !asks.is_empty()
                         {
@@ -2927,13 +2930,25 @@ fn run_request(
     computer: (tokio::sync::mpsc::UnboundedSender<Value>, u64),
     link: &link::Link,
     permit: tokio::sync::OwnedSemaphorePermit,
-    request: std::result::Result<Value, serde_json::Error>,
+    mut request: std::result::Result<Value, serde_json::Error>,
 ) {
     let app = app.clone();
     let owner = owner.to_owned();
     let device_id = device_id.to_owned();
     let token = token.to_owned();
     let link = link.clone();
+    // Decide on arrival. An earlier send can hold the line until the
+    // summary ends, at which point interrupt would cut off the first reply.
+    if let Ok(frame) = &mut request
+        && frame["method"] == "prompt.submit"
+        && frame["params"]["interrupt"] == true
+        && frame["params"]["display_kind"] != "hidden"
+        && let Some(id) = frame["params"]["session_id"].as_str()
+        && app.runtime.summarising(&owner, id)
+    {
+        frame["params"]["interrupt"] = json!(false);
+        frame["params"]["queued"] = json!(true);
+    }
     // Tasks start in any order, so a message takes its place in line here. Both
     // steps are one across sockets: the copy that runs must be the one ahead.
     static INTAKE: Mutex<()> = Mutex::new(());

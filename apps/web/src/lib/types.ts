@@ -1666,7 +1666,7 @@ export interface Room {
   /** Bots with a turn running now; older daemons leave it out. */
   turns?: Pick<
     RoomTurn,
-    'asks' | 'bot' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'
+    'asks' | 'bot' | 'compacting' | 'id' | 'live_session_id' | 'pending_requests' | 'turn_id'
   >[]
   updated_at: number
 }
@@ -1718,6 +1718,8 @@ export interface RoomTurn {
   /** Active or settled `message_bot` calls in this running turn; older daemons leave it out. */
   asks?: RoomTurnAsk[]
   bot: string
+  /** On reopen, before the next live context report. */
+  compacting?: boolean
   /** Room-turn row identifier from `room_turns`, when the daemon reports it. */
   id?: string
   live_session_id: null | string
