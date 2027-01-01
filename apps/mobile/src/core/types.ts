@@ -33,11 +33,18 @@ export type {
 } from '../../../web/src/lib/types'
 import type { CurrentUser as WireUser } from '../../../web/src/lib/types'
 export type CurrentUser = Omit<WireUser, 'role'>
+export interface ConnectRoute {
+  id: string
+  origin: string
+  identityKey: string
+}
 export interface SavedDaemon {
   id: string
   name: string
   origin: string
   kind: 'local' | 'connect'
+  /** A local pairing can also use its verified tunnel. Older pairings use live hints only. */
+  remote?: ConnectRoute | null
   deviceId: string
 }
 export interface Credential {

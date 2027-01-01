@@ -1,12 +1,18 @@
 import type { DeviceRoutes, SocketTicket } from '@hermes/shared'
-import { DeviceAuthError, firstAnswer, JsonRpcGatewayClient, readDeviceProofError } from '@hermes/shared'
+import {
+  DeviceAuthError,
+  firstAnswer,
+  JsonRpcGatewayClient,
+  readDeviceProofError
+} from '@hermes/shared'
 import * as Crypto from 'expo-crypto'
 import { Platform } from 'react-native'
 import { createProof, thumbprint, base64url, verifyIdentity } from './proof'
 import { phoneName } from './phone-name'
 import { proofKey } from './storage'
-import { daemonAddress, CONNECT_ORIGIN } from './links'
-import type { SavedDaemon, ConnectDaemon } from './types'
+import { daemonAddress, CONNECT_ORIGIN, normalizeOrigin } from './links'
+import type { ConnectStatus } from '../../../web/src/lib/types'
+import type { SavedDaemon, ConnectDaemon, ConnectRoute } from './types'
 export class RevokedError extends DeviceAuthError {
   constructor() {
     super('This device was revoked. Pair it again to connect.')
@@ -90,11 +96,37 @@ export async function pair(
       name: result.daemon_name,
       origin,
       kind: 'local',
+      remote: null,
       deviceId: result.device_id
     },
     token: result.device_token
   }
 }
+async function checkIdentity(origin: string, id: string, pinnedKey?: string) {
+  const nonce = base64url(Crypto.getRandomBytes(32))
+  const body = await request<Record<string, unknown>>(
+    `${origin}/api/connect/identity?nonce=${nonce}`,
+    { credentials: 'omit' },
+    5000
+  )
+  const key = pinnedKey ?? body.public_key
+  if (typeof key !== 'string' || !key) throw new Error('The daemon has no identity key.')
+  verifyIdentity(origin, id, key, nonce, body)
+  return key
+}
+
+/** Pin the identity from the paired address. The tunnel must prove the same identity. */
+export async function verifyTunnel(local: string, status: ConnectStatus): Promise<ConnectRoute> {
+  const { daemon_id: id, tunnel_hostname: host } = status
+  if (!status.registered || !id || !host || !/^[a-z0-9.-]+$/i.test(host))
+    throw new Error('The daemon has no Hex Connect address yet.')
+  if (status.identity_error) throw new Error(status.identity_error)
+  const origin = normalizeOrigin(`https://${host}`)
+  const identityKey = await checkIdentity(local, id)
+  await checkIdentity(origin, id, identityKey)
+  return { id, origin, identityKey }
+}
+
 export async function connectGrant(
   daemon: ConnectDaemon,
   session: string
@@ -114,15 +146,7 @@ export async function connectGrant(
       ? `${target.tls ? 'https' : 'http'}://${target.host}:${target.port}`
       : daemon.address
   })
-  if (daemon.identity_key) {
-    const nonce = base64url(Crypto.getRandomBytes(32))
-    const body = await request<Record<string, unknown>>(
-      `${origin}/api/connect/identity?nonce=${nonce}`,
-      {},
-      5000
-    )
-    verifyIdentity(origin, daemon.id, daemon.identity_key, nonce, body)
-  }
+  if (daemon.identity_key) await checkIdentity(origin, daemon.id, daemon.identity_key)
   const url = `${origin}/auth/password-login`
   const password = `cg_${grant.grant}`
   const login = await request<{ device_token: string; device_id: string; daemon_name: string }>(
@@ -168,30 +192,64 @@ export async function gatewayAddress(
 ): Promise<string> {
   const mint = async (address: string) => {
     const url = address + '/api/auth/ws-ticket'
-    const ask = async (limitMs = timeoutMs) =>
+    const limit = daemon.remote && address === daemon.origin ? 2000 : timeoutMs
+    const ask = async (limitMs = limit) =>
       request<SocketTicket>(
         url,
         { method: 'POST', headers: await proofHeaders('POST', url, token) },
         limitMs
       )
-    return retry || timeoutMs !== undefined ? firstAnswer(ask) : ask()
-  }
-  const { origin, ticket } = routes
-    ? await routes.dial(
-        daemon.origin,
-        mint,
-        async (address, hints) => {
-          const nonce = base64url(Crypto.getRandomBytes(32))
-          const body = await request<Record<string, unknown>>(
-            address + '/api/connect/identity?route=' + encodeURIComponent(hints.lan_check ?? '1') + '&nonce=' + nonce,
-            { credentials: 'omit' },
-            950
-          )
-          verifyIdentity(address, hints.id, hints.identity_key, nonce, body)
-        },
-        retry
+    const result = await (retry || timeoutMs !== undefined ? firstAnswer(ask) : ask())
+    // A local-only choice also applies to routes advertised on a live socket.
+    if (
+      daemon.kind === 'local' &&
+      daemon.remote !== undefined &&
+      Array.isArray(result.routes?.origins)
+    ) {
+      result.routes.origins = result.routes.origins.filter(
+        route =>
+          typeof route === 'string' &&
+          (route.startsWith('http://') || route === daemon.remote?.origin)
       )
-    : { origin: daemon.origin, ...(await mint(daemon.origin)) }
+    }
+    return result
+  }
+  const dial = async () => {
+    if (!routes) return { origin: daemon.origin, ticket: (await mint(daemon.origin)).ticket }
+    return routes.dial(
+      daemon.origin,
+      mint,
+      async (address, hints) => {
+        const nonce = base64url(Crypto.getRandomBytes(32))
+        const body = await request<Record<string, unknown>>(
+          address +
+            '/api/connect/identity?route=' +
+            encodeURIComponent(hints.lan_check ?? '1') +
+            '&nonce=' +
+            nonce,
+          { credentials: 'omit' },
+          950
+        )
+        verifyIdentity(address, hints.id, hints.identity_key, nonce, body)
+      },
+      retry
+    )
+  }
+  const { origin, ticket } = await dial().catch(async error => {
+    // Session route keys expire on restart. Away from home, verify the saved
+    // tunnel against the durable key before sending anything but a challenge.
+    const remote = daemon.remote
+    if (error instanceof DeviceAuthError || !remote || daemon.kind !== 'local') throw error
+    if (
+      !remote.identityKey ||
+      !remote.id ||
+      !remote.origin.startsWith('https://') ||
+      normalizeOrigin(remote.origin) !== remote.origin
+    )
+      throw error
+    await checkIdentity(remote.origin, remote.id, remote.identityKey)
+    return { origin: remote.origin, ticket: (await mint(remote.origin)).ticket }
+  })
   if (!ticket) throw new Error('The daemon did not return a connection ticket.')
   const ws = new URL('/api/ws', origin)
   ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:'

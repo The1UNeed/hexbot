@@ -36,6 +36,8 @@ import type {
   ComputerStatus,
   Connector,
   ConnectorTest,
+  ConnectRegistration,
+  ConnectStatus,
   ContextUsage,
   DaemonInfo,
   DaemonUpdateStatus,
@@ -949,22 +951,7 @@ export const heartbeatRunNow = (bot: string) =>
 export const sectionsDelete = (id: string) =>
   rpcCall<{ deleted: boolean }>('hexbot.sections.delete', { id })
 
-export interface ConnectStatus {
-  registered: boolean
-  daemon_id: null | string
-  slug: null | string
-  tunnel_hostname: null | string
-  tunnel_running: boolean
-  last_heartbeat_at: null | number
-  last_error: null | string
-  identity_error?: null | string
-}
-export interface ConnectRegistration {
-  device_code: string
-  user_code: string
-  verify_url: string
-  interval: number
-}
+export type { ConnectRegistration, ConnectStatus } from './types'
 export const connectStatus = () => rpcCall<ConnectStatus>('hexbot.connect.status')
 export const connectRegisterStart = () =>
   rpcCall<ConnectRegistration>('hexbot.connect.register_start')

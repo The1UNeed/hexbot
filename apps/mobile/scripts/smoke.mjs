@@ -415,7 +415,7 @@ try {
   const launch = (
     await rpc('hexbot.rooms.create', { name: 'Launch week', members: ['fern', 'fox'] })
   ).room
-  const code = (await rpc('hexbot.pairing.code')).code
+  const { code, link } = await rpc('hexbot.pairing.code')
   browser = await chromium.launch({ headless: true })
   const context = await browser.newContext({
     viewport: { width: 393, height: 852 },
@@ -432,6 +432,35 @@ try {
     page.getByTestId(/^chat-message-/).getByText(text, options)
   // The pushed screen's own top bar back button (src/shell/PhoneStack.tsx).
   const back = () => page.locator('[data-testid$="-bar-back"]:visible').first().click()
+  // Feed the Expo camera a decoded QR, without a physical camera in CI.
+  await context.addInitScript(() => {
+    let denied = true
+    navigator.mediaDevices.getUserMedia = async () => {
+      if (denied) {
+        denied = false
+        throw new DOMException('Camera access denied', 'NotAllowedError')
+      }
+      const canvas = document.createElement('canvas')
+      const stream = canvas.captureStream(10)
+      const paint = () => {
+        if (!stream.active) return
+        canvas.getContext('2d').fillRect(0, 0, 300, 150)
+        requestAnimationFrame(paint)
+      }
+      paint()
+      return stream
+    }
+    window.BarcodeDetector = class {
+      async detect() {
+        return [{
+          format: 'qr_code',
+          rawValue: window.testPairingCode ?? 'https://example.com/',
+          boundingBox: new DOMRect(10, 10, 80, 80),
+          cornerPoints: []
+        }]
+      }
+    }
+  })
   page = await context.newPage()
   page.on('pageerror', e => errors.push(e.message))
   const sent = []
@@ -447,7 +476,27 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'connection.png') })
   await page.getByTestId('connection-address').fill(base)
   await page.getByTestId('connection-code').fill(code)
+  await expect(page.getByTestId('connection-pair')).toBeEnabled()
+  await page.getByTestId('connection-scan').click()
+  await expect(page.getByTestId('scan-error')).toBeVisible()
+  await expect(page.getByTestId('connection-pair')).toBeEnabled()
+  await page.getByTestId('connection-scan').click()
+  await expect(page.getByTestId('scan-invalid')).toBeVisible()
+  const address = new URL(base)
+  // This fixture listens on loopback only, even on a host with LAN addresses.
+  const qr = new URL(link)
+  qr.searchParams.set('host', address.hostname)
+  await page.evaluate(value => { window.testPairingCode = value }, qr.href)
+  await expect(page.getByTestId('pairing-scanner')).not.toBeVisible()
+  await expect(page.getByTestId('pairing-host')).toContainText(address.host)
+  await expect(page.getByTestId('connection-screen')).not.toContainText(code)
+  await shot('pairing-confirm')
   await page.getByTestId('connection-pair').click()
+  await expect(page.getByTestId('connect-setup')).toBeEnabled({ timeout: 30000 })
+  await settle()
+  await shot('pairing-complete')
+  await page.getByTestId('connect-setup-done').click()
+  assert(!sent.some(message => message.method === 'hexbot.connect.register_start'))
   await expect(page.getByTestId('bot-row-owl')).toBeVisible({ timeout: 30000 })
   await page.screenshot({ path: path.join(artifacts, 'bots.png') })
   // A long press on a chat opens its menu beside it: pin it, then rename it from its face.
@@ -1489,7 +1538,7 @@ try {
     afterModelChange,
     openChat,
     scenarios: [
-      'pairing with device proof',
+      'QR pairing with device proof, skipping optional Hex Connect',
       'chat device search disables offline devices and inserts the selected online device ID',
       'bot chat and streaming',
       'batched questions, multiple choices and explicit retention of attached files',

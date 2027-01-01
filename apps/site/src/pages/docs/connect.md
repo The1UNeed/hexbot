@@ -30,6 +30,15 @@ You can also register from the app: open Settings, choose Connect, and press **S
 
 `hexbot connect status` shows the registration and tunnel. `hexbot connect disconnect` stops the tunnel, removes the local credentials, and asks Connect to revoke the registration. If Connect cannot be reached, the daemon forgets the registration anyway and it stays on your daemons page. You can revoke a daemon there too, at connect.hexbot.app; revocation blocks new sign-ins and deletes its tunnel, and the daemon keeps working on its own network. If cleanup fails, the page shows "Removing…" with a **Retry** action until the tunnel is removed. Hexbot on the current version notices within about ten minutes of its tunnel being deleted (after a **Retry** if cleanup failed) and forgets its registration; older versions stop working but keep the setting until you run `hexbot connect disconnect` on them.
 
+## Set up from a paired phone
+
+After [scanning a pairing code](/docs/mobile/#connect-locally), choose **Set up Hex Connect**.
+You can also start from **Settings → Hex Connect**. Approve the matching code
+in your browser and return to Hexbot. If the daemon is already registered,
+choose **Use Hex Connect**. The app verifies the tunnel and
+remembers it for this pairing. You can turn remote access off on the phone
+without disconnecting the daemon for everyone else.
+
 ## Open a daemon in a browser
 
 On your daemons page, press **Open in browser** next to an online daemon. Connect sends the browser to the daemon, which asks Connect to confirm who you are, and you land in your bots and rooms. Nothing to install: this works on a phone, a tablet, or someone else's computer.

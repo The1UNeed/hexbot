@@ -5,7 +5,7 @@ import { Platform } from 'react-native'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { ChatFile } from '../../../web/src/lib/recent-files'
 import { alerts } from './alerts'
-import type { ComputerQuality, SavedDaemon } from './types'
+import type { ComputerQuality, ConnectRoute, SavedDaemon } from './types'
 const memory = new Map<string, string>()
 // The browser preview never writes credentials to localStorage.
 const secret = {
@@ -55,6 +55,15 @@ export async function saveDaemon(daemon: SavedDaemon, token: string): Promise<vo
     JSON.stringify([...list.filter(d => d.id !== daemon.id), daemon])
   )
   await AsyncStorage.setItem('hexbot.active', daemon.id)
+}
+/** Update only this pairing's route. Never replace a token or change the active daemon. */
+export async function saveRemote(daemon: SavedDaemon, remote: ConnectRoute | null) {
+  const list = await loadDaemons()
+  const saved = list.find(d => d.id === daemon.id && d.deviceId === daemon.deviceId)
+  if (!saved || saved.kind !== 'local') throw new Error('Pair this phone again first.')
+  saved.remote = remote
+  await AsyncStorage.setItem('hexbot.daemons', JSON.stringify(list))
+  return saved
 }
 export async function forgetDaemon(id: string): Promise<void> {
   await secret.delete(`hexbot.device.${id}`)

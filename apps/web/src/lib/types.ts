@@ -1119,6 +1119,23 @@ export interface NetworkInfo {
   restarting?: boolean
 }
 
+export interface ConnectStatus {
+  registered: boolean
+  daemon_id: null | string
+  slug: null | string
+  tunnel_hostname: null | string
+  tunnel_running: boolean
+  last_heartbeat_at: null | number
+  last_error: null | string
+  identity_error?: null | string
+}
+export interface ConnectRegistration {
+  device_code: string
+  user_code: string
+  verify_url: string
+  interval: number
+}
+
 export interface PairingCode {
   code: string
   expires_at: number

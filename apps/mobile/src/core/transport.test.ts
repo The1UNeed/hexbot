@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ed25519 } from '@noble/curves/ed25519'
 import { utf8ToBytes } from '@noble/hashes/utils'
-import { DeviceProofError, type JsonRpcGatewayClient } from '@hermes/shared'
+import { DeviceProofError, DeviceRoutes, type JsonRpcGatewayClient } from '@hermes/shared'
 import { base64url, decodeBase64url, thumbprint } from './proof'
-import { connectGrant, openGateway, pair, request, RevokedError } from './transport'
+import {
+  connectGrant,
+  gatewayAddress,
+  openGateway,
+  pair,
+  request,
+  RevokedError,
+  verifyTunnel
+} from './transport'
 vi.mock('expo-constants', () => ({ default: { deviceName: 'Studio phone' } }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 vi.mock('expo-crypto', () => ({
@@ -125,5 +133,110 @@ describe('mobile authentication boundary', () => {
     const headers = vi.mocked(fetch).mock.calls[0][1]!.headers as Record<string, string>
     expect(headers.Authorization).toBe('Bearer hxb_private')
     expect(decode(headers.DPoP).ath).toBeTruthy()
+  })
+})
+
+describe('Hex Connect for a locally paired phone', () => {
+  const local = {
+    id: 'saved',
+    name: 'Home',
+    kind: 'local' as const,
+    deviceId: 'phone',
+    origin: 'http://home.local:9119',
+    remote: null
+  }
+  const status = {
+    registered: true,
+    daemon_id: 'home',
+    tunnel_hostname: 'home.example',
+    tunnel_running: true,
+    slug: 'home',
+    last_error: null,
+    last_heartbeat_at: null
+  }
+  const key = new Uint8Array(32).fill(7)
+  const remote = {
+    id: 'home',
+    identityKey: base64url(ed25519.getPublicKey(key)),
+    origin: 'https://home.example'
+  }
+  const proof = (input: string, secret = key) => {
+    const url = new URL(input)
+    const nonce = url.searchParams.get('nonce')
+    return json({
+      daemon_id: 'home',
+      public_key: base64url(ed25519.getPublicKey(secret)),
+      signature: base64url(
+        ed25519.sign(utf8ToBytes(`hexbot-identity-v1\nhome\n${url.host}\n${nonce}`), secret)
+      )
+    })
+  }
+  it('pairs once, verifies both addresses and reconnects after a cold launch off Wi-Fi', async () => {
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes('/identity?')) {
+        expect(init.headers).toBeUndefined()
+        return proof(url)
+      }
+      if (url.startsWith(local.origin)) throw new TypeError('offline')
+      expect(url).toBe(remote.origin + '/api/auth/ws-ticket')
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer paired')
+      return json({ ticket: 'once' })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const route = await verifyTunnel(local.origin, status)
+    expect(route).toEqual(remote)
+    const saved = JSON.parse(JSON.stringify({ ...local, remote: route }))
+    await expect(gatewayAddress(saved, 'paired', undefined, new DeviceRoutes())).resolves.toBe(
+      'wss://home.example/api/ws?ticket=once'
+    )
+    expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual([
+      'home.local:9119',
+      'home.example',
+      'home.local:9119',
+      'home.example',
+      'home.example'
+    ])
+  })
+  it('rejects a different identity at setup and again before sending a ticket request', async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.startsWith(remote.origin)) return proof(url, new Uint8Array(32).fill(4))
+      if (url.includes('/identity?')) return proof(url)
+      throw new TypeError('offline')
+    })
+    vi.stubGlobal('fetch', fetcher)
+    await expect(verifyTunnel(local.origin, status)).rejects.toThrow('did not prove')
+    await expect(gatewayAddress({ ...local, remote }, 'paired')).rejects.toThrow('did not prove')
+    expect(fetcher.mock.calls.some(([url]) => url === remote.origin + '/api/auth/ws-ticket')).toBe(
+      false
+    )
+  })
+  it('never tries a tunnel after revocation, or while this pairing is local only', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(json({ error: 'revoked' }, 401))
+      .mockResolvedValueOnce(
+        json({
+          ticket: 'direct',
+          routes: {
+            id: 'epoch',
+            identity_key: 'key',
+            origins: [remote.origin],
+            direct_lan: true
+          }
+        })
+      )
+      .mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(gatewayAddress({ ...local, remote }, 'paired')).rejects.toBeInstanceOf(
+      RevokedError
+    )
+    const routes = new DeviceRoutes()
+    await expect(gatewayAddress(local, 'paired', undefined, routes)).resolves.toBe(
+      'ws://home.local:9119/api/ws?ticket=direct'
+    )
+    await expect(gatewayAddress(local, 'paired', undefined, routes)).rejects.toThrow('offline')
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(
+      Array(3).fill(local.origin + '/api/auth/ws-ticket')
+    )
   })
 })

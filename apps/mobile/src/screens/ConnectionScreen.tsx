@@ -18,7 +18,8 @@ import {
   Text,
   useTheme
 } from '../ui'
-import { parsePairing, normalizeOrigin } from '../core/links'
+import { PairingScanner } from './PairingScanner'
+import { pairingQr, parsePairing, normalizeOrigin } from '../core/links'
 import type { DaemonEntry } from './types'
 
 export type PairingInput =
@@ -76,7 +77,10 @@ export function ConnectionScreen({
 }: ConnectionScreenProps) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const [mode, setMode] = useState<'code' | 'link'>(initialLink ? 'link' : 'code')
+  const [mode, setMode] = useState<'code' | 'link' | 'qr'>(
+    pairingQr(initialLink) ? 'qr' : initialLink ? 'link' : 'code'
+  )
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null)
   const [address, setAddress] = useState(initialAddress)
   const [code, setCode] = useState('')
   const [link, setLink] = useState(initialLink)
@@ -84,12 +88,12 @@ export function ConnectionScreen({
   const busy = pending !== null
   let host = ''
   try {
-    const origin = mode === 'link' ? parsePairing(link)?.origin : normalizeOrigin(address)
+    const origin = mode !== 'code' ? parsePairing(link)?.origin : normalizeOrigin(address)
     if (origin) host = new URL(origin).host
   } catch {
     /* Invalid input stays editable until it identifies a daemon. */
   }
-  const ready = !!host && (mode === 'link' || code.trim() !== '')
+  const ready = !!host && (mode !== 'code' || code.trim() !== '')
 
   const submit = () => {
     if (!ready || busy) {
@@ -99,7 +103,7 @@ export function ConnectionScreen({
     onPair(
       mode === 'code'
         ? { address: address.trim(), code: code.trim(), mode }
-        : { link: link.trim(), mode }
+        : { link: link.trim(), mode: 'link' }
     )
   }
 
@@ -115,6 +119,7 @@ export function ConnectionScreen({
     <Screen avoidKeyboard edges={['bottom', 'left', 'right']} testID="connection-screen">
       <StatusBar style="light" />
       <ScrollView
+        ref={scroll}
         contentContainerStyle={styles.scroll}
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
@@ -166,167 +171,225 @@ export function ConnectionScreen({
             />
           ) : null}
 
-          {saved.length > 0 ? (
-            <View style={styles.saved}>
-              <Text accessibilityRole="header" style={styles.label} tone="muted" variant="footnote">
-                Your daemons
+          {mode === 'qr' ? (
+            <View style={styles.confirm}>
+              <Text align="center" variant="headline" testID="pairing-host">
+                Pair with {host}?
               </Text>
-              {saved.map(daemon => {
-                const opening = typeof pending === 'object' && pending?.savedId === daemon.id
-
-                return (
-                  <Pressable
-                    accessibilityHint="Connects to this daemon"
-                    accessibilityLabel={`${daemon.name}, ${daemon.via === 'connect' ? 'Hex Connect' : 'local network'}`}
-                    accessibilityRole="button"
-                    disabled={busy && !opening}
-                    key={daemon.id}
-                    onPress={() => onOpenSaved(daemon.id)}
-                    style={({ pressed }) => [
-                      styles.savedRow,
-                      {
-                        backgroundColor: pressed ? theme.pressed : theme.surface,
-                        borderColor: theme.hairline,
-                        opacity: busy && !opening ? 0.45 : 1
-                      }
-                    ]}
-                    testID={`connection-saved-${daemon.id}`}
-                  >
-                    <DaemonGlyph via={daemon.via} />
-                    <View style={styles.savedText}>
-                      <Text numberOfLines={1} variant="headline">
-                        {daemon.name}
-                      </Text>
-                      <Text numberOfLines={1} tone="muted" variant="footnote">
-                        {daemon.via === 'connect'
-                          ? `Hex Connect, ${daemon.address}`
-                          : `Local network, ${daemon.address}`}
-                      </Text>
-                    </View>
-                    <View style={[styles.connectPill, { backgroundColor: theme.ink }]}>
-                      <Text style={{ color: theme.onInk }} variant="subhead">
-                        {opening ? 'Connecting…' : 'Connect'}
-                      </Text>
-                    </View>
-                  </Pressable>
-                )
-              })}
-            </View>
-          ) : null}
-
-          <View style={styles.tiles} accessibilityRole="tablist">
-            {tiles.map(tile => {
-              const selected = tile.key === mode
-              const connecting = tile.key === 'connect' && pending === 'connect'
-              return (
-                <Pressable
-                  accessibilityLabel={tile.label}
-                  accessibilityRole={tile.key === 'connect' ? 'button' : 'tab'}
-                  accessibilityState={{ busy: connecting, disabled: busy && !connecting, selected }}
-                  disabled={busy && !connecting}
-                  key={tile.key}
-                  onPress={() => (tile.key === 'connect' ? onConnectSignIn?.() : setMode(tile.key))}
-                  style={({ pressed }) => [
-                    styles.tile,
-                    {
-                      backgroundColor: selected ? theme.ink : theme.surface,
-                      borderColor: selected ? theme.ink : theme.hairline,
-                      opacity: busy && !connecting ? 0.45 : pressed ? 0.7 : 1
-                    }
-                  ]}
-                  testID={
-                    tile.key === 'connect'
-                      ? 'connection-hex-connect'
-                      : `connection-mode-${tile.key}`
-                  }
-                >
-                  <Ionicons
-                    color={selected ? theme.onInk : theme.text}
-                    name={tile.icon}
-                    size={22}
-                  />
-                  <Text
-                    maxFontSizeMultiplier={1.3}
-                    numberOfLines={2}
-                    style={{ color: selected ? theme.onInk : theme.text }}
-                    variant="subhead"
-                  >
-                    {connecting ? 'Opening…' : tile.label}
-                  </Text>
-                </Pressable>
-              )
-            })}
-          </View>
-
-          <View
-            style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-          >
-            {mode === 'code' ? (
-              <>
-                <Field
-                  autoCapitalize="none"
-                  autoComplete="off"
-                  autoCorrect={false}
-                  editable={!busy}
-                  inputMode="url"
-                  label="Address"
-                  onChangeText={setAddress}
-                  onSubmitEditing={() => codeInput.current?.focus()}
-                  placeholder="192.168.1.20:9119"
-                  returnKeyType="next"
-                  submitBehavior="submit"
-                  testID="connection-address"
-                  value={address}
-                />
-                <Field
-                  autoCapitalize="none"
-                  autoComplete="one-time-code"
-                  autoCorrect={false}
-                  editable={!busy}
-                  hint="Run hexbot pair on the daemon's computer, or open Settings, Devices, Pair a device in the app there."
-                  label="Pairing code"
-                  onChangeText={setCode}
-                  onSubmitEditing={submit}
-                  ref={codeInput}
-                  returnKeyType="go"
-                  testID="connection-code"
-                  textContentType="oneTimeCode"
-                  value={code}
-                />
-              </>
-            ) : (
-              <Field
-                autoCapitalize="none"
-                autoCorrect={false}
-                editable={!busy}
-                hint="Paste the hexbot://pair link from the daemon's computer."
-                inputMode="url"
-                label="Pairing link"
-                onChangeText={setLink}
-                onSubmitEditing={submit}
-                placeholder="hexbot://pair?host=…"
-                returnKeyType="go"
-                testID="connection-link"
-                value={link}
+              <Text align="center" tone="muted" variant="callout">
+                Check the address on your computer. Use a network you trust.
+              </Text>
+              <Button
+                busy={pending === 'pair'}
+                busyLabel="Pairing…"
+                disabled={!ready || busy}
+                label="Pair"
+                onPress={submit}
+                testID="connection-pair"
+                wide
               />
-            )}
-            {host ? <Text testID="pairing-host">Pair with {host}</Text> : null}
-            <Button
-              busy={pending === 'pair'}
-              busyLabel="Pairing…"
-              disabled={!ready || (busy && pending !== 'pair')}
-              label="Pair"
-              onPress={submit}
-              testID="connection-pair"
-              wide
-            />
-          </View>
-          {onConnectSignIn ? (
-            <Text style={styles.label} tone="muted" variant="footnote">
-              Hex Connect reaches your daemon from outside your network. Chat goes straight to the
-              daemon.
-            </Text>
-          ) : null}
+              <Button
+                disabled={busy}
+                wide
+                label="Back"
+                variant="plain"
+                testID="pairing-back"
+                onPress={() => {
+                  setLink('')
+                  setMode('code')
+                  onDismissError?.()
+                }}
+              />
+            </View>
+          ) : (
+            <>
+              {saved.length > 0 ? (
+                <View style={styles.saved}>
+                  <Text
+                    accessibilityRole="header"
+                    style={styles.label}
+                    tone="muted"
+                    variant="footnote"
+                  >
+                    Your daemons
+                  </Text>
+                  {saved.map(daemon => {
+                    const opening = typeof pending === 'object' && pending?.savedId === daemon.id
+
+                    return (
+                      <Pressable
+                        accessibilityHint="Connects to this daemon"
+                        accessibilityLabel={`${daemon.name}, ${daemon.via === 'connect' ? 'Hex Connect' : 'local network'}`}
+                        accessibilityRole="button"
+                        disabled={busy && !opening}
+                        key={daemon.id}
+                        onPress={() => onOpenSaved(daemon.id)}
+                        style={({ pressed }) => [
+                          styles.savedRow,
+                          {
+                            backgroundColor: pressed ? theme.pressed : theme.surface,
+                            borderColor: theme.hairline,
+                            opacity: busy && !opening ? 0.45 : 1
+                          }
+                        ]}
+                        testID={`connection-saved-${daemon.id}`}
+                      >
+                        <DaemonGlyph via={daemon.via} />
+                        <View style={styles.savedText}>
+                          <Text numberOfLines={1} variant="headline">
+                            {daemon.name}
+                          </Text>
+                          <Text numberOfLines={1} tone="muted" variant="footnote">
+                            {daemon.via === 'connect'
+                              ? `Hex Connect, ${daemon.address}`
+                              : `Local network, ${daemon.address}`}
+                          </Text>
+                        </View>
+                        <View style={[styles.connectPill, { backgroundColor: theme.ink }]}>
+                          <Text style={{ color: theme.onInk }} variant="subhead">
+                            {opening ? 'Connecting…' : 'Connect'}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    )
+                  })}
+                </View>
+              ) : null}
+
+              <PairingScanner
+                disabled={busy}
+                onRead={value => {
+                  onDismissError?.()
+                  setLink(value)
+                  setMode('qr')
+                  scroll.current?.scrollTo({ y: 0, animated: false })
+                }}
+              />
+              <View style={styles.tiles} accessibilityRole="tablist">
+                {tiles.map(tile => {
+                  const selected = tile.key === mode
+                  const connecting = tile.key === 'connect' && pending === 'connect'
+                  return (
+                    <Pressable
+                      accessibilityLabel={tile.label}
+                      accessibilityRole={tile.key === 'connect' ? 'button' : 'tab'}
+                      accessibilityState={{
+                        busy: connecting,
+                        disabled: busy && !connecting,
+                        selected
+                      }}
+                      disabled={busy && !connecting}
+                      key={tile.key}
+                      onPress={() =>
+                        tile.key === 'connect' ? onConnectSignIn?.() : setMode(tile.key)
+                      }
+                      style={({ pressed }) => [
+                        styles.tile,
+                        {
+                          backgroundColor: selected ? theme.ink : theme.surface,
+                          borderColor: selected ? theme.ink : theme.hairline,
+                          opacity: busy && !connecting ? 0.45 : pressed ? 0.7 : 1
+                        }
+                      ]}
+                      testID={
+                        tile.key === 'connect'
+                          ? 'connection-hex-connect'
+                          : `connection-mode-${tile.key}`
+                      }
+                    >
+                      <Ionicons
+                        color={selected ? theme.onInk : theme.text}
+                        name={tile.icon}
+                        size={22}
+                      />
+                      <Text
+                        maxFontSizeMultiplier={1.3}
+                        numberOfLines={2}
+                        style={{ color: selected ? theme.onInk : theme.text }}
+                        variant="subhead"
+                      >
+                        {connecting ? 'Opening…' : tile.label}
+                      </Text>
+                    </Pressable>
+                  )
+                })}
+              </View>
+
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.surface, borderColor: theme.hairline }
+                ]}
+              >
+                {mode === 'code' ? (
+                  <>
+                    <Field
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      autoCorrect={false}
+                      editable={!busy}
+                      inputMode="url"
+                      label="Address"
+                      onChangeText={setAddress}
+                      onSubmitEditing={() => codeInput.current?.focus()}
+                      placeholder="192.168.1.20:9119"
+                      returnKeyType="next"
+                      submitBehavior="submit"
+                      testID="connection-address"
+                      value={address}
+                    />
+                    <Field
+                      autoCapitalize="none"
+                      autoComplete="one-time-code"
+                      autoCorrect={false}
+                      editable={!busy}
+                      hint="Run hexbot pair on the daemon's computer, or open Settings, Devices, Pair a device in the app there."
+                      label="Pairing code"
+                      onChangeText={setCode}
+                      onSubmitEditing={submit}
+                      ref={codeInput}
+                      returnKeyType="go"
+                      testID="connection-code"
+                      textContentType="oneTimeCode"
+                      value={code}
+                    />
+                  </>
+                ) : (
+                  <Field
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!busy}
+                    hint="Paste the hexbot://pair link from the daemon's computer."
+                    inputMode="url"
+                    label="Pairing link"
+                    onChangeText={setLink}
+                    onSubmitEditing={submit}
+                    placeholder="hexbot://pair?host=…"
+                    returnKeyType="go"
+                    testID="connection-link"
+                    value={link}
+                  />
+                )}
+                {host ? <Text testID="pairing-host">Pair with {host}</Text> : null}
+                <Button
+                  busy={pending === 'pair'}
+                  busyLabel="Pairing…"
+                  disabled={!ready || (busy && pending !== 'pair')}
+                  variant="secondary"
+                  label="Pair"
+                  onPress={submit}
+                  testID="connection-pair"
+                  wide
+                />
+              </View>
+              {onConnectSignIn ? (
+                <Text style={styles.label} tone="muted" variant="footnote">
+                  Hex Connect reaches your daemon from outside your network. Chat goes straight to
+                  the daemon.
+                </Text>
+              ) : null}
+            </>
+          )}
 
           {usageData && !onCancel ? (
             <View style={[styles.usage, { borderColor: theme.hairline }]}>
@@ -376,6 +439,7 @@ const styles = StyleSheet.create({
     minHeight: 36,
     paddingHorizontal: 14
   },
+  confirm: { gap: 12 },
   content: { gap: 18, paddingHorizontal: 20, paddingTop: 22 },
   glyph: {
     alignItems: 'center',

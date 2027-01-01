@@ -482,7 +482,14 @@ the same on both apps.
 - **Hex Connect** (`apps/connect/`, connect.hexbot.app) reaches a daemon from
   outside the LAN: Clerk accounts, one Cloudflare tunnel per daemon. It
   brokers identity and a hostname; chat traffic never passes through it.
-  Pairing never depends on it.
+  Pairing never depends on it. On phones, scan a pairing QR from HexbotOS
+  or Hexbot, check the address and tap Pair. Only then offer Hex Connect.
+  Continue locally leaves the phone on direct routes. Setup registers the
+  daemon with browser approval if needed, then checks the tunnel against
+  the identity at the paired address. The phone remembers both routes for
+  one pairing and verifies the tunnel again after a cold start. Turning
+  remote access off on the phone leaves the daemon registered. A separate
+  account sign-in keeps its own revocable device token.
 - **A chat keeps its order.** Messages are stored in the order they were
   sent (`send_order.rs`), even when one waits for a reply to stop. A reply
   goes under the message it answers, and a card or failed message stays
