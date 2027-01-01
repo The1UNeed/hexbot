@@ -42,6 +42,7 @@ import { OAuthReturns } from './oauth-return'
 import { pair, pairingReply, pairWithGrant, type GrantPairOptions, type PairOptions } from './pair'
 import { installService, serviceStatus, uninstallService } from './service'
 import { installScreenTools } from './screen'
+import { installFloatingBot } from './floating-bot'
 import { computerUseBinary, computerUseBundle } from './mac-computer-use'
 import { showComputerCursor, hideComputerCursor, suspendComputerCursor } from './computer-cursor'
 import { ThisComputer, computerName, type ComputerShare } from './computer'
@@ -95,6 +96,7 @@ await startCrashReports()
 startUsageData()
 registerAppScheme()
 let mainWindow: BrowserWindow | null = null
+let floatingBot: ReturnType<typeof installFloatingBot> | undefined
 let pendingLink = app.isPackaged ? process.argv.find(arg => parseDeepLink(arg) !== null) : undefined
 let daemon: DaemonManager
 const lifecycle = new WindowLifecycle()
@@ -134,7 +136,14 @@ const thisComputer = new ThisComputer(join(app.getPath('userData'), 'computer.js
       allowed: share.terminal || share.desktop || share.macApps.length > 0 || !!share.sharingFolders
     })
   },
-  suspendCursor: suspendComputerCursor,
+  suspendCursor() {
+    const cursor = suspendComputerCursor()
+    const badge = floatingBot?.suspend()
+    return () => {
+      cursor?.()
+      badge?.()
+    }
+  },
   cursor(face) {
     if (face) void showComputerCursor(face).catch(() => {})
     else hideComputerCursor()
@@ -188,8 +197,8 @@ function validateGrantPair(value: unknown): GrantPairOptions {
 }
 async function loadBounds(): Promise<Partial<Rectangle>> {
   try {
-    const value = await readDesktopState()
-    return value.width && value.height ? value : {}
+    const { x, y, width, height } = await readDesktopState()
+    return width && height ? { x, y, width, height } : {}
   } catch {
     return {}
   }
@@ -213,7 +222,10 @@ function zoom(direction: ZoomDirection): void {
   )
 }
 async function saveBounds(window: BrowserWindow): Promise<void> {
-  if (window.isDestroyed() || window.isMaximized() || window.isFullScreen()) return
+  if (
+    floatingBot?.compact() || window.isDestroyed() || !window.isVisible() ||
+    window.isMinimized() || window.isMaximized() || window.isFullScreen()
+  ) return
   await updateDesktopState(window.getBounds())
 }
 function createWindow(): Promise<BrowserWindow> {
@@ -250,6 +262,7 @@ async function buildWindow(): Promise<BrowserWindow> {
     window.on('page-title-updated', event => event.preventDefault())
   }
   mainWindow = window
+  floatingBot = installFloatingBot(window, join(currentDirectory, '../preload/index.js'), webDevUrl)
   // The page carries the daemon's requests: when it is lost or reloads,
   // what bots started on this computer stops. The switch stays.
   window.webContents.on('render-process-gone', () => void thisComputer.release())
@@ -284,6 +297,7 @@ async function buildWindow(): Promise<BrowserWindow> {
   )
   window.on('closed', () => {
     mainWindow = null
+    floatingBot = undefined
   })
   // Frames may only load the visual frame page, an own blob (and Chromium's PDF viewer inside it),
   // or a computer screen; see frameNavigationAllowed.
@@ -299,8 +313,16 @@ async function buildWindow(): Promise<BrowserWindow> {
     )
       event.preventDefault()
   })
-  window.on('resize', () => void saveBounds(window))
-  window.on('move', () => void saveBounds(window))
+  // Restoring a minimized window can report intermediate, off-screen positions.
+  // Only save the size and position once the window manager has settled.
+  let boundsTimer: NodeJS.Timeout | undefined
+  const remember = () => {
+    clearTimeout(boundsTimer)
+    if (!floatingBot?.compact()) boundsTimer = setTimeout(() => void saveBounds(window), 200)
+  }
+  window.on('resize', remember)
+  window.on('move', remember)
+  window.on('closed', () => clearTimeout(boundsTimer))
   if (app.isPackaged) await window.loadURL(`${APP_ORIGIN}/`)
   else {
     const devUrl = webDevUrl!
@@ -340,6 +362,7 @@ async function showWindow(): Promise<void> {
   if (lifecycle.exiting) return
   const window = await createWindow()
   if (lifecycle.exiting || window.isDestroyed()) return
+  floatingBot?.expand()
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
@@ -646,7 +669,8 @@ else {
       join(currentDirectory, '../preload/index.js'),
       webDevUrl,
       appId,
-      () => daemon.status().state
+      () => daemon.status().state,
+      () => floatingBot
     )
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(

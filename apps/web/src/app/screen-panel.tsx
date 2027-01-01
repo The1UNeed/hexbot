@@ -1,7 +1,8 @@
-import { Check, GripVertical, Monitor, X } from 'lucide-react'
+import { ArrowUp, Check, GripVertical, Monitor, X } from 'lucide-react'
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
 
 import { cn } from '../lib/cn'
+import { applyTheme, type ThemePreference } from '../stores/ui'
 
 type Point = { x: number; y: number }
 type Rect = Point & {
@@ -21,17 +22,20 @@ type Permission = {
 }
 type Capture = {
   kind: 'capture'
+  quick?: boolean
+  theme?: ThemePreference
   windows: (Rect & ({ id: number; image: string } | { image?: never }))[]
   cursor?: Point
   display?: { width: number; height: number }
   image: string
   mac: boolean
 }
+type Question = { kind: 'question'; area?: Rect }
 type Panel = {
   mount: (callback: (data: Permission | Capture) => void) => () => void
   action: (
-    kind: 'drag' | 'finish' | 'pane',
-    value?: { images: (number | string)[] } | string
+    kind: 'compose' | 'discard' | 'drag' | 'finish' | 'pane',
+    value?: { images: (number | string)[]; text?: string } | number | string
   ) => void
 }
 
@@ -45,17 +49,49 @@ const round =
   'hex-focus grid size-[30px] shrink-0 place-items-center rounded-full hover:bg-foreground/10'
 
 export function ScreenPanel({ panel }: { panel: Panel }) {
-  const [data, setData] = useState<Capture | Permission>()
-  useEffect(() => panel.mount(setData), [panel])
+  const [data, setData] = useState<Capture | Permission | Question>()
+  useEffect(
+    () =>
+      panel.mount(value => {
+        if (value.kind === 'capture' && value.theme) {
+          applyTheme(value.theme)
+        }
+
+        setData(value)
+      }),
+    [panel]
+  )
 
   if (!data) {
     return null
   }
 
-  return data.kind === 'permission' ? (
-    <PermissionGuide data={data} panel={panel} />
-  ) : (
-    <Picker data={data} panel={panel} />
+  if (data.kind === 'permission') {
+    return <PermissionGuide data={data} panel={panel} />
+  }
+
+  if (data.kind === 'question') {
+    return (
+      <QuestionBar
+        area={data.area}
+        onRemove={() => {
+          panel.action('discard')
+          setData({ kind: 'question' })
+        }}
+        panel={panel}
+      />
+    )
+  }
+
+  return (
+    <Picker
+      data={data}
+      onSelect={area => {
+        panel.action('compose', area.id)
+        setData({ kind: 'question', area })
+      }}
+      panel={panel}
+    />
   )
 }
 
@@ -145,7 +181,112 @@ export function crop(image: HTMLImageElement, area: Rect, width: number, height:
   return canvas.toDataURL('image/png')
 }
 
-function Picker({ data, panel }: { data: Capture; panel: Panel }) {
+/** The same isolated picker shrinks to this bar. Only Send releases the selection. */
+function QuestionBar({
+  panel,
+  area,
+  onRemove
+}: {
+  panel: Panel
+  area?: Rect
+  onRemove: () => void
+}) {
+  const [text, setText] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const submitted = useRef(false)
+
+  useEffect(() => {
+    input.current?.focus()
+  }, [])
+
+  const send = () => {
+    if (!text.trim() || submitted.current) {
+      return
+    }
+
+    submitted.current = true
+    panel.action('finish', {
+      text: text.trim(),
+      images: area ? [area.id ?? area.image!] : []
+    })
+  }
+
+  return (
+    <div className="fixed inset-0 grid place-items-center px-3">
+      <div className="hex-glass hex-glass-field flex h-14 w-full items-center gap-2 rounded-full bg-background px-3 shadow-card">
+        {area && (
+          <button
+            aria-label="Remove screenshot"
+            className="hex-focus relative shrink-0 rounded-lg"
+            onClick={() => {
+              onRemove()
+              input.current?.focus()
+            }}
+            title="Remove screenshot"
+            type="button"
+          >
+            <img
+              alt={area.name}
+              className="h-8 w-12 rounded-lg bg-foreground/5 object-contain ring-1 ring-border"
+              draggable={false}
+              src={area.image}
+            />
+            <X
+              className="absolute -top-1 -right-1 rounded-full bg-foreground p-0.5 text-background"
+              size={15}
+            />
+          </button>
+        )}
+        <input
+          aria-label="Message"
+          autoComplete="off"
+          className="min-w-0 flex-1 bg-transparent px-1 text-foreground outline-none placeholder:text-muted"
+          onChange={event => setText(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.repeat) {
+              event.preventDefault()
+              send()
+            }
+          }}
+          placeholder="Ask your primary bot…"
+          ref={input}
+          type="text"
+          value={text}
+        />
+        <button
+          aria-label="Cancel"
+          className={cn(round, 'text-muted')}
+          onClick={() => panel.action('finish')}
+          type="button"
+        >
+          <X size={16} />
+        </button>
+        <button
+          aria-label="Send"
+          className={cn(
+            round,
+            'size-8 bg-foreground text-background hover:bg-foreground/85 disabled:opacity-30'
+          )}
+          disabled={!text.trim()}
+          onClick={send}
+          type="button"
+        >
+          <ArrowUp size={18} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function Picker({
+  data,
+  panel,
+  onSelect
+}: {
+  data: Capture
+  panel: Panel
+  onSelect: (area: Rect) => void
+}) {
   const image = useRef<HTMLImageElement>(null)
   const start = useRef<Point | null>(null)
   const sx = innerWidth / (data.display?.width ?? innerWidth)
@@ -219,6 +360,12 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
         ? area
         : { ...area, image: crop(image.current!, area, innerWidth, innerHeight) }
 
+      if (data.quick) {
+        onSelect(selected)
+
+        return
+      }
+
       setAreas(current => (more ? [...current, selected] : [selected]))
       setError('')
     } catch {
@@ -289,6 +436,7 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
         <div
           className={cn(
             'pointer-events-none absolute rounded-[10px] ring-2 ring-background shadow-popup outline outline-foreground/70',
+            data.quick && 'outline-2 -outline-offset-2',
             index === areas.length && 'bg-foreground/10'
           )}
           key={index}
@@ -320,86 +468,90 @@ function Picker({ data, panel }: { data: Capture; panel: Panel }) {
           src={preview.image}
         />
       )}
-      <div className="absolute inset-x-0 top-[26vh] mx-auto flex w-fit max-w-[94vw] flex-col items-center gap-2">
-        {areas.length > 0 && (
-          <div className="hex-glass-strong absolute bottom-full mb-2 flex max-w-[94vw] gap-2 overflow-x-auto rounded-[15px] p-2">
-            {areas.map((area, i) => (
-              <button
-                aria-label={area.name}
-                className="hex-focus relative flex shrink-0 items-center gap-2 rounded-[8px] text-left"
-                key={i}
-                onBlur={() => setPreview(undefined)}
-                onClick={() => {
-                  setPreview(undefined)
-                  setAreas(areas.filter((_, j) => i !== j))
-                }}
-                onFocus={() => setPreview(area)}
-                onMouseEnter={() => setPreview(area)}
-                onMouseLeave={() => setPreview(undefined)}
-                title={`Remove ${area.name}`}
-                type="button"
-              >
-                <img
-                  alt=""
-                  className="h-14 w-20 rounded-[8px] bg-foreground/5 object-contain"
-                  src={area.image}
-                />
-                {areas.length === 1 && (
-                  <span className="max-w-44 truncate pr-3 text-[length:var(--text-secondary)]">
-                    <span className="block truncate font-medium">{area.name}</span>
-                    {area.title && <span className="text-muted">{area.title}</span>}
-                  </span>
-                )}
-                <X
-                  className="absolute -top-1 -right-1 rounded-full bg-foreground p-0.5 text-background"
-                  size={16}
-                />
-              </button>
-            ))}
+      {!data.quick && (
+        <div className="absolute inset-x-0 top-[26vh] mx-auto flex w-fit max-w-[94vw] flex-col items-center gap-2">
+          {areas.length > 0 && (
+            <div className="hex-glass-strong absolute bottom-full mb-2 flex max-w-[94vw] gap-2 overflow-x-auto rounded-[15px] p-2">
+              {areas.map((area, i) => (
+                <button
+                  aria-label={area.name}
+                  className="hex-focus relative flex shrink-0 items-center gap-2 rounded-[8px] text-left"
+                  key={i}
+                  onBlur={() => setPreview(undefined)}
+                  onClick={() => {
+                    setPreview(undefined)
+                    setAreas(areas.filter((_, j) => i !== j))
+                  }}
+                  onFocus={() => setPreview(area)}
+                  onMouseEnter={() => setPreview(area)}
+                  onMouseLeave={() => setPreview(undefined)}
+                  title={`Remove ${area.name}`}
+                  type="button"
+                >
+                  <img
+                    alt=""
+                    className="h-14 w-20 rounded-[8px] bg-foreground/5 object-contain"
+                    src={area.image}
+                  />
+                  {areas.length === 1 && (
+                    <span className="max-w-44 truncate pr-3 text-[length:var(--text-secondary)]">
+                      <span className="block truncate font-medium">{area.name}</span>
+                      {area.title && <span className="text-muted">{area.title}</span>}
+                    </span>
+                  )}
+                  <X
+                    className="absolute -top-1 -right-1 rounded-full bg-foreground p-0.5 text-background"
+                    size={16}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="hex-glass-field hex-glass flex items-center gap-2 rounded-full p-2">
+            <span className="px-2 font-medium">
+              {hasWindows
+                ? 'Select a window or drag an area'
+                : 'Drag an area or select the entire screen'}
+            </span>
+            <button
+              aria-label="Select entire screen"
+              className={round}
+              onClick={event => select(whole, data.mac ? event.metaKey : event.ctrlKey)}
+              title="Entire screen"
+              type="button"
+            >
+              <Monitor size={17} />
+            </button>
+            <button
+              className={cn(
+                round,
+                'bg-foreground text-background hover:bg-foreground/85 disabled:opacity-40',
+                'w-auto px-3'
+              )}
+              disabled={!ready || !areas.length}
+              onClick={submit}
+              type="button"
+            >
+              Attach
+            </button>
+            <button
+              aria-label="Cancel"
+              className={round}
+              onClick={() => panel.action('finish')}
+              type="button"
+            >
+              <X size={16} />
+            </button>
           </div>
-        )}
-        <div className="hex-glass-field hex-glass flex items-center gap-2 rounded-full p-2">
-          <span className="px-2 font-medium">
-            {hasWindows
-              ? 'Select a window or drag an area'
-              : 'Drag an area or select the entire screen'}
-          </span>
-          <button
-            aria-label="Select entire screen"
-            className={round}
-            onClick={event => select(whole, data.mac ? event.metaKey : event.ctrlKey)}
-            title="Entire screen"
-            type="button"
-          >
-            <Monitor size={17} />
-          </button>
-          <button
-            className={cn(
-              round,
-              'bg-foreground text-background hover:bg-foreground/85 disabled:opacity-40',
-              'w-auto px-3'
-            )}
-            disabled={!ready || !areas.length}
-            onClick={submit}
-            type="button"
-          >
-            Attach
-          </button>
-          <button
-            aria-label="Cancel"
-            className={round}
-            onClick={() => panel.action('finish')}
-            type="button"
-          >
-            <X size={16} />
-          </button>
         </div>
-      </div>
+      )}
       <div className="hex-glass-strong pointer-events-none absolute inset-x-0 bottom-8 mx-auto w-fit rounded-full px-4 py-2 text-[length:var(--text-secondary)]">
         {error ||
-          (areas.length === 8
-            ? 'Eight selections · Remove one to add another'
-            : `${hasWindows ? 'Click a window or drag an area' : 'Drag an area'} · Hold ${data.mac ? '⌘' : 'Ctrl'} to add more · Esc to cancel`)}
+          (data.quick
+            ? `${hasWindows ? 'Click a window or drag an area' : 'Drag an area'} · Esc to cancel`
+            : areas.length === 8
+              ? 'Eight selections · Remove one to add another'
+              : `${hasWindows ? 'Click a window or drag an area' : 'Drag an area'} · Hold ${data.mac ? '⌘' : 'Ctrl'} to add more · Esc to cancel`)}
       </div>
     </div>
   )

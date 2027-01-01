@@ -14,7 +14,7 @@ import type { Bot, DaemonInfo, Section } from '../../lib/types'
 import { useChatSelection } from '../../lib/use-chat-selection'
 import { Route as HomeRoute } from '../../routes/index'
 import { useBots } from '../../stores/bots'
-import { useConnection } from '../../stores/connection'
+import { invalidateConnectionReads, useConnection } from '../../stores/connection'
 import { fileCommentsActions } from '../../stores/file-comments'
 import { useSections } from '../../stores/sections'
 import { useTranscripts } from '../../stores/transcripts'
@@ -1422,3 +1422,679 @@ it.each(['chat', 'daemon'])('discards a shortcut capture if the %s changes', asy
   expect(screen.queryByTestId('draft-files')).toBeNull()
   expect(calls('prompt.submit')).toHaveLength(0)
 })
+
+function floatingBot() {
+  let trigger!: () => Promise<void>
+  let expand!: () => void
+
+  const floating = {
+    compose: vi.fn().mockResolvedValue({ text: 'Which train?', image: shot.image }),
+    chat: vi.fn(),
+    display: vi.fn(),
+    onExpanded(callback: typeof expand) {
+      expand = callback
+
+      return () => {}
+    },
+    onOpen(callback: typeof trigger) {
+      trigger = callback
+
+      return () => {}
+    },
+    showChat: vi.fn()
+  }
+
+  vi.stubGlobal('hexbot', { floatingBot: floating })
+  useUi.setState({
+    floatingBot: true,
+    lastSection: { bot: 'yak', section: 'other' },
+    miniChat: null
+  })
+  useBots.setState({
+    order: ['yak', 'owl'],
+    byName: {
+      yak: { name: 'yak', display_name: 'Yak' } as Bot,
+      owl: {
+        ...useBots.getState().byName.owl!,
+        primary: true,
+        face: { shape: 'hexagon', color: 'blue' }
+      }
+    }
+  })
+  useConnection.setState({ status: 'connected' })
+
+  return { ...floating, trigger: () => trigger(), expand: () => expand() }
+}
+
+it('waits for Enter in the bar before opening the primary chat or uploading a screenshot', async () => {
+  const badge = floatingBot()
+  const pending = deferred()
+  badge.compose.mockReturnValueOnce(pending.promise)
+  const view = await mount('/r/garden', true)
+  expect(badge.display).toHaveBeenLastCalledWith(
+    expect.objectContaining({ name: 'Owl', style: { shape: 'hexagon', color: 'blue' } })
+  )
+  const finished = badge.trigger()
+  expect(badge.compose).toHaveBeenCalledTimes(1)
+  expect(view.router.state.location.pathname).toBe('/r/garden')
+  expect(badge.chat).not.toHaveBeenCalled()
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+  await act(async () => {
+    pending.resolve({ text: 'Which train?', image: shot.image })
+    await finished
+  })
+  expect(badge.chat).toHaveBeenCalledWith('open')
+  expect(badge.showChat).not.toHaveBeenCalled()
+  expect(view.router.state.location.pathname).toBe('/b/owl/s/canonical')
+  expect(useUi.getState().miniChat?.section).toBe('canonical')
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+    session_id: 'canonical',
+    text: 'Which train?'
+  })
+  // This daemon returned no upload ID. Never send the local preview ID.
+  expect(calls('prompt.submit')[0]?.[1].attachments).toBeUndefined()
+  expect(calls('image.attach_bytes')).toHaveLength(1)
+  expect(useUi.getState().miniMessages).toHaveLength(0)
+  act(badge.expand)
+  expect(useUi.getState().miniChat).toBeNull()
+})
+
+it.each([null, { text: '  ', image: shot.image }])(
+  'leaves the current room alone on cancel or blank input (%j)',
+  async result => {
+    const badge = floatingBot()
+    badge.compose.mockResolvedValueOnce(result)
+    const view = await mount('/r/garden', true)
+    await act(badge.trigger)
+    expect(view.router.state.location.pathname).toBe('/r/garden')
+    expect(badge.chat).not.toHaveBeenCalled()
+    expect(calls('image.attach_bytes')).toHaveLength(0)
+    expect(calls('prompt.submit')).toHaveLength(0)
+  }
+)
+
+it('keeps the primary draft and its attachments when entering and expanding mini chat', async () => {
+  const badge = floatingBot()
+  const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+  useConnection.setState({ daemon })
+  call.mockImplementation(async (method, input) =>
+    method === 'hexbot.info'
+      ? daemon
+      : method === 'image.attach_bytes'
+        ? { id: 'window-only' }
+        : reply(method, input)
+  )
+  const view = await mount('/b/owl/s/canonical', true)
+  await stageOwnerFile(view)
+  await act(badge.trigger)
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+    text: 'Which train?',
+    attachments: ['window-only']
+  })
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(badge.chat).toHaveBeenLastCalledWith('close')
+  act(badge.expand)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+    'Please read the attached plan'
+  )
+  expect(stagedChip()).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Remove Screenshot.png' })).toBeNull()
+  expect(calls('image.attach_bytes')).toHaveLength(1)
+})
+
+it.each([true, false])(
+  'isolates a floating question from a staged draft on an older daemon (image=%s)',
+  async image => {
+    const badge = floatingBot()
+    const staged = new Set<string>()
+    const delivered: string[][] = []
+
+    if (!image) {
+      badge.compose.mockResolvedValueOnce({ text: 'Which train?' })
+    }
+
+    call.mockImplementation(async (method, input) => {
+      if (method === 'file.attach' || method === 'image.attach_bytes') {
+        const id = method === 'file.attach' ? 'draft-file' : 'window-only'
+        staged.add(id)
+
+        return { id }
+      }
+
+      if (method === 'prompt.submit') {
+        // Omitting the selection tells the daemon to take every staged upload.
+        const sent = [...staged].filter(id => !input.attachments || input.attachments.includes(id))
+        delivered.push(sent)
+        sent.forEach(id => staged.delete(id))
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await stageOwnerFile(view)
+    await act(badge.trigger)
+    await waitFor(() => expect(delivered).toHaveLength(1))
+    expect(delivered[0]).toEqual(image ? ['window-only'] : [])
+    expect(calls('prompt.submit')[0]?.[1].input_id).toBeUndefined()
+    act(badge.expand)
+    expect(stagedChip()).toBeVisible()
+    await waitFor(() => expect(sendButton()).toBeEnabled())
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(delivered[1]).toEqual(['draft-file']))
+    expect(calls('prompt.submit')[1]?.[1].text).toBe('Please read the attached plan')
+  }
+)
+
+it('keeps a staged draft private when the screenshot has no upload ID', async () => {
+  const badge = floatingBot()
+  const view = await mount('/b/owl/s/canonical', true)
+  await stageOwnerFile(view)
+  await act(badge.trigger)
+  expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+  expect(calls('prompt.submit')).toHaveLength(0)
+  act(badge.expand)
+  expect(stagedChip()).toBeVisible()
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+    text: 'Please read the attached plan',
+    attachments: ['upload-canonical']
+  })
+})
+
+it('restores another bot’s interrupted draft and files after the same daemon reconnects', async () => {
+  const badge = floatingBot()
+  const yak = section('yak-chat', { bot: 'yak' })
+  call.mockImplementation(async (method, input) => {
+    if (method === 'hexbot.sections.create' && input.bot === 'yak') {
+      return { section: yak }
+    }
+
+    if (method === 'hexbot.sections.open' && input.id === yak.id) {
+      return { section: yak, messages: [] }
+    }
+
+    return reply(method, input)
+  })
+  const view = await mount('/b/yak/s/yak-chat', true)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(field, { target: { value: 'For Yak' } })
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {
+    target: { files: [new File(['plan body'], 'plan.txt', { type: 'text/plain' })] }
+  })
+  await waitFor(() => expect(sendButton()).toBeEnabled())
+  await act(badge.trigger)
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(screen.queryByRole('button', { name: 'Remove plan.txt' })).toBeNull()
+  act(badge.expand)
+  await dropConnection()
+  await act(async () => {
+    setActiveRpc({ call } as never)
+    useConnection.getState().setStatus('connected')
+    useConnection.getState().setDaemon({ one_chat: true } as DaemonInfo)
+  })
+  await act(async () => view.router.history.back())
+  expect(await screen.findByRole('button', { name: 'Remove plan.txt' })).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('For Yak')
+  expect(screen.queryByText('Which train?')).toBeNull()
+  expect(calls('file.attach').every(([, params]) => params.session_id === yak.id)).toBe(true)
+})
+
+it('sends just the typed message if the screenshot was removed in the bar', async () => {
+  const badge = floatingBot()
+  badge.compose.mockResolvedValueOnce({ text: 'Which train?' })
+  await mount('/search', true)
+  await act(badge.trigger)
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({ text: 'Which train?' })
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  act(badge.expand)
+})
+
+it.each(['mini', 'expand during upload', 'expand after failure'])(
+  'keeps a failed screenshot and question for explicit retry (%s)',
+  async mode => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried-screenshot' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await stageOwnerFile(view)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+
+    if (mode === 'expand during upload') {
+      act(badge.expand)
+    }
+
+    await act(async () => upload.reject(new Error('Upload failed')))
+    expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+
+    if (mode === 'expand after failure') {
+      act(badge.expand)
+    }
+
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(localStorage.getItem('hexbot.ui')).not.toContain('Which train?')
+    expect(localStorage.getItem('hexbot.ui')).not.toContain(shot.image)
+    expect(calls('prompt.submit')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('image.attach_bytes')).toHaveLength(2)
+    const parts = calls('attachments.part').slice(-2)
+    expect(parts.map(([, part]) => part.data)).toEqual(['AQID', 'AQID'])
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      text: 'Which train?',
+      attachments: ['retried-screenshot']
+    })
+    expect(screen.queryByText('Couldn’t send the screenshot')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+      'Please read the attached plan'
+    )
+    expect(stagedChip()).toBeVisible()
+    act(badge.expand)
+  }
+)
+
+it.each([true, false])(
+  'keeps a floating question rejected by an older daemon separate from the draft (image=%s)',
+  async image => {
+    const badge = floatingBot()
+
+    if (!image) {
+      badge.compose.mockResolvedValueOnce({ text: 'Which train?' })
+    }
+
+    call.mockImplementation(async (method, input) => {
+      if (method === 'prompt.submit' && calls(method).length === 1) {
+        throw new JsonRpcGatewayError('Prompt rejected', { code: 5201 })
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    const field = await screen.findByRole('textbox', { name: 'Message' })
+    fireEvent.change(field, { target: { value: 'Save my draft' } })
+    await act(badge.trigger)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(field).toHaveValue('Save my draft')
+    expect(calls('prompt.submit')).toHaveLength(1)
+    expect(calls('image.attach_bytes')).toHaveLength(image ? 1 : 0)
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(2))
+    expect(calls('prompt.submit').map(([, input]) => input.text)).toEqual([
+      'Which train?',
+      'Which train?'
+    ])
+    const parts = calls('attachments.part').map(([, part]) => part.data)
+    expect(parts).toEqual(image ? ['AQID', 'AQID'] : [])
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getAllByText('Which train?')).toHaveLength(1)
+    expect(field).toHaveValue('Save my draft')
+    expect(view.router.state.location.pathname).toBe('/b/owl/s/canonical')
+    act(badge.expand)
+  }
+)
+
+it.each(['accepted', 'rejected', 'unconfirmed'])(
+  'settles a legacy floating question after navigation without sending twice (%s)',
+  async outcome => {
+    const badge = floatingBot()
+    const submit = deferred()
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return { id: 'staged-screenshot' }
+      }
+
+      return method === 'prompt.submit' ? submit.promise : reply(method, input)
+    })
+    const view = await mount('/search', true)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    await screen.findByText('Garden room')
+    await act(async () => {
+      if (outcome === 'accepted') {
+        submit.resolve({ status: 'ok' })
+      } else if (outcome === 'rejected') {
+        submit.reject(new JsonRpcGatewayError('Prompt rejected', { code: 5201 }))
+      } else {
+        submit.reject(new Error('No response'))
+      }
+    })
+    expect(screen.queryByText('Which train?')).toBeNull()
+    await act(async () => view.router.history.back())
+    await screen.findByRole('textbox', { name: 'Message' })
+
+    if (outcome === 'accepted') {
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(useUi.getState().miniMessages).toHaveLength(0)
+    } else {
+      expect(await screen.findByRole('button', { name: 'Try again' })).toBeVisible()
+      expect(screen.getByText('Which train?')).toBeVisible()
+
+      if (outcome === 'unconfirmed') {
+        expect(screen.getByText(/Delivery unconfirmed/)).toBeVisible()
+      }
+    }
+
+    expect(calls('prompt.submit')).toHaveLength(1)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('attachments.remove').map(([, input]) => input.id)).toEqual(
+      outcome === 'rejected' ? ['staged-screenshot'] : []
+    )
+  }
+)
+
+it.each([false, true])(
+  'keeps an unconfirmed screenshot out of a later message after navigation (file=%s)',
+  async withFile => {
+    const badge = floatingBot()
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return { id: 'staged-screenshot' }
+      }
+
+      if (method === 'prompt.submit' && calls(method).length === 1) {
+        throw new Error('No response')
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/search', true)
+    await act(badge.trigger)
+    await screen.findByText(/Delivery unconfirmed/)
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    await screen.findByText('Garden room')
+    await act(async () => view.router.history.back())
+    const field = await screen.findByRole('textbox', { name: 'Message' })
+
+    if (withFile) {
+      await stageOwnerFile(view)
+    } else {
+      fireEvent.change(field, { target: { value: 'Unrelated text' } })
+    }
+
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(2))
+    expect(calls('attachments.remove')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('prompt.submit')[1]?.[1]).toEqual({
+      session_id: 'canonical',
+      text: withFile ? 'Please read the attached plan' : 'Unrelated text',
+      attachments: withFile ? ['upload-canonical'] : []
+    })
+  }
+)
+
+it.each(['uploaded', 'rejected', 'returned early'])(
+  'offers a manual retry after leaving during a floating screenshot upload (%s)',
+  async outcome => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await screen.findByText('canonical history')
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    expect(await screen.findByText('Garden room')).toBeVisible()
+
+    const back = async () => {
+      await act(async () => view.router.history.back())
+      await screen.findByRole('textbox', { name: 'Message' })
+    }
+
+    if (outcome === 'returned early') {
+      await back()
+    }
+
+    await act(async () => {
+      if (outcome === 'rejected') {
+        upload.reject(new Error('Upload failed'))
+      } else {
+        upload.resolve({ id: 'interrupted' })
+      }
+    })
+
+    if (outcome !== 'returned early') {
+      expect(screen.queryByText('Which train?')).toBeNull()
+      await back()
+    }
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(calls('prompt.submit')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('attachments.remove').map(([, input]) => input.id)).toEqual(
+      outcome === 'rejected' ? [] : ['interrupted']
+    )
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      session_id: 'canonical',
+      text: 'Which train?',
+      attachments: ['retried']
+    })
+    expect(calls('image.attach_bytes')).toHaveLength(2)
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+  }
+)
+
+async function dropConnection() {
+  await act(async () => {
+    invalidateConnectionReads()
+    setActiveRpc(null)
+    useConnection.getState().setDaemon(null)
+    useConnection.getState().setStatus('reconnecting')
+  })
+}
+
+it.each(['before', 'during', 'after'])(
+  'keeps a floating question for manual retry when its upload settles %s a temporary disconnect',
+  async timing => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { install_id: 'home', one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    await mount('/search', true)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+
+    if (timing === 'before') {
+      await act(async () => upload.reject(new Error('Upload failed')))
+      expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+    }
+
+    await dropConnection()
+    act(badge.expand)
+    expect(badge.display).toHaveBeenLastCalledWith(null)
+    expect(screen.queryByText('Which train?')).toBeNull()
+
+    if (timing === 'during') {
+      await act(async () => upload.reject(new Error('Disconnected')))
+    }
+
+    // The new socket is connected before the daemon has identified itself.
+    await act(async () => {
+      setActiveRpc({ call } as never)
+      useConnection.getState().setStatus('connected')
+    })
+    expect(screen.queryByText('Which train?')).toBeNull()
+    await act(async () => useConnection.getState().setDaemon({ ...daemon }))
+
+    if (timing === 'after') {
+      // The old connection's upload finishes after the new one is ready.
+      await act(async () => upload.resolve({ id: 'obsolete' }))
+    }
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('prompt.submit')).toHaveLength(0)
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      session_id: 'canonical',
+      text: 'Which train?',
+      attachments: ['retried']
+    })
+    expect(calls('attachments.part').map(([, part]) => part.data)).toEqual(['AQID', 'AQID'])
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+  }
+)
+
+it.each(['target', 'installation', 'revoked', 'primary bot', 'disabled', 'unidentified'])(
+  'discards a failed floating question on access or identity changes while disconnected (%s)',
+  async change => {
+    const badge = floatingBot()
+    const unidentified = change === 'unidentified'
+    const daemon = { install_id: unidentified ? null : 'home', one_chat: true } as DaemonInfo
+    useConnection.setState({ daemon, epoch: unidentified ? null : 'first' })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        throw new Error('Upload failed')
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    await mount('/search', true)
+    await act(badge.trigger)
+    await screen.findByText('Couldn’t send the screenshot')
+    await dropConnection()
+
+    if (unidentified) {
+      expect(useUi.getState().miniMessages).toHaveLength(0)
+
+      return
+    }
+
+    expect(useUi.getState().miniMessages).toHaveLength(1)
+    await act(async () => {
+      if (change === 'target') {
+        useConnection.setState({ target: { kind: 'local', origin: 'http://another' } })
+      } else if (change === 'installation') {
+        useConnection.getState().setDaemon({ ...daemon, install_id: 'other' })
+      } else if (change === 'revoked') {
+        useConnection.getState().setStatus('unauthorized')
+      } else if (change === 'primary bot') {
+        useBots.setState({ byName: { yak: { name: 'yak', primary: true } as Bot } })
+      } else {
+        useUi.getState().setFloatingBot(false)
+      }
+    })
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+    expect(calls('prompt.submit')).toHaveLength(0)
+  }
+)
+
+it('does not revive an in-flight floating question after the face is turned off and back on', async () => {
+  const badge = floatingBot()
+  const upload = deferred()
+  call.mockImplementation(async (method, input) =>
+    method === 'image.attach_bytes' ? upload.promise : reply(method, input)
+  )
+  await mount('/search', true)
+  await act(badge.trigger)
+  await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+  act(() => useUi.getState().setFloatingBot(false))
+  act(badge.expand)
+  act(() => useUi.getState().setFloatingBot(true))
+  await act(async () => upload.resolve({ id: 'cancelled' }))
+  expect(useUi.getState().miniMessages).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+  expect(calls('attachments.remove')[0]?.[1]).toEqual({ session_id: 'canonical', id: 'cancelled' })
+})
+
+it('keeps separate failed questions until dismissed and clears them on a daemon change', async () => {
+  const badge = floatingBot()
+  call.mockImplementation(async (method, input) => {
+    if (method === 'image.attach_bytes') {
+      throw new Error('Upload failed')
+    }
+
+    return reply(method, input)
+  })
+  await mount('/search', true)
+  await act(badge.trigger)
+  expect(await screen.findByText('Which train?')).toBeVisible()
+  act(badge.expand)
+
+  badge.compose.mockResolvedValueOnce({ text: 'Which platform?', image: shot.image })
+  await act(badge.trigger)
+  await screen.findByRole('button', { name: '1 more' })
+  act(badge.expand)
+  expect(screen.getByText('Which train?')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByText('Which train?')).toBeNull()
+  expect(screen.getByText('Which platform?')).toBeVisible()
+
+  act(() => useConnection.setState({ epoch: 'second' }))
+  expect(screen.queryByText('Which platform?')).toBeNull()
+  expect(useUi.getState().miniMessages).toHaveLength(0)
+  expect(calls('image.attach_bytes')).toHaveLength(2)
+  expect(calls('prompt.submit')).toHaveLength(0)
+})
+
+it.each(['off', 'lost primary', 'daemon', 'revoked'])(
+  'drops a pending badge click after %s',
+  async change => {
+    const badge = floatingBot()
+    const pending = deferred()
+    badge.compose.mockReturnValueOnce(pending.promise)
+    const view = await mount('/search', true)
+    const finished = badge.trigger()
+    await act(async () => {
+      if (change === 'off') {
+        useUi.getState().setFloatingBot(false)
+      } else if (change === 'lost primary') {
+        useBots.setState({ byName: { yak: useBots.getState().byName.yak! } })
+      } else if (change === 'revoked') {
+        useConnection.setState({ status: 'unauthorized' })
+      } else {
+        useConnection.setState({ epoch: 'second' })
+      }
+
+      pending.resolve({ text: 'Which train?', image: shot.image })
+      await finished
+    })
+
+    if (change !== 'daemon') {
+      expect(badge.display).toHaveBeenLastCalledWith(null)
+    }
+
+    expect(view.router.state.location.pathname).toBe('/search')
+    expect(badge.chat).not.toHaveBeenCalled()
+    expect(calls('prompt.submit')).toHaveLength(0)
+  }
+)

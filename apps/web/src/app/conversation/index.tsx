@@ -43,6 +43,7 @@ import {
   sessionRecall
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
+import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
 import { droppedFiles } from '../../lib/drop-files'
@@ -64,7 +65,7 @@ import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection
 import { useHeight } from '../../lib/use-height'
 import { phaseLabel } from '../../lib/work-label'
 import { botMissing, useBot, useBots } from '../../stores/bots'
-import { useConnection } from '../../stores/connection'
+import { connectionRead, useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
 import { draftsActions } from '../../stores/drafts'
 import { useConversationFeelings, useEmotion } from '../../stores/emotions'
@@ -94,7 +95,7 @@ import {
   useTranscript,
   useTranscripts
 } from '../../stores/transcripts'
-import { useUi } from '../../stores/ui'
+import { type MiniMessage, useUi } from '../../stores/ui'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 import { useWholeChat } from '../panel/use-whole-chat'
 
@@ -109,6 +110,7 @@ import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
 import { useHistoryScroll } from './history-scroll'
+import { useInterruptedFiles } from './interrupted-draft'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
 import { MessageMenu, saidBy, Transcript } from './message-menu'
@@ -1251,15 +1253,21 @@ async function submitOrReopen(
   retry: {
     current: () => boolean
     draft?: SentDraft
+    onLegacyFailure?: (status: 'failed' | 'unconfirmed') => void
     pending: TranscriptMessage
-    uploads: string[]
+    /** Undefined only when an older daemon did not return upload IDs. */
+    uploads: string[] | undefined
     resend?: boolean
   }
 ): Promise<boolean> {
-  const { current, draft, uploads } = retry
+  const { current, draft, uploads = [] } = retry
   const files = draft?.files ?? []
   let pending = retry.pending
   const identified = useConnection.getState().daemon?.transcript_identity === true
+  // An unconfirmed floating screenshot can stay staged even after leaving
+  // and reopening a chat. Select only this message's uploads on desktop,
+  // including an empty list for text-only messages.
+  const selectUploads = identified || (getBridge()?.floatingBot && retry.uploads !== undefined)
   // A message sent while the bot works cuts its reply off and goes next. A
   // resend may already be the turn it works on, so it never stops one.
   const interrupt = !retry.resend
@@ -1302,11 +1310,10 @@ async function submitOrReopen(
   begin()
 
   try {
-    await promptSubmit(
-      sessionId,
-      text,
-      identified ? { input_id: pending.inputId, attachments: uploads, interrupt } : {}
-    )
+    await promptSubmit(sessionId, text, {
+      ...(identified && { input_id: pending.inputId, interrupt }),
+      ...(selectUploads && { attachments: uploads })
+    })
 
     accepted()
 
@@ -1447,6 +1454,11 @@ async function submitOrReopen(
           status === 'rejected' || status === 'unknown' ? staged : null,
           current() ? detail : undefined
         )
+      } else if (retry.onLegacyFailure) {
+        // A floating question has its own retry notice. Remove its local
+        // echo so retrying does not leave a second bubble behind.
+        transcriptActions().dismiss(active, pending.id)
+        retry.onLegacyFailure(status === 'unknown' ? 'unconfirmed' : 'failed')
       } else if (current()) {
         // Legacy events cannot prove which input failed. Keep the draft for
         // manual resend without changing an answer already running.
@@ -1556,6 +1568,12 @@ function Composer({
   })
 
   const [attachmentError, setAttachmentError] = useState('')
+  const mini = useUi(state => state.miniChat)
+
+  const question = useUi(state =>
+    state.miniMessages.find(item => item.section === sectionId && item.status === 'queued')
+  )
+
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
@@ -1612,6 +1630,19 @@ function Composer({
   const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
+  useInterruptedFiles(
+    sectionId,
+    () =>
+      files.length && !sending && !queued && !flushing ? files.map(item => item.file) : undefined,
+    add
+  )
+
+  useEffect(() => {
+    if (mini?.section === sectionId) {
+      document.getElementById('conversation-composer')?.focus({ preventScroll: true })
+    }
+  }, [mini, sectionId])
+
   // A screenshot arriving during an earlier Send waits for the next draft.
   useEffect(() => {
     if (chat && outbox) {
@@ -1637,9 +1668,10 @@ function Composer({
   // The send that runs once open files are saved, with what the composer holds then.
   const sendRef = useRef<() => Promise<void>>(async () => {})
 
-  const send = async (flushed = false) => {
-    // A file still on its way, or one that did not get there, holds the message back.
-    if (sending || empty || !ready) {
+  const send = async (flushed = false, quick?: MiniMessage) => {
+    // A floating question has its own text and screenshot. Never include or
+    // clear files, quotes or text from the chat's unfinished draft.
+    if (sending || (quick ? !quick.current() : empty || !ready)) {
       return
     }
 
@@ -1653,7 +1685,7 @@ function Composer({
     // One that cannot save is shown, saying why, and the message waits. A
     // second Send while the files save does nothing; the send itself then
     // takes what the composer holds, typing done while it waited included.
-    if (!flushed) {
+    if (!flushed && !quick) {
       if (flushing) {
         return
       }
@@ -1675,6 +1707,9 @@ function Composer({
     // Capture the sender: a route or daemon can change before the bot takes it.
     const { target, epoch, daemon } = useConnection.getState()
     const source = picker.current
+    // A retry starts a new attempt. A late upload from a dropped connection
+    // cannot submit the question on the replacement socket.
+    const attempt = connectionRead()
 
     const sameDaemon = () =>
       target === useConnection.getState().target &&
@@ -1683,16 +1718,33 @@ function Composer({
       daemon?.one_chat === useConnection.getState().daemon?.one_chat &&
       daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity
 
-    const current = () => sameDaemon() && Boolean(source?.isConnected)
+    const current = () =>
+      sameDaemon() && Boolean(source?.isConnected) && (!quick || (attempt() && quick.current()))
+
     const staged: string[] = []
+    // Until the transcript takes over, even leaving during upload must
+    // leave an explicit retry in the original chat.
+    let questionResult: MiniMessage['status'] | null = 'failed'
 
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
 
       // Screenshots and files kept for an older daemon only upload on Send.
+      const outgoingText = quick?.text ?? text
+      const outgoing: DraftAttachment[] = quick ? [] : files
+
+      if (quick?.image) {
+        outgoing.push({
+          file: new Screenshot(quick.image),
+          id: newInputId(),
+          preview: quick.image,
+          upload: { state: 'kept' }
+        })
+      }
+
       const answers: AttachResult[] = []
 
-      for (const item of files) {
+      for (const item of outgoing) {
         if (item.upload.state === 'ready') {
           answers.push(item.upload.result)
 
@@ -1703,22 +1755,22 @@ function Composer({
 
         if (typeof uploaded.id === 'string') {
           staged.push(uploaded.id)
-        } else if (identified) {
+        } else if (identified || (quick && files.some(file => file.upload.state !== 'kept'))) {
+          // Without an ID the only fallback is to send every staged file.
+          // Never do that with another draft's uploads in the same session.
           throw new Error('The daemon did not return an attachment ID. Attach the file again.')
         }
 
-        if (!current()) {
+        if (!current() || (quick && !useUi.getState().miniMessages.includes(quick))) {
           return
         }
 
         answers.push(uploaded)
       }
 
-      const uploads = answers.map((answer, index) =>
-        typeof answer.id === 'string' ? answer.id : files[index]!.id
-      )
+      const uploads = answers.map(answer => (typeof answer.id === 'string' ? answer.id : undefined))
 
-      const attachments: Attachment[] = files.map((item, index) => {
+      const attachments: Attachment[] = outgoing.map((item, index) => {
         const kind = sentKind(item.file)
 
         return {
@@ -1738,18 +1790,19 @@ function Composer({
 
       // Files sent without words say what the mobile app says for them; the
       // comments on files beside the chat follow the words.
-      const sentComments = chat ? fileCommentsActions().take(chat) : []
-      const said = withComments(attachmentPrompt(text, files.length > 0), sentComments)
+      const sentComments = chat && !quick ? fileCommentsActions().take(chat) : []
+      const said = withComments(attachmentPrompt(outgoingText, outgoing.length > 0), sentComments)
 
-      const lift = identified
-        ? sendOrigin(document.getElementById('conversation-composer'))
-        : undefined
+      const lift =
+        identified && !quick
+          ? sendOrigin(document.getElementById('conversation-composer'))
+          : undefined
 
       const pending = transcriptActions().appendUserMessage(sessionId, said, attachments)
       lift?.(pending.id)
 
       if (sectionId) {
-        sectionsActions().markTouched(sectionId, text)
+        sectionsActions().markTouched(sectionId, outgoingText)
       }
 
       const clear = () => {
@@ -1764,45 +1817,70 @@ function Composer({
       // The bubble holds the message now, greyed until the bot takes it and
       // with Retry if it does not, so the field clears at once. Older daemons
       // cannot say which send failed and keep the draft until one is taken.
-      if (identified) {
+      if (identified && !quick) {
         setText('')
         draft.take()
         setSending(false)
       }
 
-      // From here the submitted message owns the uploads, including on retry.
-      staged.length = 0
+      // Identified messages own their uploads and retry in the transcript.
+      // Older daemons need the original floating question if submission fails.
+      questionResult = null
 
-      if (
-        !(await submitOrReopen(sessionId, sectionId, said, {
-          current,
-          draft: { comments: sentComments, files, section: sectionId, text },
-          pending,
-          uploads
-        }))
-      ) {
+      if (identified || !quick) {
+        staged.length = 0
+      }
+
+      const sent = await submitOrReopen(sessionId, sectionId, said, {
+        current,
+        draft: {
+          comments: sentComments,
+          files: outgoing,
+          section: quick ? null : sectionId,
+          text: outgoingText
+        },
+        onLegacyFailure: quick
+          ? status => {
+              questionResult = status
+            }
+          : undefined,
+        pending,
+        uploads: uploads.every(id => id !== undefined) ? uploads : undefined
+      })
+
+      if (questionResult !== 'failed') {
+        staged.length = 0
+      }
+
+      if (!sent) {
         // An older daemon keeps the draft in the composer to send again; its
         // comments come back with it.
-        if (!identified && chat) {
+        if (!identified && chat && !quick) {
           fileCommentsActions().restore(chat, sentComments)
         }
 
         return
       }
 
-      if (!identified) {
+      if (!identified && !quick) {
         clear()
       }
     } catch (error) {
       // Nothing was sent, as when a kept file failed to upload. The files stay
       // in the composer, and a turn already running keeps its stream and Stop.
-      if (current()) {
+      if (quick) {
+        questionResult = 'failed'
+      } else if (current()) {
         transcriptActions().requestFailed(
           sessionId,
           error instanceof Error ? error.message : String(error)
         )
       }
     } finally {
+      if (quick) {
+        useUi.getState().updateMiniMessage(quick, questionResult)
+      }
+
       // A later upload failed or the chat closed before we could submit.
       if (staged.length && sameDaemon()) {
         await Promise.all(staged.map(id => attachmentRemove(sessionId, id)))
@@ -1835,6 +1913,23 @@ function Composer({
   }
 
   const voice = useVoice(sectionId ?? sessionId, insert)
+
+  // Enter in the isolated bar already confirmed this message. Consume it
+  // exactly once, after the primary bot's own live session has been verified.
+  useEffect(() => {
+    if (!question || !sessionId || sending || queued || flushing || !question.current()) {
+      return
+    }
+
+    const claimed = useUi.getState().updateMiniMessage(question, 'sending')
+
+    if (claimed) {
+      onScreenshot()
+      void send(false, claimed)
+    }
+    // As for a queued Send, read the current composer when the chat opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [question, sessionId, sending, queued, flushing, onScreenshot])
 
   const speaking = voice.phase !== 'idle'
 
@@ -1932,6 +2027,7 @@ function Composer({
             {chat && comments.length ? <CommentChips chat={chat} comments={comments} /> : null}
             {files.length ? (
               <DraftFiles
+                compactWindows={mini?.section === sectionId}
                 files={files}
                 onOpen={({ file, id, preview, upload }) => {
                   const kind = sentKind(file)
@@ -2136,6 +2232,8 @@ const PAGE = 60
 
 function BotConversation() {
   const params = useParams({ strict: false }) as { bot?: string; section?: string }
+  const mini = useUi(state => state.miniChat)
+  const questions = useUi(state => state.miniMessages)
   const navigate = useNavigate()
   const router = useRouter()
   const location = useSyncExternalStore(router.history.subscribe, () => router.history.location)
@@ -3316,8 +3414,39 @@ function BotConversation() {
     ...(failure && messages.length ? [loadFailureNotice(failure.message, retryOpen)] : []),
     ...(status === 'needs_you' ? [waitingNotice(undefined, () => toEnd('smooth'))] : []),
     ...(toolsNotice ? [toolsNotice] : []),
-    ...(notificationsNotice ? [notificationsNotice] : [])
+    ...(notificationsNotice && !mini ? [notificationsNotice] : [])
   ]
+
+  for (const question of questions) {
+    const unconfirmed = question.status === 'unconfirmed'
+
+    if (
+      (!unconfirmed && question.status !== 'failed') ||
+      question.section !== params.section ||
+      !question.current()
+    ) {
+      continue
+    }
+
+    dockNotices.push({
+      id: question.id,
+      title: unconfirmed
+        ? 'Delivery unconfirmed. Check the chat before sending again.'
+        : question.image
+          ? 'Couldn’t send the screenshot'
+          : 'Couldn’t send the question',
+      detail: question.text,
+      tone: 'warning',
+      actions: [
+        {
+          label: 'Try again',
+          primary: true,
+          onSelect: () => useUi.getState().updateMiniMessage(question, 'queued')
+        }
+      ],
+      onDismiss: () => useUi.getState().updateMiniMessage(question, null)
+    })
+  }
 
   const dock = <NoticeDock notices={dockNotices} />
 

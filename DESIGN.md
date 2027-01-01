@@ -281,6 +281,27 @@ the same on both apps.
   heart rate, including synced Watch data, in a bot's own chat.
 - Device availability and routing never change a conversation's prompt.
   Resolve and check a bot's device permissions on every call.
+- **Floating primary bot** is on by default in the desktop app. Settings,
+  Appearance turns it on or off on this computer. While another app is in
+  front, show only the primary bot’s movable face. Dragging moves the face.
+  Clicking it starts selection with a crosshair and highlights the window
+  under the pointer. Click a window or drag an area to attach one screenshot
+  in a single-line message bar. The bar takes focus with a removable
+  thumbnail. Escape cancels either step. Only Enter or Send with text opens
+  the mini chat and sends the question with the remaining selection. Keep
+  other drafts separate, including files already uploaded for a later send.
+  If delivery is unconfirmed, keep the screenshot out of later messages
+  even after the user leaves and reopens the chat.
+  Preserve interrupted room text and draft files across a reconnect to the
+  same daemon. Keep the current chat’s file editors mounted as the window
+  resizes, including unsaved edits. Never substitute the display or a
+  different window.
+  Expand opens the full chat. If an upload fails or the user leaves during
+  upload, keep the question and screenshot available to retry or dismiss
+  in the original chat. Do the same if an older daemon rejects the question.
+  Keep failed questions in memory across temporary disconnects. Offer retry
+  only when the same daemon and primary bot are back. Returning to the chat
+  never retries a failed send. Close returns to the face.
 - **Window screenshots on this Mac** lets you set a global shortcut in
   Settings, Devices. Capture the active window before bringing Hexbot
   forward. Focus the open bot draft, keeping its words and files, or

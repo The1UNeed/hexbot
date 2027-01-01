@@ -285,11 +285,13 @@ function uploadLine(upload: DraftUpload) {
  * preview, and one that failed tries again when clicked.
  */
 export function DraftFiles({
+  compactWindows,
   files,
   onOpen,
   onRemove,
   onRetry
 }: {
+  compactWindows?: boolean
   files: DraftAttachment[]
   onOpen: (item: DraftAttachment) => void
   onRemove: (id: string) => void
@@ -331,6 +333,41 @@ export function DraftFiles({
 
         if (item.preview) {
           const source = file instanceof Screenshot ? file.source : undefined
+
+          if (compactWindows && source && action) {
+            return (
+              <div
+                className="hex-glass hex-glass-field flex h-10 max-w-full items-center gap-1 rounded-full pr-1.5 pl-2"
+                key={item.id}
+              >
+                <button
+                  aria-label={action.label}
+                  className="hex-focus flex min-w-0 items-center gap-2 rounded-full text-[length:var(--text-secondary)]"
+                  onClick={action.run}
+                  title={source.title || source.app}
+                  type="button"
+                >
+                  <img
+                    alt=""
+                    className="size-6 shrink-0 rounded-md object-cover"
+                    src={source.icon || item.preview}
+                  />
+                  <span className="max-w-72 truncate">
+                    <span className="font-medium">{source.app || file.name}</span>
+                    {source.title && <span className="ml-1.5 text-muted">{source.title}</span>}
+                  </span>
+                </button>
+                <button
+                  aria-label={`Remove ${file.name}`}
+                  className="hex-focus grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-foreground/10 hover:text-foreground"
+                  onClick={() => onRemove(item.id)}
+                  type="button"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )
+          }
 
           const picture = (
             <>

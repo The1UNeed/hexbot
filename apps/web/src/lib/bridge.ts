@@ -6,6 +6,7 @@
 
 import type { PairingReply } from '@hermes/shared'
 
+import type { AvatarStyle, FaceMood } from './face-geometry'
 import type { ComputerRequest } from './types'
 
 export interface DaemonProgress {
@@ -74,6 +75,17 @@ export interface CapturedWindow {
   icon?: string
   image: string
 }
+export interface FloatingFace {
+  name: string
+  image: null | string
+  style?: AvatarStyle
+  mood: FaceMood
+  theme: 'dark' | 'light' | 'system'
+}
+export interface FloatingMessage {
+  text: string
+  image?: string
+}
 export interface ScreenResult {
   images: string[]
 }
@@ -85,6 +97,14 @@ export interface ScreenSettings {
   shortcut: string
 }
 export interface HexbotBridge {
+  floatingBot?: {
+    display(face: FloatingFace | null): Promise<void>
+    onOpen(callback: () => void): () => void
+    compose(theme: FloatingFace['theme']): Promise<FloatingMessage | null>
+    showChat(): Promise<void>
+    chat(action: 'close' | 'expand' | 'open'): Promise<void>
+    onExpanded(callback: () => void): () => void
+  }
   pickScreen?(): Promise<ScreenResult | null>
   /** The macOS keyboard shortcut and System Settings guides. */
   screen?: {

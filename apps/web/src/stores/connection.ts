@@ -187,6 +187,30 @@ export function connectionActions(): ConnectionState {
   return useConnection.getState()
 }
 
+/** Keep local drafts across socket replacements only while they belong to
+ * the same daemon. Its installation is unknown during a new handshake. */
+export function onDaemonChange(clear: () => void) {
+  let { daemon } = useConnection.getState()
+
+  return useConnection.subscribe((next, previous) => {
+    // Older daemons may provide neither an installation ID nor a replay epoch.
+    const unidentified = !next.daemon && !next.epoch && !daemon?.install_id
+
+    if (
+      next.target !== previous.target ||
+      next.epoch !== previous.epoch ||
+      next.status === 'unauthorized' ||
+      next.status === 'idle' ||
+      unidentified ||
+      (next.daemon && daemon && next.daemon.install_id !== daemon.install_id)
+    ) {
+      clear()
+    }
+
+    daemon = next.daemon ?? daemon
+  })
+}
+
 /** Guards personal-data RPCs against a stopped, revoked or replaced connection. */
 let readGeneration = 0
 

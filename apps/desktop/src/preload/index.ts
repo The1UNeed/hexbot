@@ -2,7 +2,8 @@ import type { PairingReply } from '@hermes/shared'
 import { contextBridge, ipcRenderer } from 'electron'
 
 const panel = process.argv.includes('--hexbot-screen-panel')
-const metadata = panel ? null : ipcRenderer.sendSync('hexbot:metadata') as {
+const badge = process.argv.includes('--hexbot-floating-bot')
+const metadata = panel || badge ? null : ipcRenderer.sendSync('hexbot:metadata') as {
   e2eTarget?: string
   hostname: string
   platform: NodeJS.Platform
@@ -42,6 +43,14 @@ function validUpdateState(value: unknown): boolean {
 }
 const hexbot = Object.freeze({
   ...metadata,
+  floatingBot: Object.freeze({
+    display: (data: unknown) => ipcRenderer.invoke('hexbot:floating:display', data),
+    onOpen: (callback: () => void) => listen('hexbot:floating:open', callback),
+    compose: (theme: string) => ipcRenderer.invoke('hexbot:screen:compose', theme),
+    showChat: () => ipcRenderer.invoke('hexbot:screen:show'),
+    chat: (action: string) => ipcRenderer.invoke('hexbot:floating:chat', action),
+    onExpanded: (callback: () => void) => listen('hexbot:floating:expanded', callback)
+  }),
   pickScreen: () => ipcRenderer.invoke('hexbot:screen:pick'),
   ...(metadata?.platform === 'darwin' && {
     screen: Object.freeze({
@@ -162,7 +171,16 @@ const hexbot = Object.freeze({
       if (typeof value === 'boolean') callback(value)
     })
 })
-if (panel) {
+if (badge) {
+  contextBridge.exposeInMainWorld('hexbotBadge', {
+    mount: (callback: (data: unknown) => void) => {
+      const off = listen('hexbot:floating:face', callback)
+      ipcRenderer.send('hexbot:floating:action', 'ready')
+      return off
+    },
+    action: (kind: string) => ipcRenderer.send('hexbot:floating:action', kind)
+  })
+} else if (panel) {
   contextBridge.exposeInMainWorld('hexbotPanel', {
     mount: (callback: (data: unknown) => void) => {
       const off = listen('hexbot:panel:data', callback)

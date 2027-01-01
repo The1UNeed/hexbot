@@ -1578,6 +1578,8 @@ export function ApprovalsSettings(): React.JSX.Element {
 export function AppearanceSettings(): React.JSX.Element {
   const theme = useUi(state => state.theme)
   const setTheme = useUi(state => state.setTheme)
+  const floatingBot = useUi(state => state.floatingBot)
+  const setFloatingBot = useUi(state => state.setFloatingBot)
 
   return (
     <>
@@ -1612,6 +1614,19 @@ export function AppearanceSettings(): React.JSX.Element {
           description="System follows the computer's setting."
           title="Theme"
         />
+        {getBridge()?.floatingBot && (
+          <Row
+            control={
+              <Switch
+                aria-label="Floating primary bot"
+                checked={floatingBot}
+                onCheckedChange={setFloatingBot}
+              />
+            }
+            description="Click the floating face to select a window or area. Type a message and press Enter to send it and open the mini chat."
+            title="Floating primary bot"
+          />
+        )}
       </Group>
     </>
   )

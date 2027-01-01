@@ -9,9 +9,17 @@ import { type SoundChoices, soundChoices, type SoundKind } from '@hermes/shared'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import type { FloatingMessage } from '../lib/bridge'
 import type { ComputerQuality } from '../lib/types'
 
 export type ThemePreference = 'dark' | 'light' | 'system'
+
+export interface MiniMessage extends FloatingMessage {
+  id: string
+  section: string
+  current: () => boolean
+  status: 'queued' | 'sending' | 'failed' | 'unconfirmed'
+}
 
 export interface LastSection {
   bot: string
@@ -36,6 +44,19 @@ export type PanelTab = 'computer' | 'details' | 'fingerprint' | 'library'
 export interface UiState {
   /** Experimental: Settings, Plugins opens as a table of every bot against every plugin. */
   accessTable: boolean
+  floatingBot: boolean
+  setFloatingBot: (on: boolean) => void
+  /** The desktop app can temporarily show just this chat. Never restored on launch. */
+  miniChat: { section: string; previousPanel: boolean } | null
+  openMiniChat: (section: string) => void
+  exitMiniChat: () => void
+  /** Unsent questions stay in memory across expansion, separate from the chat draft. */
+  miniMessages: MiniMessage[]
+  addMiniMessage: (message: MiniMessage) => void
+  updateMiniMessage: (
+    message: MiniMessage,
+    status: MiniMessage['status'] | null
+  ) => MiniMessage | undefined
   closeThread: () => void
   /** How the bots' computer's screen streams to this device: each network differs. */
   computerQuality: ComputerQuality
@@ -83,6 +104,9 @@ export const useUi = create<UiState>()(
   persist(
     (set, get) => ({
       accessTable: false,
+      floatingBot: true,
+      miniChat: null,
+      miniMessages: [],
       computerQuality: 'auto',
       lastSection: null,
       openingBot: null,
@@ -108,6 +132,49 @@ export const useUi = create<UiState>()(
 
       setAccessTable(accessTable) {
         set({ accessTable })
+      },
+
+      setFloatingBot(floatingBot) {
+        set({ floatingBot })
+      },
+
+      openMiniChat(section) {
+        set(state => ({
+          miniChat: { section, previousPanel: state.rightPanelOpen },
+          rightPanelOpen: false
+        }))
+      },
+
+      exitMiniChat() {
+        const mini = get().miniChat
+
+        if (mini) {
+          set({ miniChat: null, rightPanelOpen: mini.previousPanel })
+        }
+      },
+
+      addMiniMessage(message) {
+        set(state => ({ miniMessages: [...state.miniMessages, message] }))
+      },
+
+      // Only the holder of the current version can start or finish a send.
+      // A late upload cannot restore a dismissed or cleared question.
+      updateMiniMessage(message, status) {
+        const { miniMessages } = get()
+
+        if (!miniMessages.includes(message)) {
+          return
+        }
+
+        const next = status ? { ...message, status } : undefined
+
+        set({
+          miniMessages: next
+            ? miniMessages.map(item => (item === message ? next : item))
+            : miniMessages.filter(item => item !== message)
+        })
+
+        return next
       },
 
       setComputerQuality(computerQuality) {
@@ -189,8 +256,10 @@ export const useUi = create<UiState>()(
       name: 'hexbot.ui',
       partialize: ({
         accessTable,
+        floatingBot,
         computerQuality,
         lastSection,
+        miniChat,
         panelTab,
         rightPanelOpen,
         sidebarWidth,
@@ -198,10 +267,11 @@ export const useUi = create<UiState>()(
         theme
       }) => ({
         accessTable,
+        floatingBot,
         computerQuality,
         lastSection,
         panelTab,
-        rightPanelOpen,
+        rightPanelOpen: miniChat?.previousPanel ?? rightPanelOpen,
         sidebarWidth,
         notificationSounds,
         theme

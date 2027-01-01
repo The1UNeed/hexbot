@@ -53,6 +53,20 @@ In a bot's chat, choose **+** to attach files. **Skills** and **Plugins** list w
 
 ### Ask about your screen
 
+While you work in another app, your primary bot’s face floats over the desktop. Drag it to move it. The face is on by default. You can hide it in **Settings → Appearance → Floating primary bot**.
+
+1. Click the face. The pointer changes to a crosshair and outlines the window under it.
+2. Click a highlighted window or drag over an area. A single message bar appears with a thumbnail of your selection. Use **×** on the thumbnail to remove it. Press **Esc** to cancel.
+3. Type your question and press **Enter**. Hexbot sends your question with the attached screenshot and opens the mini chat. **Open full chat** expands it. Close the mini chat to return to the face.
+
+The screenshot stays on your computer until you send. The question sends only the screenshot you selected. Files attached to an unfinished message stay with that draft. If you were writing in a different chat or room, return there to continue your draft. Expanding the mini chat keeps unsaved edits in the primary bot’s open files.
+
+If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again. The screenshot stays out of later messages, even if you leave the chat and come back.
+
+After a temporary disconnect, the question and screenshot reappear once Hexbot verifies the same daemon and primary bot. Hexbot keeps them in memory only. Quitting the app, changing daemons, or losing access clears them.
+
+On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
+
 In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.
 
 For a shortcut, open **Settings → Devices → Window screenshots on this Mac**. Allow Screen Recording and record a key combination. Press it while working in another app. Hexbot captures the active window and brings your chat forward with the screenshot beside your existing draft. If you were outside a bot's chat, Hexbot returns to the last one or opens your primary bot's chat. Remove the shortcut with the × beside it.
