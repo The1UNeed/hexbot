@@ -43,6 +43,7 @@ import {
   sessionRecall
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
+import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
 import { droppedFiles } from '../../lib/drop-files'
@@ -109,6 +110,7 @@ import { EmailDraftCard } from './email-draft-card'
 import { FileCard } from './file-card'
 import { type FileTarget, flushOpenFiles, mimeOf, openFile } from './file-tab'
 import { useHistoryScroll } from './history-scroll'
+import { useInterruptedFiles } from './interrupted-draft'
 import { Markdown } from './markdown'
 import { type ImageOpener, markupSource, MediaView } from './media'
 import { MessageMenu, saidBy, Transcript } from './message-menu'
@@ -1556,6 +1558,7 @@ function Composer({
   })
 
   const [attachmentError, setAttachmentError] = useState('')
+  const mini = useUi(state => state.miniChat)
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
@@ -1612,6 +1615,19 @@ function Composer({
   const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
+  useInterruptedFiles(
+    sectionId,
+    () =>
+      files.length && !sending && !queued && !flushing ? files.map(item => item.file) : undefined,
+    add
+  )
+
+  useEffect(() => {
+    if (mini?.missingWindow && mini.section === sectionId) {
+      document.getElementById('conversation-composer')?.focus({ preventScroll: true })
+    }
+  }, [mini, sectionId])
+
   // A screenshot arriving during an earlier Send waits for the next draft.
   useEffect(() => {
     if (chat && outbox) {
@@ -1626,6 +1642,7 @@ function Composer({
 
       if (incoming.some(file => file instanceof Screenshot)) {
         setAttachmentError('')
+        useUi.getState().dismissWindowNotice(chat)
         onScreenshot()
         const field = document.getElementById('conversation-composer')
         // Wait for the + menu to finish returning focus to its trigger.
@@ -1750,6 +1767,7 @@ function Composer({
 
       if (sectionId) {
         sectionsActions().markTouched(sectionId, text)
+        useUi.getState().dismissWindowNotice(sectionId)
       }
 
       const clear = () => {
@@ -1932,6 +1950,7 @@ function Composer({
             {chat && comments.length ? <CommentChips chat={chat} comments={comments} /> : null}
             {files.length ? (
               <DraftFiles
+                compactWindows={mini?.section === sectionId}
                 files={files}
                 onOpen={({ file, id, preview, upload }) => {
                   const kind = sentKind(file)
@@ -2136,6 +2155,7 @@ const PAGE = 60
 
 function BotConversation() {
   const params = useParams({ strict: false }) as { bot?: string; section?: string }
+  const mini = useUi(state => state.miniChat)
   const navigate = useNavigate()
   const router = useRouter()
   const location = useSyncExternalStore(router.history.subscribe, () => router.history.location)
@@ -3316,8 +3336,30 @@ function BotConversation() {
     ...(failure && messages.length ? [loadFailureNotice(failure.message, retryOpen)] : []),
     ...(status === 'needs_you' ? [waitingNotice(undefined, () => toEnd('smooth'))] : []),
     ...(toolsNotice ? [toolsNotice] : []),
-    ...(notificationsNotice ? [notificationsNotice] : [])
+    ...(notificationsNotice && !mini ? [notificationsNotice] : [])
   ]
+
+  if (mini?.missingWindow && mini.section === params.section) {
+    const screen = getBridge()?.screen
+    dockNotices.push({
+      id: 'window-unavailable',
+      title: 'Couldn’t capture the active window',
+      detail: screen
+        ? 'Check Screen Recording access or choose a window from the + menu.'
+        : 'Use the + menu to attach a screenshot.',
+      tone: 'warning',
+      actions: screen
+        ? [
+            {
+              label: 'Check access',
+              primary: true,
+              onSelect: () => void screen.permissions('screen')
+            }
+          ]
+        : undefined,
+      onDismiss: () => useUi.getState().dismissWindowNotice(mini.section)
+    })
+  }
 
   const dock = <NoticeDock notices={dockNotices} />
 

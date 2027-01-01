@@ -574,6 +574,19 @@ html {
   }
 }
 
+/* The mini chat keeps its composer mounted as the window changes size. */
+.hex-shell[data-mini] {
+  grid-template-columns: minmax(0, 1fr);
+  transition: none;
+}
+.hex-shell[data-mini] :is(.hex-shell-roster, .hex-shell-toggle, .hex-shell-scrim, .hex-shell-handle, .hex-shell-track) {
+  display: none;
+}
+.hex-shell[data-mini] .hex-shell-main {
+  margin: 0;
+  border-radius: 0;
+}
+
 /* Leave the drawer and backdrop in place to reverse a gesture mid-slide.
    Visibility changes at the end of the exit, pointer handling at the start. */
 @media (width < 700px) {

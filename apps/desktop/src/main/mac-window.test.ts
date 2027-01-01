@@ -30,3 +30,9 @@ it('the shortcut only takes the foreground app, never the app behind it', () => 
   expect(windowToCapture(windows, hexbot.pid, 'active')).toBe(hexbot)
   expect(windowToCapture(windows, process.pid + 2, 'active')).toBeUndefined()
 })
+
+it('the floating bot needs another app in front and never substitutes the last one', () => {
+  expect(windowToCapture(windows, other.pid, 'external')).toBe(front)
+  expect(windowToCapture(windows, hexbot.pid, 'external')).toBeUndefined()
+  expect(windowToCapture(windows, process.pid + 2, 'external')).toBeUndefined()
+})

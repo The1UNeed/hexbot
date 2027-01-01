@@ -1422,3 +1422,197 @@ it.each(['chat', 'daemon'])('discards a shortcut capture if the %s changes', asy
   expect(screen.queryByTestId('draft-files')).toBeNull()
   expect(calls('prompt.submit')).toHaveLength(0)
 })
+
+function floatingBot() {
+  let trigger!: () => Promise<void>
+  let expand!: () => void
+
+  const floating = {
+    capture: vi.fn().mockResolvedValue(shot),
+    chat: vi.fn(),
+    display: vi.fn(),
+    onExpanded(callback: typeof expand) {
+      expand = callback
+
+      return () => {}
+    },
+    onOpen(callback: typeof trigger) {
+      trigger = callback
+
+      return () => {}
+    },
+    showChat: vi.fn()
+  }
+
+  vi.stubGlobal('hexbot', { floatingBot: floating })
+  useUi.setState({
+    floatingBot: true,
+    lastSection: { bot: 'yak', section: 'other' },
+    miniChat: null
+  })
+  useBots.setState({
+    order: ['yak', 'owl'],
+    byName: {
+      yak: { name: 'yak', display_name: 'Yak' } as Bot,
+      owl: {
+        ...useBots.getState().byName.owl!,
+        primary: true,
+        face: { shape: 'hexagon', color: 'blue' }
+      }
+    }
+  })
+  useConnection.setState({ status: 'connected' })
+
+  return { ...floating, trigger: () => trigger(), expand: () => expand() }
+}
+
+it('opens the primary chat from a room and keeps the screenshot local and removable', async () => {
+  const badge = floatingBot()
+  const view = await mount('/r/garden', true)
+
+  expect(badge.display).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      name: 'Owl',
+      style: { shape: 'hexagon', color: 'blue' }
+    })
+  )
+  expect(badge.capture).not.toHaveBeenCalled()
+  await act(badge.trigger)
+  expect(badge.capture).toHaveBeenCalledBefore(badge.chat)
+  expect(badge.chat).toHaveBeenCalledWith('open')
+  expect(badge.showChat).not.toHaveBeenCalled()
+  expect(view.router.state.location.pathname).toBe('/b/owl/s/canonical')
+  expect(useUi.getState().miniChat?.section).toBe('canonical')
+  expect(await screen.findByText('Train options')).toBeVisible()
+  const field = screen.getByRole('textbox', { name: 'Message' })
+  await waitFor(() => expect(field).toHaveFocus())
+  fireEvent.click(screen.getByRole('button', { name: 'Remove Screenshot.png' }))
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+  act(badge.expand)
+  expect(useUi.getState().miniChat).toBeNull()
+})
+
+it('keeps the primary draft and its attachments when entering and expanding mini chat', async () => {
+  const badge = floatingBot()
+  const view = await mount('/b/owl/s/canonical', true)
+  await stageOwnerFile(view)
+  await act(badge.trigger)
+  expect(await screen.findByText('Train options')).toBeVisible()
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(badge.chat).toHaveBeenLastCalledWith('close')
+  act(badge.expand)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+    'Please read the attached plan'
+  )
+  expect(stagedChip()).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Remove Screenshot.png' })).toBeVisible()
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+})
+
+it('leaves files from another bot’s interrupted draft in that chat alone', async () => {
+  const badge = floatingBot()
+  const yak = section('yak-chat', { bot: 'yak' })
+  call.mockImplementation(async (method, input) => {
+    if (method === 'hexbot.sections.create' && input.bot === 'yak') {
+      return { section: yak }
+    }
+
+    if (method === 'hexbot.sections.open' && input.id === yak.id) {
+      return { section: yak, messages: [] }
+    }
+
+    return reply(method, input)
+  })
+  const view = await mount('/b/yak/s/yak-chat', true)
+  const field = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(field, { target: { value: 'For Yak' } })
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {
+    target: { files: [new File(['plan body'], 'plan.txt', { type: 'text/plain' })] }
+  })
+  await waitFor(() => expect(sendButton()).toBeEnabled())
+  await act(badge.trigger)
+  expect(await screen.findByText('Train options')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Remove plan.txt' })).toBeNull()
+  act(badge.expand)
+  await act(async () => view.router.history.back())
+  expect(await screen.findByRole('button', { name: 'Remove plan.txt' })).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('For Yak')
+  expect(screen.queryByText('Train options')).toBeNull()
+  expect(calls('file.attach').every(([, params]) => params.session_id === yak.id)).toBe(true)
+})
+
+it('previews an attached window locally and sends only its image to the primary bot', async () => {
+  const badge = floatingBot()
+  const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+  useConnection.setState({ daemon })
+  call.mockImplementation(async (method, input) => {
+    if (method === 'hexbot.info') {
+      return daemon
+    }
+
+    return method === 'image.attach_bytes' ? { id: 'window-image' } : reply(method, input)
+  })
+  await mount('/search', true)
+  await act(badge.trigger)
+  fireEvent.click(await screen.findByRole('button', { name: 'Preview Screenshot.png' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Close image' }))
+  expect(calls('image.attach_bytes')).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('image.attach_bytes')).toHaveLength(1)
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+    session_id: 'canonical',
+    attachments: ['window-image']
+  })
+  expect(JSON.stringify(call.mock.calls)).not.toContain(shot.title)
+  act(badge.expand)
+})
+
+it('opens a usable mini chat without substituting another window when capture fails', async () => {
+  const badge = floatingBot()
+  badge.capture.mockRejectedValueOnce(new Error('Window closed'))
+  await mount('/search', true)
+  await act(badge.trigger)
+  expect(await screen.findByText('Couldn’t capture the active window')).toBeVisible()
+  expect(screen.queryByTestId('draft-files')).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
+  expect(badge.chat).toHaveBeenCalledWith('open')
+  act(badge.expand)
+})
+
+it.each(['off', 'lost primary', 'daemon', 'revoked'])(
+  'drops a pending badge click after %s',
+  async change => {
+    const badge = floatingBot()
+    const pending = deferred()
+    badge.capture.mockReturnValueOnce(pending.promise)
+    const view = await mount('/search', true)
+    const finished = badge.trigger()
+    await act(async () => {
+      if (change === 'off') {
+        useUi.getState().setFloatingBot(false)
+      } else if (change === 'lost primary') {
+        useBots.setState({ byName: { yak: useBots.getState().byName.yak! } })
+      } else if (change === 'revoked') {
+        useConnection.setState({ status: 'unauthorized' })
+      } else {
+        useConnection.setState({ epoch: 'second' })
+      }
+
+      pending.resolve(shot)
+      await finished
+    })
+
+    if (change !== 'daemon') {
+      expect(badge.display).toHaveBeenLastCalledWith(null)
+    }
+
+    expect(view.router.state.location.pathname).toBe('/search')
+    expect(badge.chat).not.toHaveBeenCalled()
+    expect(calls('prompt.submit')).toHaveLength(0)
+  }
+)

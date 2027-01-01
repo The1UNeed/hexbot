@@ -35,6 +35,7 @@ import { ClarifyCard } from './clarify-card'
 import { CommentChips } from './comment-chips'
 import { composerFieldClass, ComposerShell, fitField } from './composer'
 import { useHistoryScroll } from './history-scroll'
+import { useInterruptedRoomText } from './interrupted-draft'
 import { MessageMenu, saidBy, Transcript } from './message-menu'
 import { useNotificationsNotice, useToolsNotice, waitingNotice } from './notices/chat-notices'
 import { NoticeDock } from './notices/notice-dock'
@@ -376,6 +377,7 @@ export function RoomConversation() {
   const transcripts = useTranscripts(state => state.bySession)
   const bots = useBots(state => state.byName)
   const [text, setText] = useState('')
+  useInterruptedRoomText(roomId, () => text || undefined, setText)
   const quotes = useChatComments(roomId)
   const [unsent, setUnsent] = useState<Unsent[]>([])
   const attempts = useRef(new Map<string, number>())

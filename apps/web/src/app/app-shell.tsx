@@ -1,8 +1,9 @@
 import { useParams } from '@tanstack/react-router'
-import { PanelLeft } from 'lucide-react'
+import { Maximize2, PanelLeft, X } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { HexbotMark } from '../components/ui/wordmark'
+import { getBridge } from '../lib/bridge'
 import { cn } from '../lib/cn'
 import { useBots } from '../stores/bots'
 import { useMe } from '../stores/me'
@@ -77,8 +78,10 @@ function Shell({ children }: { children?: ReactNode }) {
   const thread = useUi(state => state.thread)
   const peerRoute = useUi(state => Boolean(state.peerRoute))
   const closeThread = useUi(state => state.closeThread)
-  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT).matches)
+  const [narrow, setNarrow] = useState(() => window.matchMedia(COMPACT).matches)
   const params = useParams({ strict: false }) as { bot?: string; room?: string; section?: string }
+  const mini = useUi(state => Boolean(state.miniChat && state.miniChat.section === params.section))
+  const compact = narrow || mini
   const roomMode = Boolean(params.room)
   // A bot-to-bot thread opens full-view over the main card, tucking the side panel away.
   const showThread = Boolean(thread) && !children
@@ -170,7 +173,7 @@ function Shell({ children }: { children?: ReactNode }) {
     const media = window.matchMedia(COMPACT)
 
     const change = () => {
-      setCompact(media.matches)
+      setNarrow(media.matches)
 
       if (media.matches) {
         togglePanel(false)
@@ -257,6 +260,7 @@ function Shell({ children }: { children?: ReactNode }) {
   return (
     <main
       className="hex-shell relative grid h-dvh overflow-hidden bg-canvas text-foreground [grid-template-columns:var(--hex-app-columns)] max-[700px]:grid-cols-1"
+      data-mini={mini || undefined}
       data-resizing={resizing || undefined}
       style={
         {
@@ -270,6 +274,28 @@ function Shell({ children }: { children?: ReactNode }) {
         } as CSSProperties
       }
     >
+      {mini && (
+        <>
+          <button
+            aria-label="Close mini chat"
+            className="hex-glass hex-glass-press hex-focus hex-no-drag absolute top-2.5 left-3 z-30 grid size-9 place-items-center rounded-full text-foreground/70 hover:text-foreground"
+            onClick={() => void getBridge()?.floatingBot?.chat('close')}
+            title="Close mini chat"
+            type="button"
+          >
+            <X size={16} />
+          </button>
+          <button
+            aria-label="Open full chat"
+            className="hex-glass hex-glass-press hex-focus hex-no-drag absolute top-2.5 right-14 z-30 grid size-9 place-items-center rounded-full text-foreground/70 hover:text-foreground"
+            onClick={() => void getBridge()?.floatingBot?.chat('expand')}
+            title="Open full chat"
+            type="button"
+          >
+            <Maximize2 size={15} />
+          </button>
+        </>
+      )}
       <button
         aria-expanded={mobileRosterOpen}
         aria-label="Show roster"

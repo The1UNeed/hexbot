@@ -36,6 +36,13 @@ export type PanelTab = 'computer' | 'details' | 'fingerprint' | 'library'
 export interface UiState {
   /** Experimental: Settings, Plugins opens as a table of every bot against every plugin. */
   accessTable: boolean
+  floatingBot: boolean
+  setFloatingBot: (on: boolean) => void
+  /** The desktop app can temporarily show just this chat. Never restored on launch. */
+  miniChat: { section: string; missingWindow: boolean; previousPanel: boolean } | null
+  openMiniChat: (section: string, missingWindow: boolean) => void
+  exitMiniChat: () => void
+  dismissWindowNotice: (section: string) => void
   closeThread: () => void
   /** How the bots' computer's screen streams to this device: each network differs. */
   computerQuality: ComputerQuality
@@ -83,6 +90,8 @@ export const useUi = create<UiState>()(
   persist(
     (set, get) => ({
       accessTable: false,
+      floatingBot: true,
+      miniChat: null,
       computerQuality: 'auto',
       lastSection: null,
       openingBot: null,
@@ -108,6 +117,33 @@ export const useUi = create<UiState>()(
 
       setAccessTable(accessTable) {
         set({ accessTable })
+      },
+
+      setFloatingBot(floatingBot) {
+        set({ floatingBot })
+      },
+
+      openMiniChat(section, missingWindow) {
+        set(state => ({
+          miniChat: { section, missingWindow, previousPanel: state.rightPanelOpen },
+          rightPanelOpen: false
+        }))
+      },
+
+      exitMiniChat() {
+        const mini = get().miniChat
+
+        if (mini) {
+          set({ miniChat: null, rightPanelOpen: mini.previousPanel })
+        }
+      },
+
+      dismissWindowNotice(section) {
+        const mini = get().miniChat
+
+        if (mini?.missingWindow && mini.section === section) {
+          set({ miniChat: { ...mini, missingWindow: false } })
+        }
       },
 
       setComputerQuality(computerQuality) {
@@ -189,8 +225,10 @@ export const useUi = create<UiState>()(
       name: 'hexbot.ui',
       partialize: ({
         accessTable,
+        floatingBot,
         computerQuality,
         lastSection,
+        miniChat,
         panelTab,
         rightPanelOpen,
         sidebarWidth,
@@ -198,10 +236,11 @@ export const useUi = create<UiState>()(
         theme
       }) => ({
         accessTable,
+        floatingBot,
         computerQuality,
         lastSection,
         panelTab,
-        rightPanelOpen,
+        rightPanelOpen: miniChat?.previousPanel ?? rightPanelOpen,
         sidebarWidth,
         notificationSounds,
         theme

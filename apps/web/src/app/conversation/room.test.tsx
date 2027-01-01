@@ -16,6 +16,7 @@ import {
 } from '../../stores/transcripts'
 import { useUi } from '../../stores/ui'
 
+import { currentDraft } from './interrupted-draft'
 import { RoomConversation, RoomEventRow, RoomMentionPopover } from './room'
 import { SEND_TIMEOUT_MS } from './unsent'
 
@@ -983,6 +984,24 @@ describe('sending in a room', () => {
 
   const sends = (call: ReturnType<typeof vi.fn>) =>
     call.mock.calls.filter(([method]) => method === 'hexbot.rooms.send').length
+
+  it('restores unsent room text after a visit to the floating primary bot', async () => {
+    vi.stubGlobal('hexbot', { floatingBot: {} })
+
+    try {
+      const { field, view } = await mount(async text => ({ event: stored(1, text) }))
+      fireEvent.change(field, { target: { value: 'Only for the room' } })
+      const keep = currentDraft()
+      view.unmount()
+      keep?.()
+      render(<RoomConversation />)
+      expect(await screen.findByRole('textbox', { name: 'Message room' })).toHaveValue(
+        'Only for the room'
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('clears the field at once and greys the bubble until the room stores it', async () => {
     let store!: () => void

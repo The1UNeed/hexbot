@@ -61,21 +61,24 @@ export async function macWindows(): Promise<{ active: number; windows: MacWindow
   return JSON.parse(stdout)
 }
 
-export function windowToCapture(windows: MacWindow[], active: number, target: 'active' | 'recent') {
+type WindowTarget = 'active' | 'recent' | 'external'
+
+export function windowToCapture(windows: MacWindow[], active: number, target: WindowTarget) {
   // When the + menu is open Hexbot itself is in front. A shortcut, however,
   // must never silently capture a different app if the active one has no window.
   return windows.find(
     w =>
       // Floating notes use NSFloatingWindowLevel (3), as do some system overlays.
       (w.layer === 0 || (w.layer === 3 && w.regular)) &&
-      (target === 'active' ? w.pid === active : w.pid !== process.pid) &&
+      (target === 'recent' || w.pid === active) &&
+      (target === 'active' || w.pid !== process.pid) &&
       w.Width > 40 &&
       w.Height > 40 &&
       w.id > 0
   )
 }
 
-export async function captureMacWindow(target: 'active' | 'recent') {
+export async function captureMacWindow(target: WindowTarget) {
   const { windows, active } = await macWindows()
   const window = windowToCapture(windows, active, target)
   if (!window) throw new Error('No window to capture')

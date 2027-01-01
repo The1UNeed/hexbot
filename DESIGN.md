@@ -278,6 +278,15 @@ the same on both apps.
   heart rate, including synced Watch data, in a bot's own chat.
 - Device availability and routing never change a conversation's prompt.
   Resolve and check a bot's device permissions on every call.
+- **Floating primary bot** is on by default in the desktop app. Settings,
+  Appearance turns it on or off on this computer. While another app is in
+  front, show a movable button with the primary bot's face and name.
+  Clicking it captures the active window once and opens the primary bot's
+  chat in a small window with a removable screenshot in the draft. Dragging
+  only moves the button. Expand keeps the draft. Close returns to the button.
+  When the active window can't be identified or captured, open the chat
+  without a new attachment and say so. Never substitute a different window
+  or the display. Keep the screenshot local until Send.
 - **Window screenshots on this Mac** lets you set a global shortcut in
   Settings, Devices. Capture the active window before bringing Hexbot
   forward. Focus the open bot draft, keeping its words and files, or

@@ -53,6 +53,12 @@ In a bot's chat, choose **+** to attach files. **Skills** and **Plugins** list w
 
 ### Ask about your screen
 
+While you work in another app, the desktop app shows a small button with your primary bot’s face and name. Drag it to move it. To hide it, turn off **Settings → Appearance → Floating primary bot**. It’s on by default.
+
+Click the button to open a mini chat with a screenshot of the active window attached. Click the window’s name to preview the screenshot or **×** beside it to remove it. The screenshot stays on your computer until you press **Send**. **Open full chat** keeps your draft. Close the mini chat to return to the button.
+
+On a Mac, allow Screen Recording for Hexbot. Windows and Linux desktops using X11 can also attach the active window. If Hexbot can’t capture it, including on Wayland, the chat opens without a new screenshot. Use **+** to choose what to attach.
+
 In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.
 
 For a shortcut, open **Settings → Devices → Window screenshots on this Mac**. Allow Screen Recording and record a key combination. Press it while working in another app. Hexbot captures the active window and brings your chat forward with the screenshot beside your existing draft. If you were outside a bot's chat, Hexbot returns to the last one or opens your primary bot's chat. Remove the shortcut with the × beside it.

@@ -112,7 +112,8 @@ export function installScreenTools(
   preload: string,
   devUrl: string | undefined,
   appId: string,
-  daemonState: () => string
+  daemonState: () => string,
+  suspendBadge: () => (() => void) | undefined
 ) {
   let panel: BrowserWindow | null = null
   let shortcut = ''
@@ -320,6 +321,7 @@ export function installScreenTools(
   const capture = async (target: 'active' | 'recent' | 'pick') => {
     if (pending) return null
     pending = true
+    const restoreBadge = suspendBadge()
     try {
       if (mac && !hasAccess()) {
         await permissions('screen')
@@ -361,6 +363,7 @@ export function installScreenTools(
       if (!selection) return null
       return { images: picker.resolve(selection.images) }
     } finally {
+      restoreBadge?.()
       pending = false
     }
   }

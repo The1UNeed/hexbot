@@ -15,6 +15,7 @@ export interface PendingInstall {
   expiresAt: number
 }
 export interface DesktopState {
+  floatingBot?: { x: number; y: number }
   screenShortcuts?: Record<string, string>
   crashReports?: boolean
   height?: number
