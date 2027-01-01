@@ -287,6 +287,8 @@ the same on both apps.
   thumbnail. Escape cancels either step. Only Enter or Send with text opens
   the mini chat and sends the question with the remaining selection. Keep
   other drafts separate, including files already uploaded for a later send.
+  If delivery is unconfirmed, keep the screenshot out of later messages
+  even after the user leaves and reopens the chat.
   Preserve interrupted room text and draft files across a reconnect to the
   same daemon. Keep the current chat’s file editors mounted as the window
   resizes, including unsaved edits. Never substitute the display or a

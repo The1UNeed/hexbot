@@ -43,6 +43,7 @@ import {
   sessionRecall
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
+import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
 import { droppedFiles } from '../../lib/drop-files'
@@ -1252,18 +1253,21 @@ async function submitOrReopen(
   retry: {
     current: () => boolean
     draft?: SentDraft
-    /** An older daemon can select staged files even without input IDs. */
-    selectUploads?: boolean
     onLegacyFailure?: (status: 'failed' | 'unconfirmed') => void
     pending: TranscriptMessage
-    uploads: string[]
+    /** Undefined only when an older daemon did not return upload IDs. */
+    uploads: string[] | undefined
     resend?: boolean
   }
 ): Promise<boolean> {
-  const { current, draft, uploads } = retry
+  const { current, draft, uploads = [] } = retry
   const files = draft?.files ?? []
   let pending = retry.pending
   const identified = useConnection.getState().daemon?.transcript_identity === true
+  // An unconfirmed floating screenshot can stay staged even after leaving
+  // and reopening a chat. Select only this message's uploads on desktop,
+  // including an empty list for text-only messages.
+  const selectUploads = identified || (getBridge()?.floatingBot && retry.uploads !== undefined)
   // A message sent while the bot works cuts its reply off and goes next. A
   // resend may already be the turn it works on, so it never stops one.
   const interrupt = !retry.resend
@@ -1308,7 +1312,7 @@ async function submitOrReopen(
   try {
     await promptSubmit(sessionId, text, {
       ...(identified && { input_id: pending.inputId, interrupt }),
-      ...((identified || retry.selectUploads) && { attachments: uploads })
+      ...(selectUploads && { attachments: uploads })
     })
 
     accepted()
@@ -1623,9 +1627,6 @@ function Composer({
   const [queued, setQueued] = useState(false)
   // The newest send owns `sending`: an earlier one ending never unlocks it.
   const sends = useRef(0)
-  // A refused floating upload can remain staged on an older daemon. Name
-  // the draft's own files when it follows a screenshot in that session.
-  const floatingUploadSession = useRef<null | string>(null)
   const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
@@ -1733,7 +1734,6 @@ function Composer({
       const outgoing: DraftAttachment[] = quick ? [] : files
 
       if (quick?.image) {
-        floatingUploadSession.current = sessionId
         outgoing.push({
           file: new Screenshot(quick.image),
           id: newInputId(),
@@ -1768,9 +1768,7 @@ function Composer({
         answers.push(uploaded)
       }
 
-      const uploads = answers.map((answer, index) =>
-        typeof answer.id === 'string' ? answer.id : outgoing[index]!.id
-      )
+      const uploads = answers.map(answer => (typeof answer.id === 'string' ? answer.id : undefined))
 
       const attachments: Attachment[] = outgoing.map((item, index) => {
         const kind = sentKind(item.file)
@@ -1829,12 +1827,6 @@ function Composer({
       // Older daemons need the original floating question if submission fails.
       questionResult = null
 
-      // Even a text-only floating question must select an empty list. Only
-      // real upload IDs can go on the wire, never the local preview IDs.
-      const selectUploads =
-        (quick !== undefined || floatingUploadSession.current === sessionId) &&
-        answers.every(answer => typeof answer.id === 'string')
-
       if (identified || !quick) {
         staged.length = 0
       }
@@ -1847,14 +1839,13 @@ function Composer({
           section: quick ? null : sectionId,
           text: outgoingText
         },
-        selectUploads,
         onLegacyFailure: quick
           ? status => {
               questionResult = status
             }
           : undefined,
         pending,
-        uploads
+        uploads: uploads.every(id => id !== undefined) ? uploads : undefined
       })
 
       if (questionResult !== 'failed') {

@@ -61,7 +61,7 @@ While you work in another app, your primary bot’s face floats over the desktop
 
 The screenshot stays on your computer until you send. The question sends only the screenshot you selected. Files attached to an unfinished message stay with that draft. If you were writing in a different chat or room, return there to continue your draft. Expanding the mini chat keeps unsaved edits in the primary bot’s open files.
 
-If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again.
+If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again. The screenshot stays out of later messages, even if you leave the chat and come back.
 
 After a temporary disconnect, the question and screenshot reappear once Hexbot verifies the same daemon and primary bot. Hexbot keeps them in memory only. Quitting the app, changing daemons, or losing access clears them.
 

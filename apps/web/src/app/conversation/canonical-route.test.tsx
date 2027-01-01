@@ -1493,6 +1493,8 @@ it('waits for Enter in the bar before opening the primary chat or uploading a sc
     session_id: 'canonical',
     text: 'Which train?'
   })
+  // This daemon returned no upload ID. Never send the local preview ID.
+  expect(calls('prompt.submit')[0]?.[1].attachments).toBeUndefined()
   expect(calls('image.attach_bytes')).toHaveLength(1)
   expect(useUi.getState().miniMessages).toHaveLength(0)
   act(badge.expand)
@@ -1794,6 +1796,48 @@ it.each(['accepted', 'rejected', 'unconfirmed'])(
     expect(calls('attachments.remove').map(([, input]) => input.id)).toEqual(
       outcome === 'rejected' ? ['staged-screenshot'] : []
     )
+  }
+)
+
+it.each([false, true])(
+  'keeps an unconfirmed screenshot out of a later message after navigation (file=%s)',
+  async withFile => {
+    const badge = floatingBot()
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return { id: 'staged-screenshot' }
+      }
+
+      if (method === 'prompt.submit' && calls(method).length === 1) {
+        throw new Error('No response')
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/search', true)
+    await act(badge.trigger)
+    await screen.findByText(/Delivery unconfirmed/)
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    await screen.findByText('Garden room')
+    await act(async () => view.router.history.back())
+    const field = await screen.findByRole('textbox', { name: 'Message' })
+
+    if (withFile) {
+      await stageOwnerFile(view)
+    } else {
+      fireEvent.change(field, { target: { value: 'Unrelated text' } })
+    }
+
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(2))
+    expect(calls('attachments.remove')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('prompt.submit')[1]?.[1]).toEqual({
+      session_id: 'canonical',
+      text: withFile ? 'Please read the attached plan' : 'Unrelated text',
+      attachments: withFile ? ['upload-canonical'] : []
+    })
   }
 )
 
