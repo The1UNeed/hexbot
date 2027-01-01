@@ -59,7 +59,7 @@ While you work in another app, your primary bot’s face floats over the desktop
 2. Click a highlighted window or drag over an area. A single message bar appears with a thumbnail of your selection. Use **×** on the thumbnail to remove it. Press **Esc** to cancel.
 3. Type your question and press **Enter**. Hexbot sends your question with the attached screenshot and opens the mini chat. **Open full chat** expands it. Close the mini chat to return to the face.
 
-The screenshot stays on your computer until you send. A draft you already had in the chat stays separate.
+The screenshot stays on your computer until you send. The question sends only the screenshot you selected. Files attached to an unfinished message stay with that draft. If you were writing in a different chat or room, return there to continue your draft. Expanding the mini chat keeps unsaved edits in the primary bot’s open files.
 
 If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again.
 

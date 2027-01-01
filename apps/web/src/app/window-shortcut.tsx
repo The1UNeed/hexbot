@@ -9,7 +9,7 @@ import { getBridge } from '../lib/bridge'
 import { moodForStatus } from '../lib/face'
 import { Screenshot } from '../lib/screen'
 import { useBots } from '../stores/bots'
-import { connectionRead, useConnection } from '../stores/connection'
+import { connectionRead, onDaemonChange, useConnection } from '../stores/connection'
 import { fileCommentsActions } from '../stores/file-comments'
 import { knownChat, sectionsActions } from '../stores/sections'
 import { useUi } from '../stores/ui'
@@ -51,8 +51,7 @@ export function WindowShortcut() {
     void floating?.display(displayName ? { image, style, name: displayName, mood, theme } : null)
   }, [displayName, floating, image, mood, style, theme])
 
-  // A drop hides the face but keeps the same owner. Remember the last
-  // installation while the replacement socket waits for hexbot.info.
+  // A temporary drop hides the face but keeps the same owner.
   useEffect(() => {
     if (!ownerName) {
       return
@@ -64,26 +63,7 @@ export function WindowShortcut() {
       }
     }
 
-    let { daemon } = useConnection.getState()
-
-    const off = useConnection.subscribe((next, previous) => {
-      // An older daemon may have neither an installation nor a replay epoch
-      // to confirm that the same process is back at this address.
-      const unidentified = !next.daemon && !next.epoch && !daemon?.install_id
-
-      if (
-        next.target !== previous.target ||
-        next.epoch !== previous.epoch ||
-        next.status === 'unauthorized' ||
-        next.status === 'idle' ||
-        unidentified ||
-        (next.daemon && daemon && next.daemon.install_id !== daemon.install_id)
-      ) {
-        clear()
-      }
-
-      daemon = next.daemon ?? daemon
-    })
+    const off = onDaemonChange(clear)
 
     return () => {
       off()

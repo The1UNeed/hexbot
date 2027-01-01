@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 
+import * as api from '../lib/api'
 import { useBots } from '../stores/bots'
 import { useMe } from '../stores/me'
 import { useUi } from '../stores/ui'
 import { fileTab, visualsActions } from '../stores/visuals'
 
 import { AppShell } from './app-shell'
+import { flushOpenFiles } from './conversation/file-tab'
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ bot: 'scout', section: 'daily' })
@@ -216,6 +218,67 @@ describe('AppShell', () => {
     expect(recent).toBeVisible()
     expect(screen.queryByText('Profile')).toBeNull()
     act(() => visualsActions().closeAll())
+  })
+
+  it('keeps a rejected edit mounted through mini chat and the window resizing', async () => {
+    const media = new EventTarget() as EventTarget & { matches: boolean }
+    media.matches = false
+    vi.stubGlobal('matchMedia', () => media)
+
+    const read = vi.spyOn(api, 'filesRead').mockResolvedValue({
+      name: 'pins.conf',
+      path: '/work/pins.conf',
+      mime: 'text/plain',
+      modified: 1,
+      version: 'v1',
+      size: 7,
+      text: 'pin,use'
+    })
+
+    const write = vi.spyOn(api, 'filesWrite').mockRejectedValue(new Error('the file changed'))
+
+    try {
+      render(<AppShell />)
+      act(() => {
+        visualsActions().open(
+          fileTab('pins.conf', { mime: 'text/plain', path: '/work/pins.conf', sessionId: 's' })
+        )
+      })
+      const field = await screen.findByLabelText('pins.conf source')
+      fireEvent.change(field, { target: { value: 'My unsaved edit' } })
+      await act(async () => {
+        expect(await flushOpenFiles()).toBe(false)
+      })
+      expect(await screen.findByRole('alert')).toHaveTextContent('the file changed')
+      act(() => {
+        visualsActions().hide()
+        useUi.getState().openMiniChat('daily')
+      })
+      expect(field).toBeInTheDocument()
+      expect(field.closest('aside')).toHaveClass('hex-shell-panel')
+      act(() => {
+        media.matches = true
+        media.dispatchEvent(new Event('change'))
+        useUi.getState().exitMiniChat()
+      })
+      act(() => {
+        media.matches = false
+        media.dispatchEvent(new Event('change'))
+        visualsActions().show()
+      })
+      expect(field.closest('aside')).toHaveClass('hex-shell-dock')
+      expect(screen.getByLabelText('pins.conf source')).toBe(field)
+      expect(field).toHaveValue('My unsaved edit')
+      expect(screen.getByRole('alert')).toHaveTextContent('the file changed')
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => {
+        useUi.getState().exitMiniChat()
+        visualsActions().closeAll()
+      })
+      read.mockRestore()
+      write.mockRestore()
+    }
   })
 
   it('hides the right panel on direct peer routes and closes the compact roster drawer on row click', () => {

@@ -1252,6 +1252,8 @@ async function submitOrReopen(
   retry: {
     current: () => boolean
     draft?: SentDraft
+    /** An older daemon can select staged files even without input IDs. */
+    selectUploads?: boolean
     onLegacyFailure?: (status: 'failed' | 'unconfirmed') => void
     pending: TranscriptMessage
     uploads: string[]
@@ -1304,11 +1306,10 @@ async function submitOrReopen(
   begin()
 
   try {
-    await promptSubmit(
-      sessionId,
-      text,
-      identified ? { input_id: pending.inputId, attachments: uploads, interrupt } : {}
-    )
+    await promptSubmit(sessionId, text, {
+      ...(identified && { input_id: pending.inputId, interrupt }),
+      ...((identified || retry.selectUploads) && { attachments: uploads })
+    })
 
     accepted()
 
@@ -1622,6 +1623,9 @@ function Composer({
   const [queued, setQueued] = useState(false)
   // The newest send owns `sending`: an earlier one ending never unlocks it.
   const sends = useRef(0)
+  // A refused floating upload can remain staged on an older daemon. Name
+  // the draft's own files when it follows a screenshot in that session.
+  const floatingUploadSession = useRef<null | string>(null)
   const [flushing, setFlushing] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
@@ -1729,6 +1733,7 @@ function Composer({
       const outgoing: DraftAttachment[] = quick ? [] : files
 
       if (quick?.image) {
+        floatingUploadSession.current = sessionId
         outgoing.push({
           file: new Screenshot(quick.image),
           id: newInputId(),
@@ -1750,7 +1755,9 @@ function Composer({
 
         if (typeof uploaded.id === 'string') {
           staged.push(uploaded.id)
-        } else if (identified) {
+        } else if (identified || (quick && files.some(file => file.upload.state !== 'kept'))) {
+          // Without an ID the only fallback is to send every staged file.
+          // Never do that with another draft's uploads in the same session.
           throw new Error('The daemon did not return an attachment ID. Attach the file again.')
         }
 
@@ -1822,6 +1829,12 @@ function Composer({
       // Older daemons need the original floating question if submission fails.
       questionResult = null
 
+      // Even a text-only floating question must select an empty list. Only
+      // real upload IDs can go on the wire, never the local preview IDs.
+      const selectUploads =
+        (quick !== undefined || floatingUploadSession.current === sessionId) &&
+        answers.every(answer => typeof answer.id === 'string')
+
       if (identified || !quick) {
         staged.length = 0
       }
@@ -1834,6 +1847,7 @@ function Composer({
           section: quick ? null : sectionId,
           text: outgoingText
         },
+        selectUploads,
         onLegacyFailure: quick
           ? status => {
               questionResult = status

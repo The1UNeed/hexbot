@@ -370,45 +370,47 @@ function Shell({ children }: { children?: ReactNode }) {
           </div>
         ) : null}
       </section>
-      <div className="hex-shell-track relative flex min-w-0 overflow-hidden max-[700px]:hidden">
-        {(visiblePanel || hasTabs) && !compact ? (
-          <div className="hex-shell-slide flex min-w-full shrink-0" style={{ paddingInline: GUTTER }}>
-            <div
-              aria-label="Resize profile"
-              className={cn(handle, 'absolute inset-y-0 left-[4px] z-10', !showPanel && 'hidden')}
-              onPointerDown={event => resize('right', event.clientX)(event)}
-              role="separator"
-            >
-              <span className={handleLine} />
-            </div>
+      {/* Keep one parent for the editors. In a narrow window the dock's
+          wrappers have no boxes and the same panel floats over the chat. */}
+      <div
+        className={
+          compact ? 'contents' : 'hex-shell-track relative flex min-w-0 overflow-hidden max-[700px]:hidden'
+        }
+      >
+        {visiblePanel || hasTabs ? (
+          <div
+            className={compact ? 'contents' : 'hex-shell-slide flex min-w-full shrink-0'}
+            style={compact ? undefined : { paddingInline: GUTTER }}
+          >
+            {!compact && (
+              <div
+                aria-label="Resize profile"
+                className={cn(handle, 'absolute inset-y-0 left-[4px] z-10', !showPanel && 'hidden')}
+                onPointerDown={event => resize('right', event.clientX)(event)}
+                role="separator"
+              >
+                <span className={handleLine} />
+              </div>
+            )}
             <aside
               aria-hidden={!showPanel || undefined}
               className={cn(
                 card,
-                'hex-shell-dock hex-glass-strong grow',
-                showPanel ? 'opacity-100' : 'opacity-0'
+                'hex-glass-strong',
+                compact
+                  ? 'hex-shell-panel fixed inset-y-2 right-2 z-40 max-[700px]:rounded-[22px]'
+                  : 'hex-shell-dock grow',
+                compact && (showingFiles ? 'w-[min(92vw,600px)]' : 'w-[min(92vw,360px)]'),
+                !compact && (showPanel ? 'opacity-100' : 'opacity-0')
               )}
               inert={!showPanel || undefined}
-              style={{ width }}
+              style={compact ? undefined : { width }}
             >
               {panel}
             </aside>
           </div>
         ) : null}
       </div>
-      {(visiblePanel || hasTabs) && compact ? (
-        <aside
-          aria-hidden={!showPanel || undefined}
-          className={cn(
-            card,
-            'hex-shell-panel hex-glass-strong fixed inset-y-2 right-2 z-40 max-[700px]:inset-y-2 max-[700px]:rounded-[22px]',
-            showingFiles ? 'w-[min(92vw,600px)]' : 'w-[min(92vw,360px)]'
-          )}
-          inert={!showPanel || undefined}
-        >
-          {panel}
-        </aside>
-      ) : null}
     </main>
   )
 }

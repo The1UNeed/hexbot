@@ -286,7 +286,11 @@ the same on both apps.
   in a single-line message bar. The bar takes focus with a removable
   thumbnail. Escape cancels either step. Only Enter or Send with text opens
   the mini chat and sends the question with the remaining selection. Keep
-  other drafts separate. Never substitute the display or a different window.
+  other drafts separate, including files already uploaded for a later send.
+  Preserve interrupted room text and draft files across a reconnect to the
+  same daemon. Keep the current chat’s file editors mounted as the window
+  resizes, including unsaved edits. Never substitute the display or a
+  different window.
   Expand opens the full chat. If an upload fails or the user leaves during
   upload, keep the question and screenshot available to retry or dismiss
   in the original chat. Do the same if an older daemon rejects the question.

@@ -1543,7 +1543,67 @@ it('keeps the primary draft and its attachments when entering and expanding mini
   expect(calls('image.attach_bytes')).toHaveLength(1)
 })
 
-it('leaves files from another bot’s interrupted draft in that chat alone', async () => {
+it.each([true, false])(
+  'isolates a floating question from a staged draft on an older daemon (image=%s)',
+  async image => {
+    const badge = floatingBot()
+    const staged = new Set<string>()
+    const delivered: string[][] = []
+
+    if (!image) {
+      badge.compose.mockResolvedValueOnce({ text: 'Which train?' })
+    }
+
+    call.mockImplementation(async (method, input) => {
+      if (method === 'file.attach' || method === 'image.attach_bytes') {
+        const id = method === 'file.attach' ? 'draft-file' : 'window-only'
+        staged.add(id)
+
+        return { id }
+      }
+
+      if (method === 'prompt.submit') {
+        // Omitting the selection tells the daemon to take every staged upload.
+        const sent = [...staged].filter(id => !input.attachments || input.attachments.includes(id))
+        delivered.push(sent)
+        sent.forEach(id => staged.delete(id))
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await stageOwnerFile(view)
+    await act(badge.trigger)
+    await waitFor(() => expect(delivered).toHaveLength(1))
+    expect(delivered[0]).toEqual(image ? ['window-only'] : [])
+    expect(calls('prompt.submit')[0]?.[1].input_id).toBeUndefined()
+    act(badge.expand)
+    expect(stagedChip()).toBeVisible()
+    await waitFor(() => expect(sendButton()).toBeEnabled())
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(delivered[1]).toEqual(['draft-file']))
+    expect(calls('prompt.submit')[1]?.[1].text).toBe('Please read the attached plan')
+  }
+)
+
+it('keeps a staged draft private when the screenshot has no upload ID', async () => {
+  const badge = floatingBot()
+  const view = await mount('/b/owl/s/canonical', true)
+  await stageOwnerFile(view)
+  await act(badge.trigger)
+  expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+  expect(calls('prompt.submit')).toHaveLength(0)
+  act(badge.expand)
+  expect(stagedChip()).toBeVisible()
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+  expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+    text: 'Please read the attached plan',
+    attachments: ['upload-canonical']
+  })
+})
+
+it('restores another bot’s interrupted draft and files after the same daemon reconnects', async () => {
   const badge = floatingBot()
   const yak = section('yak-chat', { bot: 'yak' })
   call.mockImplementation(async (method, input) => {
@@ -1568,6 +1628,12 @@ it('leaves files from another bot’s interrupted draft in that chat alone', asy
   await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
   expect(screen.queryByRole('button', { name: 'Remove plan.txt' })).toBeNull()
   act(badge.expand)
+  await dropConnection()
+  await act(async () => {
+    setActiveRpc({ call } as never)
+    useConnection.getState().setStatus('connected')
+    useConnection.getState().setDaemon({ one_chat: true } as DaemonInfo)
+  })
   await act(async () => view.router.history.back())
   expect(await screen.findByRole('button', { name: 'Remove plan.txt' })).toBeVisible()
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('For Yak')

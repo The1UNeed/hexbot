@@ -4,9 +4,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { routeEvent } from '../../lib/events'
 import { setActiveRpc } from '../../lib/rpc'
-import type { Bot, Room, RoomEvent, RoomMember } from '../../lib/types'
+import type { Bot, DaemonInfo, Room, RoomEvent, RoomMember } from '../../lib/types'
 import { useBots } from '../../stores/bots'
-import { useConnection } from '../../stores/connection'
+import { invalidateConnectionReads, useConnection } from '../../stores/connection'
 import { useMe } from '../../stores/me'
 import { useRooms } from '../../stores/rooms'
 import {
@@ -985,23 +985,48 @@ describe('sending in a room', () => {
   const sends = (call: ReturnType<typeof vi.fn>) =>
     call.mock.calls.filter(([method]) => method === 'hexbot.rooms.send').length
 
-  it('restores unsent room text after a visit to the floating primary bot', async () => {
-    vi.stubGlobal('hexbot', { floatingBot: {} })
+  it.each(['same', 'different', 'revoked', 'typing'])(
+    'restores interrupted room text only for the same daemon and access (%s)',
+    async change => {
+      vi.stubGlobal('hexbot', { floatingBot: {} })
+      const previous = useConnection.getState()
+      const daemon = { install_id: 'home' } as DaemonInfo
+      useConnection.setState({ daemon, status: 'connected', epoch: 'first' })
 
-    try {
-      const { field, view } = await mount(async text => ({ event: stored(1, text) }))
-      fireEvent.change(field, { target: { value: 'Only for the room' } })
-      const keep = currentDraft()
-      view.unmount()
-      keep?.()
-      render(<RoomConversation />)
-      expect(await screen.findByRole('textbox', { name: 'Message room' })).toHaveValue(
-        'Only for the room'
-      )
-    } finally {
-      vi.unstubAllGlobals()
+      try {
+        const { field, view } = await mount(async text => ({ event: stored(1, text) }))
+        fireEvent.change(field, { target: { value: 'Only for the room' } })
+        const keep = currentDraft()
+        view.unmount()
+        keep?.()
+        invalidateConnectionReads()
+        useConnection.setState({ status: 'reconnecting', daemon: null })
+        render(<RoomConversation />)
+        const restored = await screen.findByRole('textbox', { name: 'Message room' })
+        expect(restored).toHaveValue('')
+
+        if (change === 'revoked') {
+          act(() => useConnection.getState().setStatus('unauthorized'))
+        }
+
+        act(() => useConnection.setState({ status: 'connected' }))
+        expect(restored).toHaveValue('')
+
+        if (change === 'typing') {
+          fireEvent.change(restored, { target: { value: 'More text' } })
+        }
+
+        const install_id = change === 'different' ? 'other' : 'home'
+        act(() => useConnection.getState().setDaemon({ ...daemon, install_id }))
+        expect(restored).toHaveValue(
+          change === 'typing' ? 'Only for the room\n\nMore text' : change === 'same' ? 'Only for the room' : ''
+        )
+      } finally {
+        act(() => useConnection.setState(previous))
+        vi.unstubAllGlobals()
+      }
     }
-  })
+  )
 
   it('clears the field at once and greys the bubble until the room stores it', async () => {
     let store!: () => void
