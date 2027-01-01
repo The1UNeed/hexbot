@@ -547,6 +547,58 @@ html {
   }
 }
 
+/* The dock moves with the edge of the chat. Over a narrow chat the
+   floating panel can slide on its own without moving the chat. */
+.hex-shell-panel[inert] {
+  opacity: 0;
+  translate: calc(100% + 1rem) 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hex-shell:not([data-resizing]) {
+    transition: grid-template-columns var(--hex-motion-panel) var(--hex-ease-out);
+  }
+  .hex-shell-dock {
+    transition: opacity var(--hex-motion-panel) var(--hex-ease-out);
+  }
+  .hex-shell-panel {
+    transition:
+      translate var(--hex-motion-panel) var(--hex-ease-out),
+      opacity var(--hex-motion-panel) var(--hex-ease-out);
+  }
+  @starting-style {
+    .hex-shell-panel {
+      opacity: 0;
+      translate: calc(100% + 1rem) 0;
+    }
+  }
+}
+
+/* Leave the drawer and backdrop in place to reverse a gesture mid-slide.
+   Visibility changes at the end of the exit, pointer handling at the start. */
+@media (width < 700px) {
+  .hex-shell-roster:where([data-open='false']) {
+    visibility: hidden;
+    translate: calc(-100% - 2rem) 0;
+    pointer-events: none;
+    interactivity: inert;
+  }
+  .hex-shell-scrim:disabled {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .hex-shell-roster,
+    .hex-shell-scrim {
+      transition:
+        translate var(--hex-motion-panel) var(--hex-ease-out),
+        opacity var(--hex-motion-panel) var(--hex-ease-out),
+        visibility var(--hex-motion-panel);
+    }
+  }
+}
+
 /*
  * Foldables held half-open, such as iPhone Duo. Book pose: roster on the left
  * half, chat on the right, and panels and windows on the right half. Laptop
@@ -570,6 +622,8 @@ html {
     width: auto;
     visibility: visible;
     translate: none;
+    pointer-events: auto;
+    interactivity: auto;
     box-shadow: none;
   }
   .hex-shell-main {
@@ -603,6 +657,8 @@ html {
     width: auto;
     visibility: visible;
     translate: none;
+    pointer-events: auto;
+    interactivity: auto;
     box-shadow: none;
   }
   .hex-shell-main {
@@ -1105,28 +1161,6 @@ html {
   }
 }
 
-/* The side panel arriving over the chat on a narrow window, and leaving. */
-@keyframes hex-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-@keyframes hex-slide-out {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-
 @keyframes hex-dim {
   from {
     opacity: 1;
@@ -1365,9 +1399,6 @@ html {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hex-panel-reveal {
-    animation: hex-panel-reveal var(--hex-motion-panel) var(--hex-ease-out);
-  }
   .hex-file-open {
     animation: hex-file-open var(--hex-motion-rise) var(--hex-ease-out);
   }
@@ -1411,16 +1442,6 @@ html {
       linear-gradient(var(--hex-surface-2) 0 0) left/0% 100% no-repeat,
       linear-gradient(var(--hex-surface-2) 0 0) right/0% 100% no-repeat;
     animation: hex-seal var(--hex-motion-panel) both;
-  }
-}
-@keyframes hex-panel-reveal {
-  from {
-    clip-path: inset(0 0 0 18% round 22px);
-    opacity: 0.5;
-  }
-  to {
-    clip-path: inset(0 round 22px);
-    opacity: 1;
   }
 }
 @keyframes hex-file-open {
@@ -1556,13 +1577,6 @@ html {
 }
 .hex-unroll[data-open] > * > :last-child {
   transition: opacity var(--hex-motion-panel) var(--hex-motion-fast);
-}
-.hex-slide-in {
-  animation: hex-slide-in var(--hex-motion-panel) var(--hex-ease-out) both;
-}
-.hex-slide-out {
-  animation: hex-slide-out var(--hex-motion-panel) var(--hex-ease-in-out) both;
-  pointer-events: none;
 }
 .hex-dot {
   animation: hex-dot 1.2s ease-in-out infinite;
@@ -1818,16 +1832,19 @@ html {
   .hex-dialog-in,
   .hex-unfold,
   .hex-unroll[data-open],
-  .hex-slide-in,
   .hex-skeleton {
     animation: none;
   }
+  .hex-shell,
+  .hex-shell > *,
+  .hex-shell-dock,
+  .hex-shell-main header,
+  .hex-shell-main .hex-pill-cue,
   .hex-unroll,
   .hex-unroll > * > :last-child {
     transition: none !important;
   }
   .hex-fold,
-  .hex-slide-out,
   .hex-thread-out {
     display: none;
   }

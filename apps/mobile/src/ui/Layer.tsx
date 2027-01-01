@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -42,14 +43,12 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged', value => {
   reduceMotion = value
 })
 
-export const duration = (ms: number) =>
-  (
-    Platform.OS === 'web'
-      ? globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      : reduceMotion
-  )
-    ? 0
-    : ms
+export const prefersReducedMotion = () =>
+  Platform.OS === 'web'
+    ? globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    : reduceMotion
+
+export const duration = (ms: number) => (prefersReducedMotion() ? 0 : ms)
 
 const CoverContext = createContext<((delta: number) => void) | null>(null)
 const CoveredContext = createContext(false)
@@ -117,16 +116,25 @@ export function Layer({ visible, ...props }: LayerProps) {
   const { height } = useWindowDimensions()
   const offset = useRef(new Animated.Value(height)).current
   const shown = useRef(false)
+  // A closing visual loses its title and page as soon as the selection clears.
+  // Keep the last visible card until it has moved off screen.
+  const lastCard = useRef<typeof props | null>(null)
+  useLayoutEffect(() => {
+    if (visible) lastCard.current = props
+    else if (!mounted) lastCard.current = null
+  })
   useCover(visible)
 
   useEffect(() => {
     if (visible) {
       if (shown.current) return
+      if (!mounted) offset.setValue(height)
       setMounted(true)
       const origin = props.titleOrigin
+      const enter = duration(240)
       // A keyboard or assistive press may have no tap coordinates.
       if (
-        duration(320) &&
+        enter &&
         origin &&
         Number.isFinite(origin.x) &&
         Number.isFinite(origin.y) &&
@@ -134,7 +142,7 @@ export function Layer({ visible, ...props }: LayerProps) {
       ) setLanding(origin)
       shown.current = true
       Animated.timing(offset, {
-        duration: duration(320),
+        duration: enter,
         easing: Easing.out(Easing.cubic),
         toValue: 0,
         useNativeDriver: native
@@ -143,8 +151,8 @@ export function Layer({ visible, ...props }: LayerProps) {
       setLanding(undefined)
       shown.current = false
       Animated.timing(offset, {
-        duration: duration(220),
-        easing: Easing.in(Easing.cubic),
+        duration: duration(180),
+        easing: Easing.inOut(Easing.quad),
         toValue: height,
         useNativeDriver: native
       }).start(({ finished }) => {
@@ -152,7 +160,7 @@ export function Layer({ visible, ...props }: LayerProps) {
         if (finished) setMounted(false)
       })
     }
-  }, [height, offset, visible, props.titleOrigin])
+  }, [height, mounted, offset, visible, props.titleOrigin])
 
   if (!mounted) {
     return null
@@ -167,7 +175,12 @@ export function Layer({ visible, ...props }: LayerProps) {
       transparent
       visible
     >
-      <LayerCard {...props} titleOrigin={landing} offset={offset} />
+      <LayerCard
+        {...(visible ? props : lastCard.current ?? props)}
+        titleOrigin={landing}
+        offset={offset}
+        visible={visible}
+      />
     </Modal>
   )
 }
@@ -183,8 +196,9 @@ function LayerCard({
   scroll = true,
   testID,
   title,
-  titleOrigin
-}: Omit<LayerProps, 'visible'> & { offset: Animated.Value }) {
+  titleOrigin,
+  visible
+}: LayerProps & { offset: Animated.Value }) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const { height, width } = useWindowDimensions()
@@ -213,7 +227,12 @@ function LayerCard({
   ).current
 
   return (
-    <View style={styles.fill}>
+    <View
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={visible ? 'auto' : 'none'}
+      style={styles.fill}
+    >
       <Animated.View
         style={[
           StyleSheet.absoluteFill,

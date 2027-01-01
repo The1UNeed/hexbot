@@ -28,7 +28,14 @@ import { cn } from '../../lib/cn'
 import { VISUAL_MAX_HEIGHT } from '../../lib/visual-style'
 import { useConnection } from '../../stores/connection'
 import { useUi } from '../../stores/ui'
-import { isFileTab, isRecentTab, RECENT_TAB, useVisuals, visualsActions } from '../../stores/visuals'
+import {
+  isFileTab,
+  isRecentTab,
+  RECENT_TAB,
+  useVisuals,
+  visualsActions,
+  type VisualsState
+} from '../../stores/visuals'
 import { RecentPage } from '../panel/files/recent-page'
 
 import { openFromCard } from './chat-motion'
@@ -420,9 +427,8 @@ function VisualTab({ shown, visual }: { shown: boolean; visual: Visual }) {
  * tab each, like a browser's, and + for the Recent page, the chat's files to
  * open. Closing the last tab, or the panel, closes them all.
  */
-export function VisualPanel() {
-  const tabs = useVisuals(state => state.tabs)
-  const active = useVisuals(state => state.active)
+export function VisualPanel({ closing }: { closing?: VisualsState }) {
+  const { tabs, active } = useVisuals(state => closing ?? state)
   // Only scroll the tab strip. scrollIntoView can also move a containing chat.
   useLayoutEffect(() => {
     const pill = document.getElementById('visual-tab-' + active)?.parentElement

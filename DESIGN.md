@@ -39,8 +39,10 @@ own comes later; until then, consistency beats novelty.
 - **The faces are the colour.** Each bot's face and colour is its identity.
   Faces and Voice bars can animate while active. Brief transitions can
   show where a sent message or file goes, or how a card becomes its result.
-  Keep the chat anchored. Never animate a copy of a secret field. With
-  Reduce Motion, show the destination immediately.
+  Keep the chat anchored. When a side panel slides in or out, wrap the chat
+  once at its new width. Keep the panel's contents in place until it leaves.
+  Never animate a copy of a secret field. With Reduce Motion, show the
+  destination immediately.
 - **Liquid glass on every surface.** Desktop, browser, iOS and Android.
   Glass is for floating controls: top bars, the composer, menus, popovers,
   the home dock. Content always sits on solid colour. With Reduce

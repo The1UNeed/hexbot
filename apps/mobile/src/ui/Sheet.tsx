@@ -3,7 +3,7 @@ import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } f
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { Button, IconButton } from './Button'
-import { useCover } from './Layer'
+import { prefersReducedMotion, useCover } from './Layer'
 import { Text } from './Text'
 import { HIT, useTheme } from './theme'
 
@@ -46,7 +46,7 @@ export function ModalSheet({ onDismiss, visible, ...props }: ModalSheetProps) {
 
   return (
     <Modal
-      animationType="slide"
+      animationType={prefersReducedMotion() ? 'none' : 'slide'}
       onDismiss={onDismiss}
       onRequestClose={props.onClose}
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : undefined}
