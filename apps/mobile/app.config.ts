@@ -3,6 +3,7 @@ import type { ExpoConfig } from 'expo/config'
 // iOS has one message for every use, and each plugin that names it writes it.
 const MICROPHONE =
   'Hexbot turns what you say into text, and records sound with the videos you take for your bots.'
+const CAMERA = 'Hexbot scans pairing codes and takes photos and videos to send to your bots.'
 
 const config: ExpoConfig = {
   icon: './assets/icon.png',
@@ -50,9 +51,13 @@ const config: ExpoConfig = {
       'expo-image-picker',
       {
         photosPermission: 'Hexbot sends the photos and videos you choose to your bots.',
-        cameraPermission: 'Hexbot takes photos and videos to send to your bots.',
+        cameraPermission: CAMERA,
         microphonePermission: MICROPHONE
       }
+    ],
+    [
+      'expo-camera',
+      { cameraPermission: CAMERA, microphonePermission: MICROPHONE, recordAudioAndroid: false }
     ],
     // Voice: the microphone button beside Send. Adds Android's RECORD_AUDIO.
     ['expo-audio', { microphonePermission: MICROPHONE }],

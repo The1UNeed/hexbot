@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Pairing and LAN
-description: Pair a Hexbot desktop app with a daemon on your local network.
+description: Pair a phone or desktop app with a daemon on your local network.
 ---
 
 A fresh daemon listens only on its own computer. Turn on "Allow other devices" before pairing over your local network.
@@ -45,7 +45,7 @@ Chat links in the app open in your default browser.
 
 ## On iPhone
 
-Hexbot for iPhone is open to everyone on TestFlight. Install it from [the public link](https://testflight.apple.com/join/byKAKWMW), open it, and enter the daemon's address and the code from the daemon computer. The iPhone app is a client: your bots keep running on the daemon computer. See [Mobile app](/docs/mobile/#connect-locally).
+Hexbot for iPhone is open to everyone on TestFlight. Install it from [the public link](https://testflight.apple.com/join/byKAKWMW), tap **Scan QR code**, check the address and tap **Pair**. Choose **Continue locally** or set up [Hex Connect](/docs/mobile/#use-hex-connect). The iPhone app is a client: your bots keep running on the daemon computer. See [Mobile app](/docs/mobile/#connect-locally).
 
 ## On Android
 

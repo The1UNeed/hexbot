@@ -49,6 +49,7 @@ import {
   PluginSources,
   ServiceAccess
 } from './screens/Devices'
+import { HexConnectSetup } from './screens/HexConnectSetup'
 import { SharedFolders } from './screens/ResourceSheet'
 import { Licenses } from './Licenses'
 import { UpdateEverything } from './UpdateEverything'
@@ -1326,9 +1327,6 @@ export function Management({
         detail = await rpc('hexbot.heartbeat.status', { bot: bot?.name })
         data = (detail.recent as RowData[] | undefined) ?? []
         fields = { text: str(detail.text) }
-        break
-      case 'connect':
-        detail = await rpc('hexbot.connect.status')
         break
       case 'updates':
         detail = await rpc('hexbot.update.status')
@@ -5181,42 +5179,7 @@ export function Management({
       break
     }
     case 'connect':
-      content = (
-        <>
-          <Group>
-            <Row
-              title={extra.registered ? 'Connected' : 'Not connected'}
-              subtitle={str(extra.tunnel_hostname || extra.last_error)}
-              testID="connect-state"
-            />
-            {extra.registered
-              ? action(
-                  'Disconnect Hex Connect',
-                  async () => {
-                    await rpc('hexbot.connect.disconnect')
-                    setExtra(await rpc('hexbot.connect.status'))
-                  },
-                  true,
-                  'Remote connections through Hex Connect will close.'
-                )
-              : action('Register this daemon', async () => {
-                  const registration = await rpc('hexbot.connect.register_start')
-                  setExtra(registration)
-                  setNotice(`Code: ${registration.user_code}`)
-                  await Linking.openURL(str(registration.verify_url))
-                })}
-            {extra.device_code
-              ? action('Check registration', async () => {
-                  const result = await rpc('hexbot.connect.register_poll', {
-                    device_code: extra.device_code
-                  })
-                  setNotice(str(result.status))
-                  if (result.status !== 'pending') setExtra(await rpc('hexbot.connect.status'))
-                })
-              : null}
-          </Group>
-        </>
-      )
+      content = requested && active ? <HexConnectSetup key={mobile.active?.id} mobile={mobile} /> : null
       break
     case 'updates':
       content = (

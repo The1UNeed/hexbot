@@ -15,16 +15,19 @@ export function parsePairing(input: string): { origin: string; code: string } | 
   try {
     const url = new URL(input.trim())
     const fragment = new URLSearchParams(url.hash.slice(1))
-    if (url.protocol === 'hexbot:' && url.hostname === 'pair') {
+    if (url.username || url.password) return null
+    const native = url.protocol === 'hexbot:' && url.host === 'pair' && !url.pathname
+    const site = url.origin === 'https://hexbot.app' && /^\/pair\/?$/.test(url.pathname)
+    if (native || site) {
       const host = url.searchParams.get('host') ?? ''
       const port = url.searchParams.get('port') ?? '9119'
-      if (!host || !/^\d+$/.test(port) || +port < 1 || +port > 65535)
+      if (!host || /[\s/?#@\\]/.test(host) || !/^\d+$/.test(port) || +port < 1 || +port > 65535)
         throw new Error('Invalid pairing address.')
-      const code = fragment.get('code') ?? url.searchParams.get('code')
-      if (!code) throw new Error('This pairing link is missing its code.')
+      const code = fragment.get('code') ?? (native ? url.searchParams.get('code') : null)
+      if (!code?.trim()) throw new Error('This pairing link is missing its code.')
       const origin = normalizeOrigin(`http://${host}:${port}`)
-      if (new URL(origin).host !== `${host}:${port}` && +port !== 80)
-        throw new Error('Invalid pairing address.')
+      const expected = host.toLowerCase() + (+port === 80 ? '' : `:${port}`)
+      if (new URL(origin).host !== expected) throw new Error('Invalid pairing address.')
       return { origin, code }
     }
     if ((url.protocol === 'http:' || url.protocol === 'https:') && url.pathname === '/login') {
@@ -35,6 +38,17 @@ export function parsePairing(input: string): { origin: string; code: string } | 
     if (input.trim().startsWith('hexbot://')) throw error
   }
   return null
+}
+/** Scanning never opens a URL. Accept only a Hexbot pairing QR, not a browser login. */
+export function pairingQr(input: string): string | null {
+  try {
+    const link = input.trim()
+    if (!/^(hexbot:\/\/pair\?|https:\/\/hexbot\.app\/pair\/?\?)/i.test(link)) return null
+    const parsed = parsePairing(link)
+    return parsed && /^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$/.test(parsed.code) ? link : null
+  } catch {
+    return null
+  }
 }
 export function parseConnectCallback(input: string, expected: string): string {
   const url = new URL(input)

@@ -88,21 +88,36 @@ is closed unless `apps/mobile/google-services.json` is present.
 
 ## Connect locally
 
-Enable local connections on your daemon. Open Settings, Devices, Pair a device on an
-existing client, or run `hexbot pair` on that computer. Enter its LAN or
-Tailscale address and the one-time code on your phone. A `hexbot://pair` link
-opens the installed app with the address filled in. Check the host shown above
-Pair and tap to confirm. Allow the iPhone's local network permission.
+1. Join the same trusted network as the computer running your bots.
+2. On HexbotOS, use the setup QR code. In Hexbot, open **Settings → Devices →
+   Pair a device**, allow other devices and create a code. On a Headless
+   computer you can run `hexbot pair`.
+3. On your phone, tap **Scan QR code** and allow camera access. Check the
+   address and tap **Pair**. Allow local network access if asked.
+4. Choose **Continue locally** to start using your bots without a Hex Connect
+   account. You can set up remote access later.
 
-Use the computer's reachable address rather than `localhost` on a physical
-phone. Pairing works independently of Hex Connect.
+Each code works once and expires after ten minutes. If you can't use the
+camera, choose **Address and code** or **Pairing link**. Use the computer's
+LAN or Tailscale address. A phone can't reach that computer at `localhost`.
 
 ## Use Hex Connect
 
-Choose Sign in with Hex Connect, sign in in the system browser, then select
-an online registered daemon. The app verifies its pinned identity when supplied
-by Connect and exchanges a device-bound grant directly with that daemon.
-Chat travels to the daemon rather than through Connect.
+After pairing, tap **Set up Hex Connect** or open **Settings → Hex Connect**.
+In the browser, sign in, check that the codes match, approve the daemon and
+return to Hexbot. If the daemon is already registered, choose **Use Hex Connect**.
+Stay on the local network until the app verifies remote access.
+
+The phone keeps one entry for the daemon. It can reconnect through the verified
+tunnel when you're away, even after closing the app. In **Settings → Hex Connect**,
+**Use local network only** removes the remote route from this phone.
+**Disconnect Hex Connect** turns off the daemon's tunnel for every device.
+Revoking the paired phone in Devices ends its access over both routes.
+
+You can also choose **Hex Connect** on the connection screen, sign in through
+the system browser and select an online registered daemon. This creates a separate
+sign-in that you can revoke independently. The app verifies the daemon's pinned
+identity when supplied by Connect and exchanges a device-bound grant with it.
 
 The app saves credentials and its proof key in native secure storage. Tap the
 daemon's name above Bots to switch daemons, add one, or forget one. Revoking

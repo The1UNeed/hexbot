@@ -33,6 +33,10 @@ export class MobileSession {
     reopen: attempt => this.reopen(attempt)
   })
   private routes = new DeviceRoutes()
+  updateRoutes(daemon: SavedDaemon) {
+    this.daemon = daemon
+    this.routes = new DeviceRoutes()
+  }
   private reportRoutes() {
     this.routes.report(params => this.client.request('hexbot.devices.routes', params))
   }
@@ -44,7 +48,7 @@ export class MobileSession {
   private connectedAt = 0
   private stopPush?: () => void
   constructor(
-    readonly daemon: SavedDaemon,
+    public daemon: SavedDaemon,
     private token: string,
     private onState: (state: MobileConnectionState, error?: Error) => void,
     private onReady: () => Promise<void>,

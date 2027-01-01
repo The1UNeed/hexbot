@@ -11,6 +11,7 @@ import {
   loadDaemons,
   loadToken,
   saveDaemon,
+  saveRemote,
   selectDaemon
 } from './storage'
 import { pair } from './transport'
@@ -80,6 +81,7 @@ import type {
   ComputerQuality,
   Computer,
   ComputerStatus,
+  ConnectRoute,
   Reaction,
   ReactionsChanged,
   Section,
@@ -1786,6 +1788,7 @@ export function useMobile() {
       await saveDaemon(next, result.token)
       setSaved(await loadDaemons())
       await activate(next, result.token)
+      return next.id
     },
     [activate]
   )
@@ -1794,7 +1797,7 @@ export function useMobile() {
     setError(null)
     try {
       const parsed = parsePairing(address)
-      await accept(await pair(parsed?.origin ?? normalizeOrigin(address), parsed?.code ?? code))
+      return await accept(await pair(parsed?.origin ?? normalizeOrigin(address), parsed?.code ?? code))
     } catch (e) {
       setError(errorText(e))
       throw e
@@ -2479,6 +2482,21 @@ export function useMobile() {
     change,
     syncChat,
     accept,
+    setRemote: async (remote: ConnectRoute | null) => {
+      const current = session.current
+      if (!current || current.daemon.id !== active?.id)
+        throw new Error('The selected daemon changed.')
+      const next = await saveRemote(current.daemon, remote)
+      if (session.current !== current) return
+      setSaved(list => list.map(d => (d.id === next.id ? next : d)))
+      const origin = current.client.httpOrigin
+      if (!remote && origin?.startsWith('https:') && origin !== next.origin) {
+        await activate(next)
+      } else {
+        current.updateRoutes(next)
+        setActive(next)
+      }
+    },
     activate,
     pairing,
     openSection,

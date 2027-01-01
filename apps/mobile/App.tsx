@@ -55,6 +55,7 @@ import {
   ConnectionScreen,
   DaemonSwitcher,
   FileSheet,
+  HexConnectSetup,
   RecentFilesSheet,
   type HomeScreenProps,
   LibraryScreen,
@@ -368,6 +369,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [switching, setSwitching] = useState<string | null>(null)
   const [demo, setDemo] = useState(false)
+  const [setupId, setSetupId] = useState<string | null>(null)
   const [initialLink, setInitialLink] = useState('')
   const [connectDaemons, setConnectDaemons] = useState<ConnectDaemon[] | null>(null)
   const [connectPending, setConnectPending] = useState(false)
@@ -509,6 +511,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       }
       if (parsed.hostname === 'pair') {
         setDemo(false)
+        setSetupId(null)
         setInitialLink(url)
         setAddDaemon(true)
       }
@@ -716,7 +719,11 @@ function MobileApp({ children }: { children?: ReactNode }) {
     setPanels([])
     setSwitcherOpen(false)
     setBotPage(null)
+    setSetupId(id => (id === mobile.active?.id ? id : null))
   }, [mobile.active?.id])
+  useEffect(() => {
+    if (!addDaemon) setInitialLink('')
+  }, [addDaemon])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     // Cards close themselves on back; this handles the screens under them.
@@ -1175,6 +1182,10 @@ function MobileApp({ children }: { children?: ReactNode }) {
   useEffect(() => {
     if (demo || listsRead) setAppBadge(unreadTotal)
   }, [demo, listsRead, unreadTotal])
+  const currentOrigin = mobile.activeOrigin()
+  const connectOrigin = mobile.active?.kind === 'connect'
+    ? mobile.active.origin
+    : mobile.active?.remote?.origin
   const daemon = useMemo(
     () =>
       demo
@@ -1188,8 +1199,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
         : mobile.active
           ? {
               name: mobile.info?.daemon_name || mobile.active.name,
-              address: new URL(mobile.active.origin).host,
-              via: mobile.active.kind === 'connect' ? ('connect' as const) : ('lan' as const),
+              address: new URL(currentOrigin ?? mobile.active.origin).host,
+              via: currentOrigin === connectOrigin ? ('connect' as const) : ('lan' as const),
               state:
                 mobile.connection === 'revoked'
                   ? ('unauthorized' as const)
@@ -1203,6 +1214,8 @@ function MobileApp({ children }: { children?: ReactNode }) {
           : null,
     [
       demo,
+      connectOrigin,
+      currentOrigin,
       mobile.active,
       mobile.info?.daemon_name,
       mobile.info?.version,
@@ -2706,11 +2719,12 @@ function MobileApp({ children }: { children?: ReactNode }) {
         }
         onPair={input =>
           act(async () => {
-            await mobile.pairing(
+            const id = await mobile.pairing(
               input.mode === 'link' ? input.link : input.address,
               input.mode === 'code' ? input.code : ''
             )
             void captureUsage('daemon_paired', { method: input.mode })
+            setSetupId(id)
             setAddDaemon(false)
           })
         }
@@ -3370,6 +3384,17 @@ function MobileApp({ children }: { children?: ReactNode }) {
           }}
           onForget={id => act(() => mobile.remove(id))}
         />
+        {setupId && setupId === mobile.active?.id && !connection && !demo ? (
+          <Layer
+            visible
+            compact
+            title="Hex Connect"
+            testID="pairing-complete"
+            onClose={() => setSetupId(null)}
+          >
+            <HexConnectSetup mobile={mobile} onDone={() => setSetupId(null)} />
+          </Layer>
+        ) : null}
         <Layer
           visible={connectDaemons !== null}
           onClose={() => setConnectDaemons(null)}
