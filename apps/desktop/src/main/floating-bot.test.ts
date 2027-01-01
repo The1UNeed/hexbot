@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { activeSource } from './active-window'
+import { x11Rect } from './picker-windows'
 import { chatBounds, fitToWorkArea } from './floating-bot'
 
 vi.mock('electron', () => ({}))
@@ -24,21 +24,23 @@ it('opens beside the badge, above it at the bottom, on the same display', () => 
   expect(chatBounds(badge, small)).toEqual(small)
 })
 
-it('encodes only the exact foreground window and never falls back to a screen or a neighbour', () => {
-  const source = (id: string) => ({
-    id,
-    name: 'Trip notes',
-    thumbnail: { isEmpty: () => false, toDataURL: vi.fn(() => id) }
+it('keeps the single-line bar beside the face on a second display', () => {
+  expect(chatBounds({ ...badge, x: -52, y: 690, width: 48 }, area, 544, 80)).toEqual({
+    x: -544,
+    y: 610,
+    width: 544,
+    height: 80
   })
-  const display = source('screen:20:0')
-  const other = source('window:201:0')
-  const front = source('window:20:0')
-  const sources = [display, other, front] as unknown as Electron.DesktopCapturerSource[]
-  expect(activeSource(20, sources)).toMatchObject({ app: 'Trip notes', image: front.id })
-  expect(() => activeSource(2, sources)).toThrow()
-  front.thumbnail.isEmpty = () => true
-  expect(() => activeSource(20, sources)).toThrow()
-  expect(front.thumbnail.toDataURL).toHaveBeenCalledOnce()
-  expect(display.thumbnail.toDataURL).not.toHaveBeenCalled()
-  expect(other.thumbnail.toDataURL).not.toHaveBeenCalled()
+})
+
+it('reads visible X11 window bounds at display scale and excludes minimized windows', () => {
+  const info = `
+    Absolute upper-left X:  -1200
+    Absolute upper-left Y:  30
+    Width: 1000
+    Height: 840
+    Map State: IsViewable`
+  expect(x11Rect(info, 2)).toEqual({ x: -600, y: 15, width: 500, height: 420 })
+  expect(x11Rect(info.replace('IsViewable', 'IsUnMapped'), 2)).toBeUndefined()
+  expect(() => x11Rect('Map State: IsViewable', 2)).toThrow()
 })

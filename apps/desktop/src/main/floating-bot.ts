@@ -1,13 +1,12 @@
 import { once } from 'node:events'
 import { BrowserWindow, screen, type Point, type Rectangle } from 'electron'
-import { captureActiveWindow } from './active-window'
 import { readDesktopState, updateDesktopState } from './desktop-state'
 import { errorMessage, log } from './log'
 import { sendShown } from './notify'
 import { guardWindow, isTrustedSender } from './window-security'
 
 const mac = process.platform === 'darwin'
-const height = 48
+const size = 48
 
 /** Work areas can have negative origins and change when a display goes away. */
 export function fitToWorkArea(rect: Rectangle, area: Rectangle) {
@@ -21,9 +20,7 @@ export function fitToWorkArea(rect: Rectangle, area: Rectangle) {
   }
 }
 
-export function chatBounds(badge: Rectangle, area: Rectangle) {
-  const width = 624
-  const height = 400
+export function chatBounds(badge: Rectangle, area: Rectangle, width = 624, height = 400) {
   return fitToWorkArea(
     {
       width,
@@ -49,6 +46,7 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
   let position: Point | undefined
   let drag: Point | undefined
   let requested = false
+  let selection: AbortController | undefined
   let normal: { bounds: Rectangle; maximized: boolean; fullscreen: boolean } | undefined
   let minimizedBounds: Rectangle | undefined
   const [minWidth = 960, minHeight = 600] = owner.getMinimumSize()
@@ -58,12 +56,12 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
     if (point && Number.isInteger(point.x) && Number.isInteger(point.y)) position = point
   })
 
-  function place(width: number) {
+  function place() {
     const area = position
       ? screen.getDisplayNearestPoint(position).workArea
       : screen.getPrimaryDisplay().workArea
-    const origin = position ?? { x: area.x + area.width - width - 24, y: area.y + 40 }
-    return fitToWorkArea({ ...origin, width, height }, area)
+    const origin = position ?? { x: area.x + area.width - size - 24, y: area.y + 40 }
+    return fitToWorkArea({ ...origin, width: size, height: size }, area)
   }
 
   function refresh() {
@@ -72,9 +70,11 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
     else if (!badge.isVisible()) badge.showInactive()
   }
   const reflow = () => {
-    if (badge) badge.setBounds(place(badge.getBounds().width))
+    if (badge) badge.setBounds(place())
   }
   const remove = () => {
+    selection?.abort()
+    selection = undefined
     face = null
     requested = false
     badge?.destroy()
@@ -85,7 +85,7 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
 
   function create() {
     const win = new BrowserWindow({
-      ...place(220),
+      ...place(),
       show: false,
       frame: false,
       ...(mac && { type: 'panel' }),
@@ -109,12 +109,11 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
     badge = win
     if (mac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     guardWindow(win.webContents, async () => {}, devUrl)
-    win.webContents.ipc.on('hexbot:floating:action', (event, action, value) => {
+    win.webContents.ipc.on('hexbot:floating:action', (event, action) => {
       if (badge !== win || !isTrustedSender(event, win, devUrl)) return
       if (action === 'ready') {
         win.webContents.send('hexbot:floating:face', face)
-      } else if (action === 'width' && Number.isInteger(value) && value > 0 && value <= 240) {
-        win.setBounds(place(value))
+      } else if (action === 'painted') {
         ready = true
         refresh()
       } else if (action === 'down') {
@@ -178,17 +177,16 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
     if (!badge) create()
     else badge.webContents.send('hexbot:floating:face', face)
   })
-  ipc.handle('hexbot:floating:capture', async event => {
-    if (!isTrustedSender(event, owner, devUrl) || !requested) return null
+  // The picker can only start once per face click. Revoking the preference
+  // or losing the primary bot dismisses both selection and the text bar.
+  function takeRequest() {
+    if (!requested || !badge?.isVisible() || owner.isFocused()) return
     requested = false
-    if (!badge?.isVisible() || owner.isFocused()) return null
-    const restore = suspend()
-    try {
-      return await captureActiveWindow()
-    } finally {
-      restore()
-    }
-  })
+    selection?.abort()
+    selection = new AbortController()
+    return { anchor: badge.getBounds(), signal: selection.signal }
+  }
+
   ipc.handle('hexbot:floating:chat', async (event, action) => {
     if (!isTrustedSender(event, owner, devUrl)) throw new Error('Untrusted app frame')
     if (action === 'close' && normal) return owner.close()
@@ -264,5 +262,5 @@ export function installFloatingBot(owner: BrowserWindow, preload: string, devUrl
     screen.off('display-removed', reflow)
     screen.off('display-metrics-changed', reflow)
   })
-  return { compact: () => !!normal, expand, suspend }
+  return { compact: () => !!normal, expand, suspend, takeRequest }
 }

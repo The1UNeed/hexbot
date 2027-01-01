@@ -43,7 +43,6 @@ import {
   sessionRecall
 } from '../../lib/api'
 import { botFace } from '../../lib/avatar-builder'
-import { getBridge } from '../../lib/bridge'
 import { cn } from '../../lib/cn'
 import { insertIntoDraft } from '../../lib/composer-tools'
 import { droppedFiles } from '../../lib/drop-files'
@@ -95,7 +94,7 @@ import {
   useTranscript,
   useTranscripts
 } from '../../stores/transcripts'
-import { useUi } from '../../stores/ui'
+import { type MiniMessage, useUi } from '../../stores/ui'
 import { useVisuals, visualsActions } from '../../stores/visuals'
 import { useWholeChat } from '../panel/use-whole-chat'
 
@@ -1623,7 +1622,7 @@ function Composer({
   )
 
   useEffect(() => {
-    if (mini?.missingWindow && mini.section === sectionId) {
+    if (mini?.section === sectionId) {
       document.getElementById('conversation-composer')?.focus({ preventScroll: true })
     }
   }, [mini, sectionId])
@@ -1642,7 +1641,6 @@ function Composer({
 
       if (incoming.some(file => file instanceof Screenshot)) {
         setAttachmentError('')
-        useUi.getState().dismissWindowNotice(chat)
         onScreenshot()
         const field = document.getElementById('conversation-composer')
         // Wait for the + menu to finish returning focus to its trigger.
@@ -1654,9 +1652,10 @@ function Composer({
   // The send that runs once open files are saved, with what the composer holds then.
   const sendRef = useRef<() => Promise<void>>(async () => {})
 
-  const send = async (flushed = false) => {
-    // A file still on its way, or one that did not get there, holds the message back.
-    if (sending || empty || !ready) {
+  const send = async (flushed = false, quick?: MiniMessage) => {
+    // A floating question has its own text and screenshot. Never include or
+    // clear files, quotes or text from the chat's unfinished draft.
+    if (sending || (quick ? !quick.current() : empty || !ready)) {
       return
     }
 
@@ -1670,7 +1669,7 @@ function Composer({
     // One that cannot save is shown, saying why, and the message waits. A
     // second Send while the files save does nothing; the send itself then
     // takes what the composer holds, typing done while it waited included.
-    if (!flushed) {
+    if (!flushed && !quick) {
       if (flushing) {
         return
       }
@@ -1700,16 +1699,30 @@ function Composer({
       daemon?.one_chat === useConnection.getState().daemon?.one_chat &&
       daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity
 
-    const current = () => sameDaemon() && Boolean(source?.isConnected)
+    const current = () =>
+      sameDaemon() && Boolean(source?.isConnected) && (!quick || quick.current())
+
     const staged: string[] = []
 
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
 
       // Screenshots and files kept for an older daemon only upload on Send.
+      const outgoingText = quick?.text ?? text
+      const outgoing: DraftAttachment[] = quick ? [] : files
+
+      if (quick?.image) {
+        outgoing.push({
+          file: new Screenshot(quick.image),
+          id: newInputId(),
+          preview: quick.image,
+          upload: { state: 'kept' }
+        })
+      }
+
       const answers: AttachResult[] = []
 
-      for (const item of files) {
+      for (const item of outgoing) {
         if (item.upload.state === 'ready') {
           answers.push(item.upload.result)
 
@@ -1732,10 +1745,10 @@ function Composer({
       }
 
       const uploads = answers.map((answer, index) =>
-        typeof answer.id === 'string' ? answer.id : files[index]!.id
+        typeof answer.id === 'string' ? answer.id : outgoing[index]!.id
       )
 
-      const attachments: Attachment[] = files.map((item, index) => {
+      const attachments: Attachment[] = outgoing.map((item, index) => {
         const kind = sentKind(item.file)
 
         return {
@@ -1755,19 +1768,19 @@ function Composer({
 
       // Files sent without words say what the mobile app says for them; the
       // comments on files beside the chat follow the words.
-      const sentComments = chat ? fileCommentsActions().take(chat) : []
-      const said = withComments(attachmentPrompt(text, files.length > 0), sentComments)
+      const sentComments = chat && !quick ? fileCommentsActions().take(chat) : []
+      const said = withComments(attachmentPrompt(outgoingText, outgoing.length > 0), sentComments)
 
-      const lift = identified
-        ? sendOrigin(document.getElementById('conversation-composer'))
-        : undefined
+      const lift =
+        identified && !quick
+          ? sendOrigin(document.getElementById('conversation-composer'))
+          : undefined
 
       const pending = transcriptActions().appendUserMessage(sessionId, said, attachments)
       lift?.(pending.id)
 
       if (sectionId) {
-        sectionsActions().markTouched(sectionId, text)
-        useUi.getState().dismissWindowNotice(sectionId)
+        sectionsActions().markTouched(sectionId, outgoingText)
       }
 
       const clear = () => {
@@ -1782,7 +1795,7 @@ function Composer({
       // The bubble holds the message now, greyed until the bot takes it and
       // with Retry if it does not, so the field clears at once. Older daemons
       // cannot say which send failed and keep the draft until one is taken.
-      if (identified) {
+      if (identified && !quick) {
         setText('')
         draft.take()
         setSending(false)
@@ -1794,27 +1807,34 @@ function Composer({
       if (
         !(await submitOrReopen(sessionId, sectionId, said, {
           current,
-          draft: { comments: sentComments, files, section: sectionId, text },
+          draft: {
+            comments: sentComments,
+            files: outgoing,
+            section: quick ? null : sectionId,
+            text: outgoingText
+          },
           pending,
           uploads
         }))
       ) {
         // An older daemon keeps the draft in the composer to send again; its
         // comments come back with it.
-        if (!identified && chat) {
+        if (!identified && chat && !quick) {
           fileCommentsActions().restore(chat, sentComments)
         }
 
         return
       }
 
-      if (!identified) {
+      if (!identified && !quick) {
         clear()
       }
     } catch (error) {
       // Nothing was sent, as when a kept file failed to upload. The files stay
       // in the composer, and a turn already running keeps its stream and Stop.
-      if (current()) {
+      if (current() && sectionId && quick) {
+        useUi.getState().setMiniMessage(sectionId, { ...quick, failed: true })
+      } else if (current()) {
         transcriptActions().requestFailed(
           sessionId,
           error instanceof Error ? error.message : String(error)
@@ -1853,6 +1873,35 @@ function Composer({
   }
 
   const voice = useVoice(sectionId ?? sessionId, insert)
+
+  // Enter in the isolated bar already confirmed this message. Consume it
+  // exactly once, after the primary bot's own live session has been verified.
+  useEffect(() => {
+    const message = mini?.message
+
+    if (
+      !message ||
+      message.failed ||
+      !sectionId ||
+      mini.section !== sectionId ||
+      !sessionId ||
+      sending ||
+      queued ||
+      flushing ||
+      useUi.getState().miniChat?.message !== message
+    ) {
+      return
+    }
+
+    useUi.getState().setMiniMessage(sectionId)
+
+    if (message.current()) {
+      onScreenshot()
+      void send(false, message)
+    }
+    // As for a queued Send, read the current composer when the chat opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mini, sectionId, sessionId, sending, queued, flushing, onScreenshot])
 
   const speaking = voice.phase !== 'idle'
 
@@ -3339,25 +3388,23 @@ function BotConversation() {
     ...(notificationsNotice && !mini ? [notificationsNotice] : [])
   ]
 
-  if (mini?.missingWindow && mini.section === params.section) {
-    const screen = getBridge()?.screen
+  const question = mini?.message
+
+  if (mini && question?.failed && mini.section === params.section) {
     dockNotices.push({
-      id: 'window-unavailable',
-      title: 'Couldn’t capture the active window',
-      detail: screen
-        ? 'Check Screen Recording access or choose a window from the + menu.'
-        : 'Use the + menu to attach a screenshot.',
+      id: 'screenshot-upload',
+      title: 'Couldn’t send the screenshot',
+      detail: question.text,
       tone: 'warning',
-      actions: screen
-        ? [
-            {
-              label: 'Check access',
-              primary: true,
-              onSelect: () => void screen.permissions('screen')
-            }
-          ]
-        : undefined,
-      onDismiss: () => useUi.getState().dismissWindowNotice(mini.section)
+      actions: [
+        {
+          label: 'Try again',
+          primary: true,
+          onSelect: () =>
+            useUi.getState().setMiniMessage(mini.section, { ...question, failed: false })
+        }
+      ],
+      onDismiss: () => useUi.getState().setMiniMessage(mini.section)
     })
   }
 

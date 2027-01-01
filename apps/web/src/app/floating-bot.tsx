@@ -6,7 +6,7 @@ import { applyTheme } from '../stores/ui'
 
 interface Badge {
   mount(callback: (data: FloatingFace) => void): () => void
-  action(kind: 'down' | 'drop' | 'move' | 'open' | 'width', width?: number): void
+  action(kind: 'down' | 'drop' | 'move' | 'open' | 'painted'): void
 }
 
 declare global {
@@ -18,14 +18,13 @@ declare global {
 /** An isolated, non-activating window. Only a click asks the app for a capture. */
 export function FloatingBot({ badge }: { badge: Badge }) {
   const [face, setFace] = useState<FloatingFace>()
-  const button = useRef<HTMLButtonElement>(null)
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null)
   useEffect(() => badge.mount(setFace), [badge])
 
   useLayoutEffect(() => {
-    if (face && button.current) {
+    if (face) {
       applyTheme(face.theme)
-      badge.action('width', Math.ceil(button.current.getBoundingClientRect().width) + 16)
+      badge.action('painted')
     }
   }, [badge, face])
 
@@ -33,13 +32,13 @@ export function FloatingBot({ badge }: { badge: Badge }) {
     return null
   }
 
-  const label = `Chat with ${face.name} and attach the active window`
+  const label = `Select a window or area to ask ${face.name}`
 
   return (
     <div className="grid h-[48px] place-items-center">
       <button
         aria-label={label}
-        className="hex-glass-strong hex-glass-press hex-focus flex h-[32px] w-max max-w-[210px] cursor-grab touch-none items-center gap-1.5 rounded-full bg-background pr-3 pl-1 text-[13px] font-semibold text-foreground select-none active:cursor-grabbing"
+        className="hex-focus grid size-10 cursor-pointer touch-none place-items-center rounded-full select-none active:cursor-grabbing motion-safe:transition-transform motion-safe:hover:scale-110 motion-safe:active:scale-95"
         onClick={() => {
           if (!drag.current?.moved) {
             badge.action('open')
@@ -73,19 +72,16 @@ export function FloatingBot({ badge }: { badge: Badge }) {
             badge.action('drop')
           }
         }}
-        ref={button}
-        title={label}
         type="button"
       >
         <Avatar
-          className="pointer-events-none"
+          className="pointer-events-none drop-shadow-md"
           image={face.image}
           mood={face.mood}
           name={face.name}
-          size="sm"
+          size="lg"
           style={face.style}
         />
-        <span className="truncate">{face.name}</span>
       </button>
     </div>
   )

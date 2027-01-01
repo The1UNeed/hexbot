@@ -16,7 +16,7 @@ import { visualsActions } from '../stores/visuals'
 
 import { currentDraft } from './conversation/interrupted-draft'
 
-/** Capture before raising the app. Both shortcuts only add to a draft. */
+/** The keyboard shortcut adds to a draft. The face waits for the picker and Enter. */
 export function WindowShortcut() {
   const navigate = useNavigate()
   const router = useRouter()
@@ -121,11 +121,10 @@ export function WindowShortcut() {
       const current = () => valid() && router.history.location === location
 
       try {
-        const shot = badge
-          ? await floating?.capture().catch(() => null)
-          : await screen?.captureWindow('active')
+        const message = badge ? await floating?.compose(theme) : null
+        const shot = badge ? null : await screen?.captureWindow('active')
 
-        if ((!shot && !badge) || !current()) {
+        if (!(badge ? message?.text.trim() : shot) || !current()) {
           return
         }
 
@@ -170,21 +169,25 @@ export function WindowShortcut() {
           return
         }
 
-        if (badge) {
+        if (message && floating) {
           keepDraft?.()
           visualsActions().hide()
-          useUi.getState().openMiniChat(chat, !shot)
-          await floating?.chat('open')
-        }
+          useUi.getState().openMiniChat(chat)
+          await floating.chat('open')
 
-        if (shot && valid() && router.state.matches.at(-1)?.params.section === chat) {
+          const inChat = () => valid() && router.state.matches.at(-1)?.params.section === chat
+
+          if (inChat()) {
+            useUi.getState().setMiniMessage(chat, { ...message, current: inChat })
+          }
+        } else if (shot) {
           fileCommentsActions().attach(chat, new Screenshot(shot))
         }
       } catch {
         if (valid()) {
           if (badge) {
             useUi.getState().exitMiniChat()
-            setError('Could not open your primary bot’s chat. Try again.')
+            setError('Could not open the screen picker or your primary bot’s chat. Try again.')
             await floating?.showChat()
           } else if (current()) {
             setError(
@@ -214,7 +217,7 @@ export function WindowShortcut() {
       unsubscribe?.()
       off?.()
     }
-  }, [bot, floating, navigate, primaryName, router, section])
+  }, [bot, floating, navigate, primaryName, router, section, theme])
 
   return error ? (
     <Dialog

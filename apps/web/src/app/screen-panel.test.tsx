@@ -138,3 +138,103 @@ it('highlights the initial window at display scale and sends its ID, never the p
     expect.objectContaining({ images: [42, 'display.png'] })
   )
 })
+
+function quickPicker() {
+  const action = vi.fn()
+
+  const { container } = render(
+    <ScreenPanel
+      panel={{
+        action,
+        mount: receive => {
+          receive({
+            kind: 'capture',
+            quick: true,
+            mac: false,
+            image: 'display.png',
+            windows: [
+              { x: 10, y: 10, width: 100, height: 80, name: 'Front', id: 9, image: 'front.png' },
+              { x: 30, y: 40, width: 200, height: 80, name: 'Back', id: 2, image: 'back.png' }
+            ]
+          })
+
+          return () => {}
+        }
+      }}
+    />
+  )
+
+  const display = screen.getByRole('presentation')
+  fireEvent.load(display)
+  const layer = container.querySelector('.cursor-crosshair')!
+  layer.setPointerCapture = vi.fn()
+
+  const select = (x: number, y: number, width = 0, height = 0) => {
+    fireEvent.pointerDown(layer, { button: 0, clientX: x, clientY: y })
+    fireEvent.pointerUp(layer, { button: 0, clientX: x + width, clientY: y + height })
+  }
+
+  return { layer, action, select, display }
+}
+
+it('highlights the window under the crosshair and goes directly to a single-line question', () => {
+  const { layer, action, select } = quickPicker()
+  expect(screen.queryByText('Attach')).toBeNull()
+  fireEvent.pointerMove(layer, { clientX: 130, clientY: 55 })
+  expect(screen.getByText('Back')).toBeVisible()
+  fireEvent.pointerMove(layer, { clientX: 60, clientY: 55 })
+  expect(screen.getByText('Front')).toBeVisible()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  select(60, 55)
+  expect(screen.getByRole('img', { name: 'Front' })).toHaveAttribute('src', 'front.png')
+  expect(layer).not.toBeInTheDocument()
+  const field = screen.getByRole('textbox', { name: 'Message' })
+  expect(field).toHaveFocus()
+  expect(field.tagName).toBe('INPUT')
+  fireEvent.change(field, { target: { value: '  ' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  fireEvent.change(field, { target: { value: ' Which train? ' } })
+  fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+  expect(action.mock.calls).toEqual([['compose', 9]])
+  fireEvent.keyDown(field, { key: 'Enter' })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(action.mock.calls).toEqual([
+    ['compose', 9],
+    ['finish', { text: 'Which train?', images: [9] }]
+  ])
+})
+
+it('keeps a removed screenshot out of the message and restores keyboard focus', () => {
+  const { action, select } = quickPicker()
+  select(60, 55)
+  const field = screen.getByRole('textbox')
+  fireEvent.change(field, { target: { value: 'Hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Remove screenshot' }))
+  expect(field).toHaveFocus()
+  expect(screen.queryByRole('img')).toBeNull()
+  expect(action).toHaveBeenLastCalledWith('discard')
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(action).toHaveBeenLastCalledWith('finish', { text: 'Hi', images: [] })
+})
+
+it('only submits the selected crop, and clicking empty space never captures a display', () => {
+  const { action, select, display } = quickPicker()
+  select(300, 200)
+  expect(action).not.toHaveBeenCalled()
+  Object.defineProperties(display, {
+    naturalWidth: { value: innerWidth },
+    naturalHeight: { value: innerHeight }
+  })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn()
+  } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('only-crop.png')
+  select(60, 55, 120, 80)
+  const field = screen.getByRole('textbox')
+  fireEvent.change(field, { target: { value: 'Summarize' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(action).toHaveBeenLastCalledWith('finish', {
+    text: 'Summarize',
+    images: ['only-crop.png']
+  })
+})

@@ -16,25 +16,15 @@ import { lockedDaemonPid } from './backend/manager'
 import { canonicalRuntimePath, hexbotExecutable, nativeDir, runtimeDir } from './backend/paths'
 import { changeDesktopState, readDesktopState } from './desktop-state'
 import { requireRuntime } from './edition'
-import { captureMacWindow, macWindows } from './mac-window'
+import { chatBounds, type installFloatingBot } from './floating-bot'
+import { captureMacWindow } from './mac-window'
+import { canListWindows, windowBounds } from './picker-windows'
 import { computerUseApp, computerUseBinary, computerUseBundle, macPermissionNote } from './mac-computer-use'
 import { launchAgentStatus } from './service'
 import { guardWindow, isTrustedSender } from './window-security'
 
-async function windowBounds(bounds: Rectangle) {
-  try {
-    const { windows } = await macWindows()
-    return windows.flatMap(w => {
-      const x = Math.max(w.X - bounds.x, 0)
-      const y = Math.max(w.Y - bounds.y, 0)
-      const width = Math.min(w.X + w.Width - bounds.x, bounds.width) - x
-      const height = Math.min(w.Y + w.Height - bounds.y, bounds.height) - y
-      return width > 0 && height > 0 ? [{ x, y, width, height, id: w.id, name: w.name }] : []
-    })
-  } catch {
-    return [] // Drag selection and the entire screen still work.
-  }
-}
+type QuickPick = { anchor: Rectangle; signal: AbortSignal; theme: unknown }
+type QuickPanel = QuickPick & { retain: (id?: unknown) => void }
 
 // Only send small window previews to the picker. The original native
 // images stay here until Attach, and are discarded on cancel.
@@ -53,9 +43,10 @@ export function prepareWindows(
     const preview = shot.resize(width > height ? { width: 360 } : { height: 360 })
     return {
       ...rect,
+      name: rect.name || item.name || 'Window',
       id,
       image: preview.toDataURL(),
-      title: item.name !== rect.name ? item.name : undefined,
+      title: rect.name && item.name !== rect.name ? item.name : undefined,
       icon: item.appIcon && !item.appIcon.isEmpty()
         ? item.appIcon.resize({ width: 32 }).toDataURL()
         : undefined
@@ -68,7 +59,14 @@ export function prepareWindows(
       if (!shot) throw new Error('Could not capture this window.')
       return shot.toDataURL()
     })
-  return { previews, resolve }
+  // A question can stay open indefinitely. Drop every other window as soon
+  // as the user selects one, and all windows for an area or a removed shot.
+  const retain = (selected?: unknown) => {
+    for (const id of shots.keys()) {
+      if (id !== selected) shots.delete(id)
+    }
+  }
+  return { previews, resolve, retain }
 }
 
 const panes = {
@@ -113,7 +111,7 @@ export function installScreenTools(
   devUrl: string | undefined,
   appId: string,
   daemonState: () => string,
-  suspendBadge: () => (() => void) | undefined
+  floating: () => ReturnType<typeof installFloatingBot> | undefined
 ) {
   let panel: BrowserWindow | null = null
   let shortcut = ''
@@ -190,9 +188,9 @@ export function installScreenTools(
 
   // Only the isolated panel sees the frozen display. Closing it discards
   // everything except the crops the user explicitly submitted.
-  function show(bounds: Rectangle, data: object, file?: string) {
+  function show(bounds: Rectangle, data: object, file?: string, quick?: QuickPanel) {
     const owner = main()
-    if (!owner || owner.isDestroyed()) return null
+    if (!owner || owner.isDestroyed() || quick?.signal.aborted) return null
     close()
     const win = new BrowserWindow({
       ...bounds,
@@ -225,6 +223,7 @@ export function installScreenTools(
     const end = () => {
       if (!win.isDestroyed()) win.destroy()
     }
+    quick?.signal.addEventListener('abort', end)
     owner.webContents.once('did-navigate', end)
     owner.once('closed', end)
     win.webContents.once('render-process-gone', end)
@@ -232,6 +231,7 @@ export function installScreenTools(
       if (input.key === 'Escape' && input.type === 'keyDown') end()
     })
     return new Promise<unknown>((resolve, reject) => {
+      let composing = false
       const action = async (event: Electron.IpcMainEvent, kind: string, value: unknown) => {
         if (!isTrustedSender(event, win, devUrl)) return
         if (kind === 'ready') {
@@ -239,6 +239,15 @@ export function installScreenTools(
           if (win.isDestroyed()) return
           win.webContents.send('hexbot:panel:data', { ...data, icon: image?.toDataURL() })
           win.show()
+        } else if (kind === 'compose' && quick && !composing) {
+          composing = true
+          data = {} // Release the frozen display and the list of previews.
+          quick.retain(value)
+          const area = screen.getDisplayMatching(quick.anchor).workArea
+          win.setBounds(chatBounds(quick.anchor, area, 544, 80))
+          win.focus()
+        } else if (kind === 'discard' && quick && composing) {
+          quick.retain()
         } else if (kind === 'drag' && file && icon) {
           const image = await icon
           if (!win.isDestroyed()) win.webContents.startDrag({ file, icon: image })
@@ -251,7 +260,7 @@ export function installScreenTools(
             'x-apple.systempreferences:com.apple.preference.security?' + panes[value]
           )
         } else if (kind === 'finish') {
-          resolve(value)
+          resolve(quick && !composing ? null : value)
           end()
         }
       }
@@ -263,6 +272,7 @@ export function installScreenTools(
       }
       ipcMain.on('hexbot:panel', listen)
       win.once('closed', () => {
+        quick?.signal.removeEventListener('abort', end)
         ipcMain.off('hexbot:panel', listen)
         owner.webContents.off('did-navigate', end)
         owner.off('closed', end)
@@ -318,10 +328,10 @@ export function installScreenTools(
         throw new Error('Unknown permission')
       return permissions(value)
     })
-  const capture = async (target: 'active' | 'recent' | 'pick') => {
+  const capture = async (target: 'active' | 'recent' | 'pick', quick?: QuickPick) => {
     if (pending) return null
     pending = true
-    const restoreBadge = suspendBadge()
+    const restoreBadge = floating()?.suspend()
     try {
       if (mac && !hasAccess()) {
         await permissions('screen')
@@ -330,18 +340,21 @@ export function installScreenTools(
       close()
       if (target !== 'pick') return await captureMacWindow(target)
       const cursor = screen.getCursorScreenPoint()
-      const display = screen.getDisplayNearestPoint(cursor)
+      const display = quick
+        ? screen.getDisplayMatching(quick.anchor)
+        : screen.getDisplayNearestPoint(cursor)
+      const list = mac || (!!quick && canListWindows)
       const { bounds, scaleFactor } = display
       const [sources, windows] = await Promise.all([
         desktopCapturer.getSources({
-          types: mac ? ['screen', 'window'] : ['screen'],
-          fetchWindowIcons: mac,
+          types: list ? ['screen', 'window'] : ['screen'],
+          fetchWindowIcons: list,
           thumbnailSize: {
             width: Math.round(bounds.width * scaleFactor),
             height: Math.round(bounds.height * scaleFactor)
           }
         }),
-        mac ? windowBounds(bounds) : []
+        list ? windowBounds(bounds, scaleFactor) : []
       ])
       const displays = sources.filter(item => item.id.startsWith('screen:'))
       const source =
@@ -351,23 +364,39 @@ export function installScreenTools(
         throw new Error(
           'Could not capture this display. Check Screen Recording in System Settings.'
         )
-      const picker = prepareWindows(windows, sources)
-      const selection = await show(bounds, {
-        kind: 'capture',
-        image: source.thumbnail.toDataURL(),
-        display: { width: bounds.width, height: bounds.height },
-        cursor: { x: cursor.x - bounds.x, y: cursor.y - bounds.y },
-        windows: picker.previews,
-        mac
-      }) as { images: (number | string)[] } | null
-      if (!selection) return null
-      return { images: picker.resolve(selection.images) }
+      const { previews, resolve, retain } = prepareWindows(windows, sources)
+      const selection = await show(
+        bounds,
+        {
+          kind: 'capture',
+          image: source.thumbnail.toDataURL(),
+          display: { width: bounds.width, height: bounds.height },
+          cursor: { x: cursor.x - bounds.x, y: cursor.y - bounds.y },
+          windows: previews,
+          quick: !!quick,
+          theme: quick?.theme,
+          mac
+        },
+        undefined,
+        quick && { ...quick, retain }
+      ) as { images: (number | string)[]; text?: string } | null
+      if (!selection || quick?.signal.aborted) return null
+      if (quick) {
+        if (!selection.text?.trim() || selection.images.length > 1) return null
+        const [image] = resolve(selection.images)
+        return { text: selection.text.trim(), image }
+      }
+      return { images: resolve(selection.images) }
     } finally {
       restoreBadge?.()
       pending = false
     }
   }
   handle('pick', () => capture('pick'))
+  handle('compose', theme => {
+    const request = floating()?.takeRequest()
+    return request ? capture('pick', { ...request, theme }) : null
+  })
   if (mac) {
     handle('window', value => {
       if (value !== 'recent' && value !== 'active') throw new Error('Unknown window selection')

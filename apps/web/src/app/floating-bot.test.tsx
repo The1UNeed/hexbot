@@ -11,7 +11,7 @@ afterEach(() => {
   useUi.getState().setFloatingBot(true)
 })
 
-it('uses the primary face and display name and a drag never opens the chat', () => {
+it('shows only the primary face and a drag never starts selection', () => {
   let publish!: (face: FloatingFace) => void
   const action = vi.fn()
   const off = vi.fn()
@@ -37,6 +37,7 @@ it('uses the primary face and display name and a drag never opens the chat', () 
 
   act(() => publish(face))
   const button = screen.getByRole('button', { name: /Mika/ })
+  expect(screen.queryByText('Mika')).toBeNull()
   expect(screen.getByRole('img', { name: 'Mika' })).toBeVisible()
   button.setPointerCapture = vi.fn()
   button.hasPointerCapture = () => true
@@ -69,7 +70,7 @@ it('offers the preference only in the desktop app and remembers both settings', 
   expect(saved().floatingBot).toBe(false)
   fireEvent.click(toggle)
   expect(saved().floatingBot).toBe(true)
-  act(() => useUi.getState().openMiniChat('c1', true))
+  act(() => useUi.getState().openMiniChat('c1'))
   expect(saved().miniChat).toBeUndefined()
   expect(saved().rightPanelOpen).toBe(true)
   act(() => useUi.getState().exitMiniChat())

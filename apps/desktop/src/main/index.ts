@@ -670,7 +670,7 @@ else {
       webDevUrl,
       appId,
       () => daemon.status().state,
-      () => floatingBot?.suspend()
+      () => floatingBot
     )
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(

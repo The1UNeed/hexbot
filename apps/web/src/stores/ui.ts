@@ -9,9 +9,15 @@ import { type SoundChoices, soundChoices, type SoundKind } from '@hermes/shared'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import type { FloatingMessage } from '../lib/bridge'
 import type { ComputerQuality } from '../lib/types'
 
 export type ThemePreference = 'dark' | 'light' | 'system'
+
+export interface MiniMessage extends FloatingMessage {
+  current: () => boolean
+  failed?: boolean
+}
 
 export interface LastSection {
   bot: string
@@ -39,10 +45,10 @@ export interface UiState {
   floatingBot: boolean
   setFloatingBot: (on: boolean) => void
   /** The desktop app can temporarily show just this chat. Never restored on launch. */
-  miniChat: { section: string; missingWindow: boolean; previousPanel: boolean } | null
-  openMiniChat: (section: string, missingWindow: boolean) => void
+  miniChat: { section: string; message?: MiniMessage; previousPanel: boolean } | null
+  openMiniChat: (section: string) => void
   exitMiniChat: () => void
-  dismissWindowNotice: (section: string) => void
+  setMiniMessage: (section: string, message?: MiniMessage) => void
   closeThread: () => void
   /** How the bots' computer's screen streams to this device: each network differs. */
   computerQuality: ComputerQuality
@@ -123,9 +129,9 @@ export const useUi = create<UiState>()(
         set({ floatingBot })
       },
 
-      openMiniChat(section, missingWindow) {
+      openMiniChat(section) {
         set(state => ({
-          miniChat: { section, missingWindow, previousPanel: state.rightPanelOpen },
+          miniChat: { section, previousPanel: state.rightPanelOpen },
           rightPanelOpen: false
         }))
       },
@@ -138,11 +144,11 @@ export const useUi = create<UiState>()(
         }
       },
 
-      dismissWindowNotice(section) {
+      setMiniMessage(section, message) {
         const mini = get().miniChat
 
-        if (mini?.missingWindow && mini.section === section) {
-          set({ miniChat: { ...mini, missingWindow: false } })
+        if (mini?.section === section) {
+          set({ miniChat: { ...mini, message } })
         }
       },
 

@@ -46,7 +46,7 @@ const hexbot = Object.freeze({
   floatingBot: Object.freeze({
     display: (data: unknown) => ipcRenderer.invoke('hexbot:floating:display', data),
     onOpen: (callback: () => void) => listen('hexbot:floating:open', callback),
-    capture: () => ipcRenderer.invoke('hexbot:floating:capture'),
+    compose: (theme: string) => ipcRenderer.invoke('hexbot:screen:compose', theme),
     showChat: () => ipcRenderer.invoke('hexbot:screen:show'),
     chat: (action: string) => ipcRenderer.invoke('hexbot:floating:chat', action),
     onExpanded: (callback: () => void) => listen('hexbot:floating:expanded', callback)
@@ -178,7 +178,7 @@ if (badge) {
       ipcRenderer.send('hexbot:floating:action', 'ready')
       return off
     },
-    action: (kind: string, width?: number) => ipcRenderer.send('hexbot:floating:action', kind, width)
+    action: (kind: string) => ipcRenderer.send('hexbot:floating:action', kind)
   })
 } else if (panel) {
   contextBridge.exposeInMainWorld('hexbotPanel', {

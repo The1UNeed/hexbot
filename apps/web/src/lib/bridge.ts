@@ -82,6 +82,10 @@ export interface FloatingFace {
   mood: FaceMood
   theme: 'dark' | 'light' | 'system'
 }
+export interface FloatingMessage {
+  text: string
+  image?: string
+}
 export interface ScreenResult {
   images: string[]
 }
@@ -96,7 +100,7 @@ export interface HexbotBridge {
   floatingBot?: {
     display(face: FloatingFace | null): Promise<void>
     onOpen(callback: () => void): () => void
-    capture(): Promise<CapturedWindow | null>
+    compose(theme: FloatingFace['theme']): Promise<FloatingMessage | null>
     showChat(): Promise<void>
     chat(action: 'close' | 'expand' | 'open'): Promise<void>
     onExpanded(callback: () => void): () => void

@@ -53,11 +53,13 @@ In a bot's chat, choose **+** to attach files. **Skills** and **Plugins** list w
 
 ### Ask about your screen
 
-While you work in another app, the desktop app shows a small button with your primary bot’s face and name. Drag it to move it. To hide it, turn off **Settings → Appearance → Floating primary bot**. It’s on by default.
+While you work in another app, your primary bot’s face floats over the desktop. Drag it to move it. The face is on by default. You can hide it in **Settings → Appearance → Floating primary bot**.
 
-Click the button to open a mini chat with a screenshot of the active window attached. Click the window’s name to preview the screenshot or **×** beside it to remove it. The screenshot stays on your computer until you press **Send**. **Open full chat** keeps your draft. Close the mini chat to return to the button.
+1. Click the face. The pointer changes to a crosshair and outlines the window under it.
+2. Click a highlighted window or drag over an area. A single message bar appears with a thumbnail of your selection. Use **×** on the thumbnail to remove it. Press **Esc** to cancel.
+3. Type your question and press **Enter**. Hexbot sends your question with the attached screenshot and opens the mini chat. **Open full chat** expands it. Close the mini chat to return to the face.
 
-On a Mac, allow Screen Recording for Hexbot. Windows and Linux desktops using X11 can also attach the active window. If Hexbot can’t capture it, including on Wayland, the chat opens without a new screenshot. Use **+** to choose what to attach.
+The screenshot stays on your computer until you send. A draft you already had in the chat stays separate. On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
 
 In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.
 

@@ -1620,7 +1620,7 @@ export function AppearanceSettings(): React.JSX.Element {
                 onCheckedChange={setFloatingBot}
               />
             }
-            description="Show your primary bot over other apps. Click to open a mini chat with a screenshot of the active window when available. You can remove it before sending."
+            description="Click the floating face to select a window or area. Type a message and press Enter to send it and open the mini chat."
             title="Floating primary bot"
           />
         )}
