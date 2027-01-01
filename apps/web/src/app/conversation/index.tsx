@@ -64,7 +64,7 @@ import { openedElsewhere, selectionsSettled } from '../../lib/use-chat-selection
 import { useHeight } from '../../lib/use-height'
 import { phaseLabel } from '../../lib/work-label'
 import { botMissing, useBot, useBots } from '../../stores/bots'
-import { useConnection } from '../../stores/connection'
+import { connectionRead, useConnection } from '../../stores/connection'
 import { connectorsActions } from '../../stores/connectors'
 import { draftsActions } from '../../stores/drafts'
 import { useConversationFeelings, useEmotion } from '../../stores/emotions'
@@ -1702,6 +1702,9 @@ function Composer({
     // Capture the sender: a route or daemon can change before the bot takes it.
     const { target, epoch, daemon } = useConnection.getState()
     const source = picker.current
+    // A retry starts a new attempt. A late upload from a dropped connection
+    // cannot submit the question on the replacement socket.
+    const attempt = connectionRead()
 
     const sameDaemon = () =>
       target === useConnection.getState().target &&
@@ -1711,7 +1714,7 @@ function Composer({
       daemon?.transcript_identity === useConnection.getState().daemon?.transcript_identity
 
     const current = () =>
-      sameDaemon() && Boolean(source?.isConnected) && (!quick || quick.current())
+      sameDaemon() && Boolean(source?.isConnected) && (!quick || (attempt() && quick.current()))
 
     const staged: string[] = []
     // Until the transcript takes over, even leaving during upload must

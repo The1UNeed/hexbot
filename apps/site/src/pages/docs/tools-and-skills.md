@@ -63,6 +63,8 @@ The screenshot stays on your computer until you send. A draft you already had in
 
 If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again.
 
+After a temporary disconnect, the question and screenshot reappear once Hexbot verifies the same daemon and primary bot. Hexbot keeps them in memory only. Quitting the app, changing daemons, or losing access clears them.
+
 On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
 
 In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.

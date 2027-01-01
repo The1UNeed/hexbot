@@ -14,7 +14,7 @@ import type { Bot, DaemonInfo, Section } from '../../lib/types'
 import { useChatSelection } from '../../lib/use-chat-selection'
 import { Route as HomeRoute } from '../../routes/index'
 import { useBots } from '../../stores/bots'
-import { useConnection } from '../../stores/connection'
+import { invalidateConnectionReads, useConnection } from '../../stores/connection'
 import { fileCommentsActions } from '../../stores/file-comments'
 import { useSections } from '../../stores/sections'
 import { useTranscripts } from '../../stores/transcripts'
@@ -1791,6 +1791,120 @@ it.each(['uploaded', 'rejected', 'returned early'])(
     })
     expect(calls('image.attach_bytes')).toHaveLength(2)
     expect(useUi.getState().miniMessages).toHaveLength(0)
+  }
+)
+
+async function dropConnection() {
+  await act(async () => {
+    invalidateConnectionReads()
+    setActiveRpc(null)
+    useConnection.getState().setDaemon(null)
+    useConnection.getState().setStatus('reconnecting')
+  })
+}
+
+it.each(['before', 'during', 'after'])(
+  'keeps a floating question for manual retry when its upload settles %s a temporary disconnect',
+  async timing => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { install_id: 'home', one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    await mount('/search', true)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+
+    if (timing === 'before') {
+      await act(async () => upload.reject(new Error('Upload failed')))
+      expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+    }
+
+    await dropConnection()
+    act(badge.expand)
+    expect(badge.display).toHaveBeenLastCalledWith(null)
+    expect(screen.queryByText('Which train?')).toBeNull()
+
+    if (timing === 'during') {
+      await act(async () => upload.reject(new Error('Disconnected')))
+    }
+
+    // The new socket is connected before the daemon has identified itself.
+    await act(async () => {
+      setActiveRpc({ call } as never)
+      useConnection.getState().setStatus('connected')
+    })
+    expect(screen.queryByText('Which train?')).toBeNull()
+    await act(async () => useConnection.getState().setDaemon({ ...daemon }))
+
+    if (timing === 'after') {
+      // The old connection's upload finishes after the new one is ready.
+      await act(async () => upload.resolve({ id: 'obsolete' }))
+    }
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('prompt.submit')).toHaveLength(0)
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      session_id: 'canonical',
+      text: 'Which train?',
+      attachments: ['retried']
+    })
+    expect(calls('attachments.part').map(([, part]) => part.data)).toEqual(['AQID', 'AQID'])
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+  }
+)
+
+it.each(['target', 'installation', 'revoked', 'primary bot', 'disabled', 'unidentified'])(
+  'discards a failed floating question on access or identity changes while disconnected (%s)',
+  async change => {
+    const badge = floatingBot()
+    const unidentified = change === 'unidentified'
+    const daemon = { install_id: unidentified ? null : 'home', one_chat: true } as DaemonInfo
+    useConnection.setState({ daemon, epoch: unidentified ? null : 'first' })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        throw new Error('Upload failed')
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    await mount('/search', true)
+    await act(badge.trigger)
+    await screen.findByText('Couldn’t send the screenshot')
+    await dropConnection()
+
+    if (unidentified) {
+      expect(useUi.getState().miniMessages).toHaveLength(0)
+
+      return
+    }
+
+    expect(useUi.getState().miniMessages).toHaveLength(1)
+    await act(async () => {
+      if (change === 'target') {
+        useConnection.setState({ target: { kind: 'local', origin: 'http://another' } })
+      } else if (change === 'installation') {
+        useConnection.getState().setDaemon({ ...daemon, install_id: 'other' })
+      } else if (change === 'revoked') {
+        useConnection.getState().setStatus('unauthorized')
+      } else if (change === 'primary bot') {
+        useBots.setState({ byName: { yak: { name: 'yak', primary: true } as Bot } })
+      } else {
+        useUi.getState().setFloatingBot(false)
+      }
+    })
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+    expect(calls('prompt.submit')).toHaveLength(0)
   }
 )
 

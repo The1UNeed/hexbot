@@ -27,21 +27,21 @@ export function WindowShortcut() {
   const enabled = useUi(state => state.floatingBot)
   const theme = useUi(state => state.theme)
   const mini = useUi(state => state.miniChat)
-  const connected = useConnection(state => state.status === 'connected')
-  const target = useConnection(state => state.target)
-  const epoch = useConnection(state => state.epoch)
+  const connected = useConnection(state => state.status === 'connected' && !!state.daemon)
 
   const setup = useRouterState({
     select: state => /^\/(connect|onboarding)/.test(state.location.pathname)
   })
 
-  const primary = useBots(state =>
-    floating && enabled && connected && !setup && state.loaded
+  const owner = useBots(state =>
+    floating && enabled && !setup && state.loaded
       ? Object.values(state.byName).find(item => item.primary)
       : undefined
   )
 
   const opening = useRef(false)
+  const ownerName = owner?.name
+  const primary = connected ? owner : undefined
   const primaryName = primary?.name
   const displayName = primary?.display_name || primaryName
   const { image, style } = botFace(primary)
@@ -51,16 +51,45 @@ export function WindowShortcut() {
     void floating?.display(displayName ? { image, style, name: displayName, mood, theme } : null)
   }, [displayName, floating, image, mood, style, theme])
 
-  // A different primary bot or connection must never inherit a screenshot.
+  // A drop hides the face but keeps the same owner. Remember the last
+  // installation while the replacement socket waits for hexbot.info.
   useEffect(() => {
-    if (primaryName) {
-      return () => {
-        if (useUi.getState().miniMessages.length) {
-          useUi.setState({ miniMessages: [] })
-        }
+    if (!ownerName) {
+      return
+    }
+
+    const clear = () => {
+      if (useUi.getState().miniMessages.length) {
+        useUi.setState({ miniMessages: [] })
       }
     }
-  }, [primaryName, target, epoch])
+
+    let { daemon } = useConnection.getState()
+
+    const off = useConnection.subscribe((next, previous) => {
+      // An older daemon may have neither an installation nor a replay epoch
+      // to confirm that the same process is back at this address.
+      const unidentified = !next.daemon && !next.epoch && !daemon?.install_id
+
+      if (
+        next.target !== previous.target ||
+        next.epoch !== previous.epoch ||
+        next.status === 'unauthorized' ||
+        next.status === 'idle' ||
+        unidentified ||
+        (next.daemon && daemon && next.daemon.install_id !== daemon.install_id)
+      ) {
+        clear()
+      }
+
+      daemon = next.daemon ?? daemon
+    })
+
+    return () => {
+      off()
+      clear()
+    }
+  }, [ownerName])
 
   useEffect(() => {
     if (!floating) {
@@ -107,7 +136,7 @@ export function WindowShortcut() {
     async function open(badge: boolean) {
       const connection = connectionRead()
       const location = router.history.location
-      const { daemon, status } = useConnection.getState()
+      const { daemon, epoch, status, target } = useConnection.getState()
       const { lastSection } = useUi.getState()
       const { byName, order } = useBots.getState()
       const last = lastSection?.daemon === daemon?.install_id ? lastSection?.bot : undefined
@@ -125,13 +154,23 @@ export function WindowShortcut() {
         return
       }
 
-      const valid = () =>
-        connection() &&
-        (!badge ||
-          (useUi.getState().floatingBot &&
-            useConnection.getState().status === 'connected' &&
-            useBots.getState().byName[name]?.primary === true))
+      // The picker belongs to this connection. A saved question can be
+      // retried on a new one once the same daemon and bot are available.
+      const sameOwner = () => {
+        const next = useConnection.getState()
 
+        return (
+          next.status === 'connected' &&
+          next.target === target &&
+          next.epoch === epoch &&
+          next.daemon !== null &&
+          next.daemon.install_id === daemon?.install_id &&
+          useUi.getState().floatingBot &&
+          useBots.getState().byName[name]?.primary === true
+        )
+      }
+
+      const valid = () => connection() && (!badge || sameOwner())
       const current = () => valid() && router.history.location === location
 
       try {
@@ -192,10 +231,10 @@ export function WindowShortcut() {
           const inChat = () => {
             const params = router.state.matches.at(-1)?.params
 
-            return valid() && params?.bot === name && params.section === chat
+            return sameOwner() && params?.bot === name && params.section === chat
           }
 
-          if (inChat()) {
+          if (connection() && inChat()) {
             useUi.getState().addMiniMessage({
               ...message,
               id: nextMessageId('floating'),

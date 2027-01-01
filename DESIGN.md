@@ -290,7 +290,9 @@ the same on both apps.
   Expand opens the full chat. If an upload fails or the user leaves during
   upload, keep the question and screenshot available to retry or dismiss
   in the original chat. Do the same if an older daemon rejects the question.
-  Returning to the chat never retries a failed send. Close returns to the face.
+  Keep failed questions in memory across temporary disconnects. Offer retry
+  only when the same daemon and primary bot are back. Returning to the chat
+  never retries a failed send. Close returns to the face.
 - **Window screenshots on this Mac** lets you set a global shortcut in
   Settings, Devices. Capture the active window before bringing Hexbot
   forward. Focus the open bot draft, keeping its words and files, or
