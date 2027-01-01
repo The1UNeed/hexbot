@@ -266,6 +266,14 @@ fn python_runtimes_install_only_hash_pinned_packages() {
     }
     let mlx = include_str!("../assets/voice-mlx.requirements.txt");
     assert!(mlx.contains("\nparakeet-mlx==") && mlx.contains("\nmlx-whisper=="));
+    // mlx loads only with the same version of mlx-metal, and `--no-deps` skips
+    // the check an installer would make.
+    let version = |package: &str| {
+        mlx.lines()
+            .find_map(|line| line.strip_prefix(package)?.strip_prefix("=="))
+            .unwrap()
+    };
+    assert_eq!(version("mlx"), version("mlx-metal"));
     // Only model conversion uses torch; the worker never imports it.
     assert!(!mlx.contains("\ntorch=="));
     assert!(include_str!("../assets/voice-vllm.requirements.txt").contains("\nvllm=="));
