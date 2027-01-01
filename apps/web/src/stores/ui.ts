@@ -15,6 +15,8 @@ import type { ComputerQuality } from '../lib/types'
 export type ThemePreference = 'dark' | 'light' | 'system'
 
 export interface MiniMessage extends FloatingMessage {
+  id: string
+  section: string
   current: () => boolean
   failed?: boolean
 }
@@ -45,10 +47,14 @@ export interface UiState {
   floatingBot: boolean
   setFloatingBot: (on: boolean) => void
   /** The desktop app can temporarily show just this chat. Never restored on launch. */
-  miniChat: { section: string; message?: MiniMessage; previousPanel: boolean } | null
+  miniChat: { section: string; previousPanel: boolean } | null
   openMiniChat: (section: string) => void
   exitMiniChat: () => void
-  setMiniMessage: (section: string, message?: MiniMessage) => void
+  /** Unsent questions stay in memory across expansion, separate from the chat draft. */
+  miniMessages: MiniMessage[]
+  addMiniMessage: (message: MiniMessage) => void
+  takeMiniMessage: (message: MiniMessage) => boolean
+  retryMiniMessage: (message: MiniMessage) => void
   closeThread: () => void
   /** How the bots' computer's screen streams to this device: each network differs. */
   computerQuality: ComputerQuality
@@ -98,6 +104,7 @@ export const useUi = create<UiState>()(
       accessTable: false,
       floatingBot: true,
       miniChat: null,
+      miniMessages: [],
       computerQuality: 'auto',
       lastSection: null,
       openingBot: null,
@@ -144,12 +151,28 @@ export const useUi = create<UiState>()(
         }
       },
 
-      setMiniMessage(section, message) {
-        const mini = get().miniChat
+      addMiniMessage(message) {
+        set(state => ({ miniMessages: [...state.miniMessages, message] }))
+      },
 
-        if (mini?.section === section) {
-          set({ miniChat: { ...mini, message } })
+      takeMiniMessage(message) {
+        const { miniMessages } = get()
+
+        if (!miniMessages.includes(message)) {
+          return false
         }
+
+        set({ miniMessages: miniMessages.filter(item => item !== message) })
+
+        return true
+      },
+
+      retryMiniMessage(message) {
+        set(state => ({
+          miniMessages: state.miniMessages.map(item =>
+            item === message ? { ...item, failed: false } : item
+          )
+        }))
       },
 
       setComputerQuality(computerQuality) {

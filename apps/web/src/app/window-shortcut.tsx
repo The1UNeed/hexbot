@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../components/ui/button'
 import { Dialog } from '../components/ui/dialog'
+import { nextMessageId } from '../lib/api'
 import { botFace } from '../lib/avatar-builder'
 import { getBridge } from '../lib/bridge'
 import { moodForStatus } from '../lib/face'
@@ -27,6 +28,8 @@ export function WindowShortcut() {
   const theme = useUi(state => state.theme)
   const mini = useUi(state => state.miniChat)
   const connected = useConnection(state => state.status === 'connected')
+  const target = useConnection(state => state.target)
+  const epoch = useConnection(state => state.epoch)
 
   const setup = useRouterState({
     select: state => /^\/(connect|onboarding)/.test(state.location.pathname)
@@ -47,6 +50,17 @@ export function WindowShortcut() {
   useEffect(() => {
     void floating?.display(displayName ? { image, style, name: displayName, mood, theme } : null)
   }, [displayName, floating, image, mood, style, theme])
+
+  // A different primary bot or connection must never inherit a screenshot.
+  useEffect(() => {
+    if (primaryName) {
+      return () => {
+        if (useUi.getState().miniMessages.length) {
+          useUi.setState({ miniMessages: [] })
+        }
+      }
+    }
+  }, [primaryName, target, epoch])
 
   useEffect(() => {
     if (!floating) {
@@ -175,10 +189,19 @@ export function WindowShortcut() {
           useUi.getState().openMiniChat(chat)
           await floating.chat('open')
 
-          const inChat = () => valid() && router.state.matches.at(-1)?.params.section === chat
+          const inChat = () => {
+            const params = router.state.matches.at(-1)?.params
+
+            return valid() && params?.bot === name && params.section === chat
+          }
 
           if (inChat()) {
-            useUi.getState().setMiniMessage(chat, { ...message, current: inChat })
+            useUi.getState().addMiniMessage({
+              ...message,
+              id: nextMessageId('floating'),
+              section: chat,
+              current: inChat
+            })
           }
         } else if (shot) {
           fileCommentsActions().attach(chat, new Screenshot(shot))

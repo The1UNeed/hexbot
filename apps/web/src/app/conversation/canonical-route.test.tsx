@@ -1494,7 +1494,7 @@ it('waits for Enter in the bar before opening the primary chat or uploading a sc
     text: 'Which train?'
   })
   expect(calls('image.attach_bytes')).toHaveLength(1)
-  expect(useUi.getState().miniChat?.message).toBeUndefined()
+  expect(useUi.getState().miniMessages).toHaveLength(0)
   act(badge.expand)
   expect(useUi.getState().miniChat).toBeNull()
 })
@@ -1586,23 +1586,87 @@ it('sends just the typed message if the screenshot was removed in the bar', asyn
   act(badge.expand)
 })
 
-it('keeps the floating question for explicit retry after an upload error', async () => {
+it.each(['mini', 'expand during upload', 'expand after failure'])(
+  'keeps a failed screenshot and question for explicit retry (%s)',
+  async mode => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried-screenshot' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await stageOwnerFile(view)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+
+    if (mode === 'expand during upload') {
+      act(badge.expand)
+    }
+
+    await act(async () => upload.reject(new Error('Upload failed')))
+    expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
+
+    if (mode === 'expand after failure') {
+      act(badge.expand)
+    }
+
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(localStorage.getItem('hexbot.ui')).not.toContain('Which train?')
+    expect(localStorage.getItem('hexbot.ui')).not.toContain(shot.image)
+    expect(calls('prompt.submit')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('image.attach_bytes')).toHaveLength(2)
+    const parts = calls('attachments.part').slice(-2)
+    expect(parts.map(([, part]) => part.data)).toEqual(['AQID', 'AQID'])
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      text: 'Which train?',
+      attachments: ['retried-screenshot']
+    })
+    expect(screen.queryByText('Couldn’t send the screenshot')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+      'Please read the attached plan'
+    )
+    expect(stagedChip()).toBeVisible()
+    act(badge.expand)
+  }
+)
+
+it('keeps separate failed questions until dismissed and clears them on a daemon change', async () => {
   const badge = floatingBot()
-  let fail = true
   call.mockImplementation(async (method, input) => {
-    if (method === 'image.attach_bytes' && fail) {throw new Error('Upload failed')}
+    if (method === 'image.attach_bytes') {
+      throw new Error('Upload failed')
+    }
 
     return reply(method, input)
   })
   await mount('/search', true)
   await act(badge.trigger)
-  expect(await screen.findByText('Couldn’t send the screenshot')).toBeVisible()
-  expect(calls('prompt.submit')).toHaveLength(0)
-  fail = false
-  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-  await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
-  expect(calls('image.attach_bytes')).toHaveLength(2)
+  expect(await screen.findByText('Which train?')).toBeVisible()
   act(badge.expand)
+
+  badge.compose.mockResolvedValueOnce({ text: 'Which platform?', image: shot.image })
+  await act(badge.trigger)
+  await screen.findByRole('button', { name: '1 more' })
+  act(badge.expand)
+  expect(screen.getByText('Which train?')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByText('Which train?')).toBeNull()
+  expect(screen.getByText('Which platform?')).toBeVisible()
+
+  act(() => useConnection.setState({ epoch: 'second' }))
+  expect(screen.queryByText('Which platform?')).toBeNull()
+  expect(useUi.getState().miniMessages).toHaveLength(0)
+  expect(calls('image.attach_bytes')).toHaveLength(2)
+  expect(calls('prompt.submit')).toHaveLength(0)
 })
 
 it.each(['off', 'lost primary', 'daemon', 'revoked'])(

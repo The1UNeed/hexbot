@@ -59,7 +59,9 @@ While you work in another app, your primary bot’s face floats over the desktop
 2. Click a highlighted window or drag over an area. A single message bar appears with a thumbnail of your selection. Use **×** on the thumbnail to remove it. Press **Esc** to cancel.
 3. Type your question and press **Enter**. Hexbot sends your question with the attached screenshot and opens the mini chat. **Open full chat** expands it. Close the mini chat to return to the face.
 
-The screenshot stays on your computer until you send. A draft you already had in the chat stays separate. On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
+The screenshot stays on your computer until you send. If the upload fails, choose **Try again** in the mini chat or the full chat to resend your question and screenshot. A draft you already had in the chat stays separate.
+
+On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
 
 In the Mac app, choose **+ → Attach recent window** to capture the most recent visible window outside Hexbot. To choose a different window, part of the screen or the entire display, use **Choose window or area…**. Hover to see a window’s outline, app and title. Hold Command to add up to eight selections, then click **Attach**. Escape cancels.
 

@@ -287,7 +287,9 @@ the same on both apps.
   thumbnail. Escape cancels either step. Only Enter or Send with text opens
   the mini chat and sends the question with the remaining selection. Keep
   other drafts separate. Never substitute the display or a different window.
-  Expand opens the full chat. Close returns to the face.
+  Expand opens the full chat. If the screenshot upload fails, keep the
+  question and screenshot available to retry or dismiss in either view.
+  Close returns to the face.
 - **Window screenshots on this Mac** lets you set a global shortcut in
   Settings, Devices. Capture the active window before bringing Hexbot
   forward. Focus the open bot draft, keeping its words and files, or

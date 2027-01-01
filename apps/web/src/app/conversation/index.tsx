@@ -1558,6 +1558,11 @@ function Composer({
 
   const [attachmentError, setAttachmentError] = useState('')
   const mini = useUi(state => state.miniChat)
+
+  const question = useUi(state =>
+    state.miniMessages.find(item => item.section === sectionId && !item.failed)
+  )
+
   const [sending, setSending] = useState(false)
   // While a message is on its way its files stay as they are; a reopen that
   // sends them again does so for that message.
@@ -1833,7 +1838,7 @@ function Composer({
       // Nothing was sent, as when a kept file failed to upload. The files stay
       // in the composer, and a turn already running keeps its stream and Stop.
       if (current() && sectionId && quick) {
-        useUi.getState().setMiniMessage(sectionId, { ...quick, failed: true })
+        useUi.getState().addMiniMessage({ ...quick, failed: true })
       } else if (current()) {
         transcriptActions().requestFailed(
           sessionId,
@@ -1877,31 +1882,17 @@ function Composer({
   // Enter in the isolated bar already confirmed this message. Consume it
   // exactly once, after the primary bot's own live session has been verified.
   useEffect(() => {
-    const message = mini?.message
-
-    if (
-      !message ||
-      message.failed ||
-      !sectionId ||
-      mini.section !== sectionId ||
-      !sessionId ||
-      sending ||
-      queued ||
-      flushing ||
-      useUi.getState().miniChat?.message !== message
-    ) {
+    if (!question || !sessionId || sending || queued || flushing) {
       return
     }
 
-    useUi.getState().setMiniMessage(sectionId)
-
-    if (message.current()) {
+    if (useUi.getState().takeMiniMessage(question) && question.current()) {
       onScreenshot()
-      void send(false, message)
+      void send(false, question)
     }
     // As for a queued Send, read the current composer when the chat opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mini, sectionId, sessionId, sending, queued, flushing, onScreenshot])
+  }, [question, sessionId, sending, queued, flushing, onScreenshot])
 
   const speaking = voice.phase !== 'idle'
 
@@ -2205,6 +2196,7 @@ const PAGE = 60
 function BotConversation() {
   const params = useParams({ strict: false }) as { bot?: string; section?: string }
   const mini = useUi(state => state.miniChat)
+  const questions = useUi(state => state.miniMessages)
   const navigate = useNavigate()
   const router = useRouter()
   const location = useSyncExternalStore(router.history.subscribe, () => router.history.location)
@@ -3388,11 +3380,13 @@ function BotConversation() {
     ...(notificationsNotice && !mini ? [notificationsNotice] : [])
   ]
 
-  const question = mini?.message
+  for (const question of questions) {
+    if (!question.failed || question.section !== params.section || !question.current()) {
+      continue
+    }
 
-  if (mini && question?.failed && mini.section === params.section) {
     dockNotices.push({
-      id: 'screenshot-upload',
+      id: question.id,
       title: 'Couldn’t send the screenshot',
       detail: question.text,
       tone: 'warning',
@@ -3400,11 +3394,10 @@ function BotConversation() {
         {
           label: 'Try again',
           primary: true,
-          onSelect: () =>
-            useUi.getState().setMiniMessage(mini.section, { ...question, failed: false })
+          onSelect: () => useUi.getState().retryMiniMessage(question)
         }
       ],
-      onDismiss: () => useUi.getState().setMiniMessage(mini.section)
+      onDismiss: () => useUi.getState().takeMiniMessage(question)
     })
   }
 
