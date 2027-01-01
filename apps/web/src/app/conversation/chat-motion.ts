@@ -130,6 +130,16 @@ function travel(
   }
 
   const end = prepare(target)
+  // The tab is travelling in with the dock. Aim at the position where
+  // the dock (including its gutters) meets the right edge of its track.
+  const slide = target.closest('.hex-shell-slide')
+  const overlay = target.closest('.hex-shell-panel')
+
+  if (slide?.parentElement) {
+    end.x += slide.parentElement.getBoundingClientRect().right - slide.getBoundingClientRect().right
+  } else if (overlay instanceof HTMLElement) {
+    end.x += overlay.offsetLeft - overlay.getBoundingClientRect().left
+  }
 
   if (
     !end.width ||

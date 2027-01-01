@@ -65,12 +65,18 @@ describe('AppShell', () => {
     const show = screen.getByRole('button', { name: 'Show roster' })
 
     expect(show).toHaveAttribute('aria-expanded', 'false')
-    expect(roster).toHaveClass('max-[700px]:-translate-x-full')
+    expect(roster).toHaveAttribute('data-open', 'false')
     fireEvent.click(show)
     expect(show).toHaveAttribute('aria-expanded', 'true')
-    expect(roster).toHaveClass('max-[700px]:translate-x-0')
-    fireEvent.click(screen.getByRole('button', { name: 'Hide roster' }))
+    expect(roster).toHaveAttribute('data-open', 'true')
+    const backdrop = screen.getByRole('button', { name: 'Hide roster' })
+    fireEvent.click(backdrop)
     expect(show).toHaveAttribute('aria-expanded', 'false')
+    expect(roster).toHaveAttribute('data-open', 'false')
+    expect(backdrop).toBeDisabled()
+    fireEvent.click(show)
+    expect(screen.getByRole('button', { name: 'Hide roster' })).toBe(backdrop)
+    expect(backdrop).toBeEnabled()
   })
 
   it('shows no name or face until bots and you have come over', () => {
@@ -144,6 +150,44 @@ describe('AppShell', () => {
     expect(thread.parentElement).toHaveAttribute('inert')
     expect(document.activeElement).toBe(opener)
   })
+
+  it.each([false, true])(
+    'keeps the closing file panel intact and lets it reopen (compact %s)',
+    compact => {
+      vi.useFakeTimers()
+      vi.stubGlobal('matchMedia', () => ({
+        matches: compact,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      }))
+      useUi.setState({ rightPanelOpen: false })
+
+      try {
+        render(<AppShell />)
+        act(() => visualsActions().openRecent())
+        const tab = screen.getByRole('tab', { name: 'Recent' })
+        const panel = tab.closest('aside')!
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close the side panel' }))
+        expect(visualsActions().tabs).toHaveLength(0)
+        expect(panel).toHaveAttribute('inert')
+        expect(panel).toContainElement(tab)
+        expect(screen.queryByText('Profile')).toBeNull()
+
+        act(() => vi.advanceTimersByTime(80))
+        act(() => visualsActions().openRecent())
+        act(() => vi.advanceTimersByTime(300))
+        expect(screen.getByRole('tab', { name: 'Recent' }).closest('aside')).toBe(panel)
+        expect(panel).not.toHaveAttribute('inert')
+
+        act(() => visualsActions().closeAll())
+        act(() => vi.advanceTimersByTime(300))
+        expect(panel).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('keeps open files mounted beneath the details, and brings them back on top', () => {
     vi.stubGlobal(

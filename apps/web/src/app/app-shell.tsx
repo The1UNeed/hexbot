@@ -85,7 +85,8 @@ function Shell({ children }: { children?: ReactNode }) {
   // Files and visuals opened beside the chat stay open, as tabs, while the bot's
   // details are on top; on top themselves they take the slot, wider.
   const hasTabs = useVisuals(state => state.tabs.length > 0) && !children
-  const showVisuals = useVisuals(state => state.shown) && hasTabs
+  const files = useVisuals(state => (state.shown ? state : null))
+  const showVisuals = files !== null && hasTabs
   // A room has no profile panel; its slot opens for search alone.
   const showSearch = useSearch(state => state.open) && roomMode && !children
 
@@ -93,7 +94,26 @@ function Shell({ children }: { children?: ReactNode }) {
     showVisuals ||
     (!showThread && !peerRoute && (showSearch || (panelOpen && !roomMode && !children)))
 
-  const width = showVisuals ? visualsWidth : panelWidth
+  // The last tab can close before the panel has slid away. Keep its content
+  // and width through the exit, without putting closed tabs back in the store.
+  const currentPanel = showVisuals ? files : showPanel ? 'details' : null
+  const [lastPanel, setLastPanel] = useState<typeof currentPanel>(currentPanel)
+
+  useEffect(() => {
+    if (currentPanel) {
+      setLastPanel(currentPanel)
+
+      return
+    }
+
+    const timer = window.setTimeout(() => setLastPanel(null), PANEL_MOTION)
+
+    return () => window.clearTimeout(timer)
+  }, [currentPanel])
+
+  const visiblePanel = currentPanel ?? lastPanel
+  const showingFiles = visiblePanel !== null && visiblePanel !== 'details'
+  const width = showingFiles ? visualsWidth : panelWidth
 
   // Keep a closing thread mounted briefly so it can animate out cleanly.
   const [closingThread, setClosingThread] = useState(showThread ? thread : null)
@@ -146,22 +166,6 @@ function Shell({ children }: { children?: ReactNode }) {
     return () => window.clearTimeout(timer)
   }, [showThread, thread])
 
-  // The panel stays in the tree for one beat after it closes, so it can slide
-  // out while its column shrinks instead of vanishing.
-  const [panelMounted, setPanelMounted] = useState(showPanel)
-
-  useEffect(() => {
-    if (showPanel) {
-      setPanelMounted(true)
-
-      return
-    }
-
-    const timer = window.setTimeout(() => setPanelMounted(false), PANEL_MOTION)
-
-    return () => window.clearTimeout(timer)
-  }, [showPanel])
-
   useEffect(() => {
     const media = window.matchMedia(COMPACT)
 
@@ -185,7 +189,11 @@ function Shell({ children }: { children?: ReactNode }) {
     closeThread()
     setClosingThread(null)
   }, [closeThread, params.bot, params.room, params.section])
-  useEffect(() => visualsActions().closeAll(), [params.bot, params.room, params.section])
+  useEffect(() => {
+    visualsActions().closeAll()
+    // Never carry a closing file into another chat.
+    setLastPanel(previous => (previous === 'details' ? previous : null))
+  }, [params.bot, params.room, params.section])
   useEffect(
     () => searchActions().reset(params.section ?? params.room),
     [params.bot, params.room, params.section]
@@ -194,12 +202,12 @@ function Shell({ children }: { children?: ReactNode }) {
   // The tabs stay mounted beneath the details, so an edit not saved yet survives.
   const panel = (
     <>
-      {hasTabs ? (
-        <div className="h-full" hidden={!showVisuals}>
-          <VisualPanel />
+      {hasTabs || showingFiles ? (
+        <div className="h-full" hidden={!showingFiles}>
+          <VisualPanel closing={!showPanel && showingFiles ? visiblePanel : undefined} />
         </div>
       ) : null}
-      {showVisuals ? null : roomMode ? <RoomSearchPanel /> : <ProfilePanel />}
+      {visiblePanel === 'details' ? roomMode ? <RoomSearchPanel /> : <ProfilePanel /> : null}
     </>
   )
 
@@ -224,10 +232,12 @@ function Shell({ children }: { children?: ReactNode }) {
       setResizing(false)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
     }
 
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
 
   // The handles sit in the gutters between the cards; a hairline shows on hover.
@@ -240,13 +250,14 @@ function Shell({ children }: { children?: ReactNode }) {
   const card =
     'my-2 min-w-0 overflow-hidden rounded-[22px] max-[700px]:m-0 max-[700px]:rounded-none'
 
-  // The panel's track holds the panel and its gutter; closed, only the gutter
+  // The track holds the panel and its gutters. Closed, only the outer gutter
   // remains, so the chat keeps its right margin and the track can animate.
-  const panelTrack = showPanel && !compact ? width + GUTTER : GUTTER
+  const panelTrack = showPanel && !compact ? width + 2 * GUTTER : GUTTER
 
   return (
     <main
       className="hex-shell relative grid h-dvh overflow-hidden bg-canvas text-foreground [grid-template-columns:var(--hex-app-columns)] max-[700px]:grid-cols-1"
+      data-resizing={resizing || undefined}
       style={
         {
           '--hex-app-columns': `${sidebarWidth}px 0px minmax(0,1fr) ${panelTrack}px`,
@@ -254,12 +265,8 @@ function Shell({ children }: { children?: ReactNode }) {
           // their pills in what is left instead of under the panel's edge.
           '--hex-overlay':
             showPanel && compact ? (showVisuals ? 'min(92vw, 600px)' : 'min(92vw, 360px)') : '0px',
-          // Lay out a document once, so the tab is a fixed destination and
-          // the chat doesn't wrap at every intermediate panel width.
-          transition:
-            resizing || showVisuals
-              ? undefined
-              : `grid-template-columns var(--hex-motion-panel) var(--hex-ease-in-out)`
+          // Centre the chat in its moving frame, but wrap its text only once.
+          '--hex-chat-width': compact ? undefined : `calc(100vw - ${sidebarWidth + panelTrack}px)`
         } as CSSProperties
       }
     >
@@ -272,21 +279,17 @@ function Shell({ children }: { children?: ReactNode }) {
       >
         <PanelLeft size={16} />
       </button>
-      {mobileRosterOpen ? (
-        <button
-          aria-label="Hide roster"
-          className="hex-shell-scrim hex-fade fixed inset-0 z-40 hidden bg-black/25 backdrop-blur-sm max-[700px]:block"
-          onClick={() => setMobileRosterOpen(false)}
-          type="button"
-        />
-      ) : null}
+      <button
+        aria-hidden={!mobileRosterOpen}
+        aria-label="Hide roster"
+        className="hex-shell-scrim fixed inset-0 z-40 hidden bg-black/25 backdrop-blur-sm max-[700px]:block"
+        disabled={!mobileRosterOpen}
+        onClick={() => setMobileRosterOpen(false)}
+        type="button"
+      />
       <aside
-        className={cn(
-          'hex-shell-roster min-w-0 overflow-hidden max-[700px]:fixed max-[700px]:inset-y-2 max-[700px]:left-2 max-[700px]:z-50 max-[700px]:w-[min(86vw,320px)] max-[700px]:rounded-[22px] max-[700px]:bg-canvas max-[700px]:shadow-popup max-[700px]:transition-transform max-[700px]:duration-[var(--hex-motion-panel)] max-[700px]:ease-[var(--hex-ease-out)]',
-          mobileRosterOpen
-            ? 'max-[700px]:translate-x-0'
-            : 'max-[700px]:invisible max-[700px]:-translate-x-full'
-        )}
+        className="hex-shell-roster min-w-0 overflow-hidden max-[700px]:fixed max-[700px]:inset-y-2 max-[700px]:left-2 max-[700px]:z-50 max-[700px]:w-[min(86vw,320px)] max-[700px]:rounded-[22px] max-[700px]:bg-canvas max-[700px]:shadow-popup"
+        data-open={mobileRosterOpen}
         data-testid="app-roster"
         onClick={event => {
           if (
@@ -309,10 +312,15 @@ function Shell({ children }: { children?: ReactNode }) {
       >
         <span className={handleLine} />
       </div>
-      <section className={cn(card, 'hex-shell-main relative bg-background shadow-card')}>
+      <section
+        className={cn(
+          card,
+          'hex-shell-main relative flex justify-center bg-background shadow-card'
+        )}
+      >
         <div
           aria-hidden={showThread || undefined}
-          className="h-full"
+          className="h-full w-[var(--hex-chat-width,100%)] shrink-0"
           inert={showThread || undefined}
         >
           {children ?? <ConversationColumn />}
@@ -336,12 +344,12 @@ function Shell({ children }: { children?: ReactNode }) {
           </div>
         ) : null}
       </section>
-      <div className="hex-shell-track relative flex min-w-0 justify-end overflow-hidden max-[700px]:hidden">
-        {(panelMounted || hasTabs) && !compact ? (
-          <>
+      <div className="hex-shell-track relative flex min-w-0 overflow-hidden max-[700px]:hidden">
+        {(visiblePanel || hasTabs) && !compact ? (
+          <div className="hex-shell-slide flex min-w-full shrink-0" style={{ paddingInline: GUTTER }}>
             <div
               aria-label="Resize profile"
-              className={cn(handle, 'absolute inset-y-0 left-[5px] z-10')}
+              className={cn(handle, 'absolute inset-y-0 left-[4px] z-10', !showPanel && 'hidden')}
               onPointerDown={event => resize('right', event.clientX)(event)}
               role="separator"
             >
@@ -351,26 +359,24 @@ function Shell({ children }: { children?: ReactNode }) {
               aria-hidden={!showPanel || undefined}
               className={cn(
                 card,
-                'hex-glass-strong mr-2 ml-2 shrink-0 transition-opacity duration-[var(--hex-motion-panel)]',
-                showPanel ? 'opacity-100' : 'opacity-0',
-                showVisuals && 'hex-panel-reveal'
+                'hex-shell-dock hex-glass-strong grow',
+                showPanel ? 'opacity-100' : 'opacity-0'
               )}
               inert={!showPanel || undefined}
               style={{ width }}
             >
               {panel}
             </aside>
-          </>
+          </div>
         ) : null}
       </div>
-      {(panelMounted || hasTabs) && compact ? (
+      {(visiblePanel || hasTabs) && compact ? (
         <aside
           aria-hidden={!showPanel || undefined}
           className={cn(
             card,
             'hex-shell-panel hex-glass-strong fixed inset-y-2 right-2 z-40 max-[700px]:inset-y-2 max-[700px]:rounded-[22px]',
-            showVisuals ? 'w-[min(92vw,600px)]' : 'w-[min(92vw,360px)]',
-            showPanel ? (showVisuals ? 'hex-panel-reveal' : 'hex-slide-in') : 'hex-slide-out'
+            showingFiles ? 'w-[min(92vw,600px)]' : 'w-[min(92vw,360px)]'
           )}
           inert={!showPanel || undefined}
         >
