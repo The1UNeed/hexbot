@@ -923,8 +923,8 @@ impl App {
                         if let Some(turn_id) = self.runtime.active_turn_id(owner, &live) {
                             turn["turn_id"] = json!(turn_id);
                         }
-                        if self.runtime.summarising(owner, &live) {
-                            turn["compacting"] = json!(true);
+                        if let Some(context) = self.runtime.room_context(owner, &live) {
+                            turn["context"] = context;
                         }
                         if let Some(asks) = self.runtime.turn_asks(owner, &live)
                             && !asks.is_empty()

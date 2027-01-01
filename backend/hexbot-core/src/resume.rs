@@ -9,12 +9,15 @@
 
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::{Result, common, runtime_store};
 
 /// A bot's chat; `target` is its stored session.
 pub const CHAT: &str = "chat";
+/// A chat stopped while summarising. `extra` holds the ordered input IDs.
+/// Keep these separate from legacy CHAT records, whose user text can itself be JSON.
+pub(crate) const CHAT_QUEUE: &str = "chat_queue";
 /// A scheduled job; `target` is its id, `extra` what was asked for that run.
 pub const JOB: &str = "job";
 /// A dream; `target` is its room, or empty for the bot's own memory.
@@ -52,7 +55,27 @@ pub fn record(
 pub fn take(home: &Path, kind: &str) -> Result<Vec<Resume>> {
     let mut conn = runtime_store::open(home)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let taken = tx
+    let taken = pending(&tx, kind)?;
+    tx.execute("DELETE FROM native_resumes WHERE kind=?", [kind])?;
+    tx.commit()?;
+    Ok(taken)
+}
+
+/// A second shutdown can interrupt Pi startup. Leave the queue on disk
+/// until the live chat owns the inputs under its event gate.
+pub(crate) fn chat_queues(home: &Path) -> Result<Vec<Resume>> {
+    pending(&runtime_store::open(home)?, CHAT_QUEUE)
+}
+
+pub(crate) fn remove_queue(conn: &Connection, chat: &Resume) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM native_resumes WHERE kind=? AND owner=? AND bot=? AND target=? AND extra=?",
+        params![CHAT_QUEUE, chat.owner, chat.bot, chat.target, chat.extra],
+    )? == 1)
+}
+
+fn pending(conn: &Connection, kind: &str) -> Result<Vec<Resume>> {
+    let taken = conn
         .prepare(
             "SELECT owner,bot,target,extra FROM native_resumes WHERE kind=? ORDER BY created_at,bot,target",
         )?
@@ -65,8 +88,6 @@ pub fn take(home: &Path, kind: &str) -> Result<Vec<Resume>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    tx.execute("DELETE FROM native_resumes WHERE kind=?", [kind])?;
-    tx.commit()?;
     Ok(taken)
 }
 

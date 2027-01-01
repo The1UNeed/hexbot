@@ -525,7 +525,7 @@ impl Drop for StopGuard {
 }
 /// An input retains its original durable intent, display kind, images and
 /// caller chain until Pi projects it. Stop never reconstructs it from text.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct PendingInput {
     intent: String,
     in_pi: bool,
@@ -540,9 +540,8 @@ struct PendingInput {
     preflight: bool,
     /// This attempt resends an intent accepted before an earlier Stop.
     replaying: bool,
-    /// For a message its sender waits on: set once Pi summarises older
-    /// messages before running it. The sender is then told it was submitted,
-    /// and from then on a failure ends as a failed turn.
+    /// Set once the message or its follow-up has been saved while Pi
+    /// summarises. Its sender can then be told it was submitted.
     answered: Option<Arc<AtomicBool>>,
     command: Value,
     display: String,
@@ -1400,34 +1399,30 @@ impl Runtime {
     }
     /// The request_ids an owner's live session still waits on.
     pub fn pending_requests(&self, owner: &str, live: &str) -> Option<Vec<String>> {
-        let s = self
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .find(|s| s.id == live && s.owner == owner)
-            .cloned()?;
+        let s = self.owner_session(owner, live)?;
         Some(Self::pending_cards(&s).2)
     }
-    pub(crate) fn summarising(&self, owner: &str, live: &str) -> bool {
-        let session = self
-            .sessions
+    fn owner_session(&self, owner: &str, live: &str) -> Option<Arc<Live>> {
+        self.sessions
             .lock()
             .unwrap()
             .values()
             .find(|s| s.id == live && s.owner == owner)
-            .cloned();
-        session.is_some_and(|s| s.state.lock().unwrap().summarising)
+            .cloned()
+    }
+    pub(crate) fn summarising(&self, owner: &str, live: &str) -> bool {
+        self.owner_session(owner, live)
+            .is_some_and(|s| s.state.lock().unwrap().summarising)
+    }
+    pub(crate) fn room_context(&self, owner: &str, live: &str) -> Option<Value> {
+        let session = self.owner_session(owner, live)?;
+        // Order the snapshot with session.usage while holding the same state.
+        let state = session.state.lock().unwrap();
+        Some(json!({"compacting":state.summarising, "seq":self.next_usage_seq()}))
     }
     /// The active turn identifier of an owner's live session, when one is running.
     pub fn active_turn_id(&self, owner: &str, live: &str) -> Option<String> {
-        let s = self
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .find(|s| s.id == live && s.owner == owner)
-            .cloned()?;
+        let s = self.owner_session(owner, live)?;
         let state = s.state.lock().unwrap();
         state.identity.turn_fields()["turn_id"]
             .as_str()
@@ -3078,7 +3073,8 @@ impl Runtime {
                         }
                         outcome => {
                             let input_chain = chain.clone();
-                            let answered = (fresh && !hidden).then(Arc::<AtomicBool>::default);
+                            let answered =
+                                ((fresh || before_run) && !hidden).then(Arc::<AtomicBool>::default);
                             if fresh {
                                 state.output.clear();
                                 state.error = None;
@@ -3321,12 +3317,18 @@ impl Runtime {
 
     /// Carries on the chat replies the daemon cut off when it last stopped,
     /// such as for an update (`resume.rs`). Each chat gets a hidden note, or
-    /// the user's message Pi never took, and runs on without waiting; one the
+    /// the messages Pi never took, and runs on without waiting; one the
     /// user wrote in first keeps their message.
     pub fn resume_chats(self: &Arc<Self>) -> Result<()> {
         // Opened before anything is taken; one chat failing skips only it.
         let conn = db::open(&self.home)?;
-        for chat in crate::resume::take(&self.home, crate::resume::CHAT)? {
+        let chats = crate::resume::take(&self.home, crate::resume::CHAT)?;
+        let queues = crate::resume::chat_queues(&self.home)?;
+        for (chat, queued) in chats
+            .into_iter()
+            .map(|c| (c, false))
+            .chain(queues.into_iter().map(|c| (c, true)))
+        {
             let open = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sections s JOIN bots b ON b.name=s.bot AND b.owner_id=s.owner_id JOIN users u ON u.id=s.owner_id WHERE s.id=? AND s.bot=? AND s.owner_id=? AND s.peer_bot IS NULL AND s.purpose IS NULL AND s.archived_at IS NULL AND u.disabled_at IS NULL)",
                 params![chat.target, chat.bot, chat.owner],
@@ -3334,7 +3336,12 @@ impl Runtime {
             );
             match open {
                 Ok(true) => {}
-                Ok(false) => continue,
+                Ok(false) => {
+                    if queued {
+                        crate::resume::remove_queue(&store::open(&self.home)?, &chat)?;
+                    }
+                    continue;
+                }
                 Err(error) => {
                     eprintln!("Could not carry on {}'s reply: {error}", chat.bot);
                     continue;
@@ -3342,21 +3349,58 @@ impl Runtime {
             }
             let this = self.clone();
             tokio::spawn(async move {
-                let text = chat.extra.as_deref().unwrap_or(RESUME_PROMPT);
-                if let Err(error) = this
-                    .resume_chat(&chat.owner, &chat.bot, &chat.target, text)
-                    .await
-                {
+                if let Err(error) = this.resume_chat(&chat, queued).await {
                     eprintln!("Could not carry on {}'s reply: {}", chat.bot, error.message);
                 }
             });
         }
         Ok(())
     }
-    /// Hidden: the chat already shows the message `text` stands for.
-    async fn resume_chat(&self, owner: &str, bot: &str, stored: &str, text: &str) -> Result<()> {
-        common::bot_owner(&self.home, owner, bot)?;
-        let (s, landing) = self.open_to_land(owner, bot, stored).await?;
+    async fn resume_chat(
+        self: &Arc<Self>,
+        chat: &crate::resume::Resume,
+        queued: bool,
+    ) -> Result<()> {
+        common::bot_owner(&self.home, &chat.owner, &chat.bot)?;
+        let (s, landing) = self
+            .open_to_land(&chat.owner, &chat.bot, &chat.target)
+            .await?;
+        if queued {
+            // Restore the whole queue before Pi sees its first prompt. A second
+            // shutdown can then save whatever Pi has not taken yet.
+            {
+                let _gate = s.event_gate.lock().unwrap();
+                let mut state = s.state.lock().unwrap();
+                if state.closed || self.stopping.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if state.busy || state.recovering || s.input_waiters.load(Ordering::Acquire) != 0 {
+                    crate::resume::remove_queue(&store::open(&self.home)?, chat)?;
+                    return Ok(());
+                }
+                let pending = store::resume_prompts(&self.home, chat)?;
+                for (intent, mut text, had_images) in pending {
+                    if had_images {
+                        text.push_str(LOST_FILES);
+                    }
+                    state.inputs.push_back(PendingInput {
+                        intent,
+                        command: json!({"message":text}),
+                        display: "normal".into(),
+                        answered: Some(Arc::new(AtomicBool::new(true))),
+                        ..Default::default()
+                    });
+                }
+                if state.inputs.is_empty() {
+                    return Ok(());
+                }
+                state.recovering = true;
+            }
+            drop(landing);
+            self.clone().resume_stopped_inputs(s).await;
+            return Ok(());
+        }
+        let text = chat.extra.as_deref().unwrap_or(RESUME_PROMPT);
         // Never the files waiting in the user's composer.
         self.submit_admitted(
             &s,
@@ -4389,44 +4433,45 @@ impl Runtime {
             let mut state = s.state.lock().unwrap();
             // A reply still being written, not one the user stopped or a
             // `/compact`, carries on at the next start (`resume_chats`).
-            if state.busy
+            if (state.busy || state.recovering)
                 && !state.compacting
                 && !state.interrupted
                 && !state.superseded
                 && state.stops == 0
                 && s.peer_bot.is_none()
             {
-                // A message shown as sent while Pi summarised first never
-                // reached Pi: it is sent again instead of the note.
+                // Only messages Pi hasn't projected remain in input order.
                 let unsent = state
                     .inputs
                     .iter()
-                    .find(|input| {
+                    .filter(|input| {
                         input
                             .answered
                             .as_ref()
                             .is_some_and(|answered| answered.load(Ordering::Acquire))
                     })
-                    .map(|input| {
-                        let mut text = input.command["message"].as_str().unwrap_or("").to_owned();
-                        if !input.command["images"].as_array().is_none_or(Vec::is_empty) {
-                            text.push_str(LOST_FILES);
-                        }
-                        text
-                    });
-                cut_off.push((s.clone(), unsent));
+                    .map(|input| input.intent.clone())
+                    .collect::<Vec<_>>();
+                if state.busy || !unsent.is_empty() {
+                    cut_off.push((s.clone(), unsent));
+                }
             }
             state.closed = true;
             s.run_ended.send_modify(|v| *v += 1);
         }
-        for (s, unsent) in &cut_off {
+        for (s, unsent) in cut_off {
+            let (kind, extra) = if unsent.is_empty() {
+                (crate::resume::CHAT, None)
+            } else {
+                (crate::resume::CHAT_QUEUE, Some(json!(unsent).to_string()))
+            };
             if let Err(error) = crate::resume::record(
                 &self.home,
-                crate::resume::CHAT,
+                kind,
                 &s.owner,
                 &s.bot,
                 &s.stored,
-                unsent.as_deref(),
+                extra.as_deref(),
             ) {
                 eprintln!(
                     "Could not keep {}'s reply to carry on: {}",

@@ -76,6 +76,42 @@ describe('rooms reducer', () => {
     expect(useTranscripts.getState().bySession['live-2']).toBeDefined()
   })
 
+  it('recovers missed summary transitions on the same turn without rolling back live reports', async () => {
+    const turn = {
+      bot: 'writer',
+      id: 'turn',
+      live_session_id: 'live-1',
+      context: { compacting: false, seq: 1 }
+    }
+
+    const room = { id: 'room-1', members: [], name: 'Lab', turns: [turn] }
+
+    setActiveRpc({
+      call: vi.fn((method: string) =>
+        Promise.resolve(method === 'hexbot.rooms.list' ? { rooms: [room] } : { events: [] })
+      )
+    } as never)
+    const context = () => useTranscripts.getState().bySession['live-1']?.context
+    const refresh = useRooms.getState().refresh
+    await refresh()
+    expect(context()?.compacting).toBe(false)
+    turn.context = { compacting: true, seq: 2 }
+    await refresh()
+    expect(context()?.compacting).toBe(true)
+    turn.context = { compacting: false, seq: 3 }
+    await refresh()
+    expect(context()?.compacting).toBe(false)
+    useTranscripts.getState().sessionContext('live-1', {
+      compact_at: 200,
+      compacting: true,
+      seq: 4,
+      tokens: 180,
+      window: 250
+    })
+    await refresh()
+    expect(context()).toMatchObject({ compacting: true, seq: 4, tokens: 180 })
+  })
+
   it('keeps live turns when the daemon does not report running turns', async () => {
     const room = { id: 'room-1', members: [], name: 'Lab' } as unknown as Room
     useRooms

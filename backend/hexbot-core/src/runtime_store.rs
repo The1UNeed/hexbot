@@ -2558,6 +2558,37 @@ pub(crate) fn answer_prompt(
     tx.commit()?;
     Ok(())
 }
+/// Reopen only the saved rows a clean shutdown named and Pi's log did not
+/// already claim. Reusing the intent keeps both the user row and its photos.
+pub(crate) fn resume_prompts(
+    home: &Path,
+    chat: &crate::resume::Resume,
+) -> Result<Vec<(String, String, bool)>> {
+    let mut conn = open(home)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    check_deleted(&tx, &chat.target)?;
+    if !crate::resume::remove_queue(&tx, chat)? {
+        return Ok(Vec::new());
+    }
+    let prompts = tx.prepare(
+        "SELECT i.id,i.text,json_array_length(m.message_json,'$.content')>1
+         FROM json_each(?1) q JOIN native_prompt_intents i ON i.id=q.value
+         JOIN native_answered_prompts a ON a.id=i.id
+         JOIN native_messages m ON m.session_id=i.session_id AND json_extract(m.message_json,'$.row_id')=a.row_id
+         WHERE i.session_id=?2 AND (i.consumed_by IS NULL OR i.consumed_by=a.row_id)
+         ORDER BY q.key",
+    )?.query_map(params![chat.extra, chat.target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, _, _) in &prompts {
+        tx.execute(
+            "UPDATE native_prompt_intents SET consumed_by=NULL WHERE id=?",
+            [id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(prompts)
+}
+
 /// Drops a prompt Pi did not take, unless its sender was told it was submitted.
 pub fn reject_prompt(home: &Path, stored: &str, intent: &str) -> Result<()> {
     let mut conn = open(home)?;
@@ -2979,11 +3010,7 @@ fn persist_pi_message(
                         .unwrap_or_else(|| format!("pi-live-{journal}"))
                 );
             }
-            let seq: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(seq),0)+1 FROM native_messages WHERE session_id=?",
-                [stored],
-                |r| r.get(0),
-            )?;
+            let seq = next_projection_seq(conn, stored)?;
             conn.execute(
                 "INSERT INTO native_messages(session_id,seq,message_json) VALUES (?,?,?)",
                 params![stored, seq, projected.to_string()],
@@ -3029,6 +3056,31 @@ fn persist_pi_message(
     )?;
     Ok(journal)
 }
+
+/// Pi's replies belong before follow-ups it hasn't taken yet. Move the
+/// pending tail back to front so its order and row IDs never change.
+fn next_projection_seq(conn: &Connection, stored: &str) -> Result<i64> {
+    let mut seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq),0)+1 FROM native_messages WHERE session_id=?",
+        [stored],
+        |r| r.get(0),
+    )?;
+    while conn.execute(
+        "UPDATE native_messages SET seq=?2 WHERE session_id=?1 AND seq=?2-1
+         AND EXISTS (SELECT 1 FROM native_prompt_intents i JOIN native_answered_prompts a ON a.id=i.id
+           WHERE i.session_id=?1 AND i.consumed_by IS NULL
+             AND a.row_id=json_extract(native_messages.message_json,'$.row_id'))",
+        params![stored, seq],
+    )? == 1 {
+        conn.execute(
+            "UPDATE native_message_meta SET seq=?2 WHERE session_id=?1 AND seq=?2-1",
+            params![stored, seq],
+        )?;
+        seq -= 1;
+    }
+    Ok(seq)
+}
+
 fn legacy_projection(
     conn: &Connection,
     stored: &str,

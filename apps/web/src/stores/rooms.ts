@@ -265,6 +265,18 @@ function hydrateRoomTurn(turn: RoomTurn, pending: string[] | undefined, readAt: 
       pending ? { pending, readAt } : undefined,
       turn.id
     )
+
+  if (turn.context) {
+    const transcripts = useTranscripts.getState()
+    const held = transcripts.bySession[turn.live_session_id]?.context
+    transcripts.sessionContext(turn.live_session_id, {
+      compact_at: null,
+      tokens: null,
+      window: null,
+      ...held,
+      ...turn.context
+    })
+  }
 }
 
 function messageSeq(events: RoomEvent[]): number {

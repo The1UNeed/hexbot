@@ -259,7 +259,7 @@ export function restoreRoom(room: Room, events: RoomEvent[]): ChatState {
             t.live_session_id,
             {
               ...newTurn(t.bot, t.live_session_id, t.id),
-              ...(t.compacting && { context: { compacting: true } }),
+              context: t.context,
               ...(asks.length && { asked: asks, fromSnapshot: true, tools: asks }),
               ...(turnId && { turnId })
             }

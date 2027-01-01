@@ -217,19 +217,35 @@ impl Runtime {
             input.preflight = true;
             let disposition = event["disposition"].as_str().unwrap_or("");
             let mut stop = None;
+            // A follow-up accepted before the first prompt starts lives only
+            // in Pi's queue. Save it before the submitter sees the preflight.
+            let saved = if disposition == "queued"
+                && let Some(answered) = &input.answered
+                && !answered.load(Ordering::Acquire)
+            {
+                let images = input.command["images"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
+                store::answer_prompt(&self.home, &s.stored, &input.intent, images)
+                    .map(|()| answered.store(true, Ordering::Release))
+            } else if disposition == "handled" {
+                store::reject_prompt(&self.home, &s.stored, &input.intent)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = saved {
+                input.preflight = false;
+                state.inputs.insert(index, input);
+                s.run_ended.send_modify(|v| *v += 1);
+                let s = s.clone();
+                tokio::spawn(async move {
+                    let _ = s.process.shutdown().await;
+                });
+                return Err(error);
+            }
             if disposition == "handled" {
                 // Extension commands have no projection or agent_settled. They
                 // finish only this intent, even when issued during another run.
-                if let Err(error) = store::reject_prompt(&self.home, &s.stored, &input.intent) {
-                    input.preflight = false;
-                    state.inputs.insert(index, input);
-                    s.run_ended.send_modify(|v| *v += 1);
-                    let s = s.clone();
-                    tokio::spawn(async move {
-                        let _ = s.process.shutdown().await;
-                    });
-                    return Err(error);
-                }
                 if input.stop_epoch == state.stop_epoch {
                     state.display.remove(index);
                 }
@@ -296,6 +312,9 @@ impl Runtime {
                 }
                 let at = if !input.queued {
                     0
+                } else if input.replaying {
+                    // Later inputs may still be waiting for replay.
+                    index
                 } else if input.command["type"] == "steer" {
                     state
                         .inputs

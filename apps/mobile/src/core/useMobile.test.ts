@@ -2268,7 +2268,7 @@ describe('changes shown before the daemon answers', () => {
     expect(state.request).not.toHaveBeenCalledWith('hexbot.rooms.get', expect.anything())
   })
 
-  it('keeps ordinary room tools non-duplicated and preserves ask order across repeated Back returns', async () => {
+  it('keeps room tools and ask order and takes the latest summary status on Back', async () => {
     const hook = await connected()
     const peerThread = { ...section('th-bio-back'), peer_bot: 'owl', title: 'From Owl' }
     const runningRoom = {
@@ -2278,6 +2278,7 @@ describe('changes shown before the daemon answers', () => {
           bot: 'owl',
           live_session_id: 'room-live-back',
           turn_id: 'T-back',
+          context: { compacting: false, seq: 1 },
           asks: [
             {
               occurrence_id: 'occ-bio',
@@ -2324,16 +2325,20 @@ describe('changes shown before the daemon answers', () => {
         payload: { turn_id: 'T-back', tool_id: 'b1', name: 'bash', result_text: 'ok' }
       })
     })
-    for (let visit = 0; visit < 3; visit++) {
+    const started = { compacting: true, seq: 2 }
+    const ended = { compacting: false, seq: 3 }
+    for (const [snapshot, expected] of [[started, started], [ended, ended], [started, ended]] as const) {
       await act(async () => {
         await hook.result.current.openSection(bot, peerThread)
       })
+      runningRoom.turns[0]!.context = snapshot
       await act(async () => {
         hook.result.current.back()
         await Promise.resolve()
         await Promise.resolve()
       })
       const liveTurn = hook.result.current.chat.turns['room-live-back']
+      expect(liveTurn?.context).toEqual(expected)
       expect(liveTurn?.tools.filter(t => t.name === 'bash')).toHaveLength(1)
       expect(liveTurn?.asked?.map(t => t.action)).toEqual(['bio', 'chem'])
     }
