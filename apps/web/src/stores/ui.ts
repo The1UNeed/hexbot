@@ -18,7 +18,7 @@ export interface MiniMessage extends FloatingMessage {
   id: string
   section: string
   current: () => boolean
-  failed?: boolean
+  status: 'queued' | 'sending' | 'failed' | 'unconfirmed'
 }
 
 export interface LastSection {
@@ -53,8 +53,10 @@ export interface UiState {
   /** Unsent questions stay in memory across expansion, separate from the chat draft. */
   miniMessages: MiniMessage[]
   addMiniMessage: (message: MiniMessage) => void
-  takeMiniMessage: (message: MiniMessage) => boolean
-  retryMiniMessage: (message: MiniMessage) => void
+  updateMiniMessage: (
+    message: MiniMessage,
+    status: MiniMessage['status'] | null
+  ) => MiniMessage | undefined
   closeThread: () => void
   /** How the bots' computer's screen streams to this device: each network differs. */
   computerQuality: ComputerQuality
@@ -155,24 +157,24 @@ export const useUi = create<UiState>()(
         set(state => ({ miniMessages: [...state.miniMessages, message] }))
       },
 
-      takeMiniMessage(message) {
+      // Only the holder of the current version can start or finish a send.
+      // A late upload cannot restore a dismissed or cleared question.
+      updateMiniMessage(message, status) {
         const { miniMessages } = get()
 
         if (!miniMessages.includes(message)) {
-          return false
+          return
         }
 
-        set({ miniMessages: miniMessages.filter(item => item !== message) })
+        const next = status ? { ...message, status } : undefined
 
-        return true
-      },
+        set({
+          miniMessages: next
+            ? miniMessages.map(item => (item === message ? next : item))
+            : miniMessages.filter(item => item !== message)
+        })
 
-      retryMiniMessage(message) {
-        set(state => ({
-          miniMessages: state.miniMessages.map(item =>
-            item === message ? { ...item, failed: false } : item
-          )
-        }))
+        return next
       },
 
       setComputerQuality(computerQuality) {

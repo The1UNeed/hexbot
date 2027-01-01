@@ -1252,6 +1252,7 @@ async function submitOrReopen(
   retry: {
     current: () => boolean
     draft?: SentDraft
+    onLegacyFailure?: (status: 'failed' | 'unconfirmed') => void
     pending: TranscriptMessage
     uploads: string[]
     resend?: boolean
@@ -1448,6 +1449,11 @@ async function submitOrReopen(
           status === 'rejected' || status === 'unknown' ? staged : null,
           current() ? detail : undefined
         )
+      } else if (retry.onLegacyFailure) {
+        // A floating question has its own retry notice. Remove its local
+        // echo so retrying does not leave a second bubble behind.
+        transcriptActions().dismiss(active, pending.id)
+        retry.onLegacyFailure(status === 'unknown' ? 'unconfirmed' : 'failed')
       } else if (current()) {
         // Legacy events cannot prove which input failed. Keep the draft for
         // manual resend without changing an answer already running.
@@ -1560,7 +1566,7 @@ function Composer({
   const mini = useUi(state => state.miniChat)
 
   const question = useUi(state =>
-    state.miniMessages.find(item => item.section === sectionId && !item.failed)
+    state.miniMessages.find(item => item.section === sectionId && item.status === 'queued')
   )
 
   const [sending, setSending] = useState(false)
@@ -1708,6 +1714,9 @@ function Composer({
       sameDaemon() && Boolean(source?.isConnected) && (!quick || quick.current())
 
     const staged: string[] = []
+    // Until the transcript takes over, even leaving during upload must
+    // leave an explicit retry in the original chat.
+    let questionResult: MiniMessage['status'] | null = 'failed'
 
     try {
       const identified = useConnection.getState().daemon?.transcript_identity === true
@@ -1742,7 +1751,7 @@ function Composer({
           throw new Error('The daemon did not return an attachment ID. Attach the file again.')
         }
 
-        if (!current()) {
+        if (!current() || (quick && !useUi.getState().miniMessages.includes(quick))) {
           return
         }
 
@@ -1806,22 +1815,36 @@ function Composer({
         setSending(false)
       }
 
-      // From here the submitted message owns the uploads, including on retry.
-      staged.length = 0
+      // Identified messages own their uploads and retry in the transcript.
+      // Older daemons need the original floating question if submission fails.
+      questionResult = null
 
-      if (
-        !(await submitOrReopen(sessionId, sectionId, said, {
-          current,
-          draft: {
-            comments: sentComments,
-            files: outgoing,
-            section: quick ? null : sectionId,
-            text: outgoingText
-          },
-          pending,
-          uploads
-        }))
-      ) {
+      if (identified || !quick) {
+        staged.length = 0
+      }
+
+      const sent = await submitOrReopen(sessionId, sectionId, said, {
+        current,
+        draft: {
+          comments: sentComments,
+          files: outgoing,
+          section: quick ? null : sectionId,
+          text: outgoingText
+        },
+        onLegacyFailure: quick
+          ? status => {
+              questionResult = status
+            }
+          : undefined,
+        pending,
+        uploads
+      })
+
+      if (questionResult !== 'failed') {
+        staged.length = 0
+      }
+
+      if (!sent) {
         // An older daemon keeps the draft in the composer to send again; its
         // comments come back with it.
         if (!identified && chat && !quick) {
@@ -1837,8 +1860,8 @@ function Composer({
     } catch (error) {
       // Nothing was sent, as when a kept file failed to upload. The files stay
       // in the composer, and a turn already running keeps its stream and Stop.
-      if (current() && sectionId && quick) {
-        useUi.getState().addMiniMessage({ ...quick, failed: true })
+      if (quick) {
+        questionResult = 'failed'
       } else if (current()) {
         transcriptActions().requestFailed(
           sessionId,
@@ -1846,6 +1869,10 @@ function Composer({
         )
       }
     } finally {
+      if (quick) {
+        useUi.getState().updateMiniMessage(quick, questionResult)
+      }
+
       // A later upload failed or the chat closed before we could submit.
       if (staged.length && sameDaemon()) {
         await Promise.all(staged.map(id => attachmentRemove(sessionId, id)))
@@ -1882,13 +1909,15 @@ function Composer({
   // Enter in the isolated bar already confirmed this message. Consume it
   // exactly once, after the primary bot's own live session has been verified.
   useEffect(() => {
-    if (!question || !sessionId || sending || queued || flushing) {
+    if (!question || !sessionId || sending || queued || flushing || !question.current()) {
       return
     }
 
-    if (useUi.getState().takeMiniMessage(question) && question.current()) {
+    const claimed = useUi.getState().updateMiniMessage(question, 'sending')
+
+    if (claimed) {
       onScreenshot()
-      void send(false, question)
+      void send(false, claimed)
     }
     // As for a queued Send, read the current composer when the chat opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3381,23 +3410,33 @@ function BotConversation() {
   ]
 
   for (const question of questions) {
-    if (!question.failed || question.section !== params.section || !question.current()) {
+    const unconfirmed = question.status === 'unconfirmed'
+
+    if (
+      (!unconfirmed && question.status !== 'failed') ||
+      question.section !== params.section ||
+      !question.current()
+    ) {
       continue
     }
 
     dockNotices.push({
       id: question.id,
-      title: 'Couldn’t send the screenshot',
+      title: unconfirmed
+        ? 'Delivery unconfirmed. Check the chat before sending again.'
+        : question.image
+          ? 'Couldn’t send the screenshot'
+          : 'Couldn’t send the question',
       detail: question.text,
       tone: 'warning',
       actions: [
         {
           label: 'Try again',
           primary: true,
-          onSelect: () => useUi.getState().retryMiniMessage(question)
+          onSelect: () => useUi.getState().updateMiniMessage(question, 'queued')
         }
       ],
-      onDismiss: () => useUi.getState().takeMiniMessage(question)
+      onDismiss: () => useUi.getState().updateMiniMessage(question, null)
     })
   }
 

@@ -1639,6 +1639,179 @@ it.each(['mini', 'expand during upload', 'expand after failure'])(
   }
 )
 
+it.each([true, false])(
+  'keeps a floating question rejected by an older daemon separate from the draft (image=%s)',
+  async image => {
+    const badge = floatingBot()
+
+    if (!image) {
+      badge.compose.mockResolvedValueOnce({ text: 'Which train?' })
+    }
+
+    call.mockImplementation(async (method, input) => {
+      if (method === 'prompt.submit' && calls(method).length === 1) {
+        throw new JsonRpcGatewayError('Prompt rejected', { code: 5201 })
+      }
+
+      return reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    const field = await screen.findByRole('textbox', { name: 'Message' })
+    fireEvent.change(field, { target: { value: 'Save my draft' } })
+    await act(badge.trigger)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(field).toHaveValue('Save my draft')
+    expect(calls('prompt.submit')).toHaveLength(1)
+    expect(calls('image.attach_bytes')).toHaveLength(image ? 1 : 0)
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(2))
+    expect(calls('prompt.submit').map(([, input]) => input.text)).toEqual([
+      'Which train?',
+      'Which train?'
+    ])
+    const parts = calls('attachments.part').map(([, part]) => part.data)
+    expect(parts).toEqual(image ? ['AQID', 'AQID'] : [])
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getAllByText('Which train?')).toHaveLength(1)
+    expect(field).toHaveValue('Save my draft')
+    expect(view.router.state.location.pathname).toBe('/b/owl/s/canonical')
+    act(badge.expand)
+  }
+)
+
+it.each(['accepted', 'rejected', 'unconfirmed'])(
+  'settles a legacy floating question after navigation without sending twice (%s)',
+  async outcome => {
+    const badge = floatingBot()
+    const submit = deferred()
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return { id: 'staged-screenshot' }
+      }
+
+      return method === 'prompt.submit' ? submit.promise : reply(method, input)
+    })
+    const view = await mount('/search', true)
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    await screen.findByText('Garden room')
+    await act(async () => {
+      if (outcome === 'accepted') {
+        submit.resolve({ status: 'ok' })
+      } else if (outcome === 'rejected') {
+        submit.reject(new JsonRpcGatewayError('Prompt rejected', { code: 5201 }))
+      } else {
+        submit.reject(new Error('No response'))
+      }
+    })
+    expect(screen.queryByText('Which train?')).toBeNull()
+    await act(async () => view.router.history.back())
+    await screen.findByRole('textbox', { name: 'Message' })
+
+    if (outcome === 'accepted') {
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(useUi.getState().miniMessages).toHaveLength(0)
+    } else {
+      expect(await screen.findByRole('button', { name: 'Try again' })).toBeVisible()
+      expect(screen.getByText('Which train?')).toBeVisible()
+
+      if (outcome === 'unconfirmed') {
+        expect(screen.getByText(/Delivery unconfirmed/)).toBeVisible()
+      }
+    }
+
+    expect(calls('prompt.submit')).toHaveLength(1)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('attachments.remove').map(([, input]) => input.id)).toEqual(
+      outcome === 'rejected' ? ['staged-screenshot'] : []
+    )
+  }
+)
+
+it.each(['uploaded', 'rejected', 'returned early'])(
+  'offers a manual retry after leaving during a floating screenshot upload (%s)',
+  async outcome => {
+    const badge = floatingBot()
+    const upload = deferred()
+    const daemon = { one_chat: true, transcript_identity: true } as DaemonInfo
+    useConnection.setState({ daemon })
+    call.mockImplementation(async (method, input) => {
+      if (method === 'image.attach_bytes') {
+        return calls(method).length === 1 ? upload.promise : { id: 'retried' }
+      }
+
+      return method === 'hexbot.info' ? daemon : reply(method, input)
+    })
+    const view = await mount('/b/owl/s/canonical', true)
+    await screen.findByText('canonical history')
+    await act(badge.trigger)
+    await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+    act(badge.expand)
+    await act(async () => view.router.navigate({ to: '/r/$room', params: { room: 'garden' } }))
+    expect(await screen.findByText('Garden room')).toBeVisible()
+
+    const back = async () => {
+      await act(async () => view.router.history.back())
+      await screen.findByRole('textbox', { name: 'Message' })
+    }
+
+    if (outcome === 'returned early') {
+      await back()
+    }
+
+    await act(async () => {
+      if (outcome === 'rejected') {
+        upload.reject(new Error('Upload failed'))
+      } else {
+        upload.resolve({ id: 'interrupted' })
+      }
+    })
+
+    if (outcome !== 'returned early') {
+      expect(screen.queryByText('Which train?')).toBeNull()
+      await back()
+    }
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByText('Which train?')).toBeVisible()
+    expect(calls('prompt.submit')).toHaveLength(0)
+    expect(calls('image.attach_bytes')).toHaveLength(1)
+    expect(calls('attachments.remove').map(([, input]) => input.id)).toEqual(
+      outcome === 'rejected' ? [] : ['interrupted']
+    )
+    fireEvent.click(retry)
+    await waitFor(() => expect(calls('prompt.submit')).toHaveLength(1))
+    expect(calls('prompt.submit')[0]?.[1]).toMatchObject({
+      session_id: 'canonical',
+      text: 'Which train?',
+      attachments: ['retried']
+    })
+    expect(calls('image.attach_bytes')).toHaveLength(2)
+    expect(useUi.getState().miniMessages).toHaveLength(0)
+  }
+)
+
+it('does not revive an in-flight floating question after the face is turned off and back on', async () => {
+  const badge = floatingBot()
+  const upload = deferred()
+  call.mockImplementation(async (method, input) =>
+    method === 'image.attach_bytes' ? upload.promise : reply(method, input)
+  )
+  await mount('/search', true)
+  await act(badge.trigger)
+  await waitFor(() => expect(calls('image.attach_bytes')).toHaveLength(1))
+  act(() => useUi.getState().setFloatingBot(false))
+  act(badge.expand)
+  act(() => useUi.getState().setFloatingBot(true))
+  await act(async () => upload.resolve({ id: 'cancelled' }))
+  expect(useUi.getState().miniMessages).toHaveLength(0)
+  expect(calls('prompt.submit')).toHaveLength(0)
+  expect(calls('attachments.remove')[0]?.[1]).toEqual({ session_id: 'canonical', id: 'cancelled' })
+})
+
 it('keeps separate failed questions until dismissed and clears them on a daemon change', async () => {
   const badge = floatingBot()
   call.mockImplementation(async (method, input) => {

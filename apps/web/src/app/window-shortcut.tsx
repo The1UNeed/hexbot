@@ -200,6 +200,7 @@ export function WindowShortcut() {
               ...message,
               id: nextMessageId('floating'),
               section: chat,
+              status: 'queued',
               current: inChat
             })
           }

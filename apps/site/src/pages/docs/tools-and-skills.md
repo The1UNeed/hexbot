@@ -59,7 +59,9 @@ While you work in another app, your primary bot’s face floats over the desktop
 2. Click a highlighted window or drag over an area. A single message bar appears with a thumbnail of your selection. Use **×** on the thumbnail to remove it. Press **Esc** to cancel.
 3. Type your question and press **Enter**. Hexbot sends your question with the attached screenshot and opens the mini chat. **Open full chat** expands it. Close the mini chat to return to the face.
 
-The screenshot stays on your computer until you send. If the upload fails, choose **Try again** in the mini chat or the full chat to resend your question and screenshot. A draft you already had in the chat stays separate.
+The screenshot stays on your computer until you send. A draft you already had in the chat stays separate.
+
+If the question fails to send or you leave during the upload, return to your primary bot’s chat. Choose **Try again** to resend the question with its screenshot, or dismiss it. If delivery is unconfirmed, check the chat before sending again.
 
 On a Mac, allow Screen Recording for Hexbot. On desktops without window outlines, including Wayland, drag to select an area.
 
