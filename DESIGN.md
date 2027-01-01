@@ -55,6 +55,9 @@ own comes later; until then, consistency beats novelty.
   indicator. Content scrolls under the floating controls with a soft edge.
   iOS 26 shapes the blur around the glass. Other platforms fade into the
   screen colour. Search and the composer stay just above the keyboard.
+  When a phone folds, rotates or shares its screen with another app,
+  the attachment and model menus stay within the window and scroll if needed.
+  A field being edited on a card stays above the keyboard.
   Rows in a list are rounded tiles (radius 12) that fill on press
   or selection. Settings rows lead with a 28px icon chip. The composer is
   one glass pill holding the attach button, the field and Send. Switches

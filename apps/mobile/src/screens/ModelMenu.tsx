@@ -15,6 +15,7 @@ import { providerModels, type ModelList } from '../core/models'
 import { reasoningOptions, runningLevel, shownLevel } from '../core/reasoning'
 import type { ModelOption, Rpc } from '../core/types'
 import { HIT, SearchField, Text, useTheme } from '../ui'
+import { menuPlace } from '../ui/ContextMenu'
 
 type Group = { id: string; label: string; configured: boolean; models: ModelOption[] }
 
@@ -224,15 +225,15 @@ function ModelMenu({
 
   if (!anchor) return null
 
-  const width = Math.min(344, window.width - 24)
-  const left = Math.min(Math.max(12, anchor.x), window.width - width - 12)
-  const below = window.height - (anchor.y + anchor.h) - insets.bottom - 20
-  const above = anchor.y - insets.top - 20
-  const downward = below >= 320 || below >= above
-  const maxHeight = Math.min(480, downward ? below : above)
-  const place = downward
-    ? { top: anchor.y + anchor.h + 8 }
-    : { bottom: window.height - anchor.y + 8 }
+  // The pill was measured before a possible fold or rotation. Let the menu
+  // overlap it when neither side has room for both thinking and model rows.
+  const width = Math.min(344, window.width - insets.left - insets.right - 24)
+  const left = Math.min(
+    Math.max(insets.left + 12, anchor.x),
+    window.width - insets.right - width - 12
+  )
+  const maxHeight = Math.min(480, window.height - insets.top - insets.bottom - 24)
+  const { place } = menuPlace(anchor, maxHeight, window.height, insets)
 
   return (
     <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent transparent visible>
@@ -246,67 +247,69 @@ function ModelMenu({
         <View
           style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.chromeBorder }]}
         >
-          {value.model ? (
-            <View style={styles.section}>
-              <Text tone="muted" variant="footnote">
-                {defaultForNewBots ? 'Reasoning' : 'Thinking'}
-              </Text>
-              {groups === null && !error ? (
-                <ActivityIndicator />
-              ) : withoutThinking ? (
-                <Text tone="muted" variant="footnote" testID={`${testID}-no-thinking`}>
-                  {value.model} answers without a thinking step.
-                </Text>
-              ) : (
-                <View style={styles.levels}>
-                  {options.map(level => {
-                    const selected = running === level.value
-                    return (
-                      <Pressable
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: selected }}
-                        key={level.value}
-                        onPress={() => onChange({ reasoning: level.value })}
-                        style={({ pressed }) => [
-                          styles.level,
-                          {
-                            backgroundColor: selected ? theme.ink : theme.fill,
-                            opacity: pressed ? 0.7 : 1
-                          }
-                        ]}
-                        testID={`${testID}-level-${level.value}`}
-                      >
-                        <Text
-                          maxFontSizeMultiplier={1.3}
-                          style={{ color: selected ? theme.onInk : theme.text }}
-                          variant="footnote"
-                        >
-                          {level.label}
-                        </Text>
-                      </Pressable>
-                    )
-                  })}
-                </View>
-              )}
-            </View>
-          ) : null}
-          {value.model ? <View style={[styles.rule, { backgroundColor: theme.hairline }]} /> : null}
-          {total > 8 ? (
-            <View style={styles.search}>
-              <SearchField
-                onChangeText={setQuery}
-                placeholder="Search models"
-                testID={`${testID}-search`}
-                value={query}
-              />
-            </View>
-          ) : null}
-          {error ? (
-            <Text style={styles.note} tone="danger" variant="footnote">
-              {error}
-            </Text>
-          ) : null}
           <ScrollView keyboardShouldPersistTaps="handled" style={styles.list}>
+            {value.model ? (
+              <View style={styles.section}>
+                <Text tone="muted" variant="footnote">
+                  {defaultForNewBots ? 'Reasoning' : 'Thinking'}
+                </Text>
+                {groups === null && !error ? (
+                  <ActivityIndicator />
+                ) : withoutThinking ? (
+                  <Text tone="muted" variant="footnote" testID={`${testID}-no-thinking`}>
+                    {value.model} answers without a thinking step.
+                  </Text>
+                ) : (
+                  <View style={styles.levels}>
+                    {options.map(level => {
+                      const selected = running === level.value
+                      return (
+                        <Pressable
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: selected }}
+                          key={level.value}
+                          onPress={() => onChange({ reasoning: level.value })}
+                          style={({ pressed }) => [
+                            styles.level,
+                            {
+                              backgroundColor: selected ? theme.ink : theme.fill,
+                              opacity: pressed ? 0.7 : 1
+                            }
+                          ]}
+                          testID={`${testID}-level-${level.value}`}
+                        >
+                          <Text
+                            maxFontSizeMultiplier={1.3}
+                            style={{ color: selected ? theme.onInk : theme.text }}
+                            variant="footnote"
+                          >
+                            {level.label}
+                          </Text>
+                        </Pressable>
+                      )
+                    })}
+                  </View>
+                )}
+              </View>
+            ) : null}
+            {value.model ? (
+              <View style={[styles.rule, { backgroundColor: theme.hairline }]} />
+            ) : null}
+            {total > 8 ? (
+              <View style={styles.search}>
+                <SearchField
+                  onChangeText={setQuery}
+                  placeholder="Search models"
+                  testID={`${testID}-search`}
+                  value={query}
+                />
+              </View>
+            ) : null}
+            {error ? (
+              <Text style={styles.note} tone="danger" variant="footnote">
+                {error}
+              </Text>
+            ) : null}
             {defaultForNewBots && !query ? (
               <Pressable
                 accessibilityRole="radio"
@@ -359,12 +362,12 @@ function ModelMenu({
                 })}
               </View>
             ))}
+            <Text style={styles.note} tone="muted" variant="caption">
+              {defaultForNewBots
+                ? 'Existing bots keep their own settings.'
+                : 'Chats switch models when the bot finishes replying.'}
+            </Text>
           </ScrollView>
-          <Text style={styles.note} tone="muted" variant="caption">
-            {defaultForNewBots
-              ? 'Existing bots keep their own settings.'
-              : "Threads using this bot's default follow changes when idle."}
-          </Text>
         </View>
       </View>
     </Modal>

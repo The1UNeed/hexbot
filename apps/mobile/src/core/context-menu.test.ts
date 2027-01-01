@@ -45,4 +45,14 @@ describe('long-press menu placement', () => {
     expect(top).toBeGreaterThanOrEqual(insets.top)
     expect(bottom).toBeLessThanOrEqual(390 - insets.bottom)
   })
+
+  it('keeps a tall menu inside a folded screen when its anchor came from the inner display', () => {
+    const insets = { bottom: 24, top: 28 }
+    const screen = 475
+    const height = screen - insets.top - insets.bottom - 24
+    const { place } = menuPlace({ h: 44, w: 160, x: 500, y: 620 }, height, screen, insets)
+    const { bottom, top } = edges(place, height, screen)
+    expect(top).toBeGreaterThanOrEqual(insets.top + 10)
+    expect(bottom).toBeLessThanOrEqual(screen - insets.bottom - 10)
+  })
 })

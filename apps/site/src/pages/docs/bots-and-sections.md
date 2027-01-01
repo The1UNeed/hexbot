@@ -10,6 +10,10 @@ You can start reading a reply as the bot writes it. Pictures and visuals load se
 
 When you send a message, the text and any attachments move from the composer into the chat. Answering an approval leaves a short line you can open to see the details. Sign-in and Vault cards fold down to show the result. Opening a file takes you to its tab beside the chat or to its preview on your phone. Turn on Reduce Motion on your device to skip these transitions and open or close the side panel and chat list instantly.
 
+On a phone, tap **+** beside the message box to attach a file. The attachment menu and the model picker both stay open when you rotate or fold the phone. Scroll to see any choices that don't fit.
+
+![The Android attachment menu in landscape, with options to take a photo, record a video, attach files, share a folder or choose a device.](/screens/phone-attachments.png)
+
 ## Give a bot a role
 
 Use Bot settings to configure how it works:
