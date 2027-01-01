@@ -9,6 +9,7 @@ import {
   useWindowDimensions,
   View
 } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { toolRequest, type ComposerTools } from '../../../web/src/lib/composer-tools'
 import type { AttachSource } from '../core/pickFile'
@@ -37,7 +38,7 @@ export function AttachMenu({
   onChoose,
   onClose
 }: {
-  anchor: { x: number; y: number; w: number; h: number } | null
+  anchor: { x: number; bottom: number } | null
   loadTools?: () => Promise<ComposerTools>
   onInsert: (text: string) => void
   onChoose: (source: AttachSource) => void
@@ -45,6 +46,7 @@ export function AttachMenu({
 }) {
   const theme = useTheme()
   const window = useWindowDimensions()
+  const insets = useSafeAreaInsets()
   const material = theme.reduceTransparency ? 'solid' : glassMaterial
   // iOS shows a picker only once this menu has gone, so the choice waits for it.
   const chosen = useRef<AttachSource | null>(null)
@@ -84,8 +86,12 @@ export function AttachMenu({
     if (source) onChoose(source)
   }
 
-  const width = Math.min(260, window.width - 24)
-  const left = Math.min(Math.max(12, place.x), window.width - width - 12)
+  // The composer stays at the bottom when the window folds or rotates.
+  // Keep two rows reachable even if the keyboard was taller before the resize.
+  const width = Math.min(260, window.width - insets.left - insets.right - 24)
+  const left = Math.min(Math.max(insets.left + 12, place.x), window.width - insets.right - width - 12)
+  const available = window.height - insets.top - 8 - 2 * PAD
+  const bottom = Math.max(insets.bottom + 8, Math.min(place.bottom + 8, available - 2 * ROW))
 
   return (
     <Modal
@@ -110,14 +116,14 @@ export function AttachMenu({
           // and the plain fill a solid base so the chat does not show through.
           material !== 'liquid' && styles.lifted,
           material === 'solid' && { backgroundColor: theme.surface },
-          { bottom: window.height - place.y + 8, left, width }
+          { bottom, left, width }
         ]}
         testID="chat-attach-menu"
       >
         <Glass radius={RADIUS} style={styles.card}>
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            style={{ maxHeight: Math.max(96, place.y - 48) }}
+            style={{ maxHeight: available - bottom }}
           >
             {kind ? (
               <>
@@ -213,9 +219,11 @@ export function AttachMenu({
 }
 
 const RADIUS = 26
+const PAD = 6
+const ROW = HIT + 4
 
 const styles = StyleSheet.create({
-  card: { padding: 6 },
+  card: { padding: PAD },
   lifted: {
     elevation: 16,
     shadowColor: '#000',
@@ -229,7 +237,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS - 6,
     flexDirection: 'row',
     gap: 12,
-    minHeight: HIT + 4,
+    minHeight: ROW,
     paddingHorizontal: 14
   }
 })

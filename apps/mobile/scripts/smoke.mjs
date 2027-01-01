@@ -43,6 +43,7 @@ const textOf = value =>
       ? value.map(p => p.text || '').join('\n')
       : ''
 const gmailSent = []
+const microsoftSignIn = 'https://microsoft.com/devicelogin'
 const model = createServer(async (req, res) => {
   // Gmail and Microsoft's sign-in, as far as the draft card and the account
   // panel need them.
@@ -60,7 +61,7 @@ const model = createServer(async (req, res) => {
     return reply(200, {
       device_code: 'device-1',
       user_code: 'HXBT-4821',
-      verification_uri: 'https://microsoft.com/devicelogin',
+      verification_uri: microsoftSignIn,
       expires_in: 900,
       interval: 5
     })
@@ -211,7 +212,7 @@ const model = createServer(async (req, res) => {
   }
 })
 const exec = promisify(execFile)
-try {
+async function smoke() {
   if (process.argv.includes('--static')) {
     const dist = path.join(root, 'apps/mobile/dist')
     await access(path.join(dist, 'index.html'))
@@ -416,10 +417,31 @@ try {
     await rpc('hexbot.rooms.create', { name: 'Launch week', members: ['fern', 'fox'] })
   ).room
   const { code, link } = await rpc('hexbot.pairing.code')
+  if (process.argv.includes('--fold8')) {
+    const { testFold8 } = await import('./fold8.mjs')
+    await testFold8({
+      artifacts,
+      port,
+      code,
+      rpc,
+      room,
+      workspace,
+      connectionCheck,
+      firstSentence,
+      userPrompts: () =>
+        modelRequests.map(r => textOf(r.messages.findLast(m => m.role === 'user')?.content)),
+      finishReply: firstSentenceShown.resolve
+    })
+    assert.deepEqual(errors, [])
+    return
+  }
+  // Exercise the same flows in short landscape windows and on the inner screen.
+  const [width, height] = (process.env.HEXBOT_MOBILE_VIEWPORT ?? '393x852').split('x').map(Number)
+  const deviceScaleFactor = Number(process.env.HEXBOT_MOBILE_DPR ?? 2)
   browser = await chromium.launch({ headless: true })
   const context = await browser.newContext({
-    viewport: { width: 393, height: 852 },
-    deviceScaleFactor: 2,
+    viewport: { width, height },
+    deviceScaleFactor,
     isMobile: true,
     hasTouch: true,
     colorScheme: process.env.HEXBOT_MOBILE_SCHEME === 'dark' ? 'dark' : 'light'
@@ -501,6 +523,7 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'bots.png') })
   // A long press on a chat opens its menu beside it: pin it, then rename it from its face.
   const longPress = async locator => {
+    await locator.scrollIntoViewIfNeeded()
     const box = await locator.boundingBox()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
@@ -1280,6 +1303,8 @@ try {
       await page.getByTestId('management-sheet-back').click()
       await page.getByTestId('management-sheet-back').click()
       // Microsoft shows its code first, and opens its page only when asked.
+      // The popup event waits for a response. Keep the sign-in page local too.
+      await context.route(microsoftSignIn, route => route.fulfill({ body: 'Test sign-in' }))
       const opened = []
       const popups = popup => {
         opened.push(popup.url())
@@ -1302,7 +1327,7 @@ try {
       assert.deepEqual(opened, [])
       await shot('microsoft-code')
       await page.getByTestId('action-copy-code-and-open-microsoft').click()
-      await expect.poll(() => opened.length).toBe(1)
+      await expect.poll(() => opened).toEqual([microsoftSignIn])
       await page.getByTestId('action-stop-signing-in').click()
       await expect(page.getByTestId('account-code')).toHaveCount(0)
       page.off('popup', popups)
@@ -1466,7 +1491,7 @@ try {
       .poll(
         async () => {
           if (await locator.isVisible()) return true
-          await page.mouse.move(196, 400)
+          await page.mouse.move(width / 2, height / 2)
           await page.mouse.wheel(0, -1500)
           return false
         },
@@ -1531,7 +1556,8 @@ try {
   assert.deepEqual(errors, [], 'No uncaught UI or model errors')
   const report = {
     passed: true,
-    client: 'Expo React Native web at iPhone size',
+    client: 'Expo React Native web',
+    viewport: { width, height, deviceScaleFactor },
     realDaemon: true,
     realPi: true,
     model: 'local streaming fixture',
@@ -1584,15 +1610,14 @@ try {
     console.log('Test daemon is available for simulator validation. Stop this process to clean up.')
     await new Promise(resolve => process.once('SIGINT', resolve))
   }
+}
+
+try {
+  await smoke()
 } catch (e) {
   await page?.screenshot({ path: path.join(artifacts, 'failure.png') }).catch(() => {})
   console.error(`Artifacts: ${artifacts}\nDaemon: ${daemonLog.slice(-1600)}`)
-  console.error(
-    await page
-      ?.locator('body')
-      .innerText()
-      .catch(() => '')
-  )
+  if (page) console.error(await page.locator('body').innerText().catch(() => ''))
   throw e
 } finally {
   firstSentenceShown.resolve()

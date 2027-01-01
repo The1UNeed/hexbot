@@ -1669,7 +1669,7 @@ function Composer({
     draftStore ? draftStore.get : emptyDraft
   )
   const plus = useRef<ComponentRef<typeof View>>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; bottom: number } | null>(null)
   const text = draft !== undefined ? draft : draftStore ? stored : own
   const setText = (next: string) => {
     if (draft !== undefined) {
@@ -1939,7 +1939,7 @@ function Composer({
                 icon="add"
                 iconSize={22}
                 onPress={() =>
-                  plus.current?.measureInWindow((x, y, w, h) => setMenu({ h, w, x, y }))
+                  plus.current?.measureInWindow((x, y) => setMenu({ bottom: height - y, x }))
                 }
                 size={36}
                 testID="chat-attach"

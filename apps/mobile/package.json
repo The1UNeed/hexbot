@@ -16,7 +16,8 @@
     "testflight": "eas workflow:run .eas/workflows/testflight.yml --non-interactive --wait",
     "testflight:upload": "eas workflow:run .eas/workflows/testflight-upload.yml --non-interactive --wait",
     "testflight:status": "eas submit:status",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:fold8": "bash scripts/fold8.sh"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.14",

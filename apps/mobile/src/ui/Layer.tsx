@@ -309,12 +309,11 @@ function LayerCard({
           </View>
           {header ? <View style={styles.pinned}>{header}</View> : null}
         </View>
-        {/* The view measures itself inside the card, so on iOS the card's own top is
-            added back; otherwise the keyboard covers the bottom of a card that
-            doesn't scroll, such as a file being edited. Android resizes the window. */}
+        {/* The view measures from the card's top. The keyboard reports its
+            position in the window, including on edge-to-edge Android. */}
         <KeyboardAvoidingView
           behavior="padding"
-          keyboardVerticalOffset={Platform.OS === 'ios' ? top : 0}
+          keyboardVerticalOffset={native ? top : 0}
           style={styles.fill}
         >
           {scroll ? (
