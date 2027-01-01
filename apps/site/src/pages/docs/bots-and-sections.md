@@ -109,13 +109,17 @@ Changes reach the chat at different times:
 
 When a chat grows past what the model can hold, Hexbot summarises the older messages so the chat can go on.
 
-It also does this when you come back to a long chat, of about 100,000 tokens or more, after the provider's prompt cache has expired. Without a summary, your message would make the model reread the whole chat at full price. Hexbot summarises first and then answers, so that reply takes longer to start; nothing runs until you write. With Anthropic's API the cache lasts five minutes. For a model whose cache lifetime Hexbot doesn't know, it waits a day. Rooms, scheduled jobs, and threads between bots are summarised only when they fill up.
+While the bot is **Summarising older messages…**, you can keep sending messages. They wait in order without restarting the summary. You can still use **Recall** in a chat or **Stop** in a room.
+
+When you return to a long chat of about 100,000 tokens or more after the provider's prompt cache expires, Hexbot tries to summarise older messages before answering. This can save the cost of rereading the full chat. Nothing runs until you write. If it takes more than 20 seconds and the chat still fits, Hexbot cancels the summary and uses the original history for the reply. The provider may charge for both requests. A summary needed to make room can take longer.
+
+With Anthropic's API the cache lasts five minutes. For a model whose cache lifetime Hexbot doesn't know, it waits a day. Rooms, scheduled jobs, and threads between bots are summarised only when they fill up.
 
 A summary keeps the thread of the work but not every detail. What lasts goes into the bot's memory and notes, and the bot can search the chat's history from before its latest summary when it needs an exact detail.
 
 ## What a bot is doing
 
-The line under a bot’s messages shows what it’s doing. It says "Thinking…" when the bot starts and "Typing…" while it writes its reply. Between steps, or if you reopen the chat before the next step arrives, it says "Working…". The line disappears when the bot finishes.
+The line under a bot’s messages shows what it’s doing. It says "Summarising older messages…" while it prepares a summary, "Thinking…" when the bot starts a reply and "Typing…" while it writes its reply. Between steps, or if you reopen the chat before the next step arrives, it says "Working…". The line disappears when the bot finishes.
 
 When a step starts, the line names it, for example "Searching the web for CER dates" or "Reading notes.md". The bot’s face follows the step. Hexbot builds the words from the step itself, so they cost no tokens. It names a page by its site and a file by its own name and never shows a command. The side panel’s Computer tab lists every step.
 
@@ -149,7 +153,7 @@ A [dream](/docs/dreaming/) posts nothing in the chat; its summary is in the bot'
 
 ## Recall and delete
 
-A bot's chat has no Stop button. To take back a message you sent, **Recall** it: hover over your latest message (or long-press it on the phone), and the bot stops, forgets it, and hands the text back to edit. A message you send while the bot works cuts its answer off and goes next. In a room, **Stop** interrupts the bots that are answering. Queued background results run before your next message. A background result arriving while an answer stops waits until it has stopped, then continues the chat. The new answer can ask questions and request approvals. A question or approval the bot was waiting on goes away in every app.
+A bot's chat has no Stop button. To take back a message you sent, **Recall** it: hover over your latest message (or long-press it on the phone), and the bot stops, forgets it, and hands the text back to edit. A message you send during a summary waits its turn. At other times, sending a message while the bot works cuts its answer off and goes next. In a room, **Stop** interrupts the bots that are answering. Queued background results run before your next message. A background result arriving while an answer stops waits until it has stopped, then continues the chat. The new answer can ask questions and request approvals. A question or approval the bot was waiting on goes away in every app.
 
 You can type as soon as you switch to a bot, while its chat still opens. In the web and desktop apps, a message sent then goes once the chat has opened.
 

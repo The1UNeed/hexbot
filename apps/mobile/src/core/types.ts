@@ -163,6 +163,7 @@ export interface PendingQuestion {
 }
 /** What one live session is doing right now; it empties when the turn ends. */
 export interface TurnState {
+  context?: Pick<import('../../../web/src/lib/types').ContextUsage, 'compacting' | 'seq'>
   streaming: string
   interim: string[]
   busy: boolean

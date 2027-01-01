@@ -386,8 +386,10 @@ impl PiProcess {
             .map_err(|_| PiError::Capacity)?;
         let name = command["type"]
             .as_str()
-            .filter(|name| matches!(*name, "prompt" | "steer"))
-            .ok_or(PiError::InvalidCommand("expected prompt or steer"))?;
+            .filter(|name| matches!(*name, "prompt" | "steer" | "follow_up"))
+            .ok_or(PiError::InvalidCommand(
+                "expected prompt, steer or follow_up",
+            ))?;
         if command.get("id").is_some() {
             return Err(PiError::InvalidCommand("id is assigned by the transport"));
         }

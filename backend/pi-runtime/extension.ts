@@ -20,6 +20,9 @@ export function fastPayload(api: string | undefined, payload: any): any {
 
 /** A chat this large is summarised before a reply that would reread all of it uncached. */
 export const COLD_CHAT_TOKENS = 100_000;
+// Saving an uncached read is optional. Bound the wait when the chat fits.
+export const COLD_CHAT_SUMMARY_MS = 20_000;
+const COLD_CHAT_INSTRUCTIONS = 'Keep the entire summary under 400 words, including any previous summary. Prioritise open requests, user constraints, decisions, blockers and the precise references needed to continue. Merge duplicates and drop obsolete details, logs and completed work that no longer matters.';
 /**
  * Failures the same model hits again at once: a used-up plan or quota, a
  * sign-in the provider refused, or Hexbot stopping the request. A run that
@@ -964,13 +967,20 @@ export default function hexbot(pi: any) {
   // before_agent_start, compact() would wait for the run it is holding up. If
   // the summary fails, the reply goes ahead without it.
   let compactSignal: AbortSignal | undefined;
+  let optionalSummary = false;
+  let summarising = false;
   let stopped = false;
-  pi.on('session_before_compact', (event: any) => {
+  pi.on('session_before_compact', (event: any, ctx: any) => {
     // Pi checks a full context again before the stopped run begins.
     if (stopped && event.reason !== 'manual') return {cancel: true};
     compactSignal = event.signal;
+    // Above Pi's own threshold it would immediately have to try again.
+    optionalSummary = event.preparation.tokensBefore <= ctx.model.contextWindow - event.preparation.settings.reserveTokens;
   });
   pi.on('input', async (event: any, ctx: any) => {
+    // Pi also runs this hook for follow_up while the first message is
+    // summarising. It reports no streaming behaviour until that run starts.
+    if (summarising) return;
     if (event.streamingBehavior) {
       // Give Pi time to enqueue the input before leaving the turn boundary.
       setImmediate(() => { if (ctx.hasPendingMessages()) wakeForCard?.(); });
@@ -986,8 +996,25 @@ export default function hexbot(pi: any) {
       if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return;
       if (!cacheExpired(ctx.sessionManager.getEntries(), ctx.model)) return;
       compactSignal = undefined;
-      await new Promise<void>(done => ctx.compact({onComplete: () => done(), onError: () => done()}));
-      stopped = compactSignal?.aborted === true;
+      summarising = true;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        if (!optionalSummary || !compactSignal || compactSignal.aborted || ctx.isIdle()) return;
+        timedOut = true;
+        ctx.abort();
+      }, COLD_CHAT_SUMMARY_MS);
+      try {
+        // Wait for Pi to finish cancelling before starting the reply. Pi
+        // discards an incomplete summary and keeps the original context.
+        await new Promise<void>(done => ctx.compact({
+          customInstructions: COLD_CHAT_INSTRUCTIONS,
+          onComplete: () => done(), onError: () => done(),
+        }));
+      } finally {
+        summarising = false;
+        clearTimeout(timer);
+      }
+      stopped = !timedOut && compactSignal?.aborted === true;
     } catch (error: any) { stopped = error?.interrupted === true; }
   });
   pi.on('before_agent_start', async (_event: any, ctx: any) => {

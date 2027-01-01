@@ -776,6 +776,11 @@ export function useMobile() {
               turns[turnId] = {
                 ...freshTurn,
                 ...previous,
+                // Back can restore a turn that started or finished summarising while away.
+                context:
+                  (previous.context?.seq ?? 0) > (freshTurn.context?.seq ?? 0)
+                    ? previous.context
+                    : freshTurn.context ?? previous.context,
                 ...(freshTurn.turnId && { turnId: freshTurn.turnId }),
                 ...(mergedAsked.length && { asked: mergedAsked }),
                 ...(mergedTools.length && { tools: mergedTools })
@@ -829,6 +834,7 @@ export function useMobile() {
   type SectionOpenResult = HistoryRead & {
     section: Section
     busy?: boolean
+    context?: ChatState['context']
     asks?: import('./types').RoomTurnAsk[]
     pending_clarify?: Record<string, unknown>
     pending_requests?: string[]
@@ -943,6 +949,7 @@ export function useMobile() {
           let snapshot: ChatState = {
             ...emptyChat(),
             busy,
+            context: result.context,
             messages,
             ...(pendingTools.length && { tools: pendingTools }),
             ...(snapshotTurnId && { turnId: snapshotTurnId }),

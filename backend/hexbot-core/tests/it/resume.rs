@@ -24,13 +24,14 @@ const bridge=(name,args)=>emit({type:'extension_ui_request',id:'tool-1',method:'
 rl.on('line',l=>{const c=JSON.parse(l);
 if(c.type==='extension_ui_response'){if(!fs.existsSync(HANG))finish('Posted');return;}
 if(c.type==='prompt'&&fs.existsSync(HANG)&&c.message.includes('compact first')){fs.appendFileSync(PROMPTS,c.message+'\n');emit({type:'auto_compaction_start'});return;}
+if(c.type==='follow_up'){emit({type:'response',id:c.id,command:c.type,success:true,data:{disposition:'queued'}});return;}
 emit({type:'response',id:c.id,command:c.type,success:true,data:{}});
 if(c.type==='prompt'){fs.appendFileSync(PROMPTS,c.message.replace(/\n/g,' ')+'\n');
 emit({type:'agent_start'});emit({type:'message_end',message:{role:'user',content:c.message}});
 const send=/send: ([^\n]*)/.exec(c.message);
 if(send&&c.message.startsWith('# Heartbeat')){bridge('hexbot_notify',{message:send[1]});return;}
 if(fs.existsSync(HANG))return;
-finish(c.message.startsWith('Hexbot restarted')?'Carried on':'Done');}
+finish(c.message.startsWith('Hexbot restarted')?'Carried on':c.message==='On Friday'?'Booked':'Done');}
 if(c.type==='abort')emit({type:'agent_settled'});});
 "#;
 
@@ -401,18 +402,22 @@ async fn a_heartbeat_cut_off_by_a_stop_runs_again_as_the_kind_it_was() {
 }
 
 #[tokio::test]
-async fn a_message_shown_as_sent_while_older_messages_were_summarised_is_sent_again() {
+async fn messages_accepted_while_summarising_survive_a_restart_in_order() {
     let h = home();
     let app = start(&h);
     bot(&app).await;
     let (section, live) = chat(&app).await;
     hang(&h);
     let mut events = app.events.subscribe();
-    // Answered early: the chat shows the message while Pi summarises first.
+    let messages = [
+        "Please compact first, then plan the trip",
+        "By train",
+        "On Friday",
+    ];
     app.call(
         "local",
         "prompt.submit",
-        &json!({"session_id":live,"text":"Please compact first, then plan the trip"}),
+        &json!({"session_id":live,"text":messages[0]}),
     )
     .await
     .unwrap();
@@ -420,35 +425,72 @@ async fn a_message_shown_as_sent_while_older_messages_were_summarised_is_sent_ag
         p["payload"]["text"] == "Summarising older messages"
     })
     .await;
+    for text in &messages[1..] {
+        let reply = app
+            .call(
+                "local",
+                "prompt.submit",
+                &json!({"session_id":live,"text":text,"interrupt":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["status"], "submitted");
+    }
+    let shown = || {
+        runtime_store::history(h.path(), &section)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row["display_kind"] != "hidden")
+            .map(|row| row["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(), messages);
+    app.shutdown().await;
+
+    // The first replay is still in preflight when the daemon stops again.
+    // Even the inputs Pi hasn't received yet have to survive.
+    let app = start(&h);
+    let mut events = app.events.subscribe();
+    app.runtime.resume_chats().unwrap();
+    // The spawned opener hasn't run on this current-thread executor yet.
+    // A shutdown here must still find the queue on disk.
+    let saved = || {
+        let db = runtime_store::open(h.path()).unwrap();
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_resumes WHERE target=? AND json_array_length(extra)=3)",
+            [&section],
+            |row| row.get::<_, bool>(0),
+        ).unwrap()
+    };
+    assert!(saved());
+    next(&mut events, "status.update", |p| {
+        p["payload"]["text"] == "Summarising older messages"
+    })
+    .await;
+    assert!(!saved());
     app.shutdown().await;
     release(&h);
 
     let app = start(&h);
     let mut events = app.events.subscribe();
     app.runtime.resume_chats().unwrap();
-    let done = next(&mut events, "message.complete", |p| {
-        p["payload"]["section_id"] == section
+    // Multiple prompts can share one turn. Wait for the last reply.
+    next(&mut events, "message.complete", |p| {
+        p["payload"]["section_id"] == section && p["payload"]["text"] == "Booked"
     })
     .await;
-    assert_eq!(done["text"], "Done");
-    let sent = prompts(h.path());
+    assert_eq!(&prompts(h.path())[2..], messages);
     assert_eq!(
-        sent,
+        shown(),
         [
-            "Please compact first, then plan the trip",
-            "Please compact first, then plan the trip"
+            messages[0],
+            "Done",
+            messages[1],
+            "Done",
+            messages[2],
+            "Booked"
         ]
     );
-    // The chat shows the message once.
-    let shown: i64 = runtime_store::open(h.path())
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM native_messages WHERE session_id=? AND json_extract(message_json,'$.text')='Please compact first, then plan the trip' AND COALESCE(json_extract(message_json,'$.display_kind'),'normal')<>'hidden'",
-            [&section],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(shown, 1);
     app.shutdown().await;
 }
 

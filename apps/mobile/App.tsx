@@ -2159,7 +2159,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
   const hasStreaming = Boolean(mobile.chat.streaming)
   const waiting = useMemo(
     () =>
-      mobile.chat.busy && !hasStreaming
+      mobile.chat.busy && (!hasStreaming || mobile.chat.context?.compacting)
         ? waitingStatus(mobile.chat, handle => {
             const bot = mobile.bots.find(b => b.name.toLowerCase() === handle.toLowerCase())
             return bot ? bot.display_name || bot.name : undefined
@@ -2169,6 +2169,7 @@ function MobileApp({ children }: { children?: ReactNode }) {
       mobile.chat.busy,
       hasStreaming,
       mobile.chat.checking,
+      mobile.chat.context?.compacting,
       mobile.chat.interim,
       mobile.chat.startedFresh,
       mobile.chat.tools,

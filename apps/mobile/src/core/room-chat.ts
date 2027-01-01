@@ -128,6 +128,7 @@ export function roomChat(state: ChatState): ChatState {
   return {
     ...state,
     busy: turns.length > 0,
+    context: turns.find(t => t.busy && t.context?.compacting)?.context,
     activity: turns
       .map(t => t.activity)
       .filter(Boolean)
@@ -258,6 +259,7 @@ export function restoreRoom(room: Room, events: RoomEvent[]): ChatState {
             t.live_session_id,
             {
               ...newTurn(t.bot, t.live_session_id, t.id),
+              context: t.context,
               ...(asks.length && { asked: asks, fromSnapshot: true, tools: asks }),
               ...(turnId && { turnId })
             }

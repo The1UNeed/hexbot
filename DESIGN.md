@@ -127,8 +127,9 @@ own comes later; until then, consistency beats novelty.
   step, so it costs no tokens. On personal computers, terminal and Computer
   Use steps name the computer while they run. Between steps, or when a chat
   opens partway through a turn, the line says "Working…" until the next step
-  or reply. The line goes away when the turn ends. Nothing sits under it: a
-  card the bot waits on is above it.
+  or reply. During a summary it says "Summarising older messages…", even
+  when the chat reopens. The line goes away when the turn ends. A card the
+  bot waits on sits above the line. Nothing sits under it.
 - **An answered approval** leaves one small line under the message, in line
   with its text: what you chose and what it was for. The line unrolls in
   place, with no box: its first line never moves, the rest of the command
@@ -343,7 +344,11 @@ the same on both apps.
   start with those choices unless you override them. Existing bots keep
   their settings. Changing the default model resets reasoning and speed.
 - **Chat:** one ongoing conversation per bot, like a contact. It never
-  ends; older messages are summarised. Deleting the bot deletes it.
+  ends; older messages are summarised. In a long chat whose prompt cache
+  expired, the next message starts a short summary. If the history still
+  fits, give that summary 20 seconds, then carry on with the original
+  context. New messages queue during a summary. Stop and Recall still
+  interrupt it. Deleting the bot deletes the chat.
 - **Questions and Vault requests** leave the bot free to work on independent
   steps. When it runs out of work it waits without polling. Each answer
   resumes the same turn, even if other cards are still open. A Vault card

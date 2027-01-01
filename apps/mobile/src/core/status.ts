@@ -23,9 +23,10 @@ export interface Waiting {
  * `nameOf`. While Auto mode checks a step the row only says the bot works.
  */
 export function waitingStatus(
-  turn: Pick<ChatState, 'checking' | 'interim' | 'startedFresh' | 'tools' | 'turnAt'>,
+  turn: Pick<ChatState, 'checking' | 'context' | 'interim' | 'startedFresh' | 'tools' | 'turnAt'>,
   nameOf: (handle: string) => string | undefined = handle => handle
 ): Waiting {
+  if (turn.context?.compacting) return { label: phaseLabel('summarising'), mood: 'working' }
   const step = turn.checking ? undefined : turn.tools.findLast(tool => tool.status === 'running')
   if (!step) {
     // Opening mid-turn sets turnAt. An optimistic send has no turn yet.

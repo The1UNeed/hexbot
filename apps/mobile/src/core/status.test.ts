@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { emptyTurn } from './chat'
+import { emptyChat, emptyTurn, reduceChat } from './chat'
 import { waitingStatus } from './status'
 import type { ChatTool } from './types'
 
@@ -14,6 +14,18 @@ const tool = (partial: Partial<ChatTool>): ChatTool => ({
 })
 
 describe('waitingStatus', () => {
+  it('shows a summary until a newer context report ends it', () => {
+    const report = (compacting: boolean, seq: number) => ({
+      type: 'session.usage',
+      payload: { context: { compacting, seq } }
+    })
+    const start = reduceChat({ ...emptyChat(), busy: true }, report(true, 4))
+    expect(waitingStatus(start).label.verb).toBe('Summarising older messages…')
+    const end = reduceChat(start, report(false, 5))
+    expect(waitingStatus(reduceChat(end, report(true, 4))).label.verb).toBe('Thinking…')
+    expect(waitingStatus({ ...start, turnAt: 1 }).label.verb).toBe('Summarising older messages…')
+  })
+
   it('names a personal computer only during the running step', () => {
     const live = tool({ name: 'computer_use', computerName: 'MacBook' })
     expect(waitingStatus({ ...emptyTurn(), tools: [live] }).label).toEqual({

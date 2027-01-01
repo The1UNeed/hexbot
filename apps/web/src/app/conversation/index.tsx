@@ -925,11 +925,13 @@ export const MessageRow = memo(function MessageRow({
 export function TurnStatus({
   bot,
   checking,
+  compacting,
   messages,
   working
 }: {
   bot?: Bot
   checking?: string
+  compacting?: boolean
   messages: TranscriptMessage[]
   working?: boolean
 }) {
@@ -948,6 +950,14 @@ export function TurnStatus({
       size="sm"
     />
   )
+
+  if (compacting && (live || working)) {
+    return (
+      <div className="flex pt-1">
+        <StatusLine face={face} label={phaseLabel('summarising')} name={name} />
+      </div>
+    )
+  }
 
   if (live) {
     return (
@@ -1268,8 +1278,8 @@ async function submitOrReopen(
   // and reopening a chat. Select only this message's uploads on desktop,
   // including an empty list for text-only messages.
   const selectUploads = identified || (getBridge()?.floatingBot && retry.uploads !== undefined)
-  // A message sent while the bot works cuts its reply off and goes next. A
-  // resend may already be the turn it works on, so it never stops one.
+  // A new message interrupts a reply but waits for a summary. A resend
+  // may already be the turn the bot is working on, so it never stops one.
   const interrupt = !retry.resend
 
   if (!current()) {
@@ -3676,6 +3686,7 @@ function BotConversation() {
             <TurnStatus
               bot={bot}
               checking={transcript?.checking}
+              compacting={transcript?.context?.compacting}
               messages={shown}
               working={working}
             />

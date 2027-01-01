@@ -432,9 +432,10 @@ export function questionFor(args: unknown): string {
 }
 
 /** What the bot does between steps. */
-export type WorkPhase = 'thinking' | 'typing' | 'working'
+export type WorkPhase = 'summarising' | 'thinking' | 'typing' | 'working'
 
 const PHASES: Record<WorkPhase, WorkLabel> = {
+  summarising: { verb: 'Summarising older messages…' },
   thinking: { verb: 'Thinking…' },
   typing: { verb: 'Typing…' },
   working: { verb: 'Working…' }

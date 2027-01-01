@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn replies_precede_pending_follow_ups_while_the_next_reply_is_streaming() {
+    let home = common::TestHome::new();
+    let h = home.path();
+    append(h, "chat", json!({"role":"user","text":"first"})).unwrap();
+    for text in ["second", "third"] {
+        let id = stage_prompt(h, "chat", text, "normal").unwrap();
+        answer_prompt(h, "chat", &id, &[]).unwrap();
+    }
+    for (role, content) in [("assistant", "reply"), ("user", "second")] {
+        let message = json!({"role":role,"content":content});
+        project_seeded(h, "chat", "alice", "owl", &message, None, None).unwrap();
+    }
+    let rows = history(h, "chat").unwrap();
+    let texts = rows
+        .iter()
+        .map(|row| row["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["first", "reply", "second", "third"]);
+}
+
+#[test]
 fn history_cursor_is_scoped_to_its_conversation_and_rejects_bad_positions() {
     let home = common::TestHome::new();
     let h = home.path();
